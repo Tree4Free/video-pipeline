@@ -1,0 +1,32 @@
+{
+  "id": "01JD7X0000000000000000003J",
+  "type": "encode.completed",
+  "version": 1,
+  "source": "encoder@macmini",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "video/01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "correlation_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "causation_id": "01JD7X0000000000000000003H",
+  "data": {
+    "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+    "profile": "av1-svt-essential",
+    "attempt": 1,
+    "encode_seconds": 731.4,
+    "size_bytes": 402653184,
+    "remux_only": false,
+    "settings": {
+      "tool": "svtav1-essential",
+      "tool_version": "v3.1.0-essential",
+      "args": [
+        "ffmpeg -i original.mkv -map 0:v:0 -pix_fmt yuv420p10le -f yuv4mpegpipe -strict -1 -",
+        "SvtAv1EncApp -i stdin --speed slow --quality medium --scd 1 -b video.ivf",
+        "ffmpeg -i video.ivf -i original.mkv -map 0:v -map 1:a? -c copy -movflags +faststart out.mp4"
+      ],
+      "params": {
+        "speed": "slow",
+        "quality": "medium",
+        "scd": true
+      }
+    }
+  }
+}

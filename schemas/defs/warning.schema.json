@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Warnung",
+  "description": "Hinweis zur Verarbeitung, z. B. verworfene Bild-Untertitel (videos.warnings).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "code",
+    "message"
+  ],
+  "properties": {
+    "code": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]*$",
+      "description": "Maschinenlesbarer Code, z. B. SUBTITLE_DROPPED, SUBTITLE_SIDECAR, AUDIO_TRANSCODED, KEPT_ORIGINAL_LARGER, REMUX_ONLY."
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

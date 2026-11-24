@@ -1,0 +1,22 @@
+{
+  "id": "01JD7X00000000000000000040",
+  "type": "artist.import",
+  "version": 1,
+  "source": "catalog@nas-01",
+  "time": "2026-11-23T19:44:12.381Z",
+  "causation_id": "01JD7X0000000000000000003Z",
+  "data": {
+    "requested_by": "admin",
+    "artists": [
+      {
+        "name": "Lena Muster",
+        "aliases": [
+          "L. Muster"
+        ]
+      },
+      {
+        "name": "Anna Beispiel"
+      }
+    ]
+  }
+}

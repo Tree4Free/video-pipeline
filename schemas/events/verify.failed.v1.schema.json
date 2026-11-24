@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.verify.failed",
+  "description": "Verifikation gescheitert (Design-Doc 6.6). Nach dem letzten Versuch folgt vp.video.rejected mit VERIFY_FAILED.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "profile",
+    "attempt",
+    "failed_checks",
+    "will_retry"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "profile": {
+      "$ref": "../defs/encode-profile.schema.json"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Versuch Nummer (1 = erster Versuch)."
+    },
+    "failed_checks": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "decode",
+          "video_codec",
+          "video_stream",
+          "duration",
+          "audio_streams"
+        ]
+      },
+      "description": "Fehlgeschlagene Prüfungen aus Design-Doc 6.6."
+    },
+    "detail": {
+      "type": "string"
+    },
+    "will_retry": {
+      "type": "boolean"
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.artist.renamed",
+  "description": "Ein Künstler wurde umbenannt; der alte Name wird Alias (Design-Doc 7.3).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "old_name",
+    "new_name",
+    "match_key"
+  ],
+  "properties": {
+    "old_name": {
+      "$ref": "../defs/artist-name.schema.json"
+    },
+    "new_name": {
+      "$ref": "../defs/artist-name.schema.json"
+    },
+    "match_key": {
+      "$ref": "../defs/match-key.schema.json",
+      "description": "Neuer Match-Key."
+    },
+    "moves": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs/path-move.schema.json"
+      },
+      "description": "Ordner-Verschiebungen in der Bibliothek, die dabei ausgeführt wurden."
+    }
+  }
+}

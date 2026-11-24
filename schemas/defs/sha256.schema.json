@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SHA-256",
+  "description": "SHA-256 als 64 Hexadezimalzeichen in Kleinbuchstaben.",
+  "type": "string",
+  "pattern": "^[0-9a-f]{64}$"
+}
