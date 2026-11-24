@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Verschiebung",
+  "description": "Eine atomare Verschiebung (rename) innerhalb von storage_root.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "from",
+    "to"
+  ],
+  "properties": {
+    "from": {
+      "$ref": "logical-path.schema.json"
+    },
+    "to": {
+      "$ref": "logical-path.schema.json"
+    }
+  }
+}

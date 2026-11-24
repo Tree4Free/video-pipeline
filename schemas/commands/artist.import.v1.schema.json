@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.artist.import",
+  "description": "Bestätigte Künstlerliste aus dem Vorlauf übernehmen; erzeugt je Künstler vp.artist.added mit source 'import'.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "requested_by",
+    "artists"
+  ],
+  "properties": {
+    "requested_by": {
+      "$ref": "../defs/user-name.schema.json",
+      "description": "Benutzer, der den Command in der UI ausgelöst hat."
+    },
+    "artists": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "../defs/artist-name.schema.json"
+          },
+          "aliases": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "../defs/artist-name.schema.json"
+            }
+          }
+        }
+      }
+    }
+  }
+}

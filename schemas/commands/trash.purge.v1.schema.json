@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.trash.purge",
+  "description": "Papierkorb-Einträge endgültig löschen: einzelne (trash_ids) oder alle (all: true), genau eins von beiden.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "requested_by"
+  ],
+  "properties": {
+    "requested_by": {
+      "$ref": "../defs/user-name.schema.json",
+      "description": "Benutzer, der den Command in der UI ausgelöst hat."
+    },
+    "trash_ids": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "../defs/ulid.schema.json"
+      }
+    },
+    "all": {
+      "const": true,
+      "description": "Alle Einträge löschen."
+    }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "trash_ids"
+      ],
+      "not": {
+        "required": [
+          "all"
+        ]
+      }
+    },
+    {
+      "required": [
+        "all"
+      ],
+      "not": {
+        "required": [
+          "trash_ids"
+        ]
+      }
+    }
+  ]
+}

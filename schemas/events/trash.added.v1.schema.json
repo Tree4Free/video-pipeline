@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.trash.added",
+  "description": "Eine Datei wurde in den Papierkorb verschoben (Design-Doc 7.4).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "trash_id",
+    "kind",
+    "path",
+    "original_path",
+    "size_bytes"
+  ],
+  "properties": {
+    "trash_id": {
+      "$ref": "../defs/ulid.schema.json",
+      "description": "ID des Papierkorb-Eintrags (vergibt der Sorter)."
+    },
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "kind": {
+      "$ref": "../defs/trash-kind.schema.json"
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Ort im Papierkorb, z. B. 'trash/<video_id>/original.mkv'."
+    },
+    "original_path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Ort vor dem Verschieben (Ziel beim Wiederherstellen)."
+    },
+    "size_bytes": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

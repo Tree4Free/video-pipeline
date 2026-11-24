@@ -1,0 +1,17 @@
+{
+  "id": "01JD7X0000000000000000004A",
+  "type": "config.changed",
+  "version": 1,
+  "source": "catalog@nas-01",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "config/matcher",
+  "data": {
+    "key": "matcher",
+    "revision": 7,
+    "previous_revision": 6,
+    "changed_by": "admin",
+    "changed_paths": [
+      "/thresholds/distance_tolerance"
+    ]
+  }
+}

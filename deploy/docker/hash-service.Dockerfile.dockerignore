@@ -1,0 +1,8 @@
+# Build-Kontext ist die Repo-Wurzel; nur der Hash-Service wird gebraucht.
+*
+!python/hash-service/
+python/hash-service/**/__pycache__
+python/hash-service/**/.pytest_cache
+python/hash-service/**/.ruff_cache
+python/hash-service/**/*.egg-info
+python/hash-service/.venv
