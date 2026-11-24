@@ -1,0 +1,37 @@
+name: Task
+description: Arbeitspaket, das ein Agent (oder Mensch) eigenständig umsetzen kann
+labels: ["type:task", "status:ready"]
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: Kontext
+      description: Warum? Verweis auf Abschnitte in docs/design-doc.md
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Umfang
+      description: Was genau ist zu tun? Welche Dateien/Verzeichnisse?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Akzeptanzkriterien
+      description: Prüfbare Checkliste – Grundlage für das Review
+      value: |
+        - [ ] ...
+        - [ ] Tests vorhanden und grün, CI grün
+    validations:
+      required: true
+  - type: textarea
+    id: deps
+    attributes:
+      label: Abhängigkeiten
+      description: "Blockiert durch #… / blockiert #…"
+  - type: textarea
+    id: out
+    attributes:
+      label: Nicht Teil dieses Tasks

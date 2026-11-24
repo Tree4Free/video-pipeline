@@ -1,0 +1,892 @@
+# Design-Doc: Video-Ingest- und Verarbeitungspipeline
+
+| | |
+|---|---|
+| **Status** | Entwurf v0.5 |
+| **Autor** | _[Name]_ |
+| **Stand** | 23.11.2026 |
+| **Reviewer** | _[Namen]_ |
+
+**Änderungen gegenüber v0.4:** Buchstabengruppen nach der Telefontastatur (`abc` … `pqrs`, `tuv`, `wxyz`) plus `0-9`; Ordner für nicht zuordenbare Videos heißt `_Unsortiert` und liegt neben den Gruppen; Rust bestätigt. Keine offenen Fragen mehr.
+
+**Änderungen gegenüber v0.3:** Implementierungssprachen festgelegt: Hashing und Matching in Python, alle anderen Services in Rust (Abschnitt 3.4); der Analyzer ist dafür in einen Rust-Teil (Ingest, Probe, Entscheidung) und einen Python-Hash-Service aufgeteilt. Bibliothek mit Buchstabengruppen (`/abc/<Künstler>/<Titel>.mp4`), Künstlerliste startet leer. Import auch aus Unterordnern der Inbox. TrueNAS Scale als NAS-Plattform: Deployment als Custom App, Quick Sync im Container, ZFS-Datasets und RAM-Bedarf des ZFS-Caches.
+
+**Änderungen gegenüber v0.2:** Konkrete Hardware (NAS mit Intel N95 und 8 GB RAM, Mac Mini M6 mit 32 GB RAM) eingearbeitet; Hash-Berechnung vom Matching getrennt, damit der Mac beim Erstbestand mithashen kann; Mengengerüst (10.000+ Videos, typisch 15 Minuten, HD) mit Index- und Durchsatzrechnung; xav als Werkzeug für parallelisiertes Encoding neu bewertet; Sortierregeln für die drei Namensschemata mit Künstlerliste und Ordner „Unorganisiert“; Originale nach erfolgreicher Verarbeitung in den Papierkorb, Löschen nur über die Web-UI; AV1 als Standard, da alle Abspielgeräte AV1 unterstützen.
+
+**Änderungen gegenüber v0.1:** Modulare Service-Architektur mit einzelnen Containern und Verteilung auf mehrere Maschinen, eventgesteuerte Kommunikation mit lückenlosem Event-Log, Web-UI als Projektziel, skalierbarer Hash-Index für mehr als 10.000 Videos, Schwellwerte über die UI einstellbar, Duplikat-Workflow mit manuellem Ersetzen, Rejects mit Begründung in der DB, Evaluation von SVT-AV1-Essential und xav, Hardware-Optionen für Intel und Mac Mini, MP4 als Standard-Container, Dekodier-Prüfung nach dem Encoding fest eingeplant, Download-Service als spätere Erweiterung vorgesehen, Speicherzugriff des Mac Mini per SMB (Abschnitt 3.3).
+
+---
+
+## 1. Zusammenfassung
+
+Wir bauen eine modulare, eventgesteuerte Pipeline, die Videos automatisch verarbeitet. Videos kommen per manueller Ablage in einen Eingangsordner oder später über einen eigenen Download-Service. Die Pipeline:
+
+1. liest die technischen Metadaten aus und erkennt Duplikate über Wahrnehmungs-Hashes (vPDQ aus Metas ThreatExchange-/HMA-Suite),
+2. kodiert neue Videos platzsparend nach AV1 oder H.265 und prüft das Ergebnis per Dekodier-Durchlauf,
+3. sortiert sie anhand des Dateinamens in eine Ordnerstruktur ein.
+
+Jeder Schritt ist ein eigener Service in einem eigenen Container. Die Services können auf verschiedenen Rechnern laufen, etwa der Encoder auf einem Mac Mini und alles andere auf einem Intel-NAS. Sie kommunizieren ausschließlich über Events. Eine Web-UI überwacht und konfiguriert alle Services und dient zur manuellen Entscheidung über Duplikate.
+
+## 2. Ziele und Nicht-Ziele
+
+### Ziele (Phase 1)
+- Videos aus dem Eingangsordner ohne manuelles Zutun verarbeiten.
+- Duplikate auch dann erkennen, wenn sie anders kodiert, skaliert oder leicht verändert sind; ausgelegt auf **10.000+ Videos**.
+- Speicherbedarf per Re-Encoding nach AV1 oder H.265 senken; Codec, Encoder und Qualität konfigurierbar; **MP4 als Standard-Container**.
+- Nach jedem Encoding ein vollständiger Dekodier-Durchlauf zur Fehlererkennung.
+- Regelbasierte Einsortierung anhand des Dateinamens.
+- Metadaten, Hashes, Duplikate und Rejects samt Begründung in SQLite.
+- **Modulare Services**, jeder einzeln als Container lauffähig und auf mehrere Maschinen verteilbar.
+- **Eventgesteuert:** Jede Zustandsänderung ist ein Event; der gesamte Verlauf pro Video ist lückenlos nachvollziehbar.
+- **Web-UI:** Einstellungen ändern (auch die Schwellwerte der Duplikaterkennung), laufende Prozesse überwachen, Duplikate prüfen und auflösen.
+- Duplikate werden nie automatisch gelöscht.
+
+### Phase 2 (vorgesehen, nicht Teil des ersten Schritts)
+- Download-Service, der sich über dieselben Events einklinkt.
+- Optionales Encoder-Backend mit Zielqualität (xav), siehe 6.3.
+
+### Nicht-Ziele
+- Mediathek bzw. Abspiel-Frontend.
+- Abgleich mit externen Hash-Listen (ThreatExchange-Feeds).
+- Hochverfügbarkeit, also mehrere Instanzen von Broker oder Katalog.
+
+## 3. Architekturüberblick
+
+```
+                         ┌──────────────────────────────┐
+                         │            Web-UI            │
+                         └──────────────┬───────────────┘
+                                        │ REST + WebSocket
+                         ┌──────────────▼───────────────┐
+                         │      Catalog-Service         │  einziger Schreiber
+                         │  (SQLite, Event-Log, API)    │  von catalog.db
+                         └──────────────┬───────────────┘
+                                        │
+  ═══════════════════════════════ NATS JetStream (Events, Commands, Config-KV) ═══════════════════════════════
+        │                     │                       │                         │                      │
+ ┌──────▼─────────┐  ┌────────▼─────────┐  ┌──────────▼──────────┐  ┌───────────▼───────┐  ┌───────────▼───────┐
+ │ Download       │  │ Analyzer  [Rust] │  │ Hash-Service [Py]   │  │ Encoder   [Rust]  │  │ Sorter    [Rust]  │
+ │ (Phase 2)      │  │ Ingest · Probe · │  │ Hash-Worker (n×) ·  │  │ AV1 / H.265,      │  │ Regeln →          │
+ │                │  │ Entscheidung     │  │ Matcher (1×, FAISS) │  │ Decode-Check      │  │ Bibliothek        │
+ └────────────────┘  └──────────────────┘  └─────────────────────┘  └───────────────────┘  └───────────────────┘
+
+           NAS (TrueNAS Scale, Intel N95, 4 Kerne, 8 GB):
+               Broker, Catalog, Web-UI, Analyzer, Hash-Worker, Matcher, Sorter
+               (+ optional Encoder mit QSV für das H.265-Schnellprofil)
+           Mac Mini (M6, 12 Kerne, 32 GB):  Encoder (nativ), beim Erstbestand zusätzlich Hash-Worker
+           Gemeinsamer Speicher: alle Videos auf dem NAS; Mac Mini greift per SMB zu
+```
+
+### 3.1 Services und Verantwortlichkeiten
+
+| Service | Sprache | Aufgabe | Zustand | Läuft auf |
+|---|---|---|---|---|
+| **Analyzer** | Rust | Inbox (inkl. Unterordner) überwachen, Dateien übernehmen, `ffprobe`, SHA-256, Rejects; nach dem Matching Duplikat-Entscheidung und Verschieben der Datei | keiner | NAS (genau eine Instanz) |
+| **Hash-Service: Hash-Worker** | Python | vPDQ-Hashes berechnen; zustandslos und beliebig oft startbar | keiner | NAS; beim Erstbestand zusätzlich Mac |
+| **Hash-Service: Matcher** | Python | FAISS-Index halten, neue Hashes abfragen und aufnehmen, Match-Werte berechnen (gleiches Image wie der Worker, andere Rolle) | Index im Speicher plus Snapshot | NAS (genau eine Instanz) |
+| **Encoder** | Rust | Encoding nach Profil (ruft FFmpeg, SvtAv1EncApp oder xav als Prozess auf), Dekodier-Prüfung, Ergebnis-Probe | zustandslos (Arbeitsverzeichnis lokal) | Mac Mini (nativ); optional NAS |
+| **Sorter** | Rust | Künstler und Titel aus dem Dateinamen ableiten, ablegen, Kollisionen, Papierkorb | keiner | NAS |
+| **Catalog** | Rust | Einziger Schreiber der SQLite-DB; baut aus Events den aktuellen Stand; speichert alle Events; REST-/WebSocket-API für die UI | `catalog.db` | NAS |
+| **Web-UI** | TypeScript (SPA) | Überwachung, Konfiguration, Duplikat-Workflow; wird vom Catalog ausgeliefert | keiner | NAS |
+| **NATS JetStream** | (fertiges Programm) | Event-Broker, Work-Queues, Config-Store | Streams auf Platte | NAS |
+| **Download** (Phase 2) | frei wählbar | Videos herunterladen und als „verfügbar“ melden | eigener | beliebig |
+
+**Warum ein eigener Catalog-Service?** SQLite darf nicht über eine Netzwerkfreigabe von mehreren Rechnern beschrieben werden, weil das Sperren über NFS/SMB unzuverlässig ist. Darum gibt es genau einen Prozess, der `catalog.db` auf der lokalen Platte des NAS schreibt. Alle anderen Services melden Ergebnisse als Events. Wer weniger Container möchte, kann Catalog und Analyzer zusammenlegen, verliert dann aber die saubere Trennung zwischen Fachlogik und Datenhaltung.
+
+### 3.2 Gemeinsamer Speicher
+
+Alle Videodateien liegen auf dem NAS. Die Container binden dieselbe Freigabe unter demselben Pfad ein (`/data`), sodass Pfade in Events überall gültig sind.
+
+```
+/data
+├── inbox/            manuelle Ablage (auch in Unterordnern), später Ziel des Download-Service
+├── work/<video-id>/  vom Analyzer übernommene Originale
+├── staging/<id>/     fertige Encodes, warten auf den Sorter
+├── library/          finale Ordnerstruktur (siehe 7.1)
+│   ├── abc/<Künstler>/<Titel>.mp4
+│   ├── def/ … jkl/ … mno/ pqrs/ tuv/ wxyz/
+│   ├── 0-9/<Künstler>/<Titel>.mp4
+│   └── _Unsortiert/<Originalname>.mp4
+├── duplicates/<id>/  erkannte Duplikate, warten auf Entscheidung in der UI
+├── rejected/<id>/    abgewiesene Dateien
+└── trash/<id>/       Originale nach erfolgreicher Verarbeitung und ersetzte Bestandsdateien;
+                      endgültiges Löschen nur über die Web-UI
+```
+
+- `inbox`, `work`, `staging`, `library`, `duplicates`, `rejected` und `trash` liegen auf **demselben Dateisystem**. Verschiebungen zwischen ihnen sind dadurch atomare `rename`-Operationen. Auf TrueNAS heißt das: **ein einziges ZFS-Dataset** für alle diese Ordner. Liegen sie in verschiedenen Datasets, wird aus jedem „Verschieben“ ein Kopieren und Löschen, was langsam und nicht atomar ist (siehe 11.1).
+- Der Encoder auf dem Mac liest das Original über SMB, kodiert auf die **lokale SSD** und kopiert das Ergebnis erst am Ende nach `staging/<id>/` (zuerst als `.part`, danach umbenennen). So bremst das Netzwerk das Encoding nicht, und abgebrochene Kopien bleiben unsichtbar.
+
+### 3.3 Zugriff des Mac Mini per SMB
+
+Alle Videos liegen auf dem NAS; der Mac greift über eine SMB-Freigabe darauf zu. Daraus folgt:
+
+- **Pfade in Events sind logisch, nicht physisch.** Events enthalten Pfade relativ zur Wurzel (`work/4711/original.mkv`). Jeder Service hat eine Einstellung `storage_root`: auf dem NAS `/data`, auf dem Mac z. B. `/Volumes/videos` (nativ) bzw. der Einhängepunkt im Container. So bleibt ein Event auf beiden Rechnern gültig.
+- **Mount stabil halten:** Die Freigabe wird beim Start automatisch eingehängt (z. B. `autofs` oder ein launchd-Skript), damit sie auch ohne angemeldeten Benutzer und nach dem Ruhezustand verfügbar ist. Der Encoder prüft vor jedem Job, ob die Freigabe erreichbar ist; wenn nicht, nimmt er keine Jobs an und meldet das per Heartbeat an die UI.
+- **Der Encoder schreibt nur über `rename` innerhalb der Freigabe** (`staging/<id>/out.mp4.part` → `out.mp4`). Das ist auch über SMB atomar.
+- **Keine Dateisystem-Events über SMB:** Der Mac überwacht keine Ordner; er bekommt seine Arbeit nur über die Work-Queue. Der Inbox-Watcher läuft auf dem NAS (siehe 5.1).
+- **Unicode:** macOS kann Dateinamen über SMB in zerlegter Form (NFD) liefern. Der Encoder schreibt nur Namen, die er selbst erzeugt (`out.mp4`); Originalnamen kommen aus dem Event und werden im Sorter auf dem NAS nach NFC normalisiert.
+- **Leistung:** Gelesen wird das Original einmal sequenziell, und geschrieben wird nur das fertige Ergebnis. Gigabit-Ethernet reicht für AV1-Software-Encoding, weil das Encoding weit langsamer ist als die Leitung. Bei SMB ist das Signieren von Paketen (SMB-Signing) auf macOS oft aktiv und bremst merklich; deaktivierbar über `/etc/nsmb.conf` (`signing_required=no`), falls das NAS es zulässt.
+- **Encoder im Container auf dem Mac:** Docker Desktop reicht `/Volumes/…` über die VM-Dateifreigabe durch, was zusätzlich bremst. Besser ist es, die SMB-Freigabe direkt als Docker-Volume mit CIFS-Treiber einzubinden. Auch das spricht für den nativen Betrieb des Encoders auf dem Mac.
+
+### 3.4 Implementierung: Sprachen und Bibliotheken
+
+**Grundsatz:** Python nur dort, wo die Hash-Bibliotheken es verlangen (vPDQ, PDQ, FAISS). Alles andere in **Rust**.
+
+**Warum Rust und nicht Kotlin/Java?**
+
+| Kriterium | Rust | Kotlin/Java (JVM) |
+|---|---|---|
+| RAM pro Service | typischerweise 10–50 MB | typischerweise 150–400 MB pro JVM |
+| Bei 4–5 Services auf einem NAS mit 8 GB | unkritisch | spürbar; konkurriert mit dem ZFS-Cache und dem Index |
+| Encoder nativ auf dem Mac | eine einzelne Binärdatei für `aarch64-apple-darwin`, einfach als launchd-Dienst | braucht eine installierte JVM |
+| Container-Images | sehr klein (statisch gelinkt, distroless) | größer |
+| NATS-Client | `async-nats` (offiziell, mit JetStream und Key-Value) | `jnats` (offiziell, ausgereift) |
+| Entwicklungstempo | langsamer am Anfang | schneller, wenn Kotlin vertraut ist |
+
+Den Ausschlag geben die 8 GB RAM des NAS und der native Encoder auf dem Mac. Fällt die Wahl trotzdem auf Kotlin, ändert sich an der Architektur nichts: Die Services sprechen nur über Events miteinander. Ein späterer Wechsel einzelner Services ist ebenfalls möglich.
+
+**Bausteine (Rust):**
+- `tokio` (asynchrone Laufzeit), `async-nats` (Events, Work-Queues, Key-Value)
+- `notify` (Dateisystem-Events, rekursiv) für die Inbox
+- `rusqlite` oder `sqlx` (SQLite) im Catalog
+- `axum` (REST und WebSocket) im Catalog; liefert auch die gebaute Web-UI aus
+- `serde`/`serde_json`, `ulid`, `tracing` (strukturierte Logs)
+- FFmpeg, `ffprobe`, `SvtAv1EncApp` und xav werden als **externe Prozesse** aufgerufen, nicht als Bibliotheken eingebunden. Das hält den Build einfach und erlaubt, die Werkzeuge unabhängig zu aktualisieren.
+
+**Bausteine (Python, Hash-Service):** `vpdq`, `pdqhash`, `faiss-cpu`, `numpy`, `nats-py`, `pydantic`.
+
+**Gemeinsame Event-Definitionen:** Alle Event- und Command-Schemas liegen als **JSON Schema** zentral im Repository. Daraus werden die Rust-Typen (z. B. mit `typify`) und die Python-Modelle (`datamodel-code-generator` für pydantic) erzeugt. Ein CI-Schritt prüft, dass beide Seiten zum Schema passen.
+
+**Repository-Aufbau (Monorepo):**
+
+```
+/schemas            JSON-Schemas für Events, Commands, Konfiguration
+/crates/common      Rust: Event-Umschlag, NATS-Anbindung, Config-Watch, Heartbeat, Pfad-Mapping
+/crates/analyzer
+/crates/encoder
+/crates/sorter
+/crates/catalog
+/python/hash-service
+/web                Web-UI (TypeScript)
+/deploy             Compose-Datei für TrueNAS, launchd-Plist für den Mac
+```
+
+## 4. Eventgesteuertes Design
+
+### 4.1 Broker: NATS JetStream
+
+| Option | Bewertung |
+|---|---|
+| **NATS JetStream** (empfohlen) | Ein einzelnes kleines Programm, läuft auf x86 und ARM. Bietet persistente Streams mit Wiederabspielen, Work-Queues zum Verteilen auf mehrere Encoder und einen Key-Value-Store für die Konfiguration samt Änderungsverlauf. |
+| Redis Streams | Ebenfalls schlank, aber Persistenz und Consumer-Gruppen sind weniger komfortabel; kein eingebauter Config-Store mit Watch. |
+| RabbitMQ | Ausgereift, aber schwerer im Betrieb; Wiederabspielen nur mit Streams-Plugin. |
+| MQTT | Kein Wiederabspielen der Historie; ungeeignet als Event-Log. |
+
+### 4.2 Event-Format
+
+Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
+
+```json
+{
+  "id": "01JD7X…",               // ULID, eindeutig, zeitlich sortierbar
+  "type": "video.hashed",
+  "version": 1,                  // Schema-Version des Payloads
+  "source": "analyzer@nas-01",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "video/4711",       // betroffenes Objekt
+  "correlation_id": "01JD7W…",   // gleich für alle Events eines Videos
+  "causation_id": "01JD7X…",     // Event, das dieses ausgelöst hat
+  "data": { … }
+}
+```
+
+`correlation_id` und `causation_id` erlauben, in der UI für jedes Video eine Zeitleiste und eine Ursache-Wirkungs-Kette anzuzeigen.
+
+### 4.3 Event-Katalog
+
+**Events** (Fakten, Vergangenheitsform) und **Commands** (Aufträge, meist aus der UI) werden getrennt.
+
+| Subject | Art | Erzeuger | Verbraucher |
+|---|---|---|---|
+| `vp.file.available` | Event | Analyzer (Inbox-Watcher), Download | Analyzer |
+| `vp.video.ingested` | Event | Analyzer | Catalog |
+| `vp.video.probed` | Event | Analyzer | Catalog |
+| `vp.video.rejected` | Event | Analyzer, Encoder | Catalog |
+| `vp.hash.requested` | Command (Work-Queue) | Analyzer | Hash-Worker |
+| `vp.video.hashed` | Event | Hash-Worker | Matcher, Catalog |
+| `vp.match.completed` | Event | Matcher | Analyzer, Catalog |
+| `vp.video.unique` | Event | Analyzer | Catalog |
+| `vp.video.duplicate_detected` | Event | Analyzer | Catalog, UI |
+| `vp.encode.requested.<profil>` | Command (Work-Queue) | Analyzer, Catalog | Encoder |
+| `vp.encode.started` / `.progress` / `.completed` / `.failed` | Event | Encoder | Catalog, UI |
+| `vp.verify.completed` / `.failed` | Event | Encoder | Catalog, Sorter |
+| `vp.sort.completed` / `.unorganized` / `.failed` | Event | Sorter | Catalog |
+| `vp.artist.added` / `.renamed` / `.merged` | Event | Sorter, Catalog | Sorter, Catalog |
+| `vp.sort.assign` | Command | UI | Sorter |
+| `vp.trash.added` / `.restored` / `.purged` | Event | Sorter, Catalog | Catalog, UI |
+| `vp.trash.purge` / `vp.trash.restore` | Command | UI | Sorter |
+| `vp.duplicate.resolve` | Command | UI → Catalog | Catalog, Analyzer, Sorter |
+| `vp.job.retry` / `vp.job.cancel` | Command | UI | betroffener Service |
+| `vp.config.changed` | Event | Catalog | alle |
+| `vp.service.heartbeat` | Event (nicht persistent) | alle | Catalog, UI |
+
+- `*.progress` und `heartbeat` laufen über einfaches NATS ohne Persistenz, damit das Event-Log nicht überläuft. Alle anderen Subjects liegen im JetStream-Stream `VP_EVENTS`.
+- **Zustellung „mindestens einmal“:** Jeder Handler ist idempotent und merkt sich bereits verarbeitete Event-IDs.
+- **Ablauf als Choreografie:** Jeder Service reagiert auf das vorherige Event. Ein zentraler Orchestrator entfällt. Den Gesamtzustand eines Videos hält der Catalog, indem er die Events zu einer Zustandsmaschine verdichtet (siehe 10).
+
+### 4.4 Verteilung der Encoding-Jobs
+
+- Jedes Encoder-Profil hat ein eigenes Work-Queue-Subject, z. B. `vp.encode.requested.av1-svt-essential` oder `vp.encode.requested.hevc-videotoolbox`.
+- Jede Encoder-Instanz meldet beim Start ihre Fähigkeiten per Heartbeat: Plattform, verfügbare Encoder, Hardware-Beschleunigung, Anzahl paralleler Jobs. Sie abonniert nur die Profile, die sie beherrscht.
+- Laufen mehrere Instanzen (Mac und NAS), verteilt JetStream die Jobs automatisch. Ein Job, der nicht bestätigt wird (Absturz), wird nach Timeout neu zugestellt. Lange Encodes senden dafür regelmäßig ein „in progress“-Signal.
+- In der UI ist das Standardprofil wählbar, optional mit Regeln wie „über 2160p → Profil X“.
+
+### 4.5 Konfiguration
+
+- Die Konfiguration liegt im **NATS-Key-Value-Bucket `vp-config`**, je Service ein Schlüssel. Der Bucket ist versioniert, sodass ältere Stände wiederhergestellt werden können.
+- Die UI schreibt über die Catalog-API; der Catalog prüft gegen ein JSON-Schema und schreibt danach in den Bucket.
+- Services beobachten ihren Schlüssel und übernehmen Änderungen im laufenden Betrieb. Laufende Jobs behalten die Einstellungen, mit denen sie gestartet wurden.
+- Jede Änderung erzeugt `vp.config.changed` und landet so auch im Event-Log (wer hat wann was geändert).
+
+## 5. Analyzer (Rust) und Hash-Service (Python): Ingest, Probe, Duplikaterkennung
+
+### 5.1 Ingest
+
+- Dateisystem-Events auf `/data/inbox` **rekursiv inklusive aller Unterordner**, plus ein periodischer rekursiver Vollscan als Absicherung. Neu angelegte Unterordner werden automatisch mitüberwacht. Dateisystem-Events über NFS/SMB sind unzuverlässig; der Watcher läuft deshalb auf dem NAS selbst.
+- **Stabilitätsprüfung:** Größe und Änderungszeit über einen einstellbaren Zeitraum unverändert. Dateien mit `.part`/`.tmp` werden ignoriert.
+- **Systemdateien ignorieren:** Beim Kopieren vom Mac per SMB entstehen Begleitdateien, die keine Videos sind: `._*` (AppleDouble), `.DS_Store`, außerdem `Thumbs.db`, `desktop.ini` und alle versteckten Dateien. Sie werden übersprungen und nicht als Reject gemeldet.
+- **Unterordner:** Der relative Pfad in der Inbox (z. B. `Konzerte/2024/Lena Muster - Sommerlied.mp4`) wird als `inbox_relpath` gespeichert. Für die Sortierung zählt standardmäßig nur der Dateiname. Optional (Standard: aus) kann der direkte Elternordner als Künstler-Hinweis dienen, wenn der Dateiname keinen Künstler enthält.
+- **Aufräumen:** Unterordner, die nach der Übernahme leer sind (abgesehen von ignorierten Systemdateien), werden nach einer Wartezeit entfernt. Die Inbox selbst bleibt bestehen.
+- Übernahme per atomarem `rename` nach `work/<video-id>/` und Event `vp.video.ingested`.
+- Der Download-Service (Phase 2) legt Dateien ebenfalls in `inbox` ab oder sendet `vp.file.available` mit Pfad und Quell-Metadaten (URL, Zeitpunkt). Der Analyzer behandelt beide Wege gleich.
+
+### 5.2 Probe und Rejects
+
+`ffprobe` liefert Container, Codecs, Dauer, Auflösung, Framerate, Bitrate, Farbtiefe/HDR, Audio- und Untertitelspuren.
+
+Jede abgewiesene Datei wird nach `rejected/<id>/` verschoben **und** in der Tabelle `rejects` mit Begründung erfasst:
+
+| Reason-Code | Bedeutung |
+|---|---|
+| `UNSUPPORTED_EXTENSION` | Dateiendung nicht in der Positivliste |
+| `PROBE_FAILED` | `ffprobe` kann die Datei nicht lesen |
+| `NO_VIDEO_STREAM` | kein Videostream enthalten |
+| `TOO_SHORT` | kürzer als die eingestellte Mindestdauer |
+| `HASH_FAILED` | vPDQ-Berechnung fehlgeschlagen |
+| `ENCODE_FAILED` | Encoding nach allen Wiederholungen gescheitert |
+| `VERIFY_FAILED` | Dekodier-Prüfung hat Fehler gefunden |
+| `SORT_NO_RULE` | keine Sortierregel passt und kein Fallback gewünscht |
+| `MANUAL` | in der UI manuell abgewiesen |
+
+Zusätzlich gespeichert werden die Detailmeldung (z. B. stderr-Auszug), der Service und das auslösende Event. In der UI gibt es dafür eine eigene Ansicht mit „Erneut versuchen“ und „Endgültig löschen“.
+
+### 5.3 Hashing
+
+- **SHA-256** über die Originaldatei: erkennt bitgleiche Kopien sofort, ohne das Video zu dekodieren.
+- **vPDQ** (Python-Paket `vpdq`, benötigt FFmpeg): ein PDQ-Hash pro Abtast-Frame (Standard 1 Frame/s, einstellbar). Im Gegensatz zu TMK+PDQF erkennt vPDQ auch Ausschnitte innerhalb längerer Videos.
+- Gehasht wird **das Original vor dem Encoding**, damit Duplikate keine Encoding-Zeit kosten. vPDQ ist robust gegen Re-Encoding, darum matcht das Original später auch gegen bereits kodierte Bestandsvideos.
+- **Frame-Ausdünnung:** Aufeinanderfolgende Frames, deren PDQ-Hash sich kaum vom vorherigen unterscheidet (Hamming-Distanz < einstellbarer Wert, z. B. 10), werden nicht gespeichert. Bei statischen Szenen reduziert das die Datenmenge erheblich, ohne die Erkennung zu verschlechtern.
+- Hinweis: Die `vpdq`-Python-Bindings laufen laut Projekt nicht nativ unter Windows. Im Linux-Container auf dem NAS spielt das keine Rolle.
+
+**Hash-Berechnung und Matching getrennt:** Für vPDQ muss das ganze Video dekodiert werden, auch wenn nur 1 Frame/s gehasht wird. Auf dem N95 (4 schwache Effizienzkerne) ist das beim Erstbestand von 10.000+ Videos der Engpass. Darum:
+
+- Die Hash-Berechnung läuft in zustandslosen **Hash-Workern**, die Jobs aus der Work-Queue `vp.hash.requested` holen und `vp.video.hashed` mit den Frame-Hashes zurückmelden. Das Matching übernimmt eine einzelne **Matcher**-Instanz im Hash-Service. Sie meldet `vp.match.completed`; danach entscheidet der Analyzer (Rust) über „neu“ oder „Duplikat“ und verschiebt die Datei. So bleiben alle Dateioperationen in Rust, und Python rechnet nur.
+- **Auf dem NAS** dekodiert der Hash-Worker über Quick Sync. Der N95 dekodiert H.264, HEVC, VP9 und AV1 in Hardware. Dazu erzeugt der Worker die Frames selbst mit `ffmpeg -hwaccel qsv … -vf fps=1` und hasht sie mit PDQ (`pdqhash`). Das entspricht dem vPDQ-Verfahren, entlastet aber die CPU. Ob die Ergebnisse bitgleich zu `vpdq.computeHash` sind, wird in M3 geprüft. Kleine Abweichungen sind wegen der Hamming-Toleranz unkritisch, aber alle Videos müssen mit demselben Verfahren gehasht werden.
+- **Für den Erstbestand** läuft zusätzlich ein Hash-Worker auf dem Mac. Er hat deutlich mehr CPU-Leistung, liest über SMB und hasht mit Hardware-Dekodierung über VideoToolbox. Im laufenden Betrieb mit einzelnen neuen Videos reicht der NAS allein.
+
+### 5.4 Skalierbarer Index für 10.000+ Videos
+
+**Mengengerüst:** 10.000 Videos, 5–60 Minuten, typisch 15 Minuten, überwiegend HD.
+
+| | 10.000 Videos | 20.000 Videos (Reserve) |
+|---|---|---|
+| Frame-Hashes bei 1 Hash/s, Ø 15 min | 9 Mio. | 18 Mio. |
+| reine Hashdaten (32 Byte) | ≈ 290 MB | ≈ 580 MB |
+| nach Frame-Ausdünnung (Annahme: −40 %) | ≈ 5,4 Mio. / 175 MB | ≈ 10,8 Mio. / 350 MB |
+
+Ein Brute-Force-Vergleich jedes neuen Frames gegen Millionen Hashes ist auf dem N95 zu langsam; ein Index ist nötig.
+
+**RAM-Budget auf dem NAS (8 GB):** TrueNAS und der ZFS-Cache (ARC) brauchen ihren Anteil (siehe 11.1). Die Rust-Services, NATS und die Web-UI liegen zusammen bei wenigen hundert MB. Für den Matcher werden **1,5 GB** als Obergrenze eingeplant (Docker-Memory-Limit), damit der Index auch bei 20.000 Videos Platz hat; ein Hash-Worker auf dem NAS bekommt 512 MB. Die tatsächliche Größe wird in M3 gemessen.
+
+**Zweistufige Suche:**
+
+1. **Kandidatensuche über FAISS:** Alle Frame-Hashes liegen in einem binären FAISS-Index für Hamming-Distanzen (`IndexBinaryMultiHash` oder `IndexBinaryHash`, beide für Bereichssuche mit kleinem Radius gebaut). Für das neue Video wird eine Stichprobe von Frames (z. B. 64 gleichmäßig verteilt) abgefragt. Jeder Treffer innerhalb `distance_tolerance` liefert eine Video-ID; Videos mit genügend Treffern werden Kandidaten.
+2. **Vollständiger vPDQ-Vergleich** nur gegen diese wenigen Kandidaten. Er liefert die Prozentwerte, wie viel vom neuen Video im alten enthalten ist und umgekehrt.
+
+**Weitere Eigenschaften:**
+- Der Radius ist ein Parameter der Abfrage. Schwellwerte lassen sich darum **in der UI ändern, ohne den Index neu aufzubauen**.
+- Neue Videos werden inkrementell hinzugefügt. Der Index wird periodisch und beim Herunterfahren als Snapshot gespeichert und beim Start geladen bzw. aus `catalog.db` neu aufgebaut, falls der Snapshot fehlt oder veraltet ist.
+- Für die Zuordnung Index-Eintrag → Video gibt es ein Array mit fortlaufenden IDs.
+- **Nebenläufigkeit:** Das Matching läuft in einem einzigen Worker der Reihe nach. Ein Video wird in den Index aufgenommen, bevor das nächste geprüft wird. So werden auch zwei gleichzeitig eingelieferte Kopien als Duplikat erkannt.
+- **Speicherbedarf:** Der Index braucht ein Mehrfaches der reinen Hashdaten, bei 10.000 Videos also voraussichtlich unter 1 GB. Wird das Budget knapp, helfen eine geringere Abtastrate (z. B. 1 Hash alle 2 s) oder eine stärkere Frame-Ausdünnung. Beides lässt sich nur mit einem Neu-Hashing aller Videos ändern; darum wird es vor dem Erstbestand festgelegt.
+
+### 5.5 Schwellwerte (über die UI einstellbar)
+
+| Parameter | Bedeutung | Startwert |
+|---|---|---|
+| `distance_tolerance` | max. Hamming-Distanz zweier Frame-Hashes | 31 |
+| `quality_tolerance` | Frames mit geringerer PDQ-Qualität ignorieren (z. B. Schwarzbilder) | 50 |
+| `match_percent_duplicate` | Übereinstimmung in beide Richtungen ≥ Wert → Duplikat | 80 % |
+| `match_percent_partial` | Übereinstimmung nur in eine Richtung ≥ Wert → Ausschnitt | 80 % |
+| `candidate_min_hits` | Mindesttreffer in der Stichprobe für einen Kandidaten | 8 |
+| `sample_interval_s` | Abtastintervall für vPDQ | 1,0 |
+| `frame_dedupe_distance` | Ausdünnung ähnlicher Folge-Frames | 10 |
+
+Die Startwerte sind Ausgangspunkte; die echten Werte werden mit einem Testset kalibriert (siehe 13). Die UI kann über die Funktion „Erneut prüfen“ zeigen, wie sich geänderte Werte auf bestehende Paare auswirken.
+
+### 5.6 Ergebnis
+
+- **Kein Duplikat:** `vp.video.unique` und `vp.encode.requested.<profil>`.
+- **Duplikat oder Ausschnitt:** Datei nach `duplicates/<id>/` verschieben und `vp.video.duplicate_detected` mit Verweis auf das Bestandsvideo, den Match-Typen (`exact`, `perceptual`, `partial`), den Prozentwerten und dem Qualitätsvergleich (5.7) senden. **Es wird nichts gelöscht und nichts kodiert**, bis in der UI entschieden ist.
+
+### 5.7 Qualitätsvergleich bei Duplikaten
+
+Für das neue und das bestehende Video wird ein Vergleich berechnet und in der UI nebeneinander angezeigt. Das neue Video gilt als **besser**, wenn es nach folgender Reihenfolge vorne liegt (Reihenfolge und Gewichte einstellbar):
+
+1. höhere Auflösung,
+2. längere Dauer, also vollständiger (bei Ausschnitten entscheidend),
+3. höhere Farbtiefe bzw. HDR,
+4. höhere effektive Qualität, geschätzt über die Bitrate pro Pixel und Frame, gewichtet nach Codec-Effizienz,
+5. mehr Audio-Kanäle bzw. höhere Audio-Bitrate.
+
+Wichtig: Das Bestandsvideo ist bereits neu kodiert. Verglichen wird darum mit den **Quell-Metadaten des Bestandsvideos** aus der DB (`src_*`-Felder), nicht mit der kodierten Datei.
+
+### 5.8 Duplikat-Workflow in der UI
+
+| Aktion | Wirkung |
+|---|---|
+| **Neue Datei übernehmen** | Die neue Datei durchläuft Encoding, Verifikation und Sortierung. Erst wenn sie erfolgreich abgelegt ist, wird die alte Datei nach `trash/` verschoben und kann dort endgültig gelöscht werden. Der alte DB-Eintrag wird als `REPLACED` markiert und verweist auf den neuen. Alte Hashes werden aus dem Index entfernt. |
+| **Neue Datei verwerfen** | Die Datei in `duplicates/` wird nach `trash/` verschoben; der Eintrag bleibt als `DISCARDED` erhalten. |
+| **Kein Duplikat** | Fehlalarm: Die Datei läuft normal weiter. Das Paar kommt auf eine Ausnahmeliste und wird nicht erneut gemeldet. |
+| **Später entscheiden** | Keine Änderung. |
+
+Jede Aktion ist ein Command `vp.duplicate.resolve` mit Benutzer und Zeitstempel und erscheint im Event-Log. Die Pipeline löscht nie selbst Dateien; sie verschiebt höchstens nach `trash/` (siehe 7.4).
+
+## 6. Encoder-Service
+
+### 6.1 Ablauf eines Jobs
+
+1. Job aus der Work-Queue holen, `vp.encode.started` senden.
+2. Original von `/data/work/<id>/` lesen und in das lokale Arbeitsverzeichnis kodieren; Fortschritt als `vp.encode.progress`.
+3. **Dekodier-Durchlauf** über das Ergebnis (6.6).
+4. Ergebnis per `ffprobe` prüfen und Metadaten erfassen.
+5. Ergebnis als `.part` nach `/data/staging/<id>/` kopieren und umbenennen.
+6. `vp.verify.completed` mit allen Metadaten des Ergebnisses senden, oder `failed` mit Grund.
+
+### 6.2 Hardware: was wo möglich ist
+
+| | NAS: Intel N95 (Alder Lake-N, 4 E-Kerne, 8 GB) | Mac Mini: Apple M6 (12 CPU-Kerne, 32 GB) |
+|---|---|---|
+| **AV1 Software** (SVT-AV1 / -Essential) | technisch ja, aber viel zu langsam für 10.000 Videos | ✔ **Haupt-Encoder** |
+| **AV1 Hardware-Encoding** | ✘ (erst ab Arc bzw. Meteor Lake) | ✘ M6 dekodiert AV1 in Hardware, kodiert es aber nicht |
+| **AV1 Hardware-Decoding** | ✔ Quick Sync | ✔ VideoToolbox |
+| **H.265 Software** (x265) | zu langsam | ✔ |
+| **H.265 Hardware** | ✔ Quick Sync (`hevc_qsv`) | ✔ VideoToolbox (`hevc_videotoolbox`) |
+| **Container-Hinweis** | QSV im Container braucht `/dev/dri` | Docker auf macOS läuft in einer Linux-VM ohne Zugriff auf VideoToolbox → Encoder **nativ** betreiben (launchd-Dienst) |
+
+**Folgerungen:**
+- Da alle Abspielgeräte AV1 unterstützen, ist **AV1 der Standard**. Kodiert wird es in Software auf dem **Mac Mini**; er ist der einzige sinnvolle AV1-Encoder in diesem Setup.
+- Der **NAS kodiert nicht** im Normalbetrieb. Seine Quick-Sync-Einheit wird für die Hardware-Dekodierung beim Hashing genutzt (5.3). Ein H.265-QSV-Encoder auf dem NAS bleibt als optionales Profil, etwa wenn der Mac längere Zeit nicht verfügbar ist.
+- Hardware-H.265 erzeugt bei gleicher Qualität deutlich größere Dateien als AV1 in Software. Es bleibt nur als „Schnell“-Profil erhalten.
+
+**Mac Mini als Encoder:** Zwei Betriebsarten, gleicher Code:
+- **Nativ** (empfohlen): Python-Service plus Homebrew-FFmpeg bzw. selbst gebautes SVT-AV1-Essential. Volle CPU-Leistung, VideoToolbox verfügbar.
+- **Container** (ARM64-Linux-Image): erfüllt die Anforderung „läuft als Container“, aber nur Software-Encoding und etwas Overhead durch die VM.
+
+### 6.3 Evaluation: SVT-AV1-Essential und xav
+
+**SVT-AV1-Essential**
+- Fork von SVT-AV1 mit sinnvollen Standardwerten und Komfortfunktionen, gedacht für gute Ergebnisse ohne Parameter-Tuning.
+- Einfache Voreinstellungen `--speed` (slower … faster) und `--quality` (higher … lower), die sich automatisch an die Auflösung anpassen. Preset und CRF lassen sich weiterhin direkt setzen.
+- Erzwingt 10-Bit-Kodierung und übernimmt psychovisuelle Optimierungen aus SVT-AV1-PSY/-HDR. Diese Standardwerte sind langsamer als bei Mainline; das lässt sich über ein schnelleres `--speed` ausgleichen.
+- Eingebaute Szenenwechsel-Erkennung (`--scd`) für Keyframes an Schnitten, also besseres Springen im Video.
+- Unterstützt HDR10+ und Dolby Vision.
+- Gleiche Lizenz wie Mainline (BSD-3-Clause-Clear plus AOM-Patentlizenz); Build-Skript für Linux und macOS.
+- Einschränkung: Die FFmpeg-Einbindung ist nicht dokumentiert, und es ist offen, ob `--speed`/`--quality` über FFmpeg wirken.
+
+**→ Bewertung: sinnvoll und empfohlen als Standard-AV1-Encoder.** Einsatz über das eigenständige Programm `SvtAv1EncApp` in einer Pipe:
+
+```
+ffmpeg -i original -map 0:v:0 -pix_fmt yuv420p10le -f yuv4mpegpipe -strict -1 - \
+  | SvtAv1EncApp -i stdin --speed slow --quality medium --scd 1 -b video.ivf
+ffmpeg -i video.ivf -i original -map 0:v -map 1:a? -c copy -movflags +faststart out.mp4
+```
+
+Audio und, soweit MP4-tauglich, Untertitel kommen beim Zusammenführen aus dem Original (6.5). Mainline-`libsvtav1` direkt in FFmpeg bleibt als Ausweichprofil erhalten.
+
+**xav**
+
+xav ist in erster Linie ein Werkzeug zum **Parallelisieren** des AV1-Encodings:
+
+- Es zerlegt ein Video an Szenenwechseln in Stücke (Chunks), kodiert mehrere Chunks **gleichzeitig** mit je einer eigenen Encoder-Instanz und fügt sie danach wieder zusammen. Szenenerkennung, Zuschneiden, Dekodieren, Encoding und Zusammenfügen erledigt es in einem Programm, sparsam mit RAM. Intern nutzt es FFMS2 statt FFmpeg-Aufrufen.
+- **Optional** kann es auf eine Zielqualität kodieren (CVVDP, Butteraugli, SSIMULACRA2). Das läuft über vship auf der GPU und ist ein Zusatz, nicht der Kern.
+- Optional Opus-Audio mit Lautheitsnormalisierung.
+
+**Was bringt die Parallelisierung hier?** Es gibt zwei Wege, die 12 Kerne des M6 auszulasten:
+
+| | Parallel *innerhalb* eines Videos (xav) | Mehrere Videos gleichzeitig (`parallel_jobs`) |
+|---|---|---|
+| Auslastung | sehr gut, auch bei einem einzelnen langen Video | sehr gut, solange genug Videos in der Warteschlange stehen |
+| Zeit bis ein *einzelnes* Video fertig ist | kurz | lang (jedes Video läuft mit weniger Kernen) |
+| Gesamtdurchsatz beim Erstbestand | ähnlich | ähnlich |
+| Aufwand | zusätzliches Werkzeug, Build mit Rust Nightly, NASM, Clang; macOS-Unterstützung nicht dokumentiert; Ausgabe-Container nicht dokumentiert (Remux nach MP4 nötig) | nur eine Einstellung im Encoder-Service |
+| Fehlerfall | Chunk-Grenzen und Zusammenfügen als zusätzliche Fehlerquelle (durch Dekodier-Prüfung abgedeckt) | ein Job = eine Datei |
+
+Beim Erstbestand von 10.000 Videos steht die Warteschlange über Wochen voll. Dann bringt das Aufteilen innerhalb eines Videos kaum mehr Durchsatz als mehrere Videos gleichzeitig. Im laufenden Betrieb, wenn einzelne Videos schnell fertig werden sollen, ist xav klar im Vorteil.
+
+**→ Bewertung:** Für Phase 1 reicht `parallel_jobs` (Startwert 3 auf dem M6, per Benchmark bestimmt). xav wird im Benchmark M4 als **eigenes Profil `av1-xav`** auf dem Mac getestet. Zu klären sind dort: Lässt es sich auf macOS/ARM bauen? Welche SVT-AV1-Variante nutzt es intern? Bringt es mehr Durchsatz oder bessere Dateigrößen als SvtAv1EncApp mit `parallel_jobs`? Wenn ja, wird es Standard. Das Encoder-Interface ist von Anfang an darauf ausgelegt, sodass außer der Profilwahl nichts geändert werden muss.
+
+### 6.4 Encoder-Profile
+
+```yaml
+encoder:
+  default_profile: av1-svt-essential
+  container: mp4                  # Standard; mkv optional
+  parallel_jobs: 3                # M6: Startwert, per Benchmark festlegen
+  workdir: /var/lib/vp/encoder    # lokale SSD
+  skip_if_already_efficient: true # AV1/HEVC mit niedriger Bitrate → nur Remux
+  keep_original_if_larger: true
+
+profiles:
+  av1-svt-essential:              # Standard, Mac (Software)
+    tool: svtav1-essential
+    speed: slow
+    quality: medium
+    scd: true
+  av1-xav:                        # Kandidat aus Benchmark M4, Mac
+    tool: xav
+    parallel_jobs: 1              # xav parallelisiert selbst über Chunks
+    workers: auto
+    target_quality: null          # optional, nur mit unterstützter GPU
+  av1-svt-mainline:               # Ausweichprofil über ffmpeg/libsvtav1
+    tool: ffmpeg
+    vcodec: libsvtav1
+    crf: 32
+    preset: 6
+    pix_fmt: yuv420p10le
+  hevc-x265:                      # CPU, Mac + Intel
+    tool: ffmpeg
+    vcodec: libx265
+    crf: 24
+    preset: medium
+    tag: hvc1                     # nötig für Apple-Abspielgeräte in MP4
+  hevc-videotoolbox:              # schnell, nur Mac nativ
+    tool: ffmpeg
+    vcodec: hevc_videotoolbox
+    quality: 60
+    tag: hvc1
+  hevc-qsv:                       # schnell, Intel mit /dev/dri
+    tool: ffmpeg
+    vcodec: hevc_qsv
+    global_quality: 24
+    tag: hvc1
+```
+
+Alle Zahlenwerte sind Startwerte für den Benchmark in Meilenstein M4. Ein AV1-QSV-Profil entfällt, weil der N95 AV1 nicht in Hardware kodieren kann.
+
+### 6.5 MP4 als Standard-Container
+
+- Immer mit `-movflags +faststart` (Metadaten am Dateianfang, schnelles Abspielen).
+- H.265 mit `-tag:v hvc1`, sonst spielen Apple-Geräte die Datei nicht ab.
+- **Audio:** AAC und Opus werden kopiert; andere Formate (z. B. DTS, TrueHD, PCM) werden nach AAC oder Opus umgewandelt (einstellbar).
+- **Untertitel:** Text-Untertitel werden nach `mov_text` umgewandelt. Bild-Untertitel (PGS, VobSub) passen nicht in MP4; sie werden je nach Einstellung verworfen oder als Begleitdatei abgelegt. In beiden Fällen wird eine Warnung in der DB vermerkt.
+- Ist ein Video nur mit MKV verlustfrei abbildbar, kann eine Regel automatisch auf MKV ausweichen (einstellbar, Standard: aus).
+
+### 6.6 Verifikation nach dem Encoding
+
+Pflichtschritt nach jedem Encoding:
+
+1. **Vollständiger Dekodier-Durchlauf:** `ffmpeg -v error -xerror -i out.mp4 -map 0 -f null -`. Jede Fehlermeldung und jeder Exit-Code ungleich 0 führen zu `VERIFY_FAILED`.
+2. **Strukturprüfung per `ffprobe`:** Zielcodec korrekt, Videostream vorhanden, Dauer weicht ≤ 1 s vom Original ab, Anzahl der Audiospuren wie erwartet.
+3. **Größenprüfung:** Ist das Ergebnis größer als das Original und `keep_original_if_larger` gesetzt, wird das Original nur nach MP4 umgepackt.
+4. **Optional:** Stichproben-Qualitätsmessung (z. B. VMAF an einigen Ausschnitten) zur Kontrolle der Profile.
+
+Fehlschläge werden bis zu N-mal wiederholt (einstellbar), danach `vp.video.rejected` mit `ENCODE_FAILED` bzw. `VERIFY_FAILED`. Das Original bleibt dabei immer erhalten.
+
+### 6.7 Durchsatz und Dauer des Erstbestands
+
+10.000 Videos × Ø 15 Minuten = **2.500 Stunden Videomaterial**. Die Gesamtdauer hängt allein davon ab, wie viel schneller als Echtzeit der Mac insgesamt kodiert (alle parallelen Jobs zusammen):
+
+| Gesamt-Geschwindigkeit des Mac (alle Jobs) | Dauer für 2.500 h Material (Dauerbetrieb) |
+|---|---|
+| 1× Echtzeit (≈ 25–30 fps bei HD) | ≈ 104 Tage |
+| 2× Echtzeit | ≈ 52 Tage |
+| 4× Echtzeit | ≈ 26 Tage |
+| 8× Echtzeit | ≈ 13 Tage |
+
+Die echte Geschwindigkeit des M6 mit SVT-AV1-Essential ist noch nicht gemessen; der Benchmark in M4 legt sie fest. Die Tabelle zeigt, worauf es ankommt: Die Wahl zwischen `--speed slow` und `--speed medium` bzw. `fast` kann den Erstbestand um Wochen verkürzen, bei etwas größeren Dateien. Darum misst M4 für jede Stufe **Geschwindigkeit und Dateigröße** an 10–20 typischen Videos, und die Entscheidung fällt auf Basis dieser Zahlen. Denkbar ist auch, den Erstbestand mit einer schnelleren Stufe zu kodieren und für neue Videos die langsamere zu verwenden.
+
+## 7. Sorter-Service
+
+### 7.1 Ordnerstruktur und Namensschemata
+
+Die Bibliothek hat drei Ebenen: **Buchstabengruppe → Künstler → Video**.
+
+```
+library/
+├── abc/
+│   └── Anna Beispiel/
+│       └── Erstes Video.mp4
+├── def/
+├── ghi/
+├── jkl/
+│   └── Lena Muster/
+│       ├── Sommerlied.mp4
+│       └── Winterlied.mp4
+├── mno/  pqrs/  tuv/  wxyz/
+├── 0-9/
+└── _Unsortiert/
+```
+
+**Buchstabengruppe:** Sie ergibt sich aus dem ersten Buchstaben des Künstlernamens:
+- Umlaute und Akzente zählen als Grundbuchstabe (Ä → a, Ö → o, Ü → u, É → e), ß als s.
+- Die Gruppen folgen der **Telefontastatur**: `abc`, `def`, `ghi`, `jkl`, `mno`, `pqrs`, `tuv`, `wxyz`. Sie sind konfigurierbar.
+- Künstler, die mit einer Ziffer oder einem Sonderzeichen beginnen, kommen in die eigene Gruppe `0-9`.
+- Der Ordner `_Unsortiert` liegt neben den Gruppen. Der Unterstrich sorgt dafür, dass er in der Sortierung vor den Buchstabengruppen erscheint. Im Finder und im Windows-Explorer steht er meist ganz oben; Programme, die streng nach Zeichencode sortieren, zeigen ihn zwischen `0-9` und `abc`.
+- Optional (Standard: aus) wird ein führender Artikel ignoriert („The Beispiels“ → Gruppe `abc` statt `tuv`).
+
+Die Ordner für Gruppen und Künstler legt der Sorter bei Bedarf an; die Künstlerliste **startet leer**.
+
+**Namensschemata:** Die Dateinamen kommen in drei Formen vor:
+
+| Form | Beispiel | Ergebnis |
+|---|---|---|
+| `Künstler - Titel` | `Lena Muster - Sommerlied.mp4` | `jkl/Lena Muster/Sommerlied.mp4` |
+| `Künstler Titel` | `Lena Muster Sommerlied.mp4` | `jkl/Lena Muster/Sommerlied.mp4`, **nur wenn der Künstler bekannt ist** |
+| `Titel` | `Sommerlied.mp4` | `_Unsortiert/Sommerlied.mp4` |
+
+**Das Kernproblem ist die zweite Form:** Ohne Trennzeichen ist nicht erkennbar, wo der Künstler endet und der Titel beginnt („Lena Muster Sommerlied“ könnte auch Künstler „Lena“ mit Titel „Muster Sommerlied“ sein). Eine Regel allein kann das nicht lösen. Darum arbeitet der Sorter mit einer **Künstlerliste**.
+
+### 7.2 Ablauf
+
+1. **Normalisieren:** Endung entfernen, Unterstriche und Mehrfach-Leerzeichen bereinigen, Unicode nach NFC.
+2. **Trennzeichen-Regel:** Enthält der Name ` - ` (auch ` – ` oder ` — `), wird am **ersten** Vorkommen getrennt: links Künstler, rechts Titel. Weitere Bindestriche gehören zum Titel („Künstler - Titel - Live“ → Titel „Titel - Live“). Ist der Künstler ein bekannter Alias, wird er auf den Hauptnamen abgebildet. Ein über diese Regel gefundener **neuer Künstler wird automatisch in die Künstlerliste aufgenommen**.
+3. **Künstlerlisten-Regel:** Kein Trennzeichen → der Name wird mit allen bekannten Künstlern (inklusive Aliassen) verglichen, ohne Unterscheidung von Groß- und Kleinschreibung und Akzenten. Gesucht wird der **längste** Künstlername, mit dem der Dateiname an einer Wortgrenze beginnt. Der Rest ist der Titel. So gewinnt „Lena Muster Band“ gegen „Lena Muster“, wenn beide bekannt sind.
+4. **Kein Treffer** (unbekannter Künstler ohne Trennzeichen, oder nur ein Titel): `_Unsortiert/<Originalname>.mp4`, Status `UNORGANIZED`.
+5. **Zielpfad bilden:** `<Gruppe>/<Künstler>/<Titel>.mp4`. Zeichen, die in Datei- oder Ordnernamen unzulässig sind (`/ \ : * ? " < > |`), werden ersetzt; Namen werden auf eine sichere Länge gekürzt. Für den Mac und SMB werden außerdem führende und abschließende Punkte und Leerzeichen entfernt.
+6. **Kollision** am Ziel: Suffix ` (2)`, ` (3)` …; nie überschreiben.
+7. Ablage per `rename` von `staging/<id>/out.mp4`, danach `vp.sort.completed` mit Künstler, Titel, angewandter Regel und finalem Pfad.
+
+**Reihenfolge beim Erstbestand:** Da die Künstlerliste leer startet, kann ein Video der Form „Künstler Titel“ in `_Unsortiert` landen, obwohl derselbe Künstler wenig später über ein Video mit Trennzeichen bekannt wird. Das fängt das Nachsortieren (7.3) auf. Zusätzlich gibt es einen **Vorlauf**: Vor dem Erstbestand liest der Sorter alle Dateinamen in der Inbox, sammelt die Künstler aus Namen mit Trennzeichen und zeigt die Liste in der UI zur Prüfung. Erst danach startet die Verarbeitung. So landen von Anfang an weniger Videos in `_Unsortiert`.
+
+### 7.3 Künstlerliste und _Unsortiert-Ordner
+
+- Die Künstlerliste lebt in der DB (Tabelle `artists` mit Aliassen) und füllt sich automatisch aus Schritt 2. Sie kann in der UI gepflegt werden: anlegen, umbenennen, Aliasse zuordnen, Künstler zusammenführen.
+- Sie startet leer und wird vor dem Erstbestand über den Vorlauf (7.2) befüllt.
+- **Nachsortieren:** Kommt ein neuer Künstler dazu (`vp.artist.added`), prüft der Sorter alle Videos in `_Unsortiert` erneut. Passende Videos werden **nicht automatisch verschoben**, sondern in der UI als Vorschlag angezeigt („3 Videos passen zu Lena Muster“) und mit einem Klick bestätigt.
+- In der UI kann jedes Video in `_Unsortiert` manuell einem Künstler zugeordnet und der Titel korrigiert werden. Ist der Künstler neu, wird er dabei angelegt.
+- Umbenennungen und Zusammenführungen von Künstlern verschieben die betroffenen Ordner; jede Verschiebung erzeugt ein Event.
+
+```yaml
+sorter:
+  library_root: library
+  letter_groups: [abc, def, ghi, jkl, mno, pqrs, tuv, wxyz]   # Telefontastatur
+  other_group: "0-9"
+  ignore_leading_articles: false      # z. B. ["The", "Die", "Der", "Das"]
+  separators: [" - ", " – ", " — "]
+  unorganized_dir: _Unsortiert
+  inbox_parent_folder_as_artist_hint: false
+  match: { case_insensitive: true, ignore_accents: true, word_boundary: true }
+  auto_add_artists_from_separator: true
+  suggest_on_new_artist: true
+  collision: suffix
+```
+
+### 7.4 Originale und Papierkorb
+
+- Nach `vp.sort.completed` verschiebt der Sorter das Original aus `work/<id>/` nach `trash/<id>/` und meldet `vp.trash.added`.
+- Ebenfalls in den Papierkorb kommen: ersetzte Bestandsdateien und verworfene Duplikate (5.8) sowie Rejects, die in der UI zum Löschen markiert werden.
+- **Endgültig gelöscht wird nur über die Web-UI** (Command `vp.trash.purge` für einzelne Einträge oder alle). Wiederherstellen ist möglich, solange die Datei im Papierkorb liegt.
+- Ein automatisches Leeren nach N Tagen ist vorgesehen, aber standardmäßig **aus**.
+- Bei „Neue Datei übernehmen“ (5.8) verschiebt der Sorter nach erfolgreichem Ablegen der neuen Datei die alte nach `trash/`.
+
+## 8. Catalog-Service und Datenmodell (SQLite)
+
+### 8.1 Rolle
+
+- Einziger Schreiber von `catalog.db`; WAL-Modus; lokale Platte des NAS.
+- Abonniert alle persistenten Events, schreibt sie **unverändert in `events`** und aktualisiert daraus die Fachtabellen (Projektion).
+- Weil die Events im JetStream-Stream erhalten bleiben, lässt sich die Datenbank bei Bedarf komplett aus den Events neu aufbauen (Aufbewahrung im Stream einstellbar; die Tabelle `events` ist das Langzeitarchiv).
+- Stellt eine REST-API (Lesen, Commands auslösen) und WebSocket (Live-Events) für die UI bereit, z. B. mit FastAPI.
+- Liefert dem Analyzer beim Start die Hashes zum Indexaufbau.
+
+### 8.2 Schema
+
+```sql
+-- Vollständiges Event-Log: Grundlage der Nachvollziehbarkeit
+CREATE TABLE events (
+    id              TEXT PRIMARY KEY,        -- ULID
+    type            TEXT NOT NULL,
+    version         INTEGER NOT NULL,
+    source          TEXT NOT NULL,
+    time            TEXT NOT NULL,
+    subject         TEXT,
+    correlation_id  TEXT,
+    causation_id    TEXT,
+    data            TEXT NOT NULL            -- JSON
+);
+CREATE INDEX idx_events_corr ON events(correlation_id, time);
+CREATE INDEX idx_events_type ON events(type, time);
+
+CREATE TABLE videos (
+    id                INTEGER PRIMARY KEY,
+    correlation_id    TEXT UNIQUE NOT NULL,
+    original_name     TEXT NOT NULL,
+    origin            TEXT NOT NULL,         -- manual | download
+    origin_ref        TEXT,                  -- z. B. URL (Phase 2)
+    status            TEXT NOT NULL,         -- siehe Abschnitt 10
+    stored_path       TEXT UNIQUE,
+    replaced_by       INTEGER REFERENCES videos(id),
+    sha256_original   TEXT NOT NULL,
+    sha256_stored     TEXT,
+    -- Quelle
+    src_container TEXT, src_video_codec TEXT, src_audio_codecs TEXT,
+    src_size_bytes INTEGER, src_bitrate INTEGER,
+    src_width INTEGER, src_height INTEGER, src_fps REAL,
+    src_bit_depth INTEGER, src_hdr TEXT,
+    -- Ergebnis
+    container TEXT, video_codec TEXT, audio_codecs TEXT,
+    size_bytes INTEGER, bitrate INTEGER,
+    width INTEGER, height INTEGER, fps REAL, bit_depth INTEGER,
+    duration_s        REAL,
+    encode_profile    TEXT,
+    encode_settings   TEXT,                  -- JSON inkl. Encoder-Version und Host
+    encoded_on        TEXT,                  -- z. B. encoder@macmini
+    encode_seconds    REAL,
+    warnings          TEXT,                  -- JSON, z. B. verworfene Untertitel
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+CREATE INDEX idx_videos_sha256 ON videos(sha256_original);
+CREATE INDEX idx_videos_status ON videos(status);
+
+CREATE TABLE vpdq_frames (
+    video_id      INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    frame_number  INTEGER NOT NULL,
+    timestamp_s   REAL    NOT NULL,
+    quality       INTEGER NOT NULL,
+    pdq_hash      BLOB    NOT NULL,          -- 32 Byte
+    PRIMARY KEY (video_id, frame_number)
+) WITHOUT ROWID;
+
+CREATE TABLE duplicates (
+    id                INTEGER PRIMARY KEY,
+    video_id          INTEGER NOT NULL REFERENCES videos(id),  -- neue Datei
+    existing_id       INTEGER NOT NULL REFERENCES videos(id),  -- Bestand
+    match_type        TEXT NOT NULL,         -- exact | perceptual | partial
+    query_match_pct   REAL,
+    target_match_pct  REAL,
+    new_is_better     INTEGER,               -- 0/1 laut Qualitätsvergleich
+    comparison        TEXT,                  -- JSON mit Einzelkriterien
+    thresholds        TEXT,                  -- JSON: verwendete Schwellwerte
+    status            TEXT NOT NULL,         -- OPEN | REPLACED | DISCARDED | NOT_DUPLICATE
+    resolved_by       TEXT,
+    resolved_at       TEXT
+);
+
+CREATE TABLE duplicate_exceptions (          -- als „kein Duplikat“ markierte Paare
+    video_a  INTEGER NOT NULL REFERENCES videos(id),
+    video_b  INTEGER NOT NULL REFERENCES videos(id),
+    PRIMARY KEY (video_a, video_b)
+);
+
+CREATE TABLE rejects (
+    id            INTEGER PRIMARY KEY,
+    video_id      INTEGER REFERENCES videos(id),  -- NULL, wenn nie ingestiert
+    file_path     TEXT NOT NULL,
+    reason_code   TEXT NOT NULL,
+    reason_detail TEXT,
+    service       TEXT NOT NULL,
+    event_id      TEXT REFERENCES events(id),
+    created_at    TEXT NOT NULL,
+    resolved      TEXT                       -- NULL | RETRIED | DELETED
+);
+
+CREATE TABLE artists (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,        -- Anzeige- und Ordnername
+    match_key   TEXT NOT NULL UNIQUE,        -- normalisiert: klein, ohne Akzente, NFC
+    source      TEXT NOT NULL,               -- separator | import | manual
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE artist_aliases (
+    alias_key   TEXT PRIMARY KEY,            -- normalisiert wie match_key
+    artist_id   INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE
+);
+
+CREATE TABLE sort_info (
+    video_id    INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+    artist_id   INTEGER REFERENCES artists(id),   -- NULL bei _Unsortiert
+    title       TEXT NOT NULL,
+    rule        TEXT NOT NULL,               -- separator | artist_list | manual | unorganized
+    suggested_artist_id INTEGER REFERENCES artists(id)  -- Vorschlag beim Nachsortieren
+);
+
+CREATE TABLE trash (
+    id            INTEGER PRIMARY KEY,
+    video_id      INTEGER REFERENCES videos(id),
+    path          TEXT NOT NULL,             -- relativ zu storage_root
+    kind          TEXT NOT NULL,             -- original | replaced | discarded_duplicate | reject
+    size_bytes    INTEGER NOT NULL,
+    added_at      TEXT NOT NULL,
+    purged_at     TEXT,                      -- NULL = noch im Papierkorb
+    restored_at   TEXT
+);
+```
+
+### 8.3 Datenmenge
+
+`vpdq_frames` ist die größte Tabelle (5–9 Mio. Zeilen bei 10.000 Videos, je nach Frame-Ausdünnung). Mit 32-Byte-BLOBs und `WITHOUT ROWID` bleibt die Datei im Bereich weniger GB und ist für SQLite unproblematisch. `events` wächst mit etwa 10–15 Einträgen pro Video (ohne Fortschritts-Events), also rund 150.000 Zeilen bei 10.000 Videos.
+
+## 9. Web-UI
+
+| Bereich | Inhalt |
+|---|---|
+| **Dashboard** | Warteschlangen je Stufe, laufende Encodes mit Fortschritt und Restzeit, Durchsatz, eingesparter Speicher, Fehlerquote |
+| **Services** | alle Instanzen mit Heartbeat, Host, Version, Fähigkeiten, Auslastung; Pausieren und Fortsetzen je Service |
+| **Videos** | Suche und Filter über alle Metadaten; Detailseite mit **Zeitleiste aller Events** dieses Videos |
+| **Duplikate** | offene Fälle, Vorschaubilder beider Videos (Thumbnails an den übereinstimmenden Stellen), Qualitätsvergleich, Match-Werte, Aktionen aus 5.8 |
+| **Rejects** | Liste mit Grund und Detail, „Erneut versuchen“, „In den Papierkorb“ |
+| **Unsortiert** | Videos ohne erkannten Künstler; manuell zuordnen, Titel korrigieren, Vorschläge aus dem Nachsortieren bestätigen |
+| **Künstler** | Künstlerliste mit Aliassen und Buchstabengruppe; anlegen, umbenennen, zusammenführen; Vorlauf vor dem Erstbestand prüfen (7.2) |
+| **Papierkorb** | alle Einträge mit Art, Größe und Datum; Gesamtgröße; Wiederherstellen; einzeln oder alle endgültig löschen (mit Bestätigung) |
+| **Einstellungen** | Schwellwerte der Duplikaterkennung, Encoder-Profile, Sortierregeln mit Live-Test an Beispielnamen, Ordner; Versionsverlauf mit Wiederherstellen |
+| **Event-Log** | durchsuchbar nach Typ, Service, Zeitraum, Video |
+
+- Technik: SPA in TypeScript (z. B. SvelteKit oder React) gegen die Catalog-API; Live-Updates per WebSocket. Die gebaute UI sind statische Dateien, die der Catalog (Rust/axum) mit ausliefert; ein eigener Container ist nicht nötig.
+- **Ein Benutzer:** ein lokaler Account mit Passwort; die UI kann Dateien endgültig löschen, darum ist eine Anmeldung trotzdem Pflicht. Aktionen werden mit diesem Benutzer im Event-Log vermerkt.
+- **Zugriff:** Die Anwendung lauscht nur im lokalen Netz. Ein späterer Zugriff von außen läuft über ein VPN auf Netzwerkebene; die Anwendung braucht dafür nichts Eigenes und wird nie direkt ins Internet freigegeben.
+
+## 10. Zustandsmaschine eines Videos
+
+```
+DISCOVERED → INGESTED → PROBED → HASH_QUEUED → HASHED ─┬─→ ENCODE_QUEUED → ENCODING → VERIFIED ─┬─→ STORED
+                                                       │                                        └─→ UNORGANIZED
+                                                       └─→ DUPLICATE ─┬─ (übernehmen) → ENCODE_QUEUED
+                                                                      ├─ (verwerfen)  → DISCARDED
+                                                                      └─ (kein Dup.)  → ENCODE_QUEUED
+         jede Stufe ──Fehler──→ REJECTED        UNORGANIZED ──(zugeordnet)──→ STORED        STORED → REPLACED
+```
+
+- Der Catalog leitet den Status ausschließlich aus Events ab.
+- **Hängende Jobs:** Steht ein Video länger als eine einstellbare Zeit ohne Event in einem Zwischenzustand, markiert die UI es; ein Klick löst `vp.job.retry` aus.
+- **Neustart:** Services setzen über ihre dauerhaften JetStream-Consumer dort fort, wo sie aufgehört haben. Jeder Schritt ist idempotent; Arbeitsdateien werden bei Wiederholung verworfen und neu erzeugt.
+
+## 11. Deployment
+
+- Ein Container-Image pro Service, Multi-Arch (`linux/amd64`, `linux/arm64`). Rust-Services als statisch gelinkte Binärdatei in einem minimalen Image plus FFmpeg, wo nötig.
+- **Mac Mini:** Encoder als native Rust-Binärdatei (`aarch64-apple-darwin`) unter launchd (empfohlen) oder als Container; Verbindung zu NATS auf dem NAS; NAS-Freigabe per SMB eingehängt (siehe 3.3). Für den Erstbestand zusätzlich ein Hash-Worker (Python, nativ in einer virtuellen Umgebung).
+
+### 11.1 NAS mit TrueNAS Scale
+
+**Container:** TrueNAS Scale betreibt Apps mit Docker. Die Pipeline wird als **Custom App per YAML** (Docker Compose) installiert. Ein Stack enthält NATS, Catalog (mit Web-UI), Analyzer, Hash-Worker, Matcher, Sorter und optional einen QSV-Encoder. Die Compose-Datei liegt im Repository unter `/deploy`.
+
+```yaml
+services:
+  hash-worker:
+    image: ghcr.io/<projekt>/hash-service:latest
+    command: ["worker"]
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128   # Quick Sync für die Dekodierung
+    group_add: ["<GID der render-Gruppe>"]
+    volumes:
+      - /mnt/<pool>/videos:/data
+    deploy:
+      resources:
+        limits: { memory: 512M, cpus: "3" }
+  matcher:
+    image: ghcr.io/<projekt>/hash-service:latest
+    command: ["matcher"]
+    volumes:
+      - /mnt/<pool>/apps/vp/matcher:/state          # Index-Snapshot
+    deploy:
+      resources:
+        limits: { memory: 1536M }
+  # analyzer, sorter, catalog, nats … analog
+```
+
+- **Quick Sync im Container:** `/dev/dri` muss auf dem Host vorhanden sein (in der Shell `ls /dev/dri` prüfen). Im Container braucht der Prozess Zugriff auf `renderD128`, also die passende Gruppe per `group_add`. Danach mit `vainfo` im Container prüfen, ob HEVC- und AV1-Dekodierung gemeldet werden. Das ist der erste Test in M2. Klappt es nicht, dekodiert der Hash-Worker in Software; der Mac-Worker gleicht das beim Erstbestand aus.
+- **Datasets:**
+  - `videos`: **ein einziges Dataset** für `inbox`, `work`, `staging`, `library`, `duplicates`, `rejected`, `trash` (atomare Verschiebungen, 3.2). Per SMB für den Mac freigegeben. Große `recordsize` (z. B. 1M) passt zu großen Videodateien.
+  - `apps/vp`: `catalog.db`, NATS-Daten, Index-Snapshot. Am besten auf SSD, falls vorhanden. Für SQLite eine kleine `recordsize` (z. B. 16K).
+  - ZFS-Snapshots von `apps/vp` ergänzen das tägliche SQLite-Backup.
+- **Berechtigungen:** Die Container laufen mit einer festen UID/GID, die auf beiden Datasets Schreibrechte hat. Der SMB-Benutzer des Mac bekommt dieselben Rechte auf `videos`, damit Dateien, die der Mac schreibt, für die Container lesbar bleiben.
+- **RAM und ZFS-Cache:** ZFS nutzt freien RAM als Lesecache (ARC) und gibt ihn bei Bedarf wieder frei. Bei nur 8 GB kann das unter Last trotzdem knapp werden. Darum:
+  - feste Memory-Limits für alle Container (Matcher 1,5 GB, Hash-Worker 512 MB, Rust-Services je 128–256 MB, NATS 256 MB),
+  - Speicherverbrauch in M7 unter Volllast beobachten,
+  - nur wenn Container durch Speichermangel beendet werden: den ARC über ein Init-Skript begrenzen (`zfs_arc_max`, z. B. auf 3 GB).
+- **Updates:** TrueNAS-Updates können den Kernel und damit die GPU-Treiber ändern. Nach jedem Update den Quick-Sync-Test (`vainfo`) wiederholen.
+- **Netzwerk:** NATS mit Benutzer/Token und TLS; NATS und Web-UI nur im lokalen Netz erreichbar; Zugriff von außen ausschließlich über VPN.
+- **Versionierung:** Event-Schemas versioniert (`version`-Feld); Services akzeptieren mindestens die aktuelle und die vorherige Version.
+- **Backups:** `catalog.db` per SQLite-Online-Backup täglich, NATS-Datenverzeichnis, Konfigurations-Bucket.
+
+## 12. Alternativen
+
+| Alternative | Warum (vorerst) nicht |
+|---|---|
+| HMA als Dienst betreiben | Eigener Dienst und eigene Datenbank parallel zu SQLite; Mehrwert liegt vor allem im Austausch externer Hash-Listen, der hier kein Ziel ist. Die verwendeten Algorithmen stammen trotzdem aus derselben Suite. |
+| TMK+PDQF statt vPDQ | Erkennt keine Ausschnitte; Python-Anbindung nur über Drittprojekte |
+| Zentraler Orchestrator statt Choreografie | Einfacher zu durchschauen, aber ein zusätzlicher Engpass; der Catalog bietet die Gesamtsicht ohnehin |
+| SQLite auf der Netzwerkfreigabe für alle Services | Unzuverlässiges Sperren über NFS/SMB, Gefahr beschädigter Datenbanken |
+| Postgres statt SQLite | Wäre für mehrere Schreiber die robustere Wahl; mit einem einzigen Schreiber (Catalog) reicht SQLite. Ein späterer Wechsel betrifft nur den Catalog. |
+| Hardware-Encoding als Standard | Deutlich größere Dateien bei gleicher Qualität; widerspricht dem Ziel minimaler Dateigröße |
+
+## 13. Risiken
+
+- **Falsch-positive Duplikate** (Intros, Abspann, Standbilder, ähnliche Serienfolgen) → Qualitätsfilter, Schwellwerte am Testset kalibrieren, Ausnahmeliste, nie automatisch löschen.
+- **Encoding-Dauer des Erstbestands** (2.500 h Material, nur der Mac kodiert AV1) → Benchmark in M4; schnellere Speed-Stufe für den Erstbestand; xav prüfen; die Pipeline läuft über Wochen, darum müssen Neustarts, Updates und Ruhezustand des Mac ohne Datenverlust überstanden werden.
+- **Hashing auf dem schwachen NAS** → QSV-Dekodierung; zusätzlicher Hash-Worker auf dem Mac für den Erstbestand.
+- **Mehrdeutige Dateinamen** („Künstler Titel“ ohne Trennzeichen) → Künstlerliste, längster Treffer, sonst _Unsortiert; nie raten.
+- **SMB-Verbindung** zwischen Mac und NAS (Abbrüche, Ruhezustand, SMB-Signing) → lokale Arbeitskopie, Prüfung der Freigabe vor jedem Job, Durchsatz im Benchmark mitmessen.
+- **Unicode in Dateinamen** zwischen macOS und Linux/SMB → NFC-Normalisierung im Sorter.
+- **Event-Schemas** ändern sich mit der Zeit → Versionierung ab Tag eins.
+- **RAM des NAS** (8 GB für TrueNAS, ZFS-Cache, FAISS-Index und Services) → Rust statt JVM, feste Memory-Limits, Index-Größe in M3 messen; bei Bedarf Abtastrate senken oder ARC begrenzen.
+- **Quick Sync unter TrueNAS** funktioniert nicht immer auf Anhieb im Container (Gerät, Gruppenrechte, Treiber nach Updates) → früher Test in M2; Software-Dekodierung als Rückfallebene.
+- **Zwei Sprachen** (Rust und Python) bedeuten zwei Toolchains → gemeinsame JSON-Schemas mit Code-Erzeugung; Python bleibt auf den Hash-Service beschränkt.
+- **Lizenzen:** PDQ/vPDQ unter eigener Lizenz im ThreatExchange-Repo; x265 ist GPL → vor Weitergabe der Images prüfen.
+
+## 14. Umsetzungsplan
+
+| Meilenstein | Inhalt |
+|---|---|
+| **M1 Fundament** | Monorepo, JSON-Schemas mit Code-Erzeugung für Rust und Python, `crates/common`, NATS-Setup, Catalog-Service mit Event-Log und Schema, Custom App auf TrueNAS, Datasets und SMB-Freigabe |
+| **M2 Analyzer** | Analyzer (Rust): rekursiver Watcher, Ingest, Probe, Rejects, SHA-256; Hash-Service (Python): Worker mit QSV-Dekodierung (zuerst `vainfo`-Test), Matcher mit FAISS-Index und Snapshot |
+| **M3 Kalibrierung** | Testset aufbauen, Schwellwerte messen, Indexgröße und Abfragezeit bei simulierten 10.000–20.000 Videos auf dem N95 messen; Abtastrate und Ausdünnung endgültig festlegen |
+| **M4 Encoder** | Profile SVT-AV1-Essential, x265, VideoToolbox; Dekodier-Prüfung; Benchmark auf dem M6: Speed-Stufen, `parallel_jobs`, xav im Vergleich (Geschwindigkeit, Dateigröße, VMAF) |
+| **M5 Sorter** | Buchstabengruppen, Namensregeln, Künstlerliste mit Vorlauf, _Unsortiert, Nachsortieren, Kollisionen, Unicode, Papierkorb, Ersetzen-Ablauf |
+| **M6 Web-UI** | Dashboard, Services, Videos mit Zeitleiste, Duplikate, Rejects, _Unsortiert, Künstler, Papierkorb, Einstellungen, Anmeldung |
+| **M7 Betrieb** | Backups, Fehlertests (Abstürze, Netzunterbrechung, Ruhezustand des Mac), Dokumentation; Start des Erstbestands |
+| **Phase 2** | Download-Service; xav mit Zielqualität, falls eine unterstützte GPU verfügbar wird |
+
+## 15. Testplan
+
+- **Duplikate:** Testset aus eigenen Videos plus Varianten (neu kodiert, skaliert, beschnitten, mit Logo, gekürzt, gespiegelt, andere Framerate). Precision und Recall je Schwellwert messen; Ergebnis legt die Standardwerte fest.
+- **Skalierung:** Index mit synthetischen Hashes auf 20 Mio. Frames füllen; Abfragezeit pro Video und RAM messen.
+- **Encoding:** je Profil und Maschine Geschwindigkeit, Dateigröße und VMAF an 10–20 repräsentativen Videos.
+- **Robustheit:** Jeden Service in jeder Phase beenden; Netzwerk zum Mac trennen; NATS neu starten. Erwartung: kein Datenverlust, keine doppelten Einträge, Wiederaufnahme ohne Eingriff.
+- **Inbox:** Dateien in mehreren Unterordner-Ebenen; Ordner, die während des Kopierens entstehen; macOS-Begleitdateien (`._*`, `.DS_Store`) werden ignoriert; leere Unterordner werden aufgeräumt.
+- **Dateinamen:** alle drei Namensformen; Titel mit weiteren Bindestrichen; Künstler, deren Name Präfix eines anderen ist („Lena“ / „Lena Muster“); Künstler mit Umlaut, Ziffer oder Sonderzeichen am Anfang (Buchstabengruppe); Sonderzeichen, Umlaute (NFC/NFD), sehr lange Namen, Kollisionen. Vorab mit einer Liste echter Dateinamen aus dem Bestand prüfen, wie viele in _Unsortiert landen würden.
+- **Ende-zu-Ende:** Video ablegen → Zeitleiste in der UI zeigt alle Schritte mit Zeitstempeln und Host.
+
+## 16. Offene Fragen
+
+Derzeit keine. Weitere Entscheidungen fallen auf Basis der Messungen in M3 (Schwellwerte, Abtastrate) und M4 (Speed-Stufe, `parallel_jobs`, xav).
+
+Geklärt in v0.5: Buchstabengruppen (Telefontastatur plus `0-9`), Ordner `_Unsortiert` neben den Gruppen, Rust als Sprache.
+Geklärt in v0.4: Sprachen (Python nur für Hashing), Ordnerstruktur `Gruppe/Künstler/Video.mp4`, Künstlerliste startet leer, Import aus Unterordnern, NAS-Betriebssystem (TrueNAS Scale).
+Geklärt in v0.3: Namensschema, Mengengerüst, Originale (Papierkorb), Hardware, Abspielgeräte (AV1), UI-Zugriff (ein Benutzer, VPN außerhalb der Anwendung).
+
+## Quellen
+
+- ThreatExchange-Repository (PDQ, vPDQ, TMK+PDQF, HMA): https://github.com/facebook/ThreatExchange
+- vPDQ Python-Paket: https://pypi.org/project/vpdq/
+- SVT-AV1-Essential: https://github.com/nekotrix/SVT-AV1-Essential
+- xav: https://github.com/emrakyz/xav
+- Jellyfin, Hardware-Beschleunigung auf Apple: https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/apple
+- Intel, Media Engine Hardware (AV1-Encoding ab Arc): https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2025-2/media-engine-hardware.html
+- HomeTechOps, Mac mini und VideoToolbox im Container: https://hometechops.com/mac/mac-mini-plex-jellyfin-transcoding
+- Apple, Vorstellung M6 (Media Engine: AV1 nur Dekodierung): https://www.apple.com/newsroom/2026/08/apple-introduces-m6-and-m5-ultra-for-a-big-leap-in-performance-and-ai-compute/
+- Notebookcheck, Intel N95 (Quick Sync, AV1-Dekodierung): https://www.notebookcheck.net/Intel-Processor-N95-CPU-Benchmarks-and-Specs.690317.0.html
+- TrueNAS, Custom Apps per YAML: https://www.truenas.com/docs/scale/apps/installcustomappscreens
+- Jellyfin auf TrueNAS Scale (Compose-Beispiel mit `/dev/dri`): https://jellyfin.org/docs/general/installation/advanced/truenas

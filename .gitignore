@@ -1,0 +1,17 @@
+/target
+**/*.rs.bk
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+node_modules/
+web/dist/
+web/build/
+.env
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+/data/

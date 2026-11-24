@@ -1,0 +1,14 @@
+[package]
+name = "vp-catalog"
+description = "Einziger Schreiber von catalog.db, Event-Log, REST/WebSocket-API, liefert Web-UI aus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vp-common = { workspace = true }
+
+[lints]
+workspace = true

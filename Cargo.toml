@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/common",
+    "crates/analyzer",
+    "crates/encoder",
+    "crates/sorter",
+    "crates/catalog",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Tree4Free/video-pipeline"
+rust-version = "1.85"
+
+# Zentrale Versionsverwaltung: Crates referenzieren Abhängigkeiten nur mit
+# `foo = { workspace = true }`, damit parallel arbeitende Agenten keine
+# widersprüchlichen Versionen einführen. Neue Abhängigkeiten hier ergänzen.
+[workspace.dependencies]
+vp-common = { path = "crates/common" }
+
+anyhow = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+async-nats = "0.53"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ulid = { version = "3", features = ["serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+clap = { version = "4", features = ["derive", "env"] }
+notify = "9"
+sha2 = "0.11"
+unicode-normalization = "0.1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.7", features = ["fs", "trace"] }
+typify = "0.10"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

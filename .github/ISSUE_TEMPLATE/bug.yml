@@ -1,0 +1,18 @@
+name: Bug
+description: Fehlverhalten melden
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Was passiert / was wird erwartet?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduktion
+  - type: input
+    id: service
+    attributes:
+      label: Betroffener Service
