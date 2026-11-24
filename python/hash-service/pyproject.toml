@@ -12,7 +12,7 @@ dependencies = [
 [project.optional-dependencies]
 # Native Hash-Bibliotheken separat, damit CI-Smoke-Tests ohne FFmpeg laufen.
 hashing = ["vpdq>=0.2.5", "pdqhash", "faiss-cpu>=1.16"]
-dev = ["pytest>=8", "pytest-asyncio", "ruff", "datamodel-code-generator"]
+dev = ["pytest>=8", "pytest-asyncio", "ruff", "datamodel-code-generator", "faiss-cpu>=1.16"]
 
 [project.scripts]
 vp-hash-service = "hash_service.__main__:main"

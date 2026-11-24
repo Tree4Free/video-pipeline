@@ -1,0 +1,470 @@
+"""Matcher-Kern: FAISS-Index, Kandidatensuche, vPDQ-Vergleich, Snapshot (Design-Doc 5.4-5.8).
+
+Dieses Modul kennt kein NATS. Es hält alle Frame-Hashes der Bestandsvideos in einem binären
+FAISS-Index für Hamming-Distanzen und beantwortet Abfragen in zwei Stufen:
+
+1. **Kandidatensuche:** Eine gleichmäßig verteilte Stichprobe der Frames des neuen Videos
+   (``sample_size``, Standard 64) wird per Bereichssuche mit Radius ``distance_tolerance``
+   abgefragt. Jeder Treffer liefert über das ID-Array eine Video-ID. Videos, die von mindestens
+   ``candidate_min_hits`` Stichproben-Frames getroffen werden, sind Kandidaten.
+2. **Vollständiger vPDQ-Vergleich** nur gegen die Kandidaten: Anteil der Frames des neuen Videos,
+   die im Bestandsvideo vorkommen (``query_match_pct``), und umgekehrt (``target_match_pct``).
+
+Der Radius ist ein reiner Abfrageparameter; geänderte Schwellwerte wirken ohne Neuaufbau.
+
+**Index-Typ:** ``IndexBinaryMultiHash`` (``nhash`` Teil-Hashes zu je ``b`` Bit). Ein Frame wird
+gefunden, wenn mindestens ein Teil-Hash exakt übereinstimmt. Bis zur Distanz ``nhash - 1`` ist das
+nach dem Schubfachprinzip garantiert, darüber nur wahrscheinlich. Für die Kandidatensuche genügt
+das, weil nur ``candidate_min_hits`` von ``sample_size`` Frames treffen müssen; der vollständige
+Vergleich ist danach exakt (``IndexBinaryFlat``).
+
+**Entfernen über Tombstones:** FAISS-Binärindizes unterstützen ``remove_ids`` nicht. Beim
+Entfernen eines Videos wird sein Abschnitt im ID-Array auf ``-1`` gesetzt; Treffer darauf werden
+ignoriert. Übersteigt der Anteil toter Einträge ``compact_ratio``, baut :meth:`Matcher.compact`
+den Index aus den lebenden Einträgen neu auf (auch manuell bzw. periodisch aufrufbar).
+
+**Nebenläufigkeit:** Der Matcher ist nicht threadsicher und für einen einzelnen Worker gedacht,
+der Videos der Reihe nach mit :meth:`Matcher.query_and_add` prüft und aufnimmt. So werden auch
+zwei direkt nacheinander eingelieferte Kopien als Duplikat erkannt.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import tempfile
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, Protocol
+
+import faiss
+import numpy as np
+
+HASH_BITS = 256
+HASH_BYTES = HASH_BITS // 8
+
+#: Format-Version des Snapshots. Bei inkompatiblen Änderungen erhöhen; ältere Snapshots werden
+#: dann mit :class:`SnapshotError` abgelehnt und der Index aus ``catalog.db`` neu aufgebaut.
+SNAPSHOT_VERSION = 1
+
+MatchType = Literal["exact", "perceptual", "partial"]
+
+
+class FrameHashLike(Protocol):
+    """Struktur eines Frame-Hashes wie ``FrameHash`` aus ``hash_service.hashing`` (Issue #21).
+
+    ``hash`` ist der 256-Bit-PDQ-Hash als 32 Byte, als Hex-String (64 Zeichen) oder als
+    ``uint8``-Array der Länge 32.
+    """
+
+    frame_number: int
+    timestamp_s: float
+    quality: int
+    hash: bytes | str | np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
+class Thresholds:
+    """Schwellwerte einer Abfrage (Design-Doc 5.5). Alle Werte wirken ohne Neuaufbau des Index."""
+
+    distance_tolerance: int = 31
+    quality_tolerance: int = 50
+    match_percent_duplicate: float = 80.0
+    match_percent_partial: float = 80.0
+    candidate_min_hits: int = 8
+    sample_size: int = 64
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.distance_tolerance < HASH_BITS:
+            raise ValueError("distance_tolerance muss in [0, 255] liegen")
+        if self.candidate_min_hits < 1:
+            raise ValueError("candidate_min_hits muss >= 1 sein")
+        if self.sample_size < 1:
+            raise ValueError("sample_size muss >= 1 sein")
+
+
+@dataclass(frozen=True, slots=True)
+class Match:
+    """Ein gemeldeter Treffer gegen ein Bestandsvideo."""
+
+    existing_id: int
+    match_type: MatchType
+    query_match_pct: float
+    target_match_pct: float
+    candidate_hits: int
+
+
+class MatcherError(Exception):
+    """Fehler im Matcher."""
+
+
+class SnapshotError(MatcherError):
+    """Snapshot fehlt, ist beschädigt oder hat eine andere Version."""
+
+
+def hash_to_bytes(value: bytes | bytearray | memoryview | str | np.ndarray) -> bytes:
+    """Normalisiert einen PDQ-Hash auf 32 Byte."""
+    if isinstance(value, str):
+        try:
+            raw = bytes.fromhex(value)
+        except ValueError as exc:
+            raise MatcherError(f"ungültiger Hex-Hash: {value!r}") from exc
+    elif isinstance(value, np.ndarray):
+        raw = np.ascontiguousarray(value, dtype=np.uint8).tobytes()
+    else:
+        raw = bytes(value)
+    if len(raw) != HASH_BYTES:
+        raise MatcherError(f"PDQ-Hash muss {HASH_BYTES} Byte haben, nicht {len(raw)}")
+    return raw
+
+
+def _frames_to_arrays(frames: Iterable[FrameHashLike]) -> tuple[np.ndarray, np.ndarray]:
+    frames = list(frames)
+    codes = np.empty((len(frames), HASH_BYTES), dtype=np.uint8)
+    qualities = np.empty(len(frames), dtype=np.uint8)
+    for i, frame in enumerate(frames):
+        codes[i] = np.frombuffer(hash_to_bytes(frame.hash), dtype=np.uint8)
+        qualities[i] = max(0, min(255, int(frame.quality)))
+    return codes, qualities
+
+
+def _pair(a: int, b: int) -> tuple[int, int]:
+    return (a, b) if a <= b else (b, a)
+
+
+def _even_sample(n: int, k: int) -> np.ndarray:
+    """Bis zu ``k`` gleichmäßig verteilte Indizes aus ``range(n)``."""
+    if n <= k:
+        return np.arange(n)
+    return np.unique(np.linspace(0, n - 1, k).round().astype(np.int64))
+
+
+def _coverage(query: np.ndarray, target: np.ndarray, tolerance: int) -> int:
+    """Anzahl Frames aus ``query``, zu denen ``target`` einen Frame mit Distanz <= tolerance hat."""
+    if len(query) == 0 or len(target) == 0:
+        return 0
+    flat = faiss.IndexBinaryFlat(HASH_BITS)
+    flat.add(target)
+    # FAISS-Bereichssuche liefert Distanzen strikt kleiner als der Radius.
+    lims, _, _ = flat.range_search(query, tolerance + 1)
+    return int(np.count_nonzero(np.diff(lims.astype(np.int64))))
+
+
+class _GrowableArray:
+    """Eindimensionales numpy-Array mit amortisiert konstantem Anhängen."""
+
+    def __init__(self, dtype: type, data: np.ndarray | None = None) -> None:
+        self._data = np.empty(1024, dtype=dtype) if data is None else data.astype(dtype)
+        self._size = 0 if data is None else len(data)
+        if data is not None and len(self._data) == 0:
+            self._data = np.empty(1024, dtype=dtype)
+
+    def extend(self, values: np.ndarray) -> None:
+        needed = self._size + len(values)
+        if needed > len(self._data):
+            grown = np.empty(max(needed, 2 * len(self._data)), dtype=self._data.dtype)
+            grown[: self._size] = self._data[: self._size]
+            self._data = grown
+        self._data[self._size : needed] = values
+        self._size = needed
+
+    @property
+    def view(self) -> np.ndarray:
+        return self._data[: self._size]
+
+    def __len__(self) -> int:
+        return self._size
+
+
+class Matcher:
+    """Hält den Frame-Hash-Index aller Bestandsvideos und beantwortet Duplikat-Abfragen."""
+
+    def __init__(self, nhash: int = 16, bits_per_hash: int = 16, compact_ratio: float = 0.25):
+        if nhash * bits_per_hash > HASH_BITS:
+            raise ValueError("nhash * bits_per_hash darf 256 nicht überschreiten")
+        self.nhash = nhash
+        self.bits_per_hash = bits_per_hash
+        self.compact_ratio = compact_ratio
+        self._index = faiss.IndexBinaryMultiHash(HASH_BITS, nhash, bits_per_hash)
+        # ID-Array: Index-Eintrag (fortlaufend) -> Video-ID, -1 = Tombstone.
+        self._labels = _GrowableArray(np.int64)
+        self._qualities = _GrowableArray(np.uint8)
+        # Video-ID -> (erster Index-Eintrag, Anzahl Frames, SHA-256)
+        self._videos: dict[int, tuple[int, int, str]] = {}
+        self._sha256: dict[str, set[int]] = {}
+        self._exceptions: set[tuple[int, int]] = set()
+        self._dead = 0
+        #: Zählt jede Änderung; für die Prüfung, ob ein Snapshot veraltet ist.
+        self.revision = 0
+
+    # ------------------------------------------------------------------ Zustand
+
+    def __len__(self) -> int:
+        """Anzahl der Videos im Index."""
+        return len(self._videos)
+
+    def __contains__(self, video_id: object) -> bool:
+        return video_id in self._videos
+
+    @property
+    def total_frames(self) -> int:
+        """Einträge im FAISS-Index einschließlich Tombstones."""
+        return int(self._index.ntotal)
+
+    @property
+    def tombstone_ratio(self) -> float:
+        total = self.total_frames
+        return self._dead / total if total else 0.0
+
+    # ------------------------------------------------------------------ Änderungen
+
+    def add(self, video_id: int, frames: Iterable[FrameHashLike], sha256: str) -> bool:
+        """Nimmt ein Video in den Index auf.
+
+        Idempotent: Ist das Video mit gleichem SHA-256 und gleicher Frame-Anzahl bereits
+        enthalten, passiert nichts (Rückgabe ``False``). Andernfalls wird ein vorhandener Eintrag
+        ersetzt.
+        """
+        codes, qualities = _frames_to_arrays(frames)
+        sha256 = sha256.lower()
+        existing = self._videos.get(video_id)
+        if existing is not None:
+            if existing[1] == len(codes) and existing[2] == sha256:
+                return False
+            self.remove(video_id)
+        start = self.total_frames
+        if len(codes):
+            self._index.add(codes)
+            self._labels.extend(np.full(len(codes), video_id, dtype=np.int64))
+            self._qualities.extend(qualities)
+        self._videos[video_id] = (start, len(codes), sha256)
+        self._sha256.setdefault(sha256, set()).add(video_id)
+        self.revision += 1
+        return True
+
+    def remove(self, video_id: int) -> bool:
+        """Entfernt ein Video (z. B. ein ersetztes Video, Design-Doc 5.8). Idempotent."""
+        entry = self._videos.pop(video_id, None)
+        if entry is None:
+            return False
+        start, count, sha256 = entry
+        self._labels.view[start : start + count] = -1
+        self._dead += count
+        ids = self._sha256.get(sha256)
+        if ids is not None:
+            ids.discard(video_id)
+            if not ids:
+                del self._sha256[sha256]
+        self.revision += 1
+        if self.tombstone_ratio > self.compact_ratio:
+            self.compact()
+        return True
+
+    def compact(self) -> None:
+        """Baut den FAISS-Index ohne Tombstones neu auf. Abfrageergebnisse bleiben gleich."""
+        if self._dead == 0:
+            return
+        storage = faiss.downcast_IndexBinary(self._index.storage)
+        labels = self._labels.view
+        qualities = self._qualities.view
+        index = faiss.IndexBinaryMultiHash(HASH_BITS, self.nhash, self.bits_per_hash)
+        new_labels = _GrowableArray(np.int64)
+        new_qualities = _GrowableArray(np.uint8)
+        videos: dict[int, tuple[int, int, str]] = {}
+        for video_id, (start, count, sha256) in sorted(self._videos.items(), key=lambda v: v[1]):
+            new_start = int(index.ntotal)
+            if count:
+                index.add(storage.reconstruct_n(start, count))
+                new_labels.extend(labels[start : start + count])
+                new_qualities.extend(qualities[start : start + count])
+            videos[video_id] = (new_start, count, sha256)
+        self._index = index
+        self._labels = new_labels
+        self._qualities = new_qualities
+        self._videos = videos
+        self._dead = 0
+        self.revision += 1
+
+    def add_exception(self, video_a: int, video_b: int) -> None:
+        """Markiert ein Paar als „Kein Duplikat“; es wird nicht mehr gemeldet (Design-Doc 5.8)."""
+        pair = _pair(video_a, video_b)
+        if pair not in self._exceptions:
+            self._exceptions.add(pair)
+            self.revision += 1
+
+    def remove_exception(self, video_a: int, video_b: int) -> None:
+        pair = _pair(video_a, video_b)
+        if pair in self._exceptions:
+            self._exceptions.discard(pair)
+            self.revision += 1
+
+    def is_exception(self, video_a: int, video_b: int) -> bool:
+        return _pair(video_a, video_b) in self._exceptions
+
+    # ------------------------------------------------------------------ Abfrage
+
+    def query(
+        self,
+        frames: Iterable[FrameHashLike],
+        sha256: str,
+        thresholds: Thresholds,
+        video_id: int | None = None,
+    ) -> list[Match]:
+        """Sucht Duplikate eines Videos im Index, ohne es aufzunehmen.
+
+        ``video_id`` ist die ID des abgefragten Videos; sie wird nicht als Treffer gemeldet und
+        für die Ausnahmeliste gebraucht. Ergebnis sortiert nach Übereinstimmung (absteigend).
+
+        Hinweis: Ist das neue Video deutlich länger als ein enthaltenes Bestandsvideo, treffen
+        nur wenige Stichproben-Frames dessen Bereich. Fällt das unter ``candidate_min_hits``,
+        wird der Ausschnitt in dieser Richtung nicht gefunden (Design-Doc 5.4, Stichprobe).
+        """
+        allowed = self._allowed(video_id)
+
+        exact = sorted(i for i in self._sha256.get(sha256.lower(), ()) if allowed(i))
+        if exact:
+            return [Match(i, "exact", 100.0, 100.0, 0) for i in exact]
+
+        codes, qualities = _frames_to_arrays(frames)
+        query_codes = codes[qualities >= thresholds.quality_tolerance]
+        if len(query_codes) == 0 or self.total_frames == 0:
+            return []
+
+        sample = query_codes[_even_sample(len(query_codes), thresholds.sample_size)]
+        hits = self._candidate_hits(sample, thresholds.distance_tolerance)
+        # Sehr kurze Videos haben weniger Stichproben-Frames als candidate_min_hits.
+        needed = min(thresholds.candidate_min_hits, len(sample))
+
+        matches: list[Match] = []
+        for candidate, count in hits.items():
+            if count < needed or not allowed(candidate):
+                continue
+            target_codes = self._target_codes(candidate, thresholds.quality_tolerance)
+            if len(target_codes) == 0:
+                continue
+            tol = thresholds.distance_tolerance
+            query_pct = 100.0 * _coverage(query_codes, target_codes, tol) / len(query_codes)
+            target_pct = 100.0 * _coverage(target_codes, query_codes, tol) / len(target_codes)
+            match_type = self._classify(query_pct, target_pct, thresholds)
+            if match_type is not None:
+                matches.append(Match(candidate, match_type, query_pct, target_pct, count))
+        matches.sort(key=lambda m: (-max(m.query_match_pct, m.target_match_pct), m.existing_id))
+        return matches
+
+    def query_and_add(
+        self,
+        video_id: int,
+        frames: Sequence[FrameHashLike],
+        sha256: str,
+        thresholds: Thresholds,
+    ) -> list[Match]:
+        """Prüft ein Video und nimmt es danach in den Index auf (sequenzieller Matcher-Schritt)."""
+        matches = self.query(frames, sha256, thresholds, video_id=video_id)
+        self.add(video_id, frames, sha256)
+        return matches
+
+    def _allowed(self, video_id: int | None) -> Callable[[int], bool]:
+        def allowed(other: int) -> bool:
+            if video_id is None:
+                return True
+            return other != video_id and _pair(video_id, other) not in self._exceptions
+
+        return allowed
+
+    def _candidate_hits(self, sample: np.ndarray, tolerance: int) -> dict[int, int]:
+        """Pro Bestandsvideo: Anzahl Stichproben-Frames mit mindestens einem Treffer."""
+        lims, _, ids = self._index.range_search(sample, tolerance + 1)
+        lims = lims.astype(np.int64)
+        labels = self._labels.view
+        hits: dict[int, int] = {}
+        for i in range(len(sample)):
+            found = labels[ids[lims[i] : lims[i + 1]]]
+            for video in np.unique(found[found >= 0]).tolist():
+                hits[video] = hits.get(video, 0) + 1
+        return hits
+
+    def _target_codes(self, video_id: int, quality_tolerance: int) -> np.ndarray:
+        start, count, _ = self._videos[video_id]
+        if count == 0:
+            return np.empty((0, HASH_BYTES), dtype=np.uint8)
+        storage = faiss.downcast_IndexBinary(self._index.storage)
+        codes = storage.reconstruct_n(start, count)
+        keep = self._qualities.view[start : start + count] >= quality_tolerance
+        return np.ascontiguousarray(codes[keep])
+
+    @staticmethod
+    def _classify(query_pct: float, target_pct: float, t: Thresholds) -> MatchType | None:
+        if query_pct >= t.match_percent_duplicate and target_pct >= t.match_percent_duplicate:
+            return "perceptual"
+        if query_pct >= t.match_percent_partial or target_pct >= t.match_percent_partial:
+            return "partial"
+        return None
+
+    # ------------------------------------------------------------------ Snapshot
+
+    def save_snapshot(self, path: str | os.PathLike[str]) -> None:
+        """Speichert Index, ID-Array, Qualitäten, SHA-Map, Ausnahmen und Version atomar."""
+        path = Path(path)
+        meta = {
+            "version": SNAPSHOT_VERSION,
+            "revision": self.revision,
+            "nhash": self.nhash,
+            "bits_per_hash": self.bits_per_hash,
+            "compact_ratio": self.compact_ratio,
+            "dead": self._dead,
+            "videos": [[v, s, c, h] for v, (s, c, h) in self._videos.items()],
+            "exceptions": sorted([a, b] for a, b in self._exceptions),
+        }
+        buffer = io.BytesIO()
+        np.savez(
+            buffer,
+            meta=np.frombuffer(json.dumps(meta).encode(), dtype=np.uint8),
+            index=faiss.serialize_index_binary(self._index),
+            labels=self._labels.view,
+            qualities=self._qualities.view,
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=path.name, suffix=".tmp", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(buffer.getvalue())
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+    @classmethod
+    def load_snapshot(cls, path: str | os.PathLike[str]) -> Matcher:
+        """Lädt einen Snapshot. :class:`SnapshotError`, wenn er fehlt, defekt oder veraltet ist."""
+        try:
+            with np.load(Path(path), allow_pickle=False) as data:
+                meta = json.loads(data["meta"].tobytes().decode())
+                if meta.get("version") != SNAPSHOT_VERSION:
+                    raise SnapshotError(
+                        f"Snapshot-Version {meta.get('version')} statt {SNAPSHOT_VERSION}"
+                    )
+                index = faiss.deserialize_index_binary(data["index"])
+                labels = data["labels"]
+                qualities = data["qualities"]
+        except SnapshotError:
+            raise
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            raise SnapshotError(f"Snapshot {path} nicht lesbar: {exc}") from exc
+
+        if index.ntotal != len(labels) or len(labels) != len(qualities):
+            raise SnapshotError("Snapshot inkonsistent: Index und ID-Array passen nicht zusammen")
+        matcher = cls(meta["nhash"], meta["bits_per_hash"], meta["compact_ratio"])
+        matcher._index = index
+        matcher._labels = _GrowableArray(np.int64, labels)
+        matcher._qualities = _GrowableArray(np.uint8, qualities)
+        matcher._videos = {int(v): (int(s), int(c), str(h)) for v, s, c, h in meta["videos"]}
+        for video_id, (_, _, sha256) in matcher._videos.items():
+            matcher._sha256.setdefault(sha256, set()).add(video_id)
+        matcher._exceptions = {_pair(int(a), int(b)) for a, b in meta["exceptions"]}
+        matcher._dead = int(meta["dead"])
+        matcher.revision = int(meta["revision"])
+        return matcher
