@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.sort.unorganized",
+  "description": "Kein Künstler erkannt; Video liegt in library/_Unsortiert/ (Design-Doc 7.2 Schritt 4).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "title",
+    "path"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Titel (ohne Endung)."
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "z. B. 'library/_Unsortiert/Sommerlied.mp4'."
+    },
+    "replaced_video_id": {
+      "$ref": "../defs/video-id.schema.json",
+      "description": "Wie bei vp.sort.completed."
+    }
+  }
+}

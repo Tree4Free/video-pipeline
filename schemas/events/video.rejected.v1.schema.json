@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.video.rejected",
+  "description": "Datei wurde abgewiesen (Design-Doc 5.2). Auch für nie ingestierte Dateien vergibt der Analyzer eine Video-ID (Ordner rejected/<video_id>/); ohne vorheriges vp.video.ingested legt der Catalog dafür nur einen rejects-Eintrag an. Beim Encoder bleibt das Original in work/ (Design-Doc 6.6).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "reason",
+    "service",
+    "original_name",
+    "path"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "reason": {
+      "$ref": "../defs/reject-reason.schema.json"
+    },
+    "detail": {
+      "type": "string",
+      "description": "Detailmeldung, z. B. stderr-Auszug."
+    },
+    "service": {
+      "$ref": "../defs/service-name.schema.json",
+      "description": "Service, der abgewiesen hat."
+    },
+    "original_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Ursprünglicher Dateiname inkl. Endung, ohne Ordner."
+    },
+    "inbox_relpath": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Relativer Pfad innerhalb der Inbox inkl. Unterordnern (Design-Doc 5.1), z. B. 'Konzerte/2024/Lena Muster - Sommerlied.mp4'."
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Aktueller Ort der Datei, z. B. 'rejected/<video_id>/original.txt' oder 'work/<video_id>/original.mkv'."
+    }
+  }
+}

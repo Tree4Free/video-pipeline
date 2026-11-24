@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Match-Kandidat",
+  "description": "Ein Bestandsvideo, das zum neuen Video passt.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "match_type",
+    "query_match_pct",
+    "target_match_pct"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "video-id.schema.json",
+      "description": "Bestandsvideo."
+    },
+    "match_type": {
+      "$ref": "match-type.schema.json"
+    },
+    "query_match_pct": {
+      "$ref": "percent.schema.json",
+      "description": "Anteil des neuen Videos, der im Bestandsvideo enthalten ist."
+    },
+    "target_match_pct": {
+      "$ref": "percent.schema.json",
+      "description": "Anteil des Bestandsvideos, der im neuen Video enthalten ist."
+    },
+    "sample_hits": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Treffer in der FAISS-Stichprobe (Diagnose; fehlt bei exact)."
+    }
+  }
+}

@@ -152,6 +152,17 @@ INVALID = [
     ("analyzer", {"inbox": {"stability_period_s": 0}}),
     ("analyzer", {"duplicate_decision": {"match_percent_duplicate": 101}}),
     ("analyzer", {"quality_comparison": {"criteria": [{"criterion": "framerate"}]}}),
+    (
+        "analyzer",
+        {
+            "quality_comparison": {
+                "criteria": [
+                    {"criterion": "resolution", "weight": 16},
+                    {"criterion": "resolution", "weight": 8},
+                ]
+            }
+        },
+    ),
     ("analyzer", {"profile_rules": [{"when": {}, "profile": "av1-xav"}]}),
     ("analyzer", {"profile_rules": [{"when": {"min_height": 2161}, "profile": "AV1 XAV"}]}),
     ("analyzer", {"unknown": 1}),

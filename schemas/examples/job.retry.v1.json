@@ -1,0 +1,15 @@
+{
+  "id": "01JD7X00000000000000000046",
+  "type": "job.retry",
+  "version": 1,
+  "source": "catalog@nas-01",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "video/01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "correlation_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "causation_id": "01JD7X00000000000000000045",
+  "data": {
+    "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+    "stage": "encode",
+    "requested_by": "admin"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.trash.restore",
+  "description": "Einen Papierkorb-Eintrag an den ursprünglichen Ort zurückverschieben.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "trash_id",
+    "requested_by"
+  ],
+  "properties": {
+    "trash_id": {
+      "$ref": "../defs/ulid.schema.json",
+      "description": "ID des Papierkorb-Eintrags (vergibt der Sorter)."
+    },
+    "requested_by": {
+      "$ref": "../defs/user-name.schema.json",
+      "description": "Benutzer, der den Command in der UI ausgelöst hat."
+    }
+  }
+}

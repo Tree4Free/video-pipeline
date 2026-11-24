@@ -1,0 +1,7 @@
+# Build-Kontext ist die Repo-Wurzel; nur, was der Cargo-Build braucht.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+!schemas/
+crates/**/target

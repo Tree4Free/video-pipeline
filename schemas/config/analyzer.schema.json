@@ -108,7 +108,14 @@
           "description": "Kriterien in Reihenfolge ihrer Priorität.",
           "type": "array",
           "items": { "$ref": "#/$defs/QualityCriterion" },
-          "uniqueItems": true,
+          "$comment": "Jedes Kriterium höchstens einmal.",
+          "allOf": [
+            { "contains": { "properties": { "criterion": { "const": "resolution" } } }, "minContains": 0, "maxContains": 1 },
+            { "contains": { "properties": { "criterion": { "const": "duration" } } }, "minContains": 0, "maxContains": 1 },
+            { "contains": { "properties": { "criterion": { "const": "color_depth_hdr" } } }, "minContains": 0, "maxContains": 1 },
+            { "contains": { "properties": { "criterion": { "const": "effective_quality" } } }, "minContains": 0, "maxContains": 1 },
+            { "contains": { "properties": { "criterion": { "const": "audio" } } }, "minContains": 0, "maxContains": 1 }
+          ],
           "default": [
             { "criterion": "resolution", "weight": 16, "enabled": true },
             { "criterion": "duration", "weight": 8, "enabled": true },
