@@ -76,15 +76,15 @@ async fn probes_generated_files() {
         &mp4,
     );
     let info = prober.probe(&mp4).await.unwrap();
-    assert_eq!(info.container, "mp4");
+    assert_eq!(info.container, "mov,mp4,m4a,3gp,3g2,mj2");
     assert_eq!(info.video_codec, "mpeg4");
-    assert_eq!(info.audio_codecs, ["aac"]);
-    assert_eq!((info.width, info.height), (Some(320), Some(240)));
+    assert_eq!(info.audio_codecs(), ["aac"]);
+    assert_eq!((info.width, info.height), (320, 240));
     assert_eq!(info.bit_depth, Some(8));
-    assert_eq!(info.hdr, None);
+    assert_eq!(info.hdr, HdrFormat::Sdr);
     assert!((info.fps.unwrap() - 25.0).abs() < 1e-6);
-    assert!((info.duration_s.unwrap() - 1.0).abs() < 0.1);
-    assert!(info.size_bytes.unwrap() > 0);
+    assert!((info.duration_s - 1.0).abs() < 0.1);
+    assert!(info.size_bytes > 0);
     assert_eq!(info.subtitle_streams.len(), 1);
     assert_eq!(info.subtitle_streams[0].kind, SubtitleKind::Text);
 
@@ -110,11 +110,11 @@ async fn probes_generated_files() {
         &mkv,
     );
     let info = prober.probe(&mkv).await.unwrap();
-    assert_eq!(info.container, "mkv");
+    assert_eq!(info.container, "matroska,webm");
     assert_eq!(info.video_codec, "ffv1");
     assert_eq!(info.bit_depth, Some(10));
-    assert_eq!(info.hdr, Some(HdrFormat::Hlg));
-    assert!(info.audio_codecs.is_empty());
+    assert_eq!(info.hdr, HdrFormat::Hlg);
+    assert!(info.audio_codecs().is_empty());
 
     // Nur Audio.
     let m4a = dir.path().join("audio.m4a");

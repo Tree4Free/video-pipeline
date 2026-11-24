@@ -5,9 +5,8 @@
 //! Der Aufruf steckt hinter [`ProbeRunner`], damit Tests ohne `ffprobe` laufen;
 //! das Parsing ([`parse_probe_output`]) ist eine reine Funktion.
 //!
-//! Die flachen Felder von [`ProbeInfo`] entsprechen den `src_*`- bzw.
-//! Ergebnis-Spalten der Tabelle `videos` (Design-Doc 8.2) ohne Präfix und damit
-//! `schemas/defs/probe-info`.
+//! [`ProbeInfo`] serialisiert genau nach `schemas/defs/probe-info.schema.json`
+//! (geprüft per Test gegen das Schema).
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -17,6 +16,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 /// Fehler beim Ermitteln der Metadaten einer Datei.
+///
+/// Zuordnung zu den Reject-Codes (Design-Doc 5.2): [`ProbeError::NoVideoStream`]
+/// → `NO_VIDEO_STREAM`, alle anderen → `PROBE_FAILED`.
 #[derive(Debug, thiserror::Error)]
 pub enum ProbeError {
     /// `ffprobe` konnte nicht gestartet werden (nicht installiert, keine Rechte …).
@@ -41,6 +43,10 @@ pub enum ProbeError {
     /// Die Datei enthält keinen Videostream (Cover-Bilder zählen nicht).
     #[error("no video stream found")]
     NoVideoStream,
+    /// Ein im Schema verpflichtendes Feld fehlt in der ffprobe-Ausgabe oder ist
+    /// ungültig (z. B. Breite 0, keine Dauer).
+    #[error("ffprobe output lacks required field `{0}`")]
+    MissingField(&'static str),
 }
 
 /// Unverarbeitete Ausgabe eines `ffprobe`-Laufs.
@@ -134,7 +140,6 @@ impl ProbeRunner for FfprobeRunner {
         })
     }
 }
-
 /// Ermittelt [`ProbeInfo`] für Dateien über einen [`ProbeRunner`].
 #[derive(Debug, Clone, Default)]
 pub struct Prober<R = FfprobeRunner> {
@@ -155,39 +160,37 @@ impl<R: ProbeRunner> Prober<R> {
             stderr = %raw.stderr,
             "ffprobe finished"
         );
-        parse_probe_output(&raw, Some(path))
+        parse_probe_output(&raw)
     }
 }
 
 /// Wertet die Ausgabe eines `ffprobe`-Laufs aus.
-///
-/// `path` dient nur als Hinweis für den Containernamen (Dateiendung).
-pub fn parse_probe_output(
-    raw: &RawProbeOutput,
-    path: Option<&Path>,
-) -> Result<ProbeInfo, ProbeError> {
+pub fn parse_probe_output(raw: &RawProbeOutput) -> Result<ProbeInfo, ProbeError> {
     if !raw.success {
         return Err(ProbeError::ProcessFailed {
             exit_code: raw.exit_code,
             stderr: raw.stderr.clone(),
         });
     }
-    parse_probe_json(&raw.stdout, path)
+    parse_probe_json(&raw.stdout)
 }
 
 /// Wertet das JSON von `ffprobe -print_format json -show_format -show_streams` aus.
-pub fn parse_probe_json(json: &[u8], path: Option<&Path>) -> Result<ProbeInfo, ProbeError> {
+pub fn parse_probe_json(json: &[u8]) -> Result<ProbeInfo, ProbeError> {
     let raw: ffprobe_json::Output = serde_json::from_slice(json)?;
-    ProbeInfo::from_ffprobe(raw, path)
+    ProbeInfo::from_ffprobe(raw)
 }
 
-/// HDR-Verfahren eines Videostreams. `None` in [`ProbeInfo::hdr`] bedeutet SDR.
+/// HDR-Verfahren eines Videostreams (`schemas/defs/probe-info`, Feld `hdr`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HdrFormat {
+    /// Kein HDR.
+    Sdr,
     /// PQ (SMPTE ST 2084) mit statischen Metadaten.
     Hdr10,
     /// PQ mit dynamischen Metadaten nach SMPTE ST 2094-40.
+    #[serde(rename = "hdr10plus")]
     Hdr10Plus,
     /// Hybrid Log-Gamma (ARIB STD-B67).
     Hlg,
@@ -203,65 +206,73 @@ pub enum SubtitleKind {
     Image,
 }
 
-/// Audiospur.
+/// Audiospur (`schemas/defs/audio-stream`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AudioStream {
-    /// Stream-Index in der Datei.
-    pub index: u32,
     pub codec: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<u32>,
-    pub channel_layout: Option<String>,
     /// Bit/s, sofern bekannt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bitrate: Option<u64>,
-    /// ISO-639-Sprachcode; `und` wird zu `None`.
+    /// Hz.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<u32>,
+    /// Sprach-Tag; `und` wird weggelassen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    pub default: bool,
 }
 
-/// Untertitelspur.
+/// Untertitelspur (`schemas/defs/subtitle-stream`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SubtitleStream {
-    pub index: u32,
     pub codec: String,
     pub kind: SubtitleKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    pub default: bool,
-    pub forced: bool,
 }
 
-/// Technische Metadaten einer Videodatei.
+/// Technische Metadaten einer Videodatei (`schemas/defs/probe-info`).
 ///
-/// Die flachen Felder entsprechen Design-Doc 8.2 (`src_container`, `src_video_codec`,
-/// `src_audio_codecs`, `src_size_bytes`, `src_bitrate`, `src_width`, `src_height`,
-/// `src_fps`, `src_bit_depth`, `src_hdr`, `duration_s`) ohne `src_`-Präfix.
-/// Gewertet wird der erste Videostream, der kein Cover-Bild ist.
+/// Entspricht den `src_*`- bzw. Ergebnis-Spalten in `videos` (Design-Doc 8.2);
+/// `src_audio_codecs` = [`ProbeInfo::audio_codecs`]. Gewertet wird der erste
+/// Videostream, der kein Cover-Bild ist.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProbeInfo {
-    /// Normalisierter Container, z. B. `mp4`, `mov`, `mkv`, `webm`, `avi`.
+    /// Roher ffprobe-`format_name`, z. B. `matroska,webm`.
     pub container: String,
     pub video_codec: String,
-    /// Codecs aller Audiospuren in Dateireihenfolge.
-    pub audio_codecs: Vec<String>,
-    pub size_bytes: Option<u64>,
-    /// Gesamtbitrate in Bit/s.
-    pub bitrate: Option<u64>,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
+    pub width: u32,
+    pub height: u32,
+    /// Bildrate (`avg_frame_rate`, ersatzweise `r_frame_rate`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fps: Option<f64>,
     /// Bit je Farbkomponente, aus `pix_fmt` abgeleitet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bit_depth: Option<u8>,
-    /// `None` = SDR.
-    pub hdr: Option<HdrFormat>,
-    pub duration_s: Option<f64>,
-    /// Roher `format_name` von ffprobe, z. B. `mov,mp4,m4a,3gp,3g2,mj2`.
-    pub format_name: String,
-    pub pix_fmt: Option<String>,
+    pub hdr: HdrFormat,
+    pub duration_s: f64,
+    pub size_bytes: u64,
+    /// Gesamtbitrate in Bit/s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<u64>,
     pub audio_streams: Vec<AudioStream>,
     pub subtitle_streams: Vec<SubtitleStream>,
 }
 
 impl ProbeInfo {
-    fn from_ffprobe(raw: ffprobe_json::Output, path: Option<&Path>) -> Result<Self, ProbeError> {
+    /// Codecs aller Audiospuren in Dateireihenfolge (`src_audio_codecs`).
+    pub fn audio_codecs(&self) -> Vec<&str> {
+        self.audio_streams
+            .iter()
+            .map(|a| a.codec.as_str())
+            .collect()
+    }
+
+    fn from_ffprobe(raw: ffprobe_json::Output) -> Result<Self, ProbeError> {
         let format = raw.format;
         let video = raw
             .streams
@@ -269,18 +280,18 @@ impl ProbeInfo {
             .find(|s| s.codec_type.as_deref() == Some("video") && !s.disposition.is_cover())
             .ok_or(ProbeError::NoVideoStream)?;
 
-        let audio_streams: Vec<AudioStream> = raw
+        let audio_streams = raw
             .streams
             .iter()
             .filter(|s| s.codec_type.as_deref() == Some("audio"))
             .map(|s| AudioStream {
-                index: s.index,
                 codec: s.codec(),
-                channels: s.channels,
-                channel_layout: s.channel_layout.clone(),
+                channels: s.channels.filter(|&c| c > 0),
                 bitrate: parse_u64(s.bit_rate.as_deref()),
+                sample_rate: parse_u64(s.sample_rate.as_deref())
+                    .and_then(|r| u32::try_from(r).ok())
+                    .filter(|&r| r > 0),
                 language: s.language(),
-                default: s.disposition.default != 0,
             })
             .collect();
 
@@ -291,12 +302,9 @@ impl ProbeInfo {
             .map(|s| {
                 let codec = s.codec();
                 SubtitleStream {
-                    index: s.index,
                     kind: subtitle_kind(&codec),
                     codec,
                     language: s.language(),
-                    default: s.disposition.default != 0,
-                    forced: s.disposition.forced != 0,
                 }
             })
             .collect();
@@ -309,33 +317,40 @@ impl ProbeInfo {
             .and_then(bit_depth_from_pix_fmt)
             .or_else(|| {
                 parse_u64(video.bits_per_raw_sample.as_deref()).and_then(|b| u8::try_from(b).ok())
-            });
+            })
+            .filter(|b| (1..=16).contains(b));
         let duration_s = parse_f64(format.duration.as_deref())
             .or_else(|| parse_f64(video.duration.as_deref()))
-            .or_else(|| video.tags.get("DURATION").and_then(|d| parse_timestamp(d)));
+            .or_else(|| video.tags.get("DURATION").and_then(|d| parse_timestamp(d)))
+            .ok_or(ProbeError::MissingField("duration_s"))?;
 
         Ok(Self {
-            container: normalize_container(
-                &format.format_name,
-                path,
-                format.tags.get("major_brand").map(String::as_str),
-            ),
+            container: non_empty(format.format_name)
+                .ok_or(ProbeError::MissingField("container"))?,
             video_codec: video.codec(),
-            audio_codecs: audio_streams.iter().map(|a| a.codec.clone()).collect(),
-            size_bytes: parse_u64(format.size.as_deref()),
-            bitrate: parse_u64(format.bit_rate.as_deref()),
-            width: video.width,
-            height: video.height,
+            width: video
+                .width
+                .filter(|&w| w > 0)
+                .ok_or(ProbeError::MissingField("width"))?,
+            height: video
+                .height
+                .filter(|&h| h > 0)
+                .ok_or(ProbeError::MissingField("height"))?,
             fps,
             bit_depth,
             hdr: detect_hdr(video),
             duration_s,
-            format_name: format.format_name,
-            pix_fmt: video.pix_fmt.clone(),
+            size_bytes: parse_u64(format.size.as_deref())
+                .ok_or(ProbeError::MissingField("size_bytes"))?,
+            bitrate: parse_u64(format.bit_rate.as_deref()),
             audio_streams,
             subtitle_streams,
         })
     }
+}
+
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|v| !v.trim().is_empty())
 }
 
 /// Rohstruktur der ffprobe-JSON-Ausgabe (nur benötigte Felder).
@@ -353,17 +368,14 @@ mod ffprobe_json {
 
     #[derive(Debug, Deserialize)]
     pub struct Format {
-        pub format_name: String,
+        pub format_name: Option<String>,
         pub duration: Option<String>,
         pub size: Option<String>,
         pub bit_rate: Option<String>,
-        #[serde(default)]
-        pub tags: HashMap<String, String>,
     }
 
     #[derive(Debug, Deserialize)]
     pub struct Stream {
-        pub index: u32,
         pub codec_name: Option<String>,
         pub codec_type: Option<String>,
         pub width: Option<u32>,
@@ -375,8 +387,8 @@ mod ffprobe_json {
         pub avg_frame_rate: Option<String>,
         pub duration: Option<String>,
         pub bit_rate: Option<String>,
+        pub sample_rate: Option<String>,
         pub channels: Option<u32>,
-        pub channel_layout: Option<String>,
         #[serde(default)]
         pub disposition: Disposition,
         #[serde(default)]
@@ -389,23 +401,21 @@ mod ffprobe_json {
         pub fn codec(&self) -> String {
             self.codec_name
                 .clone()
+                .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| "unknown".to_owned())
         }
 
         pub fn language(&self) -> Option<String> {
             self.tags
                 .get("language")
-                .filter(|l| !l.is_empty() && l.as_str() != "und")
-                .cloned()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty() && *l != "und")
+                .map(str::to_owned)
         }
     }
 
     #[derive(Debug, Default, Deserialize)]
     pub struct Disposition {
-        #[serde(default)]
-        pub default: u8,
-        #[serde(default)]
-        pub forced: u8,
         #[serde(default)]
         pub attached_pic: u8,
         #[serde(default)]
@@ -509,7 +519,7 @@ fn bit_depth_from_pix_fmt(pix_fmt: &str) -> Option<u8> {
     None
 }
 
-fn detect_hdr(video: &ffprobe_json::Stream) -> Option<HdrFormat> {
+fn detect_hdr(video: &ffprobe_json::Stream) -> HdrFormat {
     let has_side_data = |needle: &str| {
         video.side_data_list.iter().any(|sd| {
             sd.side_data_type
@@ -518,13 +528,13 @@ fn detect_hdr(video: &ffprobe_json::Stream) -> Option<HdrFormat> {
         })
     };
     if has_side_data("DOVI configuration record") {
-        return Some(HdrFormat::DolbyVision);
+        return HdrFormat::DolbyVision;
     }
     match video.color_transfer.as_deref() {
-        Some("smpte2084") if has_side_data("SMPTE2094-40") => Some(HdrFormat::Hdr10Plus),
-        Some("smpte2084") => Some(HdrFormat::Hdr10),
-        Some("arib-std-b67") => Some(HdrFormat::Hlg),
-        _ => None,
+        Some("smpte2084") if has_side_data("SMPTE2094-40") => HdrFormat::Hdr10Plus,
+        Some("smpte2084") => HdrFormat::Hdr10,
+        Some("arib-std-b67") => HdrFormat::Hlg,
+        _ => HdrFormat::Sdr,
     }
 }
 
@@ -559,48 +569,6 @@ fn subtitle_kind(codec: &str) -> SubtitleKind {
     }
 }
 
-/// Bildet ffprobes `format_name` (z. B. `matroska,webm`) auf einen einzelnen
-/// Containernamen ab; die Dateiendung entscheidet zwischen gleichwertigen Namen.
-fn normalize_container(
-    format_name: &str,
-    path: Option<&Path>,
-    major_brand: Option<&str>,
-) -> String {
-    let names: Vec<&str> = format_name.split(',').map(str::trim).collect();
-    let ext = path
-        .and_then(Path::extension)
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-
-    if names.contains(&"matroska") {
-        return match ext.as_deref() {
-            Some("webm") => "webm",
-            Some("mka") => "mka",
-            _ => "mkv",
-        }
-        .to_owned();
-    }
-    if names.contains(&"mov") {
-        if let Some(ext) = ext.as_deref() {
-            match ext {
-                "m4v" => return "mp4".to_owned(),
-                e if names.contains(&e) => return e.to_owned(),
-                _ => {}
-            }
-        }
-        return match major_brand.map(str::trim) {
-            Some("qt") => "mov",
-            Some(b) if b.eq_ignore_ascii_case("m4a") => "m4a",
-            _ => "mp4",
-        }
-        .to_owned();
-    }
-    match ext {
-        Some(ext) if names.contains(&ext.as_str()) => ext,
-        _ => names.first().copied().unwrap_or_default().to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -613,19 +581,25 @@ mod tests {
     const BROKEN_STDOUT: &str = include_str!("../tests/fixtures/probe/broken_mp4.stdout.json");
     const BROKEN_STDERR: &str = include_str!("../tests/fixtures/probe/broken_mp4.stderr.txt");
 
-    fn parse(json: &str, file: &str) -> Result<ProbeInfo, ProbeError> {
-        parse_probe_json(json.as_bytes(), Some(Path::new(file)))
+    const VIDEO_FIXTURES: [(&str, &str); 4] = [
+        ("h264_mp4", H264_MP4),
+        ("hevc_10bit_hdr_mkv", HEVC_HDR_MKV),
+        ("av1_mp4", AV1_MP4),
+        ("vp9_webm", VP9_WEBM),
+    ];
+
+    fn parse(json: &str) -> Result<ProbeInfo, ProbeError> {
+        parse_probe_json(json.as_bytes())
     }
 
     /// Fixture als JSON-Wert laden, verändern und parsen.
     fn parse_modified(
         json: &str,
-        file: &str,
         modify: impl FnOnce(&mut serde_json::Value),
     ) -> Result<ProbeInfo, ProbeError> {
         let mut value: serde_json::Value = serde_json::from_str(json).unwrap();
         modify(&mut value);
-        parse(&value.to_string(), file)
+        parse(&value.to_string())
     }
 
     fn ok_output(stdout: &str) -> RawProbeOutput {
@@ -650,106 +624,142 @@ mod tests {
         assert!((actual - expected).abs() < 1e-3, "{actual} != {expected}");
     }
 
+    /// Validator für `schemas/defs/probe-info.schema.json`; alle `defs` sind
+    /// registriert, damit die relativen `$ref`s aufgelöst werden.
+    fn probe_info_validator() -> jsonschema::Validator {
+        const BASE: &str = "https://schemas.video-pipeline.invalid/defs/";
+        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/defs");
+        let mut registry = jsonschema::Registry::new();
+        for entry in std::fs::read_dir(&defs).expect("read schemas/defs") {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            if !name.ends_with(".schema.json") {
+                continue;
+            }
+            let schema: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            registry = registry.add(format!("{BASE}{name}"), schema).unwrap();
+        }
+        let registry = registry.prepare().unwrap();
+        jsonschema::options()
+            .with_registry(&registry)
+            .build(&serde_json::json!({ "$ref": format!("{BASE}probe-info.schema.json") }))
+            .unwrap()
+    }
+
+    fn assert_schema_valid(validator: &jsonschema::Validator, name: &str, info: &ProbeInfo) {
+        let value = serde_json::to_value(info).unwrap();
+        let errors: Vec<String> = validator
+            .iter_errors(&value)
+            .map(|e| format!("{} at {}", e, e.instance_path()))
+            .collect();
+        assert!(errors.is_empty(), "{name}: {errors:#?}\n{value:#}");
+    }
+
     #[test]
     fn h264_mp4() {
-        let info = parse(H264_MP4, "h264.mp4").unwrap();
-        assert_eq!(info.container, "mp4");
-        assert_eq!(info.format_name, "mov,mp4,m4a,3gp,3g2,mj2");
+        let info = parse(H264_MP4).unwrap();
+        assert_eq!(info.container, "mov,mp4,m4a,3gp,3g2,mj2");
         assert_eq!(info.video_codec, "h264");
-        assert_eq!(info.audio_codecs, ["aac", "aac"]);
-        assert_eq!((info.width, info.height), (Some(320), Some(240)));
+        assert_eq!(info.audio_codecs(), ["aac", "aac"]);
+        assert_eq!((info.width, info.height), (320, 240));
         assert_close(info.fps, 30000.0 / 1001.0);
         assert_eq!(info.bit_depth, Some(8));
-        assert_eq!(info.hdr, None);
-        assert_close(info.duration_s, 2.002);
+        assert_eq!(info.hdr, HdrFormat::Sdr);
+        assert_close(Some(info.duration_s), 2.002);
         assert_eq!(info.bitrate, Some(507_744));
-        assert_eq!(info.size_bytes, Some(127_063));
+        assert_eq!(info.size_bytes, 127_063);
 
-        let [stereo, mono] = info.audio_streams.as_slice() else {
-            panic!("expected two audio streams");
-        };
-        assert_eq!(stereo.channels, Some(2));
-        assert_eq!(stereo.language.as_deref(), Some("deu"));
-        assert_eq!(stereo.bitrate, Some(127_955));
-        assert!(stereo.default);
-        assert_eq!(mono.channels, Some(1));
-        assert_eq!(mono.language.as_deref(), Some("eng"));
-
-        let [sub] = info.subtitle_streams.as_slice() else {
-            panic!("expected one subtitle stream");
-        };
-        assert_eq!(sub.codec, "mov_text");
-        assert_eq!(sub.kind, SubtitleKind::Text);
-        assert_eq!(sub.language.as_deref(), Some("deu"));
+        assert_eq!(
+            info.audio_streams,
+            [
+                AudioStream {
+                    codec: "aac".into(),
+                    channels: Some(2),
+                    bitrate: Some(127_955),
+                    sample_rate: Some(48_000),
+                    language: Some("deu".into()),
+                },
+                AudioStream {
+                    codec: "aac".into(),
+                    channels: Some(1),
+                    bitrate: Some(68_820),
+                    sample_rate: Some(44_100),
+                    language: Some("eng".into()),
+                },
+            ]
+        );
+        assert_eq!(
+            info.subtitle_streams,
+            [SubtitleStream {
+                codec: "mov_text".into(),
+                kind: SubtitleKind::Text,
+                language: Some("deu".into()),
+            }]
+        );
     }
 
     #[test]
     fn hevc_10bit_hdr_mkv() {
-        let info = parse(HEVC_HDR_MKV, "hevc_hdr.mkv").unwrap();
-        assert_eq!(info.container, "mkv");
+        let info = parse(HEVC_HDR_MKV).unwrap();
+        assert_eq!(info.container, "matroska,webm");
         assert_eq!(info.video_codec, "hevc");
-        assert_eq!(info.pix_fmt.as_deref(), Some("yuv420p10le"));
         assert_eq!(info.bit_depth, Some(10));
-        assert_eq!(info.hdr, Some(HdrFormat::Hdr10));
-        assert_eq!((info.width, info.height), (Some(640), Some(360)));
+        assert_eq!(info.hdr, HdrFormat::Hdr10);
+        assert_eq!((info.width, info.height), (640, 360));
         assert_close(info.fps, 25.0);
-        assert_close(info.duration_s, 2.001);
-        assert_eq!(info.audio_codecs, ["ac3"]);
+        assert_close(Some(info.duration_s), 2.001);
+        assert_eq!(info.audio_codecs(), ["ac3"]);
         assert_eq!(info.audio_streams[0].channels, Some(6));
-        assert_eq!(
-            info.audio_streams[0].channel_layout.as_deref(),
-            Some("5.1(side)")
-        );
 
-        let kinds: Vec<_> = info
+        let subs: Vec<_> = info
             .subtitle_streams
             .iter()
-            .map(|s| (s.codec.as_str(), s.kind, s.forced))
+            .map(|s| (s.codec.as_str(), s.kind, s.language.as_deref()))
             .collect();
         assert_eq!(
-            kinds,
+            subs,
             [
-                ("subrip", SubtitleKind::Text, false),
-                ("hdmv_pgs_subtitle", SubtitleKind::Image, true),
+                ("subrip", SubtitleKind::Text, Some("eng")),
+                ("hdmv_pgs_subtitle", SubtitleKind::Image, Some("ger")),
             ]
         );
     }
 
     #[test]
     fn av1_mp4() {
-        let info = parse(AV1_MP4, "av1.mp4").unwrap();
-        assert_eq!(info.container, "mp4");
+        let info = parse(AV1_MP4).unwrap();
         assert_eq!(info.video_codec, "av1");
         assert_eq!(info.bit_depth, Some(10));
-        assert_eq!(info.hdr, None);
-        assert_eq!((info.width, info.height), (Some(1280), Some(720)));
+        assert_eq!(info.hdr, HdrFormat::Sdr);
+        assert_eq!((info.width, info.height), (1280, 720));
         assert_close(info.fps, 24.0);
-        assert_eq!(info.audio_codecs, ["opus"]);
+        assert_eq!(info.audio_codecs(), ["opus"]);
         // `und` gilt als unbekannte Sprache.
         assert_eq!(info.audio_streams[0].language, None);
     }
 
     #[test]
     fn vp9_webm() {
-        let info = parse(VP9_WEBM, "vp9.webm").unwrap();
-        assert_eq!(info.container, "webm");
+        let info = parse(VP9_WEBM).unwrap();
+        assert_eq!(info.container, "matroska,webm");
         assert_eq!(info.video_codec, "vp9");
         assert_eq!(info.bit_depth, Some(8));
-        assert_eq!(info.audio_codecs, ["opus"]);
+        assert_eq!(info.audio_codecs(), ["opus"]);
         assert_eq!(info.audio_streams[0].bitrate, None);
-        assert_close(info.duration_s, 1.008);
+        assert_close(Some(info.duration_s), 1.008);
         assert!(info.subtitle_streams.is_empty());
     }
 
     #[test]
     fn audio_only_is_no_video() {
-        let err = parse(AUDIO_ONLY, "audio_only.m4a").unwrap_err();
+        let err = parse(AUDIO_ONLY).unwrap_err();
         assert!(matches!(err, ProbeError::NoVideoStream), "{err:?}");
     }
 
     #[test]
     fn cover_art_is_no_video() {
-        let err = parse_modified(AUDIO_ONLY, "song.m4a", |v| {
+        let err = parse_modified(AUDIO_ONLY, |v| {
             v["streams"]
                 .as_array_mut()
                 .unwrap()
@@ -775,8 +785,7 @@ mod tests {
             stdout: BROKEN_STDOUT.as_bytes().to_vec(),
             stderr: BROKEN_STDERR.trim().to_owned(),
         };
-        let err = parse_probe_output(&raw, Some(Path::new("broken.mp4"))).unwrap_err();
-        match err {
+        match parse_probe_output(&raw).unwrap_err() {
             ProbeError::ProcessFailed { exit_code, stderr } => {
                 assert_eq!(exit_code, Some(1));
                 assert!(stderr.contains("moov atom not found"), "{stderr}");
@@ -788,7 +797,7 @@ mod tests {
     #[test]
     fn invalid_json() {
         for input in ["not json", "", BROKEN_STDOUT, r#"{"streams": []}"#] {
-            let err = parse_probe_output(&ok_output(input), None).unwrap_err();
+            let err = parse_probe_output(&ok_output(input)).unwrap_err();
             assert!(
                 matches!(err, ProbeError::InvalidJson(_)),
                 "{input:?}: {err:?}"
@@ -797,80 +806,90 @@ mod tests {
     }
 
     #[test]
-    fn hlg_dolby_vision_and_hdr10_plus() {
-        let set_video = |transfer: &str, side_data: &[&str]| {
-            let transfer = transfer.to_owned();
-            let side_data: Vec<_> = side_data
-                .iter()
-                .map(|t| serde_json::json!({ "side_data_type": t }))
-                .collect();
-            move |v: &mut serde_json::Value| {
-                v["streams"][0]["color_transfer"] = transfer.into();
-                v["streams"][0]["side_data_list"] = side_data.into();
+    fn missing_required_fields() {
+        type Modify = fn(&mut serde_json::Value);
+        let cases: [(&str, Modify); 6] = [
+            ("width", |v| {
+                v["streams"][0].as_object_mut().unwrap().remove("width");
+            }),
+            ("height", |v| v["streams"][0]["height"] = 0.into()),
+            ("size_bytes", |v| {
+                v["format"].as_object_mut().unwrap().remove("size");
+            }),
+            ("container", |v| v["format"]["format_name"] = "".into()),
+            ("duration_s", |v| {
+                v["format"].as_object_mut().unwrap().remove("duration");
+                v["streams"][0].as_object_mut().unwrap().remove("duration");
+            }),
+            ("duration_s", |v| v["format"]["duration"] = "N/A".into()),
+        ];
+        for (field, modify) in cases {
+            // H.264-Fixture: Dauer auch am Stream, daher dort beides entfernen.
+            match parse_modified(H264_MP4, |v| {
+                modify(v);
+                if field == "duration_s" {
+                    v["streams"][0].as_object_mut().unwrap().remove("duration");
+                }
+            }) {
+                Err(ProbeError::MissingField(f)) => assert_eq!(f, field),
+                other => panic!("{field}: unexpected {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn hlg_dolby_vision_and_hdr10_plus() {
+        let hdr = |transfer: &str, side_data: &[&str]| {
+            parse_modified(HEVC_HDR_MKV, |v| {
+                v["streams"][0]["color_transfer"] = transfer.into();
+                v["streams"][0]["side_data_list"] = side_data
+                    .iter()
+                    .map(|t| serde_json::json!({ "side_data_type": t }))
+                    .collect();
+            })
+            .unwrap()
+            .hdr
         };
-        let hdr = |transfer, side_data| {
-            parse_modified(HEVC_HDR_MKV, "x.mkv", set_video(transfer, side_data))
-                .unwrap()
-                .hdr
-        };
-        assert_eq!(hdr("arib-std-b67", &[]), Some(HdrFormat::Hlg));
-        assert_eq!(hdr("bt709", &[]), None);
+        assert_eq!(hdr("arib-std-b67", &[]), HdrFormat::Hlg);
+        assert_eq!(hdr("bt709", &[]), HdrFormat::Sdr);
         assert_eq!(
             hdr("smpte2084", &["Mastering display metadata"]),
-            Some(HdrFormat::Hdr10)
+            HdrFormat::Hdr10
         );
         assert_eq!(
             hdr("smpte2084", &["HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"]),
-            Some(HdrFormat::Hdr10Plus)
+            HdrFormat::Hdr10Plus
         );
         assert_eq!(
             hdr("smpte2084", &["DOVI configuration record"]),
-            Some(HdrFormat::DolbyVision)
+            HdrFormat::DolbyVision
         );
     }
 
     #[test]
     fn duration_falls_back_to_stream_values() {
-        let info = parse_modified(HEVC_HDR_MKV, "x.mkv", |v| {
+        let info = parse_modified(HEVC_HDR_MKV, |v| {
             v["format"].as_object_mut().unwrap().remove("duration");
         })
         .unwrap();
         // Matroska: nur `tags.DURATION` am Stream.
-        assert_close(info.duration_s, 2.001);
+        assert_close(Some(info.duration_s), 2.001);
 
-        let info = parse_modified(H264_MP4, "x.mp4", |v| {
+        let info = parse_modified(H264_MP4, |v| {
             v["format"].as_object_mut().unwrap().remove("duration");
         })
         .unwrap();
-        assert_close(info.duration_s, 2.002);
+        assert_close(Some(info.duration_s), 2.002);
     }
 
     #[test]
     fn fps_falls_back_to_r_frame_rate() {
-        let info = parse_modified(VP9_WEBM, "x.webm", |v| {
+        let info = parse_modified(VP9_WEBM, |v| {
             v["streams"][0]["avg_frame_rate"] = "0/0".into();
             v["streams"][0]["r_frame_rate"] = "60/1".into();
         })
         .unwrap();
         assert_close(info.fps, 60.0);
-    }
-
-    #[test]
-    fn container_names() {
-        let mov = "mov,mp4,m4a,3gp,3g2,mj2";
-        let c =
-            |name, file: Option<&str>, brand| normalize_container(name, file.map(Path::new), brand);
-        assert_eq!(c(mov, Some("a.MP4"), Some("isom")), "mp4");
-        assert_eq!(c(mov, Some("a.mov"), Some("qt  ")), "mov");
-        assert_eq!(c(mov, Some("a.m4v"), None), "mp4");
-        assert_eq!(c(mov, Some("a.bin"), Some("qt  ")), "mov");
-        assert_eq!(c(mov, None, Some("isom")), "mp4");
-        assert_eq!(c("matroska,webm", Some("a.webm"), None), "webm");
-        assert_eq!(c("matroska,webm", Some("a.mkv"), None), "mkv");
-        assert_eq!(c("matroska,webm", None, None), "mkv");
-        assert_eq!(c("avi", Some("a.avi"), None), "avi");
-        assert_eq!(c("mpegts", Some("a.ts"), None), "mpegts");
     }
 
     #[test]
@@ -909,28 +928,64 @@ mod tests {
     }
 
     #[test]
-    fn info_serializes_with_schema_field_names() {
-        let info = parse(HEVC_HDR_MKV, "x.mkv").unwrap();
-        let value = serde_json::to_value(&info).unwrap();
-        for key in [
-            "container",
-            "video_codec",
-            "audio_codecs",
-            "size_bytes",
-            "bitrate",
-            "width",
-            "height",
-            "fps",
-            "bit_depth",
-            "hdr",
-            "duration_s",
-        ] {
-            assert!(value.get(key).is_some(), "missing {key}");
+    fn serialized_output_matches_schema() {
+        let validator = probe_info_validator();
+        for (name, json) in VIDEO_FIXTURES {
+            let info = parse(json).unwrap();
+            assert_schema_valid(&validator, name, &info);
+            let back: ProbeInfo =
+                serde_json::from_value(serde_json::to_value(&info).unwrap()).unwrap();
+            assert_eq!(back, info, "{name}: roundtrip");
         }
-        assert_eq!(value["hdr"], "hdr10");
-        assert_eq!(value["subtitle_streams"][1]["kind"], "image");
-        let back: ProbeInfo = serde_json::from_value(value).unwrap();
-        assert_eq!(back, info);
+        // Alle HDR-Varianten und eine Datei ohne optionale Angaben.
+        for transfer in ["arib-std-b67", "smpte2084"] {
+            for side_data in ["DOVI configuration record", "SMPTE2094-40", "other"] {
+                let info = parse_modified(HEVC_HDR_MKV, |v| {
+                    v["streams"][0]["color_transfer"] = transfer.into();
+                    v["streams"][0]["side_data_list"] =
+                        serde_json::json!([{ "side_data_type": side_data }]);
+                })
+                .unwrap();
+                assert_schema_valid(&validator, transfer, &info);
+            }
+        }
+        let minimal = parse_modified(VP9_WEBM, |v| {
+            v["format"].as_object_mut().unwrap().remove("bit_rate");
+            let video = v["streams"][0].as_object_mut().unwrap();
+            for key in ["pix_fmt", "avg_frame_rate", "r_frame_rate"] {
+                video.remove(key);
+            }
+            v["streams"][1] = serde_json::json!({ "codec_type": "audio", "codec_name": "" });
+        })
+        .unwrap();
+        assert_eq!(minimal.fps, None);
+        assert_eq!(minimal.bit_depth, None);
+        assert_eq!(minimal.bitrate, None);
+        assert_schema_valid(&validator, "minimal", &minimal);
+        let value = serde_json::to_value(&minimal).unwrap();
+        assert!(
+            value.get("fps").is_none(),
+            "optional fields are omitted, not null"
+        );
+        assert_eq!(
+            value["audio_streams"],
+            serde_json::json!([{ "codec": "unknown" }])
+        );
+    }
+
+    #[test]
+    fn schema_rejects_foreign_shapes() {
+        // Gegenprobe: Der Validator erkennt die Abweichungen, die das Review fand.
+        let validator = probe_info_validator();
+        let mut value = serde_json::to_value(parse(H264_MP4).unwrap()).unwrap();
+        assert!(validator.is_valid(&value));
+        value["hdr"] = "hdr10_plus".into();
+        assert!(!validator.is_valid(&value));
+        value["hdr"] = serde_json::Value::Null;
+        assert!(!validator.is_valid(&value));
+        value["hdr"] = "sdr".into();
+        value["pix_fmt"] = "yuv420p".into();
+        assert!(!validator.is_valid(&value));
     }
 
     #[tokio::test]
