@@ -4,7 +4,7 @@ Modulare, eventgesteuerte Pipeline, die Videos automatisch übernimmt, Duplikate
 
 - **Design:** [`docs/design-doc.md`](docs/design-doc.md)
 - **Arbeitsregeln (Agenten & Menschen):** [`CLAUDE.md`](CLAUDE.md)
-- **Aufgaben:** GitHub-Issues, gegliedert nach Meilensteinen M1–M7, Übersicht im Tracking-Issue „Roadmap“
+- **Aufgaben:** GitHub-Issues, gegliedert nach Meilensteinen M1–M7, Übersicht mit Parallelisierungs-Wellen im [Roadmap-Issue #53](https://github.com/Tree4Free/video-pipeline/issues/53)
 
 ## Architektur in Kürze
 

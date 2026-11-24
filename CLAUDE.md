@@ -29,12 +29,13 @@ cd python/hash-service && pip install -e '.[dev]' && ruff check . && ruff format
 
 ## Workflow: ein Issue = ein Agent = ein PR
 
-1. **Issue wählen:** nur Issues mit `status:ready`, deren „Blockiert durch“-Issues geschlossen sind. Kommentiere „Übernommen“ und setze `status:in-progress`.
+1. **Issue wählen:** nur Issues mit `status:ready` (Label-Filter auf GitHub), deren „Blockiert durch“-Issues geschlossen sind. Kommentiere „Übernommen“ und setze `status:in-progress`.
 2. **Branch:** `issue-<nr>-<kurzname>` von aktuellem `main`.
 3. **Umsetzen:** nur den Umfang des Issues. Was dir außerhalb auffällt → neues Issue, nicht miterledigen.
 4. **PR:** Titel `[#<nr>] <Titel>`, Body nach `.github/pull_request_template.md`, `Closes #<nr>`. Label `status:needs-review` setzen.
 5. **Review durch einen anderen Agenten:** prüft gegen die Akzeptanzkriterien und die Review-Checkliste im PR-Template, kommentiert konkret (Datei:Zeile). Ergebnis: Approve oder „Changes requested“ (`status:changes-requested`). Der Autor-Agent arbeitet nach, bis der Reviewer zustimmt. Gemergt wird von einem Menschen.
-6. **Schnittstellen ändern:** Muss ein Schema oder eine `common`-API geändert werden, die andere Issues nutzen, dafür ein eigenes kleines PR zuerst – nicht im Feature-PR verstecken.
+6. **Nach dem Merge:** Prüfe die im Issue unter „Blockiert“ genannten Issues. Sind alle ihre Blocker geschlossen, setze dort `status:ready` (statt `status:blocked`). Übersicht und Wellen: Tracking-Issue #53 (Roadmap).
+7. **Schnittstellen ändern:** Muss ein Schema oder eine `common`-API geändert werden, die andere Issues nutzen, dafür ein eigenes kleines PR zuerst – nicht im Feature-PR verstecken.
 
 ## Konventionen
 
