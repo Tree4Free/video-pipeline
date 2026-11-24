@@ -768,6 +768,7 @@ CREATE TABLE trash (
 | **Event-Log** | durchsuchbar nach Typ, Service, Zeitraum, Video |
 
 - Technik: SPA in TypeScript (z. B. SvelteKit oder React) gegen die Catalog-API; Live-Updates per WebSocket. Die gebaute UI sind statische Dateien, die der Catalog (Rust/axum) mit ausliefert; ein eigener Container ist nicht nötig.
+- **API-Vertrag:** REST-Endpunkte in [`docs/api/openapi.yaml`](api/openapi.yaml), Live-Stream in [`docs/api/websocket.md`](api/websocket.md); die Zuordnung UI-Bereich → Endpunkte steht in [`docs/api/README.md`](api/README.md).
 - **Ein Benutzer:** ein lokaler Account mit Passwort; die UI kann Dateien endgültig löschen, darum ist eine Anmeldung trotzdem Pflicht. Aktionen werden mit diesem Benutzer im Event-Log vermerkt.
 - **Zugriff:** Die Anwendung lauscht nur im lokalen Netz. Ein späterer Zugriff von außen läuft über ein VPN auf Netzwerkebene; die Anwendung braucht dafür nichts Eigenes und wird nie direkt ins Internet freigegeben.
 
