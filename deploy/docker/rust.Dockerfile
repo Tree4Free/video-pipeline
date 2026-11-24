@@ -34,8 +34,8 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     test -n "${CRATE}" || { echo "Build-Arg CRATE fehlt (analyzer|encoder|sorter|catalog)" >&2; exit 1; } \
     && cargo build --release --locked -p "vp-${CRATE}" \
     && install -D -m 0755 "target/release/vp-${CRATE}" /out/vp-service \
-    && if readelf -l /out/vp-service | grep -q 'interpreter' \
-          || readelf -d /out/vp-service | grep -q 'NEEDED'; then \
+    && readelf -l -d /out/vp-service > /tmp/elf.txt \
+    && if grep -q -e 'interpreter' -e 'NEEDED' /tmp/elf.txt; then \
          echo "vp-${CRATE} ist nicht statisch gelinkt" >&2; exit 1; \
        fi
 
