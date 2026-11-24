@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.video.duplicate_detected",
+  "description": "Duplikat oder Ausschnitt erkannt; Datei liegt in duplicates/<video_id>/ und wartet auf eine Entscheidung (Design-Doc 5.6, 5.7). Bei mehreren Kandidaten wird der beste gemeldet.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "existing_video_id",
+    "match_type",
+    "query_match_pct",
+    "target_match_pct",
+    "thresholds",
+    "comparison",
+    "path"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "existing_video_id": {
+      "$ref": "../defs/video-id.schema.json",
+      "description": "Bestandsvideo."
+    },
+    "match_type": {
+      "$ref": "../defs/match-type.schema.json"
+    },
+    "query_match_pct": {
+      "$ref": "../defs/percent.schema.json",
+      "description": "Anteil des neuen Videos im Bestandsvideo."
+    },
+    "target_match_pct": {
+      "$ref": "../defs/percent.schema.json",
+      "description": "Anteil des Bestandsvideos im neuen Video."
+    },
+    "thresholds": {
+      "$ref": "../defs/match-thresholds.schema.json"
+    },
+    "comparison": {
+      "$ref": "../defs/quality-comparison.schema.json"
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Neuer Ort der Datei, z. B. 'duplicates/<video_id>/original.mkv'."
+    }
+  }
+}

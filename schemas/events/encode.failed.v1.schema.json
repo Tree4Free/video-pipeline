@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.encode.failed",
+  "description": "Ein Encoding-Versuch ist gescheitert. Nach dem letzten Versuch folgt vp.video.rejected mit ENCODE_FAILED.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "profile",
+    "attempt",
+    "error",
+    "will_retry"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "profile": {
+      "$ref": "../defs/encode-profile.schema.json"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Versuch Nummer (1 = erster Versuch)."
+    },
+    "error": {
+      "type": "string",
+      "minLength": 1
+    },
+    "detail": {
+      "type": "string",
+      "description": "z. B. stderr-Auszug."
+    },
+    "will_retry": {
+      "type": "boolean"
+    }
+  }
+}

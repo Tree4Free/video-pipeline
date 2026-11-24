@@ -1,0 +1,2921 @@
+openapi: 3.1.0
+info:
+  title: Video-Pipeline Catalog API
+  version: 0.1.0
+  summary: REST-Vertrag zwischen Catalog-Service und Web-UI.
+  description: |
+    Vertrag zwischen Catalog-Service (`crates/catalog`) und Web-UI (`web/`), siehe
+    Design-Doc 8.1 und 9. Die Abdeckung der UI-Bereiche ist in `docs/api/README.md`
+    tabellarisch aufgeführt; der Live-Stream (WebSocket) ist in `docs/api/websocket.md`
+    beschrieben.
+
+    **Konventionen**
+
+    - Alle Pfade liegen unter `/api/v1`. Alle Endpunkte außer `POST /auth/login` und
+      `GET /health` verlangen eine Sitzung (Cookie `vp_session`); ohne Sitzung → `401`.
+    - Fehler werden als `application/problem+json` (RFC 9457) gemeldet.
+    - Listen sind cursorbasiert: `limit` (1–500, Standard 50) und `cursor` (opak, aus
+      `next_cursor` der vorherigen Seite). `next_cursor` ist `null` auf der letzten Seite.
+    - Zeitangaben sind RFC-3339-Zeitstempel in UTC, IDs von Events/Commands sind ULIDs.
+    - Dateipfade sind **logisch** (relativ zu `storage_root`, Design-Doc 3.3).
+
+    **Commands**
+
+    Endpunkte, die etwas in der Pipeline auslösen, antworten mit `202 Accepted` und einem
+    `CommandAccepted`-Objekt. Das Ergebnis kommt asynchron als Event über den Live-Stream.
+    Jeder solche Endpunkt trägt die Erweiterung `x-nats-command` (Subject + Schema-Datei
+    unter `schemas/commands/`). Endpunkte, die der Catalog selbst ausführt und als Event
+    veröffentlicht, tragen `x-nats-event`; rein lesende oder lokale Endpunkte tragen
+    `x-nats: none`. `x-nats-pending: '#<issue>'` markiert Subjects, die noch nicht im
+    Event-Katalog (Design-Doc 4.3) stehen; das genannte Issue ergänzt sie (#1 bzw. #62).
+
+    Commands werden einmalig übernommen, wenn der Client denselben `Idempotency-Key`
+    erneut sendet (Zustellung „mindestens einmal“); der Catalog liefert dann das
+    ursprüngliche `CommandAccepted` zurück.
+
+    **Schemas**
+
+    Die Payload-Typen unter `components/schemas` sind vorläufig lokal definiert. Nach
+    dem Merge von #1 werden sie auf `schemas/defs/*.schema.json` umgestellt
+    (`$ref: ../../schemas/defs/…`).
+
+    Jede Operation trägt `x-ui-area` mit dem Bereich aus Design-Doc 9.
+  license:
+    name: Proprietär
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: /api/v1
+    description: Catalog-Service (gleicher Ursprung wie die Web-UI)
+security:
+  - sessionCookie: []
+tags:
+  - name: auth
+    description: Anmeldung (Design-Doc 9, ein lokaler Benutzer)
+  - name: dashboard
+    description: Kennzahlen
+  - name: services
+    description: Service-Instanzen aus Heartbeats, Pausieren/Fortsetzen
+  - name: videos
+    description: Videos, Detail, Zeitleiste, Jobs
+  - name: events
+    description: Event-Log
+  - name: duplicates
+    description: Duplikat-Workflow (Design-Doc 5.8)
+  - name: rejects
+    description: Abgewiesene Dateien (Design-Doc 5.2)
+  - name: unsorted
+    description: Videos in `_Unsortiert` (Design-Doc 7.3)
+  - name: artists
+    description: Künstlerliste, Aliasse, Zusammenführen, Vorlauf (Design-Doc 7.2, 7.3)
+  - name: trash
+    description: Papierkorb (Design-Doc 7.4)
+  - name: settings
+    description: Konfiguration im KV-Bucket `vp-config` (Design-Doc 4.5)
+  - name: live
+    description: WebSocket-Live-Stream
+  - name: system
+    description: Betriebsendpunkte
+
+paths:
+  # ───────────────────────────── Auth ─────────────────────────────
+  /auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Anmelden
+      description: |
+        Prüft das Passwort des lokalen Benutzers und setzt das Sitzungs-Cookie
+        (`HttpOnly`, `SameSite=Strict`). Fehlversuche sind ratenbegrenzt (`429`).
+      x-ui-area: Anmeldung
+      x-nats: none
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Angemeldet
+          headers:
+            Set-Cookie:
+              description: '`vp_session=<token>; Path=/; HttpOnly; SameSite=Strict`'
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionInfo'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Abmelden
+      x-ui-area: Anmeldung
+      x-nats: none
+      responses:
+        '204':
+          description: Abgemeldet; Cookie wird gelöscht
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/session:
+    get:
+      tags: [auth]
+      operationId: getSession
+      summary: Aktuelle Sitzung
+      x-ui-area: Anmeldung
+      x-nats: none
+      responses:
+        '200':
+          description: Sitzung gültig
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionInfo'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ───────────────────────────── Dashboard ─────────────────────────────
+  /dashboard:
+    get:
+      tags: [dashboard]
+      operationId: getDashboard
+      summary: Kennzahlen für das Dashboard
+      description: |
+        Warteschlangen je Stufe, laufende Encodes mit Fortschritt und Restzeit,
+        Durchsatz, eingesparter Speicher, Fehlerquote. Laufende Änderungen kommen
+        über den Live-Stream (`encode.progress`, `video.status_changed`).
+      x-ui-area: Dashboard
+      x-nats: none
+      parameters:
+        - name: window
+          in: query
+          description: Zeitfenster für Durchsatz und Fehlerquote
+          schema:
+            type: string
+            enum: [1h, 24h, 7d, 30d]
+            default: 24h
+      responses:
+        '200':
+          description: Kennzahlen
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ───────────────────────────── Services ─────────────────────────────
+  /services:
+    get:
+      tags: [services]
+      operationId: listServices
+      summary: Alle Service-Instanzen (aus Heartbeats)
+      x-ui-area: Services
+      x-nats: none
+      responses:
+        '200':
+          description: Instanzen
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ServiceInstance'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /services/{instance}:
+    get:
+      tags: [services]
+      operationId: getService
+      summary: Eine Service-Instanz
+      x-ui-area: Services
+      x-nats: none
+      parameters:
+        - $ref: '#/components/parameters/Instance'
+      responses:
+        '200':
+          description: Instanz
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceInstance'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /services/{instance}/pause:
+    post:
+      tags: [services]
+      operationId: pauseService
+      summary: Instanz pausieren
+      description: |
+        Die Instanz nimmt keine neuen Jobs mehr an; laufende Jobs werden zu Ende
+        geführt. Der Zustand erscheint im nächsten Heartbeat (`paused: true`).
+      x-ui-area: Services
+      x-nats-command:
+        subject: vp.service.pause
+        schema: schemas/commands/service.pause.v1.schema.json
+      x-nats-pending: '#1'
+      parameters:
+        - $ref: '#/components/parameters/Instance'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /services/{instance}/resume:
+    post:
+      tags: [services]
+      operationId: resumeService
+      summary: Instanz fortsetzen
+      x-ui-area: Services
+      x-nats-command:
+        subject: vp.service.resume
+        schema: schemas/commands/service.resume.v1.schema.json
+      x-nats-pending: '#1'
+      parameters:
+        - $ref: '#/components/parameters/Instance'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ───────────────────────────── Videos ─────────────────────────────
+  /videos:
+    get:
+      tags: [videos]
+      operationId: listVideos
+      summary: Videos suchen und filtern
+      x-ui-area: Videos
+      x-nats: none
+      parameters:
+        - name: q
+          in: query
+          description: Volltext über Originalname, Künstler, Titel und gespeicherten Pfad
+          schema:
+            type: string
+        - name: status
+          in: query
+          description: Ein oder mehrere Status (ODER-verknüpft)
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/VideoStatus'
+        - name: origin
+          in: query
+          schema:
+            type: string
+            enum: [manual, download]
+        - name: artist_id
+          in: query
+          schema:
+            type: integer
+        - name: video_codec
+          in: query
+          description: Codec des Ergebnisses (z. B. `av1`, `hevc`)
+          schema:
+            type: string
+        - name: src_video_codec
+          in: query
+          description: Codec der Quelle
+          schema:
+            type: string
+        - name: encode_profile
+          in: query
+          schema:
+            type: string
+        - name: encoded_on
+          in: query
+          schema:
+            type: string
+        - name: min_height
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: max_height
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: min_duration_s
+          in: query
+          schema:
+            type: number
+            minimum: 0
+        - name: max_duration_s
+          in: query
+          schema:
+            type: number
+            minimum: 0
+        - name: hdr
+          in: query
+          schema:
+            type: boolean
+        - name: has_warnings
+          in: query
+          schema:
+            type: boolean
+        - name: stalled
+          in: query
+          description: Nur Videos, die länger als die eingestellte Zeit ohne Event in einem Zwischenzustand stehen (Design-Doc 10)
+          schema:
+            type: boolean
+        - name: created_from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: created_to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: sort
+          in: query
+          description: Sortierfeld, mit `-` absteigend
+          schema:
+            type: string
+            enum: [created_at, -created_at, updated_at, -updated_at, original_name, -original_name, size_bytes, -size_bytes, duration_s, -duration_s]
+            default: -created_at
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Seite mit Videos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VideoPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /videos/{video_id}:
+    get:
+      tags: [videos]
+      operationId: getVideo
+      summary: Video-Detail
+      x-ui-area: Videos
+      x-nats: none
+      parameters:
+        - $ref: '#/components/parameters/VideoId'
+      responses:
+        '200':
+          description: Video
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VideoDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /videos/{video_id}/events:
+    get:
+      tags: [videos]
+      operationId: getVideoTimeline
+      summary: Zeitleiste aller Events eines Videos
+      description: |
+        Alle Events mit der `correlation_id` des Videos, chronologisch aufsteigend.
+        `causation_id` erlaubt der UI, die Ursache-Wirkungs-Kette darzustellen (Design-Doc 4.2).
+      x-ui-area: Videos
+      x-nats: none
+      parameters:
+        - $ref: '#/components/parameters/VideoId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /videos/{video_id}/thumbnail:
+    get:
+      tags: [videos]
+      operationId: getVideoThumbnail
+      summary: Vorschaubild eines Videos an einer Zeitposition
+      description: |
+        Wird vom Catalog per `ffmpeg` (externer Prozess) erzeugt und zwischengespeichert.
+        Für Duplikate liefert `GET /duplicates/{id}` die Zeitpositionen der übereinstimmenden Stellen.
+      x-ui-area: [Videos, Duplikate]
+      x-nats: none
+      parameters:
+        - $ref: '#/components/parameters/VideoId'
+        - name: t
+          in: query
+          description: Zeitposition in Sekunden; ohne Angabe 10 % der Dauer
+          schema:
+            type: number
+            minimum: 0
+        - name: width
+          in: query
+          schema:
+            type: integer
+            enum: [160, 320, 640]
+            default: 320
+      responses:
+        '200':
+          description: JPEG
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                contentMediaType: image/jpeg
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /videos/{video_id}/jobs/retry:
+    post:
+      tags: [videos]
+      operationId: retryVideoJob
+      summary: Hängenden oder fehlgeschlagenen Job erneut auslösen
+      description: |
+        Wiederholt die Stufe, in der das Video steht bzw. gescheitert ist (Design-Doc 10,
+        „Hängende Jobs“). `409`, wenn das Video in einem Endzustand ohne Wiederholung steht.
+      x-ui-area: [Videos, Dashboard]
+      x-nats-command:
+        subject: vp.job.retry
+        schema: schemas/commands/job.retry.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/VideoId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobRetryRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /videos/{video_id}/jobs/cancel:
+    post:
+      tags: [videos]
+      operationId: cancelVideoJob
+      summary: Laufenden oder wartenden Job abbrechen
+      description: Bricht z. B. ein laufendes Encoding ab. `409`, wenn kein Job läuft oder wartet.
+      x-ui-area: [Videos, Dashboard]
+      x-nats-command:
+        subject: vp.job.cancel
+        schema: schemas/commands/job.cancel.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/VideoId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobCancelRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # ───────────────────────────── Event-Log ─────────────────────────────
+  /events:
+    get:
+      tags: [events]
+      operationId: searchEvents
+      summary: Event-Log durchsuchen
+      description: Durchsuchbar nach Typ, Service, Zeitraum und Video (Design-Doc 9). Neueste zuerst.
+      x-ui-area: Event-Log
+      x-nats: none
+      parameters:
+        - name: type
+          in: query
+          description: Event-Typ(en), z. B. `video.hashed`; Präfix mit `*` erlaubt (`encode.*`)
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: service
+          in: query
+          description: Service-Name (Teil von `source` vor dem `@`), z. B. `analyzer`
+          schema:
+            type: string
+        - name: source
+          in: query
+          description: Exakte Quelle `<service>@<host>`
+          schema:
+            type: string
+        - name: video_id
+          in: query
+          schema:
+            type: integer
+        - name: correlation_id
+          in: query
+          schema:
+            $ref: '#/components/schemas/Ulid'
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: q
+          in: query
+          description: Freitext im Payload (`data`)
+          schema:
+            type: string
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /events/{event_id}:
+    get:
+      tags: [events]
+      operationId: getEvent
+      summary: Einzelnes Event
+      x-ui-area: Event-Log
+      x-nats: none
+      parameters:
+        - name: event_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: Event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ───────────────────────────── Duplikate ─────────────────────────────
+  /duplicates:
+    get:
+      tags: [duplicates]
+      operationId: listDuplicates
+      summary: Duplikat-Fälle
+      x-ui-area: Duplikate
+      x-nats: none
+      parameters:
+        - name: status
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/DuplicateStatus'
+            default: [OPEN]
+        - name: match_type
+          in: query
+          schema:
+            $ref: '#/components/schemas/MatchType'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Fälle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DuplicatePage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /duplicates/{duplicate_id}:
+    get:
+      tags: [duplicates]
+      operationId: getDuplicate
+      summary: Duplikat-Fall mit Qualitätsvergleich und übereinstimmenden Stellen
+      x-ui-area: Duplikate
+      x-nats: none
+      parameters:
+        - $ref: '#/components/parameters/DuplicateId'
+      responses:
+        '200':
+          description: Fall
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DuplicateDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /duplicates/{duplicate_id}/resolve:
+    post:
+      tags: [duplicates]
+      operationId: resolveDuplicate
+      summary: Duplikat-Fall entscheiden (Design-Doc 5.8)
+      description: |
+        `replace` = Neue Datei übernehmen, `discard` = Neue Datei verwerfen,
+        `not_duplicate` = Kein Duplikat, `defer` = Später entscheiden.
+        Der Catalog vermerkt den angemeldeten Benutzer und den Zeitstempel im Command.
+        `409`, wenn der Fall nicht mehr `OPEN` ist.
+      x-ui-area: Duplikate
+      x-nats-command:
+        subject: vp.duplicate.resolve
+        schema: schemas/commands/duplicate.resolve.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/DuplicateId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DuplicateResolveRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # ───────────────────────────── Rejects ─────────────────────────────
+  /rejects:
+    get:
+      tags: [rejects]
+      operationId: listRejects
+      summary: Abgewiesene Dateien
+      x-ui-area: Rejects
+      x-nats: none
+      parameters:
+        - name: reason_code
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/RejectReason'
+        - name: service
+          in: query
+          schema:
+            type: string
+        - name: resolved
+          in: query
+          description: '`open` = noch nicht bearbeitet'
+          schema:
+            type: string
+            enum: [open, RETRIED, DELETED, any]
+            default: open
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Rejects
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RejectPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /rejects/{reject_id}:
+    get:
+      tags: [rejects]
+      operationId: getReject
+      summary: Reject mit Detailmeldung
+      x-ui-area: Rejects
+      x-nats: none
+      parameters:
+        - $ref: '#/components/parameters/RejectId'
+      responses:
+        '200':
+          description: Reject
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reject'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /rejects/{reject_id}/retry:
+    post:
+      tags: [rejects]
+      operationId: retryReject
+      summary: Erneut versuchen
+      description: Wiederholt die gescheiterte Stufe; der Reject wird als `RETRIED` markiert. `409`, wenn bereits bearbeitet.
+      x-ui-area: Rejects
+      x-nats-command:
+        subject: vp.job.retry
+        schema: schemas/commands/job.retry.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/RejectId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /rejects/{reject_id}/trash:
+    post:
+      tags: [rejects]
+      operationId: trashReject
+      summary: In den Papierkorb
+      description: |
+        Verschiebt die Datei aus `rejected/<id>/` nach `trash/<id>/` (Art `reject`,
+        Design-Doc 7.4); der Reject wird als `DELETED` markiert. Endgültig gelöscht wird
+        nur über den Papierkorb. `409`, wenn bereits bearbeitet.
+      x-ui-area: Rejects
+      x-nats-command:
+        subject: vp.reject.trash
+        schema: schemas/commands/reject.trash.v1.schema.json
+      x-nats-pending: '#62'
+      parameters:
+        - $ref: '#/components/parameters/RejectId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # ───────────────────────────── Unsortiert ─────────────────────────────
+  /unsorted:
+    get:
+      tags: [unsorted]
+      operationId: listUnsorted
+      summary: Videos in `_Unsortiert`, mit Vorschlägen aus dem Nachsortieren
+      x-ui-area: Unsortiert
+      x-nats: none
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: has_suggestion
+          in: query
+          schema:
+            type: boolean
+        - name: suggested_artist_id
+          in: query
+          schema:
+            type: integer
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Videos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnsortedPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /unsorted/suggestions:
+    get:
+      tags: [unsorted]
+      operationId: listSortSuggestions
+      summary: Vorschläge gruppiert nach Künstler („3 Videos passen zu Lena Muster“)
+      x-ui-area: Unsortiert
+      x-nats: none
+      responses:
+        '200':
+          description: Gruppen
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SuggestionGroup'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /unsorted/suggestions/confirm:
+    post:
+      tags: [unsorted]
+      operationId: confirmSortSuggestions
+      summary: Vorschläge bestätigen
+      description: |
+        Bestätigt die Vorschläge für die angegebenen Videos (oder alle Vorschläge eines
+        Künstlers). Je Video wird ein `vp.sort.assign` mit dem vorgeschlagenen Künstler
+        und dem abgeleiteten Titel ausgelöst.
+      x-ui-area: Unsortiert
+      x-nats-command:
+        subject: vp.sort.assign
+        schema: schemas/commands/sort.assign.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuggestionConfirmRequest'
+      responses:
+        '202':
+          description: Commands übernommen (eines je Video)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /unsorted/{video_id}/assign:
+    post:
+      tags: [unsorted]
+      operationId: assignUnsorted
+      summary: Manuell einem Künstler zuordnen und Titel korrigieren
+      description: |
+        Entweder `artist_id` (bestehender Künstler) oder `artist_name` (wird angelegt,
+        falls unbekannt; der Catalog veröffentlicht dann zusätzlich `vp.artist.added`).
+        `409`, wenn das Video nicht (mehr) `UNORGANIZED` ist.
+      x-ui-area: Unsortiert
+      x-nats-command:
+        subject: vp.sort.assign
+        schema: schemas/commands/sort.assign.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/VideoId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SortAssignRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # ───────────────────────────── Künstler ─────────────────────────────
+  /artists:
+    get:
+      tags: [artists]
+      operationId: listArtists
+      summary: Künstlerliste mit Aliassen und Buchstabengruppe
+      x-ui-area: Künstler
+      x-nats: none
+      parameters:
+        - name: q
+          in: query
+          description: Suche über Name und Aliasse (ohne Groß-/Kleinschreibung und Akzente)
+          schema:
+            type: string
+        - name: group
+          in: query
+          description: Buchstabengruppe, z. B. `jkl` oder `0-9`
+          schema:
+            type: string
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [name, -name, video_count, -video_count, created_at, -created_at]
+            default: name
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Künstler
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtistPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [artists]
+      operationId: createArtist
+      summary: Künstler anlegen
+      description: |
+        Der Catalog legt den Künstler an (`source: manual`) und veröffentlicht `vp.artist.added`.
+        Der Sorter prüft daraufhin `_Unsortiert` erneut (Vorschläge, Design-Doc 7.3).
+        `409`, wenn der Name oder ein Alias mit gleichem `match_key` schon existiert.
+      x-ui-area: Künstler
+      x-nats-event:
+        subject: vp.artist.added
+        schema: schemas/events/artist.added.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArtistCreateRequest'
+      responses:
+        '201':
+          description: Angelegt
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artist'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /artists/{artist_id}:
+    get:
+      tags: [artists]
+      operationId: getArtist
+      summary: Künstler
+      x-ui-area: Künstler
+      x-nats: none
+      parameters:
+        - $ref: '#/components/parameters/ArtistId'
+      responses:
+        '200':
+          description: Künstler
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artist'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [artists]
+      operationId: renameArtist
+      summary: Künstler umbenennen
+      description: |
+        Der Catalog veröffentlicht `vp.artist.renamed`; der Sorter verschiebt daraufhin den
+        Künstlerordner (ggf. in eine andere Buchstabengruppe). Der alte Name wird
+        automatisch als Alias behalten, wenn `keep_old_name_as_alias` gesetzt ist.
+        `409` bei Namenskonflikt.
+      x-ui-area: Künstler
+      x-nats-event:
+        subject: vp.artist.renamed
+        schema: schemas/events/artist.renamed.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/ArtistId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArtistRenameRequest'
+      responses:
+        '200':
+          description: Umbenannt (Ordner wird asynchron verschoben)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artist'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [artists]
+      operationId: deleteArtist
+      summary: Künstler ohne Videos entfernen
+      description: |
+        Nur erlaubt, wenn dem Künstler keine Videos zugeordnet sind (sonst `409`;
+        dann zusammenführen). Es werden keine Dateien bewegt.
+      x-ui-area: Künstler
+      x-nats-event:
+        subject: vp.artist.removed
+        schema: schemas/events/artist.removed.v1.schema.json
+      x-nats-pending: '#62'
+      parameters:
+        - $ref: '#/components/parameters/ArtistId'
+      responses:
+        '204':
+          description: Entfernt
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /artists/{artist_id}/aliases:
+    post:
+      tags: [artists]
+      operationId: addArtistAlias
+      summary: Alias zuordnen
+      description: '`409`, wenn der normalisierte Alias bereits einem Künstler oder Alias gehört.'
+      x-ui-area: Künstler
+      x-nats-event:
+        subject: vp.artist.alias_added
+        schema: schemas/events/artist.alias_added.v1.schema.json
+      x-nats-pending: '#62'
+      parameters:
+        - $ref: '#/components/parameters/ArtistId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AliasRequest'
+      responses:
+        '201':
+          description: Alias angelegt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artist'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /artists/{artist_id}/aliases/{alias}:
+    delete:
+      tags: [artists]
+      operationId: removeArtistAlias
+      summary: Alias entfernen
+      x-ui-area: Künstler
+      x-nats-event:
+        subject: vp.artist.alias_removed
+        schema: schemas/events/artist.alias_removed.v1.schema.json
+      x-nats-pending: '#62'
+      parameters:
+        - $ref: '#/components/parameters/ArtistId'
+        - name: alias
+          in: path
+          required: true
+          description: Alias in Anzeigeform oder als `alias_key` (URL-kodiert)
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Alias entfernt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artist'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /artists/{artist_id}/merge:
+    post:
+      tags: [artists]
+      operationId: mergeArtist
+      summary: Künstler zusammenführen
+      description: |
+        Führt den Künstler `artist_id` in `into_artist_id` zusammen. Name und Aliasse des
+        Quell-Künstlers werden Aliasse des Ziels; der Sorter verschiebt die Videos
+        (je Verschiebung ein Event, Design-Doc 7.3). Kollisionen erhalten ein Suffix.
+      x-ui-area: Künstler
+      x-nats-event:
+        subject: vp.artist.merged
+        schema: schemas/events/artist.merged.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/ArtistId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArtistMergeRequest'
+      responses:
+        '200':
+          description: Zusammengeführt; liefert den Ziel-Künstler
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artist'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /artists/prerun:
+    get:
+      tags: [artists]
+      operationId: getArtistPrerun
+      summary: Ergebnis des letzten Vorlaufs (Design-Doc 7.2)
+      description: Kandidatenliste aus dem letzten `vp.artist.prerun_completed`; `404`, wenn noch kein Vorlauf lief.
+      x-ui-area: Künstler
+      x-nats: none
+      responses:
+        '200':
+          description: Vorlauf
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrerunResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [artists]
+      operationId: startArtistPrerun
+      summary: Vorlauf starten
+      description: Der Sorter liest alle Dateinamen in der Inbox und sammelt Künstler aus Namen mit Trennzeichen.
+      x-ui-area: Künstler
+      x-nats-command:
+        subject: vp.artist.prerun
+        schema: schemas/commands/artist.prerun.v1.schema.json
+      x-nats-pending: '#1'
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /artists/import:
+    post:
+      tags: [artists]
+      operationId: importArtists
+      summary: Geprüfte Vorlauf-Kandidaten übernehmen
+      x-ui-area: Künstler
+      x-nats-command:
+        subject: vp.artist.import
+        schema: schemas/commands/artist.import.v1.schema.json
+      x-nats-pending: '#1'
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArtistImportRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ───────────────────────────── Papierkorb ─────────────────────────────
+  /trash:
+    get:
+      tags: [trash]
+      operationId: listTrash
+      summary: Einträge im Papierkorb mit Gesamtgröße
+      x-ui-area: Papierkorb
+      x-nats: none
+      parameters:
+        - name: kind
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/TrashKind'
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [added_at, -added_at, size_bytes, -size_bytes]
+            default: -added_at
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Einträge (nur solche, die noch im Papierkorb liegen)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrashPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /trash/summary:
+    get:
+      tags: [trash]
+      operationId: getTrashSummary
+      summary: Gesamtgröße und Anzahl je Art
+      x-ui-area: Papierkorb
+      x-nats: none
+      responses:
+        '200':
+          description: Zusammenfassung
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrashSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /trash/{trash_id}/restore:
+    post:
+      tags: [trash]
+      operationId: restoreTrash
+      summary: Wiederherstellen
+      description: '`409`, wenn der Eintrag bereits gelöscht oder wiederhergestellt ist oder das Ziel belegt ist.'
+      x-ui-area: Papierkorb
+      x-nats-command:
+        subject: vp.trash.restore
+        schema: schemas/commands/trash.restore.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/TrashId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /trash/{trash_id}/purge:
+    post:
+      tags: [trash]
+      operationId: purgeTrashEntry
+      summary: Einzelnen Eintrag endgültig löschen
+      description: 'Erfordert `confirm: true`. `409`, wenn bereits gelöscht oder wiederhergestellt.'
+      x-ui-area: Papierkorb
+      x-nats-command:
+        subject: vp.trash.purge
+        schema: schemas/commands/trash.purge.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/TrashId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PurgeConfirm'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /trash/purge:
+    post:
+      tags: [trash]
+      operationId: purgeTrashAll
+      summary: Papierkorb leeren (alle Einträge endgültig löschen)
+      description: |
+        Erfordert `confirm: true` und die aus `GET /trash/summary` bekannte Anzahl
+        `expected_count`; weicht sie ab (inzwischen neue Einträge), antwortet der Catalog mit `409`.
+      x-ui-area: Papierkorb
+      x-nats-command:
+        subject: vp.trash.purge
+        schema: schemas/commands/trash.purge.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PurgeAllConfirm'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # ───────────────────────────── Einstellungen ─────────────────────────────
+  /settings:
+    get:
+      tags: [settings]
+      operationId: listSettings
+      summary: Alle Konfigurationsschlüssel mit aktueller Revision
+      x-ui-area: Einstellungen
+      x-nats: none
+      responses:
+        '200':
+          description: Schlüssel
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ConfigEntry'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /settings/{key}:
+    get:
+      tags: [settings]
+      operationId: getSettings
+      summary: Konfiguration eines Service lesen
+      x-ui-area: Einstellungen
+      x-nats: none
+      parameters:
+        - $ref: '#/components/parameters/ConfigKey'
+      responses:
+        '200':
+          description: Aktueller Stand
+          headers:
+            ETag:
+              description: Revision im KV-Bucket
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigEntry'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [settings]
+      operationId: putSettings
+      summary: Konfiguration eines Service schreiben
+      description: |
+        Der Catalog prüft `value` gegen `schemas/config/<key>.schema.json`, schreibt in den
+        KV-Bucket `vp-config` und veröffentlicht `vp.config.changed` (Design-Doc 4.5).
+        Optimistische Sperre: `If-Match` mit der Revision aus `ETag`; bei veraltetem Stand `412`.
+        Ungültige Werte → `422` mit den Validierungsfehlern.
+      x-ui-area: Einstellungen
+      x-nats-event:
+        subject: vp.config.changed
+        schema: schemas/events/config.changed.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/ConfigKey'
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfigWriteRequest'
+      responses:
+        '200':
+          description: Gespeichert
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigEntry'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /settings/{key}/history:
+    get:
+      tags: [settings]
+      operationId: listSettingsHistory
+      summary: Versionsverlauf
+      x-ui-area: Einstellungen
+      x-nats: none
+      parameters:
+        - $ref: '#/components/parameters/ConfigKey'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Revisionen, neueste zuerst
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigRevisionPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /settings/{key}/history/{revision}:
+    get:
+      tags: [settings]
+      operationId: getSettingsRevision
+      summary: Eine ältere Revision lesen
+      x-ui-area: Einstellungen
+      x-nats: none
+      parameters:
+        - $ref: '#/components/parameters/ConfigKey'
+        - $ref: '#/components/parameters/Revision'
+      responses:
+        '200':
+          description: Revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigEntry'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /settings/{key}/history/{revision}/restore:
+    post:
+      tags: [settings]
+      operationId: restoreSettingsRevision
+      summary: Ältere Revision wiederherstellen
+      description: Schreibt den Stand der Revision als neue Revision (Verlauf bleibt erhalten) und veröffentlicht `vp.config.changed`.
+      x-ui-area: Einstellungen
+      x-nats-event:
+        subject: vp.config.changed
+        schema: schemas/events/config.changed.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/ConfigKey'
+        - $ref: '#/components/parameters/Revision'
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Wiederhergestellt als neue Revision
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigEntry'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /settings/sorter/test:
+    post:
+      tags: [settings]
+      operationId: testSortRules
+      summary: Live-Test der Sortierregeln an Beispielnamen
+      description: |
+        Wendet die Sortierregeln (Design-Doc 7.2) auf Beispielnamen an, ohne etwas zu
+        verschieben. Ohne `config` gilt die gespeicherte Sorter-Konfiguration, mit `config`
+        ein noch nicht gespeicherter Entwurf. Synchron; es wird kein Command ausgelöst
+        (der Catalog nutzt dieselbe Sortierlogik als Bibliotheksfunktion).
+      x-ui-area: Einstellungen
+      x-nats: none
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SortTestRequest'
+      responses:
+        '200':
+          description: Ergebnis je Name
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SortTestResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  # ───────────────────────────── Live / System ─────────────────────────────
+  /ws:
+    get:
+      tags: [live]
+      operationId: openLiveStream
+      summary: WebSocket-Live-Stream (Events, Heartbeats, Fortschritt)
+      description: |
+        WebSocket-Upgrade. Nachrichtenformat und Abo-Filter: siehe `docs/api/websocket.md`.
+        Die Sitzung wird über das Cookie geprüft; ohne Sitzung `401` vor dem Upgrade.
+      x-ui-area: [Dashboard, Services, Videos, Duplikate, Event-Log]
+      x-nats: none
+      responses:
+        '101':
+          description: Protokollwechsel zu WebSocket
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '426':
+          description: Upgrade auf WebSocket erforderlich
+  /health:
+    get:
+      tags: [system]
+      operationId: getHealth
+      summary: Lebenszeichen (ohne Anmeldung)
+      x-ui-area: System
+      x-nats: none
+      security: []
+      responses:
+        '200':
+          description: Catalog läuft
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok, degraded]
+                  nats_connected:
+                    type: boolean
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: vp_session
+
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 50
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaker Cursor aus `next_cursor`
+      schema:
+        type: string
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Vom Client erzeugter Schlüssel (z. B. ULID); Wiederholungen mit gleichem Schlüssel lösen kein zweites Command aus.
+      schema:
+        type: string
+        maxLength: 64
+    VideoId:
+      name: video_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    DuplicateId:
+      name: duplicate_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    RejectId:
+      name: reject_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    ArtistId:
+      name: artist_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    TrashId:
+      name: trash_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    Instance:
+      name: instance
+      in: path
+      required: true
+      description: Instanz-Kennung `<service>@<host>` (URL-kodiert), z. B. `encoder@macmini`
+      schema:
+        type: string
+        pattern: '^[a-z][a-z0-9-]*@[A-Za-z0-9._-]+$'
+    ConfigKey:
+      name: key
+      in: path
+      required: true
+      description: Schlüssel im KV-Bucket `vp-config` (je Service einer)
+      schema:
+        $ref: '#/components/schemas/ConfigKey'
+    Revision:
+      name: revision
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+
+  responses:
+    CommandAccepted:
+      description: Command an NATS übergeben; Ergebnis folgt als Event
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/CommandAccepted'
+    BadRequest:
+      description: Ungültige Anfrage
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: Nicht angemeldet oder Anmeldung fehlgeschlagen
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Nicht gefunden
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: Zustand erlaubt die Aktion nicht
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PreconditionFailed:
+      description: Revision veraltet (`If-Match` passt nicht)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ValidationFailed:
+      description: Wert verletzt das Konfigurationsschema
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    TooManyRequests:
+      description: Zu viele Anmeldeversuche
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    # ── Grundtypen (nach #1 → schemas/defs) ──
+    Ulid:
+      type: string
+      pattern: '^[0-9A-HJKMNP-TV-Z]{26}$'
+      examples: [01JD7X3K9V5T2M8Q4R6W0YBNCE]
+    LogicalPath:
+      description: Pfad relativ zu `storage_root` (Design-Doc 3.3); nie absolut.
+      type: string
+      pattern: '^(?!/)(?!.*(^|/)\.\.(/|$)).+$'
+      examples: [library/jkl/Lena Muster/Sommerlied.mp4]
+    ServiceName:
+      type: string
+      enum: [analyzer, hash-worker, matcher, encoder, sorter, catalog, download]
+    ConfigKey:
+      type: string
+      enum: [analyzer, hash-service, encoder, sorter, catalog]
+    VideoStatus:
+      description: Zustandsmaschine aus Design-Doc 10
+      type: string
+      enum: [DISCOVERED, INGESTED, PROBED, HASH_QUEUED, HASHED, DUPLICATE, ENCODE_QUEUED, ENCODING, VERIFIED, STORED, UNORGANIZED, REJECTED, DISCARDED, REPLACED]
+    RejectReason:
+      description: Reason-Codes aus Design-Doc 5.2
+      type: string
+      enum: [UNSUPPORTED_EXTENSION, PROBE_FAILED, NO_VIDEO_STREAM, TOO_SHORT, HASH_FAILED, ENCODE_FAILED, VERIFY_FAILED, SORT_NO_RULE, MANUAL]
+    MatchType:
+      type: string
+      enum: [exact, perceptual, partial]
+    DuplicateStatus:
+      type: string
+      enum: [OPEN, REPLACED, DISCARDED, NOT_DUPLICATE]
+    DuplicateAction:
+      description: Aktionen aus Design-Doc 5.8
+      type: string
+      enum: [replace, discard, not_duplicate, defer]
+    TrashKind:
+      type: string
+      enum: [original, replaced, discarded_duplicate, reject]
+    SortRule:
+      type: string
+      enum: [separator, artist_list, manual, unorganized]
+    ArtistSource:
+      type: string
+      enum: [separator, import, manual]
+
+    Problem:
+      description: RFC 9457 Problem Details
+      type: object
+      required: [title, status]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          default: about:blank
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        errors:
+          description: Validierungsfehler (bei `400`/`422`)
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [pointer, message]
+            properties:
+              pointer:
+                description: JSON Pointer auf das fehlerhafte Feld
+                type: string
+              message:
+                type: string
+
+    CommandAccepted:
+      type: object
+      additionalProperties: false
+      required: [command_id, subject, accepted_at]
+      properties:
+        command_id:
+          description: ULID des Commands; die Folge-Events tragen sie als `causation_id`.
+          allOf:
+            - $ref: '#/components/schemas/Ulid'
+        subject:
+          type: string
+          examples: [vp.duplicate.resolve]
+        accepted_at:
+          type: string
+          format: date-time
+        correlation_id:
+          description: Korrelations-ID des betroffenen Videos, falls vorhanden
+          allOf:
+            - $ref: '#/components/schemas/Ulid'
+
+    Page:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        next_cursor:
+          type: [string, 'null']
+        total:
+          description: Gesamtanzahl der Treffer (falls günstig ermittelbar)
+          type: integer
+          minimum: 0
+
+    # ── Auth ──
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 1
+        password:
+          type: string
+          minLength: 1
+          format: password
+    SessionInfo:
+      type: object
+      additionalProperties: false
+      required: [username, expires_at]
+      properties:
+        username:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    # ── Dashboard ──
+    Dashboard:
+      type: object
+      additionalProperties: false
+      required: [generated_at, window, queues, active_encodes, throughput, storage_saved_bytes, error_rate, stalled_count]
+      properties:
+        generated_at:
+          type: string
+          format: date-time
+        window:
+          type: string
+        queues:
+          description: Anzahl Videos je Zwischenzustand
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [status, count]
+            properties:
+              status:
+                $ref: '#/components/schemas/VideoStatus'
+              count:
+                type: integer
+                minimum: 0
+              oldest_since:
+                type: [string, 'null']
+                format: date-time
+        active_encodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/EncodeProgress'
+        throughput:
+          type: object
+          additionalProperties: false
+          required: [videos_stored, bytes_in, seconds_encoded]
+          properties:
+            videos_stored:
+              type: integer
+              minimum: 0
+            bytes_in:
+              type: integer
+              minimum: 0
+            seconds_encoded:
+              description: Summe der Videodauer, die im Fenster kodiert wurde
+              type: number
+              minimum: 0
+            videos_per_hour:
+              type: number
+              minimum: 0
+        storage_saved_bytes:
+          description: Summe `src_size_bytes − size_bytes` aller gespeicherten Videos
+          type: integer
+        error_rate:
+          description: Anteil Rejects an allen abgeschlossenen Videos im Fenster (0–1)
+          type: number
+          minimum: 0
+          maximum: 1
+        stalled_count:
+          type: integer
+          minimum: 0
+        open_duplicates:
+          type: integer
+          minimum: 0
+        open_rejects:
+          type: integer
+          minimum: 0
+        unsorted_count:
+          type: integer
+          minimum: 0
+    EncodeProgress:
+      description: Stand eines laufenden Encodes (aus `vp.encode.started`/`.progress`)
+      type: object
+      additionalProperties: false
+      required: [video_id, profile, instance, percent, started_at]
+      properties:
+        video_id:
+          type: integer
+        original_name:
+          type: string
+        profile:
+          type: string
+          examples: [av1-svt-essential]
+        instance:
+          type: string
+          examples: [encoder@macmini]
+        percent:
+          type: number
+          minimum: 0
+          maximum: 100
+        fps:
+          type: number
+        speed:
+          description: Vielfaches der Echtzeit
+          type: number
+        eta_s:
+          type: [number, 'null']
+        started_at:
+          type: string
+          format: date-time
+
+    # ── Services ──
+    ServiceInstance:
+      description: Zusammengefasster Stand aus `vp.service.heartbeat`
+      type: object
+      additionalProperties: false
+      required: [instance, service, host, version, status, last_heartbeat_at, paused]
+      properties:
+        instance:
+          description: '`<service>@<host>`'
+          type: string
+        service:
+          $ref: '#/components/schemas/ServiceName'
+        host:
+          type: string
+        version:
+          type: string
+        status:
+          description: '`offline`, wenn der letzte Heartbeat älter als das eingestellte Zeitlimit ist'
+          type: string
+          enum: [online, degraded, offline]
+        status_detail:
+          description: z. B. „SMB-Freigabe nicht erreichbar“ (Design-Doc 3.3)
+          type: [string, 'null']
+        paused:
+          type: boolean
+        last_heartbeat_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        capabilities:
+          $ref: '#/components/schemas/Capabilities'
+        load:
+          type: object
+          additionalProperties: false
+          properties:
+            active_jobs:
+              type: integer
+              minimum: 0
+            max_jobs:
+              type: integer
+              minimum: 0
+            cpu_percent:
+              type: number
+              minimum: 0
+            mem_bytes:
+              type: integer
+              minimum: 0
+    Capabilities:
+      description: Fähigkeiten laut Heartbeat (Design-Doc 4.4)
+      type: object
+      additionalProperties: false
+      properties:
+        platform:
+          type: string
+          examples: [aarch64-apple-darwin]
+        encoders:
+          type: array
+          items:
+            type: string
+        profiles:
+          description: Abonnierte Encoder-Profile
+          type: array
+          items:
+            type: string
+        hwaccel:
+          type: array
+          items:
+            type: string
+            examples: [videotoolbox, qsv]
+        parallel_jobs:
+          type: integer
+          minimum: 0
+
+    # ── Events ──
+    EventEnvelope:
+      description: Umschlag nach Design-Doc 4.2 (nach #1 → `schemas/envelope.schema.json`)
+      type: object
+      additionalProperties: false
+      required: [id, type, version, source, time, data]
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        type:
+          type: string
+          examples: [video.hashed]
+        version:
+          type: integer
+          minimum: 1
+        source:
+          type: string
+          examples: [analyzer@nas-01]
+        time:
+          type: string
+          format: date-time
+        subject:
+          type: [string, 'null']
+          examples: [video/4711]
+        correlation_id:
+          oneOf:
+            - $ref: '#/components/schemas/Ulid'
+            - type: 'null'
+        causation_id:
+          oneOf:
+            - $ref: '#/components/schemas/Ulid'
+            - type: 'null'
+        data:
+          description: Payload gemäß `schemas/events/<type>.v<version>.schema.json`
+          type: object
+    EventPage:
+      allOf:
+        - $ref: '#/components/schemas/Page'
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/EventEnvelope'
+
+    # ── Videos ──
+    ProbeInfo:
+      description: Ergebnis von `ffprobe` (entspricht den `src_*`- bzw. Ergebnisfeldern aus 8.2; nach #1 → `schemas/defs/probe-info`)
+      type: object
+      additionalProperties: false
+      properties:
+        container:
+          type: [string, 'null']
+        video_codec:
+          type: [string, 'null']
+        audio_codecs:
+          type: array
+          items:
+            type: string
+        size_bytes:
+          type: [integer, 'null']
+          minimum: 0
+        bitrate:
+          type: [integer, 'null']
+          minimum: 0
+        width:
+          type: [integer, 'null']
+          minimum: 0
+        height:
+          type: [integer, 'null']
+          minimum: 0
+        fps:
+          type: [number, 'null']
+          minimum: 0
+        bit_depth:
+          type: [integer, 'null']
+          minimum: 0
+        hdr:
+          type: [string, 'null']
+          examples: [HDR10]
+        duration_s:
+          type: [number, 'null']
+          minimum: 0
+    VideoSummary:
+      type: object
+      additionalProperties: false
+      required: [id, correlation_id, original_name, status, created_at, updated_at]
+      properties:
+        id:
+          type: integer
+        correlation_id:
+          $ref: '#/components/schemas/Ulid'
+        original_name:
+          type: string
+        status:
+          $ref: '#/components/schemas/VideoStatus'
+        stalled:
+          type: boolean
+        stored_path:
+          oneOf:
+            - $ref: '#/components/schemas/LogicalPath'
+            - type: 'null'
+        artist:
+          oneOf:
+            - $ref: '#/components/schemas/ArtistRef'
+            - type: 'null'
+        title:
+          type: [string, 'null']
+        duration_s:
+          type: [number, 'null']
+        width:
+          type: [integer, 'null']
+        height:
+          type: [integer, 'null']
+        video_codec:
+          type: [string, 'null']
+        size_bytes:
+          type: [integer, 'null']
+        src_size_bytes:
+          type: [integer, 'null']
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    VideoPage:
+      allOf:
+        - $ref: '#/components/schemas/Page'
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/VideoSummary'
+    VideoDetail:
+      type: object
+      additionalProperties: false
+      required: [id, correlation_id, original_name, origin, status, sha256_original, source, created_at, updated_at]
+      properties:
+        id:
+          type: integer
+        correlation_id:
+          $ref: '#/components/schemas/Ulid'
+        original_name:
+          type: string
+        inbox_relpath:
+          type: [string, 'null']
+        origin:
+          type: string
+          enum: [manual, download]
+        origin_ref:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/VideoStatus'
+        stalled:
+          type: boolean
+        status_since:
+          type: string
+          format: date-time
+        stored_path:
+          oneOf:
+            - $ref: '#/components/schemas/LogicalPath'
+            - type: 'null'
+        replaced_by:
+          type: [integer, 'null']
+        replaces:
+          type: [integer, 'null']
+        sha256_original:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        sha256_stored:
+          type: [string, 'null']
+          pattern: '^[0-9a-f]{64}$'
+        source:
+          $ref: '#/components/schemas/ProbeInfo'
+        result:
+          oneOf:
+            - $ref: '#/components/schemas/ProbeInfo'
+            - type: 'null'
+        encode:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              properties:
+                profile:
+                  type: string
+                settings:
+                  description: inkl. Encoder-Version und Host
+                  type: object
+                encoded_on:
+                  type: string
+                encode_seconds:
+                  type: number
+        sort:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [title, rule]
+              properties:
+                artist:
+                  oneOf:
+                    - $ref: '#/components/schemas/ArtistRef'
+                    - type: 'null'
+                title:
+                  type: string
+                rule:
+                  $ref: '#/components/schemas/SortRule'
+                suggested_artist:
+                  oneOf:
+                    - $ref: '#/components/schemas/ArtistRef'
+                    - type: 'null'
+        warnings:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            required: [code, message]
+            properties:
+              code:
+                type: string
+              message:
+                type: string
+        open_duplicate_id:
+          type: [integer, 'null']
+        open_reject_id:
+          type: [integer, 'null']
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    JobRetryRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        profile:
+          description: Optional anderes Encoder-Profil für die Wiederholung
+          type: string
+        reason:
+          type: string
+          maxLength: 500
+    JobCancelRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+
+    # ── Duplikate ──
+    QualityComparison:
+      description: Qualitätsvergleich nach Design-Doc 5.7 (nach #1 → `schemas/defs/quality-comparison`)
+      type: object
+      additionalProperties: false
+      required: [new_is_better, criteria]
+      properties:
+        new_is_better:
+          type: boolean
+        criteria:
+          type: array
+          description: In der eingestellten Reihenfolge
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, new_value, existing_value, winner]
+            properties:
+              name:
+                type: string
+                enum: [resolution, duration, bit_depth_hdr, effective_quality, audio]
+              new_value: {}
+              existing_value: {}
+              weight:
+                type: number
+              winner:
+                type: string
+                enum: [new, existing, equal]
+    DuplicateSummary:
+      type: object
+      additionalProperties: false
+      required: [id, status, match_type, new_video, existing_video, detected_at]
+      properties:
+        id:
+          type: integer
+        status:
+          $ref: '#/components/schemas/DuplicateStatus'
+        match_type:
+          $ref: '#/components/schemas/MatchType'
+        query_match_pct:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 100
+        target_match_pct:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 100
+        new_is_better:
+          type: [boolean, 'null']
+        new_video:
+          $ref: '#/components/schemas/VideoSummary'
+        existing_video:
+          $ref: '#/components/schemas/VideoSummary'
+        detected_at:
+          type: string
+          format: date-time
+        resolved_by:
+          type: [string, 'null']
+        resolved_at:
+          type: [string, 'null']
+          format: date-time
+    DuplicateDetail:
+      allOf:
+        - $ref: '#/components/schemas/DuplicateSummary'
+        - type: object
+          required: [new_source, existing_source, matched_segments]
+          properties:
+            new_source:
+              $ref: '#/components/schemas/ProbeInfo'
+            existing_source:
+              description: Quell-Metadaten (`src_*`) des Bestandsvideos, nicht der kodierten Datei (5.7)
+              allOf:
+                - $ref: '#/components/schemas/ProbeInfo'
+            comparison:
+              oneOf:
+                - $ref: '#/components/schemas/QualityComparison'
+                - type: 'null'
+            thresholds:
+              description: Beim Matching verwendete Schwellwerte (5.5)
+              type: object
+              additionalProperties:
+                type: number
+            matched_segments:
+              description: |
+                Übereinstimmende Stellen für die Vorschaubilder. Bilder über
+                `GET /videos/{video_id}/thumbnail?t=<new_t_s|existing_t_s>`.
+              type: array
+              maxItems: 12
+              items:
+                type: object
+                additionalProperties: false
+                required: [new_t_s, existing_t_s]
+                properties:
+                  new_t_s:
+                    type: number
+                    minimum: 0
+                  existing_t_s:
+                    type: number
+                    minimum: 0
+                  distance:
+                    description: Hamming-Distanz der Frame-Hashes
+                    type: integer
+                    minimum: 0
+                    maximum: 256
+    DuplicatePage:
+      allOf:
+        - $ref: '#/components/schemas/Page'
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/DuplicateSummary'
+    DuplicateResolveRequest:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action:
+          $ref: '#/components/schemas/DuplicateAction'
+        note:
+          type: string
+          maxLength: 500
+
+    # ── Rejects ──
+    Reject:
+      type: object
+      additionalProperties: false
+      required: [id, file_path, reason_code, service, created_at, resolved]
+      properties:
+        id:
+          type: integer
+        video_id:
+          type: [integer, 'null']
+        original_name:
+          type: [string, 'null']
+        file_path:
+          $ref: '#/components/schemas/LogicalPath'
+        reason_code:
+          $ref: '#/components/schemas/RejectReason'
+        reason_detail:
+          description: z. B. stderr-Auszug
+          type: [string, 'null']
+        service:
+          type: string
+        event_id:
+          oneOf:
+            - $ref: '#/components/schemas/Ulid'
+            - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+        resolved:
+          type: [string, 'null']
+          enum: [RETRIED, DELETED, null]
+    RejectPage:
+      allOf:
+        - $ref: '#/components/schemas/Page'
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/Reject'
+
+    # ── Unsortiert ──
+    UnsortedItem:
+      type: object
+      additionalProperties: false
+      required: [video, title]
+      properties:
+        video:
+          $ref: '#/components/schemas/VideoSummary'
+        inbox_relpath:
+          type: [string, 'null']
+        title:
+          description: Aktuell abgeleiteter Titel
+          type: string
+        suggestion:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [artist, title]
+              properties:
+                artist:
+                  $ref: '#/components/schemas/ArtistRef'
+                title:
+                  description: Titel nach Abtrennen des Künstlers
+                  type: string
+    UnsortedPage:
+      allOf:
+        - $ref: '#/components/schemas/Page'
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/UnsortedItem'
+    SuggestionGroup:
+      type: object
+      additionalProperties: false
+      required: [artist, video_ids]
+      properties:
+        artist:
+          $ref: '#/components/schemas/ArtistRef'
+        video_ids:
+          type: array
+          items:
+            type: integer
+    SuggestionConfirmRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      maxProperties: 1
+      properties:
+        video_ids:
+          type: array
+          minItems: 1
+          items:
+            type: integer
+        artist_id:
+          description: Alle offenen Vorschläge dieses Künstlers bestätigen
+          type: integer
+    SortAssignRequest:
+      type: object
+      additionalProperties: false
+      required: [title]
+      oneOf:
+        - required: [artist_id]
+        - required: [artist_name]
+      properties:
+        artist_id:
+          type: integer
+        artist_name:
+          type: string
+          minLength: 1
+        title:
+          type: string
+          minLength: 1
+
+    # ── Künstler ──
+    ArtistRef:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+    Artist:
+      type: object
+      additionalProperties: false
+      required: [id, name, match_key, group, aliases, source, video_count, created_at]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        match_key:
+          type: string
+        group:
+          description: Buchstabengruppe (7.1), z. B. `jkl`
+          type: string
+        aliases:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [alias, alias_key]
+            properties:
+              alias:
+                type: string
+              alias_key:
+                type: string
+        source:
+          $ref: '#/components/schemas/ArtistSource'
+        video_count:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+    ArtistPage:
+      allOf:
+        - $ref: '#/components/schemas/Page'
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/Artist'
+    ArtistCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        aliases:
+          type: array
+          items:
+            type: string
+            minLength: 1
+    ArtistRenameRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        keep_old_name_as_alias:
+          type: boolean
+          default: true
+    AliasRequest:
+      type: object
+      additionalProperties: false
+      required: [alias]
+      properties:
+        alias:
+          type: string
+          minLength: 1
+    ArtistMergeRequest:
+      type: object
+      additionalProperties: false
+      required: [into_artist_id]
+      properties:
+        into_artist_id:
+          type: integer
+    PrerunResult:
+      type: object
+      additionalProperties: false
+      required: [status, candidates]
+      properties:
+        status:
+          type: string
+          enum: [running, completed, failed]
+        command_id:
+          $ref: '#/components/schemas/Ulid'
+        started_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: [string, 'null']
+          format: date-time
+        files_scanned:
+          type: integer
+          minimum: 0
+        candidates:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, file_count, known]
+            properties:
+              name:
+                type: string
+              file_count:
+                type: integer
+                minimum: 1
+              examples:
+                type: array
+                maxItems: 5
+                items:
+                  type: string
+              known:
+                description: Bereits in der Künstlerliste (Name oder Alias)
+                type: boolean
+              similar_to:
+                description: Ähnliche bekannte Künstler (Tippfehler, Schreibweisen)
+                type: array
+                items:
+                  $ref: '#/components/schemas/ArtistRef'
+    ArtistImportRequest:
+      type: object
+      additionalProperties: false
+      required: [artists]
+      properties:
+        artists:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [name]
+            properties:
+              name:
+                type: string
+                minLength: 1
+              alias_of:
+                description: Statt als neuer Künstler als Alias eines bestehenden übernehmen
+                type: integer
+
+    # ── Papierkorb ──
+    TrashEntry:
+      type: object
+      additionalProperties: false
+      required: [id, path, kind, size_bytes, added_at]
+      properties:
+        id:
+          type: integer
+        video_id:
+          type: [integer, 'null']
+        original_name:
+          type: [string, 'null']
+        path:
+          $ref: '#/components/schemas/LogicalPath'
+        kind:
+          $ref: '#/components/schemas/TrashKind'
+        size_bytes:
+          type: integer
+          minimum: 0
+        added_at:
+          type: string
+          format: date-time
+    TrashPage:
+      allOf:
+        - $ref: '#/components/schemas/Page'
+        - type: object
+          required: [total_size_bytes]
+          properties:
+            total_size_bytes:
+              description: Gesamtgröße aller Einträge im Papierkorb (unabhängig vom Filter)
+              type: integer
+              minimum: 0
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/TrashEntry'
+    TrashSummary:
+      type: object
+      additionalProperties: false
+      required: [count, total_size_bytes, by_kind]
+      properties:
+        count:
+          type: integer
+          minimum: 0
+        total_size_bytes:
+          type: integer
+          minimum: 0
+        oldest_added_at:
+          type: [string, 'null']
+          format: date-time
+        by_kind:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, count, size_bytes]
+            properties:
+              kind:
+                $ref: '#/components/schemas/TrashKind'
+              count:
+                type: integer
+                minimum: 0
+              size_bytes:
+                type: integer
+                minimum: 0
+    PurgeConfirm:
+      type: object
+      additionalProperties: false
+      required: [confirm]
+      properties:
+        confirm:
+          const: true
+    PurgeAllConfirm:
+      type: object
+      additionalProperties: false
+      required: [confirm, expected_count]
+      properties:
+        confirm:
+          const: true
+        expected_count:
+          type: integer
+          minimum: 0
+
+    # ── Einstellungen ──
+    ConfigEntry:
+      type: object
+      additionalProperties: false
+      required: [key, revision, value, updated_at]
+      properties:
+        key:
+          $ref: '#/components/schemas/ConfigKey'
+        revision:
+          type: integer
+          minimum: 1
+        value:
+          description: Konfiguration gemäß `schemas/config/<key>.schema.json`
+          type: object
+        schema_ref:
+          type: string
+          examples: [schemas/config/sorter.schema.json]
+        updated_at:
+          type: string
+          format: date-time
+        updated_by:
+          type: [string, 'null']
+        comment:
+          type: [string, 'null']
+    ConfigRevisionPage:
+      allOf:
+        - $ref: '#/components/schemas/Page'
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [revision, updated_at]
+                properties:
+                  revision:
+                    type: integer
+                    minimum: 1
+                  updated_at:
+                    type: string
+                    format: date-time
+                  updated_by:
+                    type: [string, 'null']
+                  comment:
+                    type: [string, 'null']
+                  operation:
+                    type: string
+                    enum: [put, restore]
+                  restored_from:
+                    type: [integer, 'null']
+    ConfigWriteRequest:
+      type: object
+      additionalProperties: false
+      required: [value]
+      properties:
+        value:
+          type: object
+        comment:
+          type: string
+          maxLength: 500
+    SortTestRequest:
+      type: object
+      additionalProperties: false
+      required: [names]
+      properties:
+        names:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            type: string
+            minLength: 1
+            examples: [Lena Muster - Sommerlied.mp4]
+        config:
+          description: Entwurf der Sorter-Konfiguration; ohne Angabe gilt die gespeicherte
+          type: object
+    SortTestResponse:
+      type: object
+      additionalProperties: false
+      required: [results]
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, rule, title, target_path]
+            properties:
+              name:
+                type: string
+              rule:
+                $ref: '#/components/schemas/SortRule'
+              artist:
+                type: [string, 'null']
+              artist_is_new:
+                description: Würde über die Trennzeichen-Regel neu angelegt
+                type: boolean
+              matched_alias:
+                type: [string, 'null']
+              title:
+                type: string
+              group:
+                type: [string, 'null']
+              target_path:
+                $ref: '#/components/schemas/LogicalPath'

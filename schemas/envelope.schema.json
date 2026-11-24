@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Event-Umschlag",
+  "description": "Einheitlicher Umschlag aller Events und Commands (Design-Doc 4.2, angelehnt an CloudEvents). 'data' wird gegen das Payload-Schema <kind>/<type>.v<version>.schema.json geprüft; die Zuordnung steht in catalog.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "type",
+    "version",
+    "source",
+    "time",
+    "data"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "defs/ulid.schema.json",
+      "description": "Eindeutige, zeitlich sortierbare ID; zugleich Nats-Msg-Id für die JetStream-Deduplizierung."
+    },
+    "type": {
+      "type": "string",
+      "description": "Event-Typ = NATS-Subject ohne Präfix 'vp.' und ohne Profil-Suffix, z. B. 'video.hashed' für vp.video.hashed, 'encode.requested' für vp.encode.requested.<profil>.",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Schema-Version des Payloads."
+    },
+    "source": {
+      "type": "string",
+      "description": "Erzeuger als <service>@<host>, z. B. 'analyzer@nas-01'.",
+      "pattern": "^(analyzer|hash-worker|matcher|encoder|sorter|catalog|download)@[A-Za-z0-9][A-Za-z0-9._-]{0,252}$"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Erzeugungszeitpunkt nach RFC 3339 in UTC mit 'Z'.",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+    },
+    "subject": {
+      "type": "string",
+      "description": "Betroffenes Objekt als <art>/<id>, z. B. 'video/01JD7W…', 'trash/01JD…', 'artist/lena muster', 'service/encoder'.",
+      "pattern": "^[a-z][a-z0-9-]*/.+$"
+    },
+    "correlation_id": {
+      "$ref": "defs/ulid.schema.json",
+      "description": "Gleich für alle Events eines Videos (= Video-ID). Bei Events ohne Videobezug die ID des auslösenden Ursprungs-Events oder weggelassen."
+    },
+    "causation_id": {
+      "$ref": "defs/ulid.schema.json",
+      "description": "ID des Events/Commands, das dieses ausgelöst hat; fehlt bei Ursprungs-Events."
+    },
+    "data": {
+      "type": "object",
+      "description": "Payload; Schema abhängig von type und version."
+    }
+  }
+}

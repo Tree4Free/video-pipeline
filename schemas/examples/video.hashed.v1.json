@@ -1,0 +1,38 @@
+{
+  "id": "01JD7X0000000000000000003A",
+  "type": "video.hashed",
+  "version": 1,
+  "source": "hash-worker@nas-01",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "video/01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "correlation_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "causation_id": "01JD7X00000000000000000039",
+  "data": {
+    "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+    "sha256": "f4bdd1df6803c97926a518d06b8c2d0891c4d00228b3d64b9be49d81d2c879d9",
+    "hash_method": "pdqhash-ffmpeg/0.2.5+qsv",
+    "sample_interval_s": 1.0,
+    "frame_dedupe_distance": 10,
+    "duration_s": 912.48,
+    "frames": [
+      {
+        "frame_number": 0,
+        "timestamp_s": 0.0,
+        "quality": 87,
+        "pdq_hash": "f8f8f0cee0f4a84f06370a32038f67f0b36e2ed596623e1d33e6339ce4cd1cc3"
+      },
+      {
+        "frame_number": 3,
+        "timestamp_s": 3.0,
+        "quality": 92,
+        "pdq_hash": "a5a5a5a5d2d2d2d26969696996969696b4b4b4b44b4b4b4b2d2d2d2dd2d2d2d2"
+      },
+      {
+        "frame_number": 4,
+        "timestamp_s": 4.0,
+        "quality": 90,
+        "pdq_hash": "0f0f0f0ff0f0f0f00f0f0f0ff0f0f0f03c3c3c3cc3c3c3c33c3c3c3cc3c3c3c3"
+      }
+    ]
+  }
+}

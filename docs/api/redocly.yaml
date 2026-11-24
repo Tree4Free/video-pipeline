@@ -1,0 +1,6 @@
+extends:
+  - recommended
+rules:
+  # /ws antwortet mit 101 (WebSocket-Upgrade), /health ist öffentlich ohne 4xx.
+  operation-2xx-response: warn
+  operation-4xx-response: warn

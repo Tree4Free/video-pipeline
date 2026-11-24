@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.artist.merged",
+  "description": "Künstler wurden zusammengeführt; die Quellnamen werden Aliasse des Ziels (Design-Doc 7.3).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "source_names",
+    "target_name"
+  ],
+  "properties": {
+    "source_names": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "../defs/artist-name.schema.json"
+      }
+    },
+    "target_name": {
+      "$ref": "../defs/artist-name.schema.json"
+    },
+    "moves": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs/path-move.schema.json"
+      },
+      "description": "Ordner-Verschiebungen in der Bibliothek, die dabei ausgeführt wurden."
+    }
+  }
+}

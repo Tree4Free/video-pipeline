@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.video.probed",
+  "description": "ffprobe-Ergebnis des Originals (Design-Doc 5.2); wird zu den src_*-Feldern.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "probe"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "probe": {
+      "$ref": "../defs/probe-info.schema.json"
+    }
+  }
+}
