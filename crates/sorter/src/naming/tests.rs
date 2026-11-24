@@ -322,6 +322,14 @@ fn letter_groups_are_configurable() {
     assert_eq!(letter_group("Zoe", &cfg), "n-z");
     assert_eq!(letter_group("", &cfg), "#");
 
+    // Gruppennamen in Großbuchstaben werden ohne Unterscheidung verglichen.
+    let upper = SorterConfig {
+        letter_groups: vec!["ABC".into(), "DEF".into()],
+        ..SorterConfig::default()
+    };
+    assert_eq!(letter_group("anna", &upper), "ABC");
+    assert_eq!(letter_group("Dora", &upper), "DEF");
+
     let cfg = SorterConfig::default();
     for (artist, group) in [
         ("anna", "abc"),
@@ -528,6 +536,8 @@ fn normalize_rules() {
         (".mp4", ".mp4"),
         ("archiv.tar.gz", "archiv.tar"),
         ("x.toolongext", "x.toolongext"),
+        ("Vol.2", "Vol.2"),
+        ("Clip.3gp", "Clip"),
     ];
     for (raw, expected) in cases {
         assert_eq!(normalize_file_name(raw), expected, "{raw:?}");

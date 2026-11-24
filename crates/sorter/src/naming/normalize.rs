@@ -11,13 +11,15 @@ const MAX_EXTENSION_CHARS: usize = 5;
 /// Entfernt eine Dateiendung (`.mp4`, `.mkv`, …), falls vorhanden.
 ///
 /// Als Endung gilt nur ein letzter Punkt mit 1–5 alphanumerischen ASCII-Zeichen
-/// dahinter und nicht-leerem Rest davor, damit z. B. „Vol. 2“ erhalten bleibt.
+/// (mindestens ein Buchstabe) dahinter und nicht-leerem Rest davor, damit z. B.
+/// „Vol. 2“ und „Vol.2“ erhalten bleiben.
 pub fn strip_extension(name: &str) -> &str {
     match name.rfind('.') {
         Some(pos) if pos > 0 => {
             let ext = &name[pos + 1..];
             if (1..=MAX_EXTENSION_CHARS).contains(&ext.len())
                 && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+                && ext.bytes().any(|b| b.is_ascii_alphabetic())
             {
                 &name[..pos]
             } else {

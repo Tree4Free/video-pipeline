@@ -27,7 +27,10 @@ pub fn letter_group(artist: &str, cfg: &SorterConfig) -> String {
     let mut chars = lower.chars();
     if let (Some(c), None) = (chars.next(), chars.next())
         && c.is_ascii_lowercase()
-        && let Some(group) = cfg.letter_groups.iter().find(|g| g.contains(c))
+        && let Some(group) = cfg
+            .letter_groups
+            .iter()
+            .find(|g| g.to_lowercase().contains(c))
     {
         return group.clone();
     }
