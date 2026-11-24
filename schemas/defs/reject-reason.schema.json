@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Reject-Reason-Code",
+  "description": "Begründung einer Abweisung (Design-Doc 5.2).",
+  "type": "string",
+  "enum": [
+    "UNSUPPORTED_EXTENSION",
+    "PROBE_FAILED",
+    "NO_VIDEO_STREAM",
+    "TOO_SHORT",
+    "HASH_FAILED",
+    "ENCODE_FAILED",
+    "VERIFY_FAILED",
+    "SORT_NO_RULE",
+    "MANUAL"
+  ]
+}

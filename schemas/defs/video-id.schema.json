@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Video-ID",
+  "description": "Fachliche ID eines Videos: eine ULID, die der Analyzer beim Ingest vergibt. Sie ist zugleich die correlation_id aller Events dieses Videos und der Ordnername in work/, staging/, duplicates/, rejected/ und trash/. Die interne INTEGER-ID der Catalog-DB erscheint nie in Events.",
+  "$ref": "ulid.schema.json"
+}

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Match-Schwellwerte",
+  "description": "Beim Matching verwendete Schwellwerte (Design-Doc 5.5); werden mit dem Ergebnis gespeichert (duplicates.thresholds).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "distance_tolerance",
+    "quality_tolerance",
+    "match_percent_duplicate",
+    "match_percent_partial",
+    "candidate_min_hits"
+  ],
+  "properties": {
+    "distance_tolerance": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 256,
+      "description": "Max. Hamming-Distanz zweier Frame-Hashes."
+    },
+    "quality_tolerance": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Frames mit geringerer PDQ-Qualität werden ignoriert."
+    },
+    "match_percent_duplicate": {
+      "$ref": "percent.schema.json",
+      "description": "Übereinstimmung in beide Richtungen ≥ Wert → Duplikat."
+    },
+    "match_percent_partial": {
+      "$ref": "percent.schema.json",
+      "description": "Übereinstimmung nur in eine Richtung ≥ Wert → Ausschnitt."
+    },
+    "candidate_min_hits": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Mindesttreffer in der Stichprobe für einen Kandidaten."
+    }
+  }
+}

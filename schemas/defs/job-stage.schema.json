@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Verarbeitungsstufe",
+  "description": "Stufe der Pipeline, auf die sich vp.job.retry / vp.job.cancel beziehen; bestimmt den betroffenen Service (ingest/probe/match-Entscheidung → Analyzer, hash → Hash-Worker, match → Matcher, encode/verify → Encoder, sort → Sorter).",
+  "type": "string",
+  "enum": [
+    "ingest",
+    "probe",
+    "hash",
+    "match",
+    "encode",
+    "verify",
+    "sort"
+  ]
+}

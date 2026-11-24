@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.match.completed",
+  "description": "Ergebnis des Matchings eines Videos gegen den Index (Design-Doc 5.4). Leere candidates = kein Duplikat. Paare aus der Ausnahmeliste filtert der Matcher selbst heraus. Das Video ist danach im Index aufgenommen.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "sha256",
+    "thresholds",
+    "candidates"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "sha256": {
+      "$ref": "../defs/sha256.schema.json"
+    },
+    "thresholds": {
+      "$ref": "../defs/match-thresholds.schema.json"
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs/match-candidate.schema.json"
+      },
+      "description": "Treffer, bester zuerst (exact vor perceptual vor partial, dann nach Prozentwerten)."
+    },
+    "index_size_videos": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Anzahl Videos im Index nach Aufnahme (Diagnose)."
+    }
+  }
+}

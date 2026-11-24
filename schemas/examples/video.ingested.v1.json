@@ -1,0 +1,19 @@
+{
+  "id": "01JD7X00000000000000000036",
+  "type": "video.ingested",
+  "version": 1,
+  "source": "analyzer@nas-01",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "video/01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "correlation_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "causation_id": "01JD7X00000000000000000035",
+  "data": {
+    "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+    "original_name": "Lena Muster - Sommerlied.mkv",
+    "origin": "manual",
+    "inbox_relpath": "Konzerte/2024/Lena Muster - Sommerlied.mkv",
+    "path": "work/01JD7W3K5Q8Z9X2M4N6P8R0T1V/original.mkv",
+    "size_bytes": 1843200000,
+    "sha256": "f4bdd1df6803c97926a518d06b8c2d0891c4d00228b3d64b9be49d81d2c879d9"
+  }
+}
