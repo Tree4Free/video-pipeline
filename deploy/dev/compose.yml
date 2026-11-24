@@ -1,0 +1,63 @@
+# Lokaler Dev-Stack für Entwicklung und Integrationstests (Issue #4).
+#
+#   docker compose -f deploy/dev/compose.yml up
+#
+# Zugangsdaten: .env.example (nur Beispielwerte). Eigene Werte in deploy/dev/.env
+# überschreiben sie (Datei ist von Git ausgeschlossen). Die Services der Pipeline
+# kommen später als weitere Einträge hinzu; das Volume /data ist vorbereitet.
+name: vp-dev
+
+x-vp-env: &vp-env
+  env_file:
+    - path: .env.example
+    - path: .env
+      required: false
+
+services:
+  nats:
+    <<: *vp-env
+    image: nats:2.12.15-alpine
+    command: ["-c", "/etc/nats/${VP_NATS_CONFIG:-nats.conf}"]
+    # nur damit `up --wait` den einmaligen Init-Container als erfolgreich wertet
+    depends_on:
+      storage-init:
+        condition: service_completed_successfully
+    environment:
+      # Speicherlimit 256 MB laut Design-Doc 11.1; Go-GC rechtzeitig auslösen
+      GOMEMLIMIT: 200MiB
+    ports:
+      - "127.0.0.1:${VP_NATS_PORT:-4222}:4222"
+      - "127.0.0.1:${VP_NATS_MONITOR_PORT:-8222}:8222"
+    volumes:
+      - ../nats:/etc/nats:ro
+      - ${VP_NATS_TLS_DIR:-./tls}:/etc/nats-tls:ro
+      - nats-data:/var/lib/nats
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    restart: unless-stopped
+
+  # Legt einmalig die Ordnerstruktur unter /data an (Design-Doc 3.2).
+  storage-init:
+    <<: *vp-env
+    image: alpine:3.22
+    command:
+      - sh
+      - -c
+      - >-
+        mkdir -p /data/inbox /data/work /data/staging /data/library/_Unsortiert
+        /data/duplicates /data/rejected /data/trash
+        && chown "$${VP_UID}:$${VP_GID}" /data /data/inbox /data/work /data/staging
+        /data/library /data/library/_Unsortiert /data/duplicates /data/rejected /data/trash
+    volumes:
+      - ${VP_DATA_DIR:-./data}:/data
+
+volumes:
+  nats-data:
