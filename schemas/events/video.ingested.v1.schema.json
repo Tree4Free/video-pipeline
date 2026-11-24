@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.video.ingested",
+  "description": "Datei wurde per rename nach work/<video_id>/ übernommen und eine Video-ID vergeben (Design-Doc 5.1). Enthält den SHA-256 des Originals (videos.sha256_original).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "original_name",
+    "origin",
+    "path",
+    "size_bytes",
+    "sha256"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "original_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Ursprünglicher Dateiname inkl. Endung, ohne Ordner."
+    },
+    "origin": {
+      "$ref": "../defs/origin.schema.json"
+    },
+    "origin_ref": {
+      "type": "string",
+      "minLength": 1,
+      "description": "z. B. URL (Phase 2)."
+    },
+    "inbox_relpath": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Relativer Pfad innerhalb der Inbox inkl. Unterordnern (Design-Doc 5.1), z. B. 'Konzerte/2024/Lena Muster - Sommerlied.mp4'."
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Neuer Ort des Originals, z. B. 'work/<video_id>/original.mkv'."
+    },
+    "size_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sha256": {
+      "$ref": "../defs/sha256.schema.json",
+      "description": "SHA-256 des Originals."
+    }
+  }
+}

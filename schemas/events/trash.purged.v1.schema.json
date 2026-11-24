@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.trash.purged",
+  "description": "Ein Papierkorb-Eintrag wurde endgültig gelöscht (einzige Löschung im System). Ein Event je Eintrag, auch bei 'alle löschen'.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "trash_id",
+    "path",
+    "size_bytes"
+  ],
+  "properties": {
+    "trash_id": {
+      "$ref": "../defs/ulid.schema.json",
+      "description": "ID des Papierkorb-Eintrags (vergibt der Sorter)."
+    },
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Gelöschte Datei."
+    },
+    "size_bytes": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

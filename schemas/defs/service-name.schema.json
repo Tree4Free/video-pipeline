@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Service-Name",
+  "description": "Name eines Services (Design-Doc 3.1). Teil von 'source' im Umschlag.",
+  "type": "string",
+  "enum": [
+    "analyzer",
+    "hash-worker",
+    "matcher",
+    "encoder",
+    "sorter",
+    "catalog",
+    "download"
+  ]
+}

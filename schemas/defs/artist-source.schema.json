@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Künstler-Quelle",
+  "description": "Wie ein Künstler in die Liste kam (Design-Doc 8.2 artists.source).",
+  "type": "string",
+  "enum": [
+    "separator",
+    "import",
+    "manual"
+  ]
+}

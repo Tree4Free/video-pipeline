@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Match-Typ",
+  "description": "exact = gleicher SHA-256; perceptual = Übereinstimmung in beide Richtungen ≥ match_percent_duplicate; partial = nur in eine Richtung ≥ match_percent_partial (Ausschnitt). Design-Doc 5.5/5.6.",
+  "type": "string",
+  "enum": [
+    "exact",
+    "perceptual",
+    "partial"
+  ]
+}

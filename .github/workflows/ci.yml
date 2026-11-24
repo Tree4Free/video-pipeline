@@ -49,6 +49,10 @@ jobs:
         run: |
           files=$(find schemas -name '*.schema.json')
           if [ -n "$files" ]; then check-jsonschema --check-metaschema $files; else echo "noch keine Schemas"; fi
+      - name: Beispiele gegen Schemas validieren, Katalog/README abgleichen
+        run: |
+          pip install -r schemas/tests/requirements.txt
+          pytest schemas/tests
       # Drift-Prüfung des generierten Codes kommt mit dem Codegen-Issue hinzu.
 
   web:

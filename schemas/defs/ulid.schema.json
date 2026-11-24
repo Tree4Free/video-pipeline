@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ULID",
+  "description": "ULID in kanonischer Crockford-Base32-Schreibweise (26 Zeichen, Großbuchstaben).",
+  "type": "string",
+  "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+}

@@ -1,0 +1,70 @@
+{
+  "id": "01JD7X0000000000000000003M",
+  "type": "verify.completed",
+  "version": 1,
+  "source": "encoder@macmini",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "video/01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "correlation_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "causation_id": "01JD7X0000000000000000003K",
+  "data": {
+    "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+    "profile": "av1-svt-essential",
+    "path": "staging/01JD7W3K5Q8Z9X2M4N6P8R0T1V/out.mp4",
+    "sha256": "da1f77a499ff6ae89142b6192addcfb858996c97168e0a00bdc03305e59dab69",
+    "result": {
+      "container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "video_codec": "av1",
+      "width": 1920,
+      "height": 1080,
+      "fps": 25.0,
+      "bit_depth": 10,
+      "hdr": "sdr",
+      "duration_s": 912.48,
+      "size_bytes": 402653184,
+      "bitrate": 3530000,
+      "audio_streams": [
+        {
+          "codec": "aac",
+          "channels": 6,
+          "bitrate": 384000,
+          "sample_rate": 48000,
+          "language": "deu"
+        }
+      ],
+      "subtitle_streams": [
+        {
+          "codec": "mov_text",
+          "kind": "text",
+          "language": "deu"
+        }
+      ]
+    },
+    "settings": {
+      "tool": "svtav1-essential",
+      "tool_version": "v3.1.0-essential",
+      "args": [
+        "ffmpeg -i original.mkv -map 0:v:0 -pix_fmt yuv420p10le -f yuv4mpegpipe -strict -1 -",
+        "SvtAv1EncApp -i stdin --speed slow --quality medium --scd 1 -b video.ivf",
+        "ffmpeg -i video.ivf -i original.mkv -map 0:v -map 1:a? -c copy -movflags +faststart out.mp4"
+      ],
+      "params": {
+        "speed": "slow",
+        "quality": "medium",
+        "scd": true
+      }
+    },
+    "encode_seconds": 731.4,
+    "remux_only": false,
+    "warnings": [
+      {
+        "code": "SUBTITLE_DROPPED",
+        "message": "Bild-Untertitel (hdmv_pgs_subtitle) passt nicht in MP4 und wurde verworfen."
+      }
+    ],
+    "original_name": "Lena Muster - Sommerlied.mkv",
+    "inbox_relpath": "Konzerte/2024/Lena Muster - Sommerlied.mkv",
+    "original_path": "work/01JD7W3K5Q8Z9X2M4N6P8R0T1V/original.mkv",
+    "replaces_video_id": "01J9QH2B4C6D8E0F1G3H5J7K9M"
+  }
+}
