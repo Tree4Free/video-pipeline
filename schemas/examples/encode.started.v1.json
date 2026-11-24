@@ -1,0 +1,16 @@
+{
+  "id": "01JD7X0000000000000000003G",
+  "type": "encode.started",
+  "version": 1,
+  "source": "encoder@macmini",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "video/01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "correlation_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "causation_id": "01JD7X0000000000000000003F",
+  "data": {
+    "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+    "profile": "av1-svt-essential",
+    "attempt": 1,
+    "path": "work/01JD7W3K5Q8Z9X2M4N6P8R0T1V/original.mkv"
+  }
+}

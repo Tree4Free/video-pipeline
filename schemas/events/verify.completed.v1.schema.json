@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.verify.completed",
+  "description": "Ergebnis ist verifiziert und liegt in staging/<video_id>/ (Design-Doc 6.1, 6.6). Enthält alles, was der Sorter braucht.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "profile",
+    "path",
+    "sha256",
+    "result",
+    "settings",
+    "encode_seconds",
+    "remux_only",
+    "warnings",
+    "original_name",
+    "original_path"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "profile": {
+      "$ref": "../defs/encode-profile.schema.json"
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Fertige Datei, z. B. 'staging/<video_id>/out.mp4'."
+    },
+    "sha256": {
+      "$ref": "../defs/sha256.schema.json",
+      "description": "SHA-256 der fertigen Datei (videos.sha256_stored)."
+    },
+    "result": {
+      "$ref": "../defs/probe-info.schema.json",
+      "description": "Metadaten des Ergebnisses."
+    },
+    "settings": {
+      "$ref": "../defs/encode-settings.schema.json"
+    },
+    "encode_seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "remux_only": {
+      "type": "boolean"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs/warning.schema.json"
+      }
+    },
+    "original_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Ursprünglicher Dateiname inkl. Endung, ohne Ordner."
+    },
+    "inbox_relpath": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Relativer Pfad innerhalb der Inbox inkl. Unterordnern (Design-Doc 5.1), z. B. 'Konzerte/2024/Lena Muster - Sommerlied.mp4'."
+    },
+    "original_path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Original in work/, das der Sorter danach in den Papierkorb verschiebt."
+    },
+    "replaces_video_id": {
+      "$ref": "../defs/video-id.schema.json",
+      "description": "Aus vp.encode.requested durchgereicht."
+    }
+  }
+}

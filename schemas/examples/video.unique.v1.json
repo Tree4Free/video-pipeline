@@ -1,0 +1,14 @@
+{
+  "id": "01JD7X0000000000000000003C",
+  "type": "video.unique",
+  "version": 1,
+  "source": "analyzer@nas-01",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "video/01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "correlation_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "causation_id": "01JD7X0000000000000000003B",
+  "data": {
+    "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+    "encode_profile": "av1-svt-essential"
+  }
+}

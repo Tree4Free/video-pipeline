@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Prozentwert",
+  "description": "Prozentwert zwischen 0 und 100.",
+  "type": "number",
+  "minimum": 0,
+  "maximum": 100
+}

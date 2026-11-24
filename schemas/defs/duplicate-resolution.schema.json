@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Duplikat-Entscheidung",
+  "description": "Aktion aus Design-Doc 5.8: replace = neue Datei übernehmen (ersetzt das Bestandsvideo nach erfolgreicher Ablage), discard = neue Datei verwerfen (nach trash/), not_duplicate = Fehlalarm, Paar auf die Ausnahmeliste, Datei läuft normal weiter, defer = später entscheiden (keine Änderung).",
+  "type": "string",
+  "enum": [
+    "replace",
+    "discard",
+    "not_duplicate",
+    "defer"
+  ]
+}

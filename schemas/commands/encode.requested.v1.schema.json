@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.encode.requested.<profil>",
+  "description": "Encoding-Auftrag (Work-Queue je Profil, Design-Doc 4.4). Das Profil steht zusätzlich im Subject.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "profile",
+    "path",
+    "original_name"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "profile": {
+      "$ref": "../defs/encode-profile.schema.json"
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Original, z. B. 'work/<video_id>/original.mkv'."
+    },
+    "original_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Ursprünglicher Dateiname inkl. Endung, ohne Ordner."
+    },
+    "inbox_relpath": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Relativer Pfad innerhalb der Inbox inkl. Unterordnern (Design-Doc 5.1), z. B. 'Konzerte/2024/Lena Muster - Sommerlied.mp4'."
+    },
+    "replaces_video_id": {
+      "$ref": "../defs/video-id.schema.json",
+      "description": "Nur bei 'Neue Datei übernehmen' (Design-Doc 5.8): Bestandsvideo, das nach erfolgreicher Ablage ersetzt wird."
+    },
+    "source_probe": {
+      "$ref": "../defs/probe-info.schema.json",
+      "description": "Probe des Originals für die Verifikation (Dauer, Audiospuren); optional, der Encoder kann selbst proben."
+    }
+  }
+}
