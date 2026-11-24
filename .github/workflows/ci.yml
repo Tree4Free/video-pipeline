@@ -37,6 +37,26 @@ jobs:
       - run: ruff format --check .
       - run: pytest
 
+  python-native:
+    # Hashing-Tests mit echtem FFmpeg, pdqhash und vpdq (Marker `native`).
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: python/hash-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: FFmpeg und libav-Header (vpdq wird gegen libav gebaut)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg pkg-config \
+            libavdevice-dev libavfilter-dev libavformat-dev libavcodec-dev \
+            libswresample-dev libswscale-dev libavutil-dev
+      - run: pip install -e '.[dev,hashing]'
+      - run: pytest -m native -rs
+
   schemas:
     runs-on: ubuntu-latest
     steps:
