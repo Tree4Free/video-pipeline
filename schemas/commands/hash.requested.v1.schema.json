@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.hash.requested",
+  "description": "Auftrag an einen Hash-Worker (Work-Queue): Frame-Hashes des Originals berechnen (Design-Doc 5.3).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "path",
+    "sha256"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Original, z. B. 'work/<video_id>/original.mkv'."
+    },
+    "sha256": {
+      "$ref": "../defs/sha256.schema.json",
+      "description": "SHA-256 des Originals; wird in vp.video.hashed durchgereicht und vom Matcher für exact-Treffer genutzt."
+    },
+    "duration_s": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Dauer laut Probe (für Fortschritt/Timeouts)."
+    }
+  }
+}

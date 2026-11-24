@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.sort.suggested",
+  "description": "Nachsortier-Vorschlag (Design-Doc 7.3): ein Video in _Unsortiert passt zu einem (neuen) Künstler. Es wird nicht verschoben; Bestätigung über vp.sort.assign.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "artist",
+    "title",
+    "current_path"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "artist": {
+      "$ref": "../defs/artist-name.schema.json"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Titel (ohne Endung)."
+    },
+    "current_path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Aktueller Ort in library/_Unsortiert/."
+    },
+    "proposed_path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Ziel bei Bestätigung (ohne Kollisions-Suffix)."
+    }
+  }
+}

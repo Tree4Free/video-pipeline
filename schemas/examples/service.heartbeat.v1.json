@@ -1,0 +1,38 @@
+{
+  "id": "01JD7X0000000000000000004B",
+  "type": "service.heartbeat",
+  "version": 1,
+  "source": "encoder@macmini",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "service/encoder",
+  "data": {
+    "service": "encoder",
+    "instance": "encoder-macmini",
+    "host": "macmini",
+    "version": "0.1.0",
+    "status": "running",
+    "started_at": "2026-11-23T08:00:00Z",
+    "interval_s": 10,
+    "capabilities": {
+      "platform": "darwin/arm64",
+      "encode_profiles": [
+        "av1-svt-essential",
+        "hevc-videotoolbox"
+      ],
+      "hwaccel": [
+        "videotoolbox"
+      ],
+      "parallel_jobs": 3,
+      "tools": {
+        "ffmpeg": "7.1",
+        "SvtAv1EncApp": "v3.1.0-essential"
+      },
+      "storage_reachable": true
+    },
+    "load": {
+      "active_jobs": 2,
+      "cpu_percent": 87.5,
+      "memory_bytes": 4294967296
+    }
+  }
+}

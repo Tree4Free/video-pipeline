@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.video.unique",
+  "description": "Das Video ist kein Duplikat (Design-Doc 5.6); es folgt vp.encode.requested.<profil>.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "encode_profile": {
+      "$ref": "../defs/encode-profile.schema.json",
+      "description": "Gewähltes Profil."
+    }
+  }
+}

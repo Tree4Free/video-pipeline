@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.file.available",
+  "description": "Eine Datei ist zur Übernahme bereit: stabil in der Inbox (Inbox-Watcher) oder vom Download-Service gemeldet (Design-Doc 5.1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "path",
+    "origin"
+  ],
+  "properties": {
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Aktueller Ort der Datei, in der Regel unter 'inbox/'."
+    },
+    "origin": {
+      "$ref": "../defs/origin.schema.json"
+    },
+    "origin_ref": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Quelle bei Downloads, z. B. URL (Phase 2)."
+    },
+    "origin_time": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Zeitpunkt des Downloads (Phase 2)."
+    },
+    "size_bytes": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

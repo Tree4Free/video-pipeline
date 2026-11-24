@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.artist.added",
+  "description": "Ein Künstler wurde in die Liste aufgenommen (Design-Doc 7.2/7.3).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "match_key",
+    "source"
+  ],
+  "properties": {
+    "name": {
+      "$ref": "../defs/artist-name.schema.json"
+    },
+    "match_key": {
+      "$ref": "../defs/match-key.schema.json"
+    },
+    "source": {
+      "$ref": "../defs/artist-source.schema.json"
+    },
+    "aliases": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs/artist-name.schema.json"
+      },
+      "uniqueItems": true
+    }
+  }
+}

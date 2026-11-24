@@ -1,0 +1,14 @@
+{
+  "id": "01JD7X00000000000000000048",
+  "type": "service.pause",
+  "version": 1,
+  "source": "catalog@nas-01",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "service/encoder",
+  "data": {
+    "service": "encoder",
+    "instance": "encoder-macmini",
+    "reason": "Wartung",
+    "requested_by": "admin"
+  }
+}

@@ -1,0 +1,678 @@
+{
+  "$comment": "Maschinenlesbarer Event-Katalog (Design-Doc 4.3). Quelle für README-Tabelle, Tests, Stream-Konfiguration und Codegen.",
+  "subject_prefix": "vp.",
+  "entries": [
+    {
+      "subject": "vp.file.available",
+      "type": "file.available",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/file.available.v1.schema.json",
+      "example": "examples/file.available.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "analyzer",
+        "download"
+      ],
+      "consumers": [
+        "analyzer"
+      ]
+    },
+    {
+      "subject": "vp.video.ingested",
+      "type": "video.ingested",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/video.ingested.v1.schema.json",
+      "example": "examples/video.ingested.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "analyzer"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.video.probed",
+      "type": "video.probed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/video.probed.v1.schema.json",
+      "example": "examples/video.probed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "analyzer"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.video.rejected",
+      "type": "video.rejected",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/video.rejected.v1.schema.json",
+      "example": "examples/video.rejected.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "analyzer",
+        "hash-worker",
+        "encoder"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.hash.requested",
+      "type": "hash.requested",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/hash.requested.v1.schema.json",
+      "example": "examples/hash.requested.v1.json",
+      "persistent": true,
+      "stream": "VP_HASH",
+      "producers": [
+        "analyzer"
+      ],
+      "consumers": [
+        "hash-worker"
+      ]
+    },
+    {
+      "subject": "vp.video.hashed",
+      "type": "video.hashed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/video.hashed.v1.schema.json",
+      "example": "examples/video.hashed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "hash-worker"
+      ],
+      "consumers": [
+        "matcher",
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.match.completed",
+      "type": "match.completed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/match.completed.v1.schema.json",
+      "example": "examples/match.completed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "matcher"
+      ],
+      "consumers": [
+        "analyzer",
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.video.unique",
+      "type": "video.unique",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/video.unique.v1.schema.json",
+      "example": "examples/video.unique.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "analyzer"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.video.duplicate_detected",
+      "type": "video.duplicate_detected",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/video.duplicate_detected.v1.schema.json",
+      "example": "examples/video.duplicate_detected.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "analyzer"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.duplicate.resolve",
+      "type": "duplicate.resolve",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/duplicate.resolve.v1.schema.json",
+      "example": "examples/duplicate.resolve.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "catalog",
+        "analyzer",
+        "sorter",
+        "matcher"
+      ]
+    },
+    {
+      "subject": "vp.encode.requested.<profil>",
+      "type": "encode.requested",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/encode.requested.v1.schema.json",
+      "example": "examples/encode.requested.v1.json",
+      "persistent": true,
+      "stream": "VP_ENCODE",
+      "producers": [
+        "analyzer",
+        "catalog"
+      ],
+      "consumers": [
+        "encoder"
+      ]
+    },
+    {
+      "subject": "vp.encode.started",
+      "type": "encode.started",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/encode.started.v1.schema.json",
+      "example": "examples/encode.started.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "encoder"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.encode.progress",
+      "type": "encode.progress",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/encode.progress.v1.schema.json",
+      "example": "examples/encode.progress.v1.json",
+      "persistent": false,
+      "stream": null,
+      "producers": [
+        "encoder"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.encode.completed",
+      "type": "encode.completed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/encode.completed.v1.schema.json",
+      "example": "examples/encode.completed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "encoder"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.encode.failed",
+      "type": "encode.failed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/encode.failed.v1.schema.json",
+      "example": "examples/encode.failed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "encoder"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.verify.completed",
+      "type": "verify.completed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/verify.completed.v1.schema.json",
+      "example": "examples/verify.completed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "encoder"
+      ],
+      "consumers": [
+        "catalog",
+        "sorter"
+      ]
+    },
+    {
+      "subject": "vp.verify.failed",
+      "type": "verify.failed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/verify.failed.v1.schema.json",
+      "example": "examples/verify.failed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "encoder"
+      ],
+      "consumers": [
+        "catalog",
+        "sorter"
+      ]
+    },
+    {
+      "subject": "vp.sort.completed",
+      "type": "sort.completed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/sort.completed.v1.schema.json",
+      "example": "examples/sort.completed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "sorter"
+      ],
+      "consumers": [
+        "catalog",
+        "matcher"
+      ]
+    },
+    {
+      "subject": "vp.sort.unorganized",
+      "type": "sort.unorganized",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/sort.unorganized.v1.schema.json",
+      "example": "examples/sort.unorganized.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "sorter"
+      ],
+      "consumers": [
+        "catalog",
+        "matcher"
+      ]
+    },
+    {
+      "subject": "vp.sort.failed",
+      "type": "sort.failed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/sort.failed.v1.schema.json",
+      "example": "examples/sort.failed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "sorter"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.sort.suggested",
+      "type": "sort.suggested",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/sort.suggested.v1.schema.json",
+      "example": "examples/sort.suggested.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "sorter"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.sort.assign",
+      "type": "sort.assign",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/sort.assign.v1.schema.json",
+      "example": "examples/sort.assign.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "sorter"
+      ]
+    },
+    {
+      "subject": "vp.artist.added",
+      "type": "artist.added",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/artist.added.v1.schema.json",
+      "example": "examples/artist.added.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "sorter",
+        "catalog"
+      ],
+      "consumers": [
+        "sorter",
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.artist.renamed",
+      "type": "artist.renamed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/artist.renamed.v1.schema.json",
+      "example": "examples/artist.renamed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "sorter",
+        "catalog"
+      ],
+      "consumers": [
+        "sorter",
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.artist.merged",
+      "type": "artist.merged",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/artist.merged.v1.schema.json",
+      "example": "examples/artist.merged.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "sorter",
+        "catalog"
+      ],
+      "consumers": [
+        "sorter",
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.artist.prerun",
+      "type": "artist.prerun",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/artist.prerun.v1.schema.json",
+      "example": "examples/artist.prerun.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "sorter"
+      ]
+    },
+    {
+      "subject": "vp.artist.prerun_completed",
+      "type": "artist.prerun_completed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/artist.prerun_completed.v1.schema.json",
+      "example": "examples/artist.prerun_completed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "sorter"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.artist.import",
+      "type": "artist.import",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/artist.import.v1.schema.json",
+      "example": "examples/artist.import.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "sorter"
+      ]
+    },
+    {
+      "subject": "vp.trash.added",
+      "type": "trash.added",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/trash.added.v1.schema.json",
+      "example": "examples/trash.added.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "sorter",
+        "catalog"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.trash.restored",
+      "type": "trash.restored",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/trash.restored.v1.schema.json",
+      "example": "examples/trash.restored.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "sorter",
+        "catalog"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.trash.purged",
+      "type": "trash.purged",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/trash.purged.v1.schema.json",
+      "example": "examples/trash.purged.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "sorter",
+        "catalog"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.trash.purge",
+      "type": "trash.purge",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/trash.purge.v1.schema.json",
+      "example": "examples/trash.purge.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "sorter"
+      ]
+    },
+    {
+      "subject": "vp.trash.restore",
+      "type": "trash.restore",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/trash.restore.v1.schema.json",
+      "example": "examples/trash.restore.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "sorter"
+      ]
+    },
+    {
+      "subject": "vp.job.retry",
+      "type": "job.retry",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/job.retry.v1.schema.json",
+      "example": "examples/job.retry.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "analyzer",
+        "hash-worker",
+        "matcher",
+        "encoder",
+        "sorter"
+      ]
+    },
+    {
+      "subject": "vp.job.cancel",
+      "type": "job.cancel",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/job.cancel.v1.schema.json",
+      "example": "examples/job.cancel.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "analyzer",
+        "hash-worker",
+        "matcher",
+        "encoder",
+        "sorter"
+      ]
+    },
+    {
+      "subject": "vp.service.pause",
+      "type": "service.pause",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/service.pause.v1.schema.json",
+      "example": "examples/service.pause.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "analyzer",
+        "hash-worker",
+        "matcher",
+        "encoder",
+        "sorter"
+      ]
+    },
+    {
+      "subject": "vp.service.resume",
+      "type": "service.resume",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/service.resume.v1.schema.json",
+      "example": "examples/service.resume.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "analyzer",
+        "hash-worker",
+        "matcher",
+        "encoder",
+        "sorter"
+      ]
+    },
+    {
+      "subject": "vp.config.changed",
+      "type": "config.changed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/config.changed.v1.schema.json",
+      "example": "examples/config.changed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "analyzer",
+        "hash-worker",
+        "matcher",
+        "encoder",
+        "sorter",
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.service.heartbeat",
+      "type": "service.heartbeat",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/service.heartbeat.v1.schema.json",
+      "example": "examples/service.heartbeat.v1.json",
+      "persistent": false,
+      "stream": null,
+      "producers": [
+        "analyzer",
+        "hash-worker",
+        "matcher",
+        "encoder",
+        "sorter",
+        "catalog"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    }
+  ]
+}

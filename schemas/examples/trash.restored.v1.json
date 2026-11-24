@@ -1,0 +1,15 @@
+{
+  "id": "01JD7X00000000000000000042",
+  "type": "trash.restored",
+  "version": 1,
+  "source": "sorter@nas-01",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "trash/01JD80A2B4C6D8E0F1G3H5J7K9",
+  "correlation_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "causation_id": "01JD7X00000000000000000041",
+  "data": {
+    "trash_id": "01JD80A2B4C6D8E0F1G3H5J7K9",
+    "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+    "path": "work/01JD7W3K5Q8Z9X2M4N6P8R0T1V/original.mkv"
+  }
+}
