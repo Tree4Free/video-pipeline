@@ -111,7 +111,7 @@ if [[ "$service" == "encoder" ]]; then
   # Kurzer Test-Encode wie im Encoder-Profil (Design-Doc 6.3): FFmpeg -> y4m -> SvtAv1EncApp.
   check "Test-Encode über Pipe" run --entrypoint sh "$image" -euc '
     ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=25 -frames:v 10 \
-      -pix_fmt yuv420p10le -f yuv4mpegpipe - \
+      -pix_fmt yuv420p10le -strict -1 -f yuv4mpegpipe - \
       | SvtAv1EncApp -i stdin --speed faster -b /tmp/out.ivf >/dev/null 2>&1
     test -s /tmp/out.ivf
     ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 /tmp/out.ivf \
