@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Audiospur",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "codec"
+  ],
+  "properties": {
+    "codec": {
+      "type": "string",
+      "minLength": 1,
+      "description": "ffprobe codec_name, z. B. 'aac', 'opus', 'dts'."
+    },
+    "channels": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "bitrate": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Bit/s."
+    },
+    "sample_rate": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Hz."
+    },
+    "language": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Sprach-Tag, z. B. 'deu'."
+    }
+  }
+}

@@ -1,0 +1,108 @@
+# syntax=docker/dockerfile:1.7
+#
+# Images der Rust-Services (Design-Doc 11, 11.1).
+#
+# Ein Dockerfile für alle vier Crates; Crate und Image-Variante werden beim Build gewählt:
+#
+#   docker buildx build -f deploy/docker/rust.Dockerfile \
+#     --build-arg CRATE=sorter --target runtime-static .
+#
+# Ziele (`--target`):
+#   runtime-static   statisch gelinkte Binärdatei auf distroless/static (sorter, catalog)
+#   runtime-ffmpeg   zusätzlich FFmpeg/ffprobe (analyzer)
+#   runtime-encoder  zusätzlich SvtAv1EncApp (SVT-AV1-Essential) und auf amd64 der
+#                    Intel-Media-Treiber für das optionale QSV-Profil (encoder)
+#
+# Alle Varianten laufen mit fester UID/GID (Standard 568 = TrueNAS-Benutzer `apps`).
+
+ARG RUST_IMAGE=rust:1.100-alpine3.24
+ARG ALPINE_IMAGE=alpine:3.24
+ARG STATIC_IMAGE=gcr.io/distroless/static-debian13
+
+# ---------------------------------------------------------------------------
+# Build der Service-Binärdatei (musl, statisch gelinkt)
+# ---------------------------------------------------------------------------
+FROM ${RUST_IMAGE} AS builder
+ARG CRATE
+ARG TARGETPLATFORM
+WORKDIR /src
+COPY . .
+# rust-toolchain.toml ist per .dockerignore ausgeschlossen: Im Image wird die Toolchain
+# des Basis-Images verwendet, ohne dass rustup zur Build-Zeit nachlädt.
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-target-${TARGETPLATFORM},target=/src/target \
+    test -n "${CRATE}" || { echo "Build-Arg CRATE fehlt (analyzer|encoder|sorter|catalog)" >&2; exit 1; } \
+    && cargo build --release --locked -p "vp-${CRATE}" \
+    && install -D -m 0755 "target/release/vp-${CRATE}" /out/vp-service \
+    && readelf -l -d /out/vp-service > /tmp/elf.txt \
+    && if grep -q -e 'interpreter' -e 'NEEDED' /tmp/elf.txt; then \
+         echo "vp-${CRATE} ist nicht statisch gelinkt" >&2; exit 1; \
+       fi
+
+# ---------------------------------------------------------------------------
+# SvtAv1EncApp aus SVT-AV1-Essential (Design-Doc 6.3), statisch gelinkt
+# ---------------------------------------------------------------------------
+FROM ${ALPINE_IMAGE} AS svtav1
+ARG SVT_AV1_ESSENTIAL_REPO=https://github.com/nekotrix/SVT-AV1-Essential.git
+ARG SVT_AV1_ESSENTIAL_VERSION=v4.3.1-Essential
+# hadolint ignore=DL3018
+RUN apk add --no-cache build-base cmake git nasm samurai
+WORKDIR /build
+RUN git clone --depth 1 --branch "${SVT_AV1_ESSENTIAL_VERSION}" "${SVT_AV1_ESSENTIAL_REPO}" svt
+RUN cmake -S svt -B out -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DBUILD_TESTING=OFF \
+        -DBUILD_TOOLS=OFF \
+        -DREPRODUCIBLE_BUILDS=ON \
+        -DCMAKE_EXE_LINKER_FLAGS="-static" \
+    && cmake --build out --target SvtAv1EncApp \
+    && install -D -m 0755 svt/Bin/Release/SvtAv1EncApp /out/SvtAv1EncApp \
+    && /out/SvtAv1EncApp --version
+
+# ---------------------------------------------------------------------------
+# Laufzeit ohne FFmpeg: sorter, catalog
+# ---------------------------------------------------------------------------
+FROM ${STATIC_IMAGE} AS runtime-static
+ARG CRATE
+ARG VP_UID=568
+ARG VP_GID=568
+LABEL org.opencontainers.image.title="vp-${CRATE}" \
+      org.opencontainers.image.source="https://github.com/Tree4Free/video-pipeline" \
+      org.opencontainers.image.licenses="MIT"
+COPY --from=builder /out/vp-service /usr/local/bin/vp-service
+USER ${VP_UID}:${VP_GID}
+ENTRYPOINT ["/usr/local/bin/vp-service"]
+
+# ---------------------------------------------------------------------------
+# Laufzeit mit FFmpeg/ffprobe: analyzer
+# ---------------------------------------------------------------------------
+FROM ${ALPINE_IMAGE} AS runtime-ffmpeg
+ARG CRATE
+ARG VP_UID=568
+ARG VP_GID=568
+LABEL org.opencontainers.image.title="vp-${CRATE}" \
+      org.opencontainers.image.source="https://github.com/Tree4Free/video-pipeline" \
+      org.opencontainers.image.licenses="MIT AND GPL-2.0-or-later"
+# hadolint ignore=DL3018
+RUN apk add --no-cache ca-certificates ffmpeg tzdata \
+    && addgroup -S -g "${VP_GID}" vp \
+    && adduser -S -D -H -u "${VP_UID}" -G vp -h /nonexistent -s /sbin/nologin vp
+COPY --from=builder /out/vp-service /usr/local/bin/vp-service
+USER ${VP_UID}:${VP_GID}
+ENTRYPOINT ["/usr/local/bin/vp-service"]
+
+# ---------------------------------------------------------------------------
+# Laufzeit Encoder: FFmpeg + SvtAv1EncApp (+ Intel-Media-Treiber auf amd64)
+# ---------------------------------------------------------------------------
+FROM runtime-ffmpeg AS runtime-encoder
+ARG TARGETARCH
+USER root
+# hadolint ignore=DL3018
+RUN if [ "${TARGETARCH}" = "amd64" ]; then \
+        apk add --no-cache intel-media-driver libva-utils; \
+    fi
+COPY --from=svtav1 /out/SvtAv1EncApp /usr/local/bin/SvtAv1EncApp
+ARG VP_UID=568
+ARG VP_GID=568
+USER ${VP_UID}:${VP_GID}

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.sort.assign",
+  "description": "Video manuell einem Künstler zuordnen bzw. Vorschlag bestätigen (Design-Doc 7.3). Unbekannte Künstler werden dabei angelegt.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "artist",
+    "requested_by"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "artist": {
+      "$ref": "../defs/artist-name.schema.json"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Korrigierter Titel; fehlt = bisherigen Titel behalten."
+    },
+    "requested_by": {
+      "$ref": "../defs/user-name.schema.json",
+      "description": "Benutzer, der den Command in der UI ausgelöst hat."
+    }
+  }
+}

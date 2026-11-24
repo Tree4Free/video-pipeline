@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Untertitelspur",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "codec",
+    "kind"
+  ],
+  "properties": {
+    "codec": {
+      "type": "string",
+      "minLength": 1,
+      "description": "ffprobe codec_name, z. B. 'subrip', 'hdmv_pgs_subtitle'."
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "text",
+        "image"
+      ],
+      "description": "Text-Untertitel lassen sich nach mov_text umwandeln, Bild-Untertitel nicht (Design-Doc 6.5)."
+    },
+    "language": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

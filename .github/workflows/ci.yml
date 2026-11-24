@@ -69,21 +69,48 @@ jobs:
         run: |
           files=$(find schemas -name '*.schema.json')
           if [ -n "$files" ]; then check-jsonschema --check-metaschema $files; else echo "noch keine Schemas"; fi
+      - name: Beispiele gegen Schemas validieren, Katalog/README abgleichen
+        run: |
+          pip install -r schemas/tests/requirements.txt
+          pytest schemas/tests
       # Drift-Prüfung des generierten Codes kommt mit dem Codegen-Issue hinzu.
 
-  web:
+  api:
     runs-on: ubuntu-latest
-    if: hashFiles('web/package.json') != ''
-    defaults:
-      run:
-        working-directory: web
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r docs/api/requirements.txt
+      - name: OpenAPI-Spezifikation validieren
+        run: openapi-spec-validator docs/api/openapi.yaml
+      - name: Vertragsprüfungen (Abdeckung UI-Bereiche, NATS-Commands)
+        run: pytest docs/api
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci
-      - run: npm run lint --if-present
-      - run: npm run check --if-present
-      - run: npm test --if-present
-      - run: npm run build
+      - name: Redocly-Lint
+        run: npx --yes @redocly/cli@1.34.5 lint --config docs/api/redocly.yaml docs/api/openapi.yaml
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # hashFiles() ist im Job-`if` nicht erlaubt (macht die ganze Workflow-Datei ungültig),
+      # deshalb wird das Vorhandensein des Web-Projekts hier per Step geprüft.
+      - id: detect
+        run: |
+          if [ -f web/package.json ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; echo "kein web/package.json – übersprungen"; fi
+      - if: steps.detect.outputs.present == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: steps.detect.outputs.present == 'true'
+        working-directory: web
+        run: |
+          npm ci
+          npm run lint --if-present
+          npm run check --if-present
+          npm test --if-present
+          npm run build
