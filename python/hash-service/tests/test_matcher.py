@@ -20,7 +20,7 @@ from hash_service.matcher import (
     hash_to_bytes,
 )
 
-# TODO(#21): durch hash_service.hashing.FrameHash ersetzen, sobald gemergt.
+# TODO(#21): durch hash_service.types.FrameHash ersetzen, sobald gemergt.
 # Gleiche Felder wie dort: (frame_number, timestamp_s, quality, hash).
 
 
@@ -334,6 +334,60 @@ def test_snapshot_errors(tmp_path: Path) -> None:
         np.savez(fh, **arrays)
     with pytest.raises(SnapshotError, match="Version"):
         Matcher.load_snapshot(old)
+
+
+def _rewrite_snapshot(path: Path, **changes: object) -> None:
+    with np.load(path) as data:
+        arrays = dict(data)
+    meta = json.loads(arrays["meta"].tobytes())
+    for key, value in changes.items():
+        if value is None:
+            meta.pop(key)
+        else:
+            meta[key] = value
+    arrays["meta"] = np.frombuffer(json.dumps(meta).encode(), dtype=np.uint8)
+    with path.open("wb") as fh:
+        np.savez(fh, **arrays)
+
+
+def _filled_snapshot(path: Path) -> bytes:
+    matcher = Matcher()
+    matcher.add(1, random_video(np.random.default_rng(5), 50), sha(1))
+    matcher.save_snapshot(path)
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        pytest.param(lambda raw: raw[: len(raw) // 2], id="truncated"),  # zipfile.BadZipFile
+        pytest.param(lambda raw: b"", id="empty"),  # EOFError
+        pytest.param(lambda raw: b"PK\x03\x04" + b"\x00" * 64, id="foreign-zip"),
+    ],
+)
+def test_corrupt_snapshot_raises_snapshot_error(tmp_path: Path, corrupt) -> None:
+    path = tmp_path / "matcher.snapshot"
+    raw = _filled_snapshot(path)
+    path.write_bytes(corrupt(raw))
+    with pytest.raises(SnapshotError):
+        Matcher.load_snapshot(path)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({"videos": None}, id="missing-key"),
+        pytest.param({"nhash": None}, id="missing-nhash"),
+        pytest.param({"videos": 5}, id="wrong-type"),
+        pytest.param({"exceptions": [[1]]}, id="bad-pair"),
+    ],
+)
+def test_snapshot_with_bad_metadata_raises_snapshot_error(tmp_path: Path, changes) -> None:
+    path = tmp_path / "matcher.snapshot"
+    _filled_snapshot(path)
+    _rewrite_snapshot(path, **changes)
+    with pytest.raises(SnapshotError):
+        Matcher.load_snapshot(path)
 
 
 def test_hash_formats() -> None:

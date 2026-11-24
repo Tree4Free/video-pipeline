@@ -53,7 +53,7 @@ MatchType = Literal["exact", "perceptual", "partial"]
 
 
 class FrameHashLike(Protocol):
-    """Struktur eines Frame-Hashes wie ``FrameHash`` aus ``hash_service.hashing`` (Issue #21).
+    """Struktur eines Frame-Hashes wie ``FrameHash`` aus ``hash_service.types`` (Issue #21).
 
     ``hash`` ist der 256-Bit-PDQ-Hash als 32 Byte, als Hex-String (64 Zeichen) oder als
     ``uint8``-Array der Länge 32.
@@ -439,25 +439,32 @@ class Matcher:
 
     @classmethod
     def load_snapshot(cls, path: str | os.PathLike[str]) -> Matcher:
-        """Lädt einen Snapshot. :class:`SnapshotError`, wenn er fehlt, defekt oder veraltet ist."""
+        """Lädt einen Snapshot. :class:`SnapshotError`, wenn er fehlt, defekt oder veraltet ist.
+
+        Jeder Fehler beim Lesen oder Aufbauen wird bewusst in :class:`SnapshotError` übersetzt
+        (u. a. ``zipfile.BadZipFile``, ``EOFError``, ``KeyError``, ``TypeError``), damit der
+        Aufrufer zuverlässig aus ``catalog.db`` neu aufbauen kann.
+        """
         try:
             with np.load(Path(path), allow_pickle=False) as data:
                 meta = json.loads(data["meta"].tobytes().decode())
-                if meta.get("version") != SNAPSHOT_VERSION:
-                    raise SnapshotError(
-                        f"Snapshot-Version {meta.get('version')} statt {SNAPSHOT_VERSION}"
-                    )
-                index = faiss.deserialize_index_binary(data["index"])
-                labels = data["labels"]
-                qualities = data["qualities"]
+                if not isinstance(meta, dict) or meta.get("version") != SNAPSHOT_VERSION:
+                    version = meta.get("version") if isinstance(meta, dict) else None
+                    raise SnapshotError(f"Snapshot-Version {version} statt {SNAPSHOT_VERSION}")
+                return cls._from_snapshot(meta, data["index"], data["labels"], data["qualities"])
         except SnapshotError:
             raise
-        except (OSError, ValueError, KeyError, RuntimeError) as exc:
-            raise SnapshotError(f"Snapshot {path} nicht lesbar: {exc}") from exc
+        except Exception as exc:  # bewusst breit: jeder Defekt führt zum Neuaufbau
+            raise SnapshotError(f"Snapshot {path} nicht lesbar: {exc!r}") from exc
 
+    @classmethod
+    def _from_snapshot(
+        cls, meta: dict, index_bytes: np.ndarray, labels: np.ndarray, qualities: np.ndarray
+    ) -> Matcher:
+        index = faiss.deserialize_index_binary(index_bytes)
         if index.ntotal != len(labels) or len(labels) != len(qualities):
             raise SnapshotError("Snapshot inkonsistent: Index und ID-Array passen nicht zusammen")
-        matcher = cls(meta["nhash"], meta["bits_per_hash"], meta["compact_ratio"])
+        matcher = cls(int(meta["nhash"]), int(meta["bits_per_hash"]), float(meta["compact_ratio"]))
         matcher._index = index
         matcher._labels = _GrowableArray(np.int64, labels)
         matcher._qualities = _GrowableArray(np.uint8, qualities)
