@@ -41,6 +41,7 @@ axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.7", features = ["fs", "trace"] }
 typify = "0.10"
 tempfile = "3"
+proptest = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
