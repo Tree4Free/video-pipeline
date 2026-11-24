@@ -739,6 +739,8 @@ CREATE TABLE trash (
 
 `vpdq_frames` ist die größte Tabelle (5–9 Mio. Zeilen bei 10.000 Videos, je nach Frame-Ausdünnung). Mit 32-Byte-BLOBs und `WITHOUT ROWID` bleibt die Datei im Bereich weniger GB und ist für SQLite unproblematisch. `events` wächst mit etwa 10–15 Einträgen pro Video (ohne Fortschritts-Events), also rund 150.000 Zeilen bei 10.000 Videos.
 
+**Messung (Issue #5):** 1 Mio. `vpdq_frames`-Zeilen belegen 59 MiB (≈ 62 Byte pro Zeile inkl. B-Baum), eingefügt in ≈ 1,2 s (Release-Build, 4 vCPUs, eine Transaktion je Video). Hochgerechnet ergeben 9 Mio. Zeilen ≈ 530 MiB, 18 Mio. ≈ 1,1 GiB. Details in `crates/catalog/README.md`.
+
 ## 9. Web-UI
 
 | Bereich | Inhalt |
