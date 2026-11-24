@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Tree4Free/video-pipeline/schemas/config/analyzer.schema.json",
+  "title": "AnalyzerConfig",
+  "description": "Konfiguration des Analyzers (Schlüssel `analyzer` im KV-Bucket `vp-config`, Design-Doc 4.5). Fehlende Felder nehmen den Default an.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "inbox": {
+      "title": "InboxConfig",
+      "description": "Überwachung der Inbox (Design-Doc 5.1).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "extensions": {
+          "description": "Positivliste der Dateiendungen (klein, ohne Punkt). Andere Endungen → Reject `UNSUPPORTED_EXTENSION` (5.2).",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9]+$" },
+          "minItems": 1,
+          "uniqueItems": true,
+          "default": ["mp4", "m4v", "mkv", "mov", "avi", "webm", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts", "mts", "3gp", "ogv", "vob"]
+        },
+        "stability_period_s": {
+          "description": "Größe und Änderungszeit müssen so lange unverändert sein, bevor eine Datei übernommen wird.",
+          "type": "integer",
+          "minimum": 1,
+          "default": 30
+        },
+        "full_scan_interval_s": {
+          "description": "Intervall des periodischen rekursiven Vollscans als Absicherung zu den Dateisystem-Events.",
+          "type": "integer",
+          "minimum": 10,
+          "default": 900
+        },
+        "ignored_suffixes": {
+          "description": "Dateien mit diesen Endungen werden ignoriert (unvollständige Kopien), nicht als Reject gemeldet.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^\\.[A-Za-z0-9]+$" },
+          "uniqueItems": true,
+          "default": [".part", ".tmp"]
+        },
+        "ignored_names": {
+          "description": "Glob-Muster für Systemdateien, die übersprungen und nicht als Reject gemeldet werden.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true,
+          "default": ["._*", ".DS_Store", "Thumbs.db", "desktop.ini"]
+        },
+        "ignore_hidden_files": {
+          "description": "Versteckte Dateien (Name beginnt mit `.`) überspringen.",
+          "type": "boolean",
+          "default": true
+        },
+        "cleanup_empty_dirs_after_s": {
+          "description": "Wartezeit, nach der leere Unterordner der Inbox entfernt werden (ignorierte Systemdateien zählen nicht). Die Inbox selbst bleibt bestehen.",
+          "type": "integer",
+          "minimum": 0,
+          "default": 3600
+        }
+      },
+      "default": {}
+    },
+    "probe": {
+      "title": "ProbeConfig",
+      "description": "Prüfungen nach `ffprobe` (Design-Doc 5.2).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_duration_s": {
+          "description": "Kürzere Videos → Reject `TOO_SHORT`.",
+          "type": "number",
+          "minimum": 0,
+          "default": 10
+        }
+      },
+      "default": {}
+    },
+    "duplicate_decision": {
+      "title": "DuplicateDecisionConfig",
+      "description": "Schwellwerte für die Entscheidung „neu“ oder „Duplikat“ nach `vp.match.completed` (Design-Doc 5.5). Die übrigen Schwellwerte aus 5.5 liegen beim Hash-Service.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "match_percent_duplicate": {
+          "description": "Übereinstimmung in beide Richtungen ≥ Wert (in %) → Duplikat.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 80
+        },
+        "match_percent_partial": {
+          "description": "Übereinstimmung nur in eine Richtung ≥ Wert (in %) → Ausschnitt.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 80
+        }
+      },
+      "default": {}
+    },
+    "quality_comparison": {
+      "title": "QualityComparisonConfig",
+      "description": "Qualitätsvergleich bei Duplikaten (Design-Doc 5.7). Für jedes Kriterium ergibt sich +1 (neues Video besser), -1 (schlechter) oder 0; die Summe aus Vorzeichen × Gewicht entscheidet. Mit Gewichten als absteigenden Zweierpotenzen entspricht das einem strikten Vergleich in Listenreihenfolge.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "criteria": {
+          "description": "Kriterien in Reihenfolge ihrer Priorität.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/QualityCriterion" },
+          "uniqueItems": true,
+          "default": [
+            { "criterion": "resolution", "weight": 16, "enabled": true },
+            { "criterion": "duration", "weight": 8, "enabled": true },
+            { "criterion": "color_depth_hdr", "weight": 4, "enabled": true },
+            { "criterion": "effective_quality", "weight": 2, "enabled": true },
+            { "criterion": "audio", "weight": 1, "enabled": true }
+          ]
+        },
+        "codec_efficiency": {
+          "description": "Faktor je Videocodec (ffprobe-`codec_name`) für die effektive Qualität: Bitrate pro Pixel und Frame × Faktor. Unbekannte Codecs zählen mit 1,0. Startwerte, Kalibrierung in M3.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9_]+$" },
+          "additionalProperties": { "type": "number", "exclusiveMinimum": 0 },
+          "default": {
+            "mpeg2video": 0.5,
+            "mpeg4": 0.7,
+            "h264": 1.0,
+            "vp9": 1.4,
+            "hevc": 1.5,
+            "av1": 1.8
+          }
+        }
+      },
+      "default": {}
+    },
+    "profile_rules": {
+      "description": "Regeln für die Wahl des Encoder-Profils (Design-Doc 4.4, z. B. „über 2160p → Profil X“). Die erste passende Regel gewinnt; passt keine, gilt `default_profile` aus der Encoder-Konfiguration.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/ProfileRule" },
+      "default": []
+    }
+  },
+  "$defs": {
+    "QualityCriterion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["criterion"],
+      "properties": {
+        "criterion": {
+          "description": "resolution: höhere Auflösung; duration: längere Dauer; color_depth_hdr: höhere Farbtiefe bzw. HDR; effective_quality: Bitrate pro Pixel und Frame, gewichtet nach Codec-Effizienz; audio: mehr Kanäle bzw. höhere Audio-Bitrate.",
+          "type": "string",
+          "enum": ["resolution", "duration", "color_depth_hdr", "effective_quality", "audio"]
+        },
+        "weight": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "ProfileRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["when", "profile"],
+      "properties": {
+        "name": {
+          "description": "Anzeigename für die UI.",
+          "type": "string"
+        },
+        "when": {
+          "description": "Bedingungen; alle angegebenen müssen zutreffen (Grenzen inklusive).",
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "min_height": { "type": "integer", "minimum": 1 },
+            "max_height": { "type": "integer", "minimum": 1 },
+            "min_width": { "type": "integer", "minimum": 1 },
+            "max_width": { "type": "integer", "minimum": 1 },
+            "min_duration_s": { "type": "number", "minimum": 0 },
+            "max_duration_s": { "type": "number", "minimum": 0 },
+            "video_codecs": {
+              "description": "ffprobe-`codec_name` des Quellvideos.",
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "hdr": { "type": "boolean" }
+          }
+        },
+        "profile": {
+          "description": "Name eines Profils aus der Encoder-Konfiguration.",
+          "$ref": "#/$defs/ProfileName"
+        }
+      }
+    },
+    "ProfileName": {
+      "description": "Profilname; wird Teil des Subjects `vp.encode.requested.<profil>`.",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "maxLength": 64
+    }
+  }
+}

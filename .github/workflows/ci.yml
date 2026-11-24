@@ -49,6 +49,16 @@ jobs:
         run: |
           files=$(find schemas -name '*.schema.json')
           if [ -n "$files" ]; then check-jsonschema --check-metaschema $files; else echo "noch keine Schemas"; fi
+      - name: Beispielkonfigurationen gegen ihr Schema validieren
+        run: |
+          for example in schemas/examples/config/*.json; do
+            service=$(basename "$example" .json)
+            check-jsonschema --schemafile "schemas/config/$service.schema.json" "$example"
+          done
+      - name: Tests der Konfigurationsschemas
+        run: |
+          pip install jsonschema pyyaml pytest
+          pytest schemas/tests
       # Drift-Prüfung des generierten Codes kommt mit dem Codegen-Issue hinzu.
 
   web:

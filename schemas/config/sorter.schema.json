@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Tree4Free/video-pipeline/schemas/config/sorter.schema.json",
+  "title": "SorterConfig",
+  "description": "Konfiguration des Sorters (Schlüssel `sorter` im KV-Bucket `vp-config`, Design-Doc 4.5, 7.3). Fehlende Felder nehmen den Default an.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "library_root": {
+      "description": "Bibliotheksordner, logisch relativ zu `storage_root`.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^/]",
+      "default": "library"
+    },
+    "letter_groups": {
+      "description": "Buchstabengruppen nach Telefontastatur (Design-Doc 7.1). Jeder Grundbuchstabe sollte in genau einer Gruppe vorkommen.",
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z]+$" },
+      "minItems": 1,
+      "uniqueItems": true,
+      "default": ["abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz"]
+    },
+    "other_group": {
+      "description": "Gruppe für Künstler, die mit einer Ziffer oder einem Sonderzeichen beginnen.",
+      "type": "string",
+      "minLength": 1,
+      "default": "0-9"
+    },
+    "ignore_leading_articles": {
+      "description": "Führenden Artikel bei der Gruppenwahl ignorieren („The Beispiels“ → abc).",
+      "type": "boolean",
+      "default": false
+    },
+    "leading_articles": {
+      "description": "Artikel, die bei `ignore_leading_articles` ignoriert werden (Vergleich ohne Groß-/Kleinschreibung).",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true,
+      "default": ["The", "Die", "Der", "Das"]
+    },
+    "separators": {
+      "description": "Trennzeichen zwischen Künstler und Titel; getrennt wird am ersten Vorkommen (Design-Doc 7.2).",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true,
+      "default": [" - ", " – ", " — "]
+    },
+    "unorganized_dir": {
+      "description": "Ordner für Videos ohne erkannten Künstler, neben den Buchstabengruppen.",
+      "type": "string",
+      "minLength": 1,
+      "default": "_Unsortiert"
+    },
+    "inbox_parent_folder_as_artist_hint": {
+      "description": "Direkten Elternordner in der Inbox (`inbox_relpath`) als Künstler-Hinweis nutzen, wenn der Dateiname keinen Künstler enthält (Design-Doc 5.1).",
+      "type": "boolean",
+      "default": false
+    },
+    "match": {
+      "title": "ArtistMatchConfig",
+      "description": "Vergleich mit der Künstlerliste (Design-Doc 7.2, Schritt 3).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "case_insensitive": { "type": "boolean", "default": true },
+        "ignore_accents": { "type": "boolean", "default": true },
+        "word_boundary": { "type": "boolean", "default": true }
+      },
+      "default": {}
+    },
+    "auto_add_artists_from_separator": {
+      "description": "Über die Trennzeichen-Regel gefundene neue Künstler automatisch in die Künstlerliste aufnehmen.",
+      "type": "boolean",
+      "default": true
+    },
+    "suggest_on_new_artist": {
+      "description": "Bei `vp.artist.added` Videos in `_Unsortiert` erneut prüfen und als Vorschlag anzeigen (nie automatisch verschieben).",
+      "type": "boolean",
+      "default": true
+    },
+    "collision": {
+      "description": "Verhalten bei Namenskollision am Ziel: suffix hängt ` (2)`, ` (3)` … an; es wird nie überschrieben.",
+      "type": "string",
+      "enum": ["suffix"],
+      "default": "suffix"
+    },
+    "trash": {
+      "title": "TrashConfig",
+      "description": "Papierkorb (Design-Doc 7.4).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "auto_purge_after_days": {
+          "description": "Einträge nach so vielen Tagen automatisch endgültig löschen; null = aus.",
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "default": null
+        }
+      },
+      "default": {}
+    }
+  }
+}
