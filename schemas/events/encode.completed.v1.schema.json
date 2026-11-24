@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.encode.completed",
+  "description": "Encoding abgeschlossen, Verifikation folgt (Design-Doc 6.1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "profile",
+    "attempt",
+    "encode_seconds",
+    "size_bytes",
+    "remux_only",
+    "settings"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "profile": {
+      "$ref": "../defs/encode-profile.schema.json"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Versuch Nummer (1 = erster Versuch)."
+    },
+    "encode_seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "size_bytes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Größe des Ergebnisses."
+    },
+    "remux_only": {
+      "type": "boolean",
+      "description": "Nur umgepackt (skip_if_already_efficient oder keep_original_if_larger)."
+    },
+    "settings": {
+      "$ref": "../defs/encode-settings.schema.json"
+    }
+  }
+}

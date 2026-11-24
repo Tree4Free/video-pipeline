@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Qualitätsvergleich",
+  "description": "Ergebnis des Qualitätsvergleichs neues vs. Bestandsvideo (Design-Doc 5.7). Verglichen wird mit den Quell-Metadaten (src_*) des Bestandsvideos. Wird als JSON in duplicates.comparison gespeichert.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "new_is_better",
+    "criteria"
+  ],
+  "properties": {
+    "new_is_better": {
+      "type": "boolean"
+    },
+    "decisive_criterion": {
+      "$ref": "#/$defs/criterion",
+      "description": "Erstes Kriterium (in Auswertungsreihenfolge), das nicht 'equal' war; fehlt, wenn alle gleich sind."
+    },
+    "criteria": {
+      "type": "array",
+      "description": "Einzelkriterien in der Reihenfolge, in der sie ausgewertet wurden (einstellbar).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "criterion",
+          "new_value",
+          "existing_value",
+          "result"
+        ],
+        "properties": {
+          "criterion": {
+            "$ref": "#/$defs/criterion"
+          },
+          "new_value": {
+            "type": "number",
+            "description": "Kennzahl des neuen Videos (z. B. Pixelzahl, Sekunden, Bittiefe, Bit pro Pixel und Frame × Codec-Faktor, Kanäle)."
+          },
+          "existing_value": {
+            "type": "number",
+            "description": "Dieselbe Kennzahl des Bestandsvideos."
+          },
+          "weight": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Gewicht laut Konfiguration."
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "new_better",
+              "existing_better",
+              "equal"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "criterion": {
+      "type": "string",
+      "enum": [
+        "resolution",
+        "duration",
+        "color_depth",
+        "effective_quality",
+        "audio"
+      ],
+      "description": "Kriterien aus Design-Doc 5.7: Auflösung, Dauer, Farbtiefe/HDR, effektive Qualität (Bitrate pro Pixel und Frame, gewichtet nach Codec), Audio."
+    }
+  }
+}

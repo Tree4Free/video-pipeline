@@ -1,0 +1,50 @@
+{
+  "id": "01JD7X0000000000000000003F",
+  "type": "encode.requested",
+  "version": 1,
+  "source": "analyzer@nas-01",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "video/01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "correlation_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "causation_id": "01JD7X0000000000000000003E",
+  "data": {
+    "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+    "profile": "av1-svt-essential",
+    "path": "work/01JD7W3K5Q8Z9X2M4N6P8R0T1V/original.mkv",
+    "original_name": "Lena Muster - Sommerlied.mkv",
+    "inbox_relpath": "Konzerte/2024/Lena Muster - Sommerlied.mkv",
+    "replaces_video_id": "01J9QH2B4C6D8E0F1G3H5J7K9M",
+    "source_probe": {
+      "container": "matroska,webm",
+      "video_codec": "h264",
+      "width": 1920,
+      "height": 1080,
+      "fps": 25.0,
+      "bit_depth": 8,
+      "hdr": "sdr",
+      "duration_s": 912.48,
+      "size_bytes": 1843200000,
+      "bitrate": 16160000,
+      "audio_streams": [
+        {
+          "codec": "ac3",
+          "channels": 6,
+          "bitrate": 448000,
+          "sample_rate": 48000,
+          "language": "deu"
+        }
+      ],
+      "subtitle_streams": [
+        {
+          "codec": "subrip",
+          "kind": "text",
+          "language": "deu"
+        },
+        {
+          "codec": "hdmv_pgs_subtitle",
+          "kind": "image"
+        }
+      ]
+    }
+  }
+}

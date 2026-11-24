@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.video.hashed",
+  "description": "Frame-Hashes eines Videos (Design-Doc 5.3). Bei sehr langen Videos darf der Worker auf mehrere Nachrichten aufteilen (chunk); der Matcher wertet erst aus, wenn alle Teile vorliegen.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "sha256",
+    "hash_method",
+    "sample_interval_s",
+    "frames"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "sha256": {
+      "$ref": "../defs/sha256.schema.json",
+      "description": "SHA-256 des Originals (aus vp.hash.requested)."
+    },
+    "hash_method": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Verfahren und Version, z. B. 'pdqhash-ffmpeg/0.2.5+qsv' oder 'vpdq/0.2.1'. Alle Videos müssen mit demselben Verfahren gehasht werden."
+    },
+    "sample_interval_s": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Verwendetes Abtastintervall."
+    },
+    "frame_dedupe_distance": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 256,
+      "description": "Verwendete Ausdünnungsdistanz."
+    },
+    "quality_tolerance": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Beim Hashing angewandter Qualitätsfilter, falls schon im Worker gefiltert."
+    },
+    "duration_s": {
+      "type": "number",
+      "minimum": 0
+    },
+    "frames": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs/frame-hash.schema.json"
+      },
+      "description": "Gespeicherte (ausgedünnte) Frame-Hashes in zeitlicher Reihenfolge."
+    },
+    "chunk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "count"
+      ],
+      "description": "Nur bei Aufteilung: Teil index (0-basiert) von count. Fehlt = einteilig.",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}
