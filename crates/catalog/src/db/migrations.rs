@@ -1,0 +1,183 @@
+//! Versionierte Schema-Migrationen über `PRAGMA user_version`.
+//!
+//! Migration *n* (1-basiert) steht in `MIGRATIONS[n - 1]`. Jede Migration läuft in einer
+//! eigenen Transaktion zusammen mit dem Hochsetzen von `user_version`; bricht sie ab, bleibt
+//! die Datenbank auf dem vorherigen Stand. Bereits angewandte Migrationen werden übersprungen,
+//! der Aufruf ist also idempotent. Neue Migrationen nur **anhängen**, nie bestehende ändern.
+
+use rusqlite::Connection;
+
+use super::{DbError, Result};
+
+/// Alle Migrationen in Reihenfolge.
+pub const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_initial.sql")];
+
+/// Schema-Version, die dieses Programm erzeugt.
+pub fn latest_version() -> u32 {
+    MIGRATIONS.len() as u32
+}
+
+/// Aktuelle Schema-Version der Datenbank.
+pub fn current_version(conn: &Connection) -> Result<u32> {
+    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?)
+}
+
+/// Bringt die Datenbank auf den neuesten Stand. Liefert die Anzahl angewandter Migrationen.
+pub fn migrate(conn: &mut Connection) -> Result<usize> {
+    let current = current_version(conn)?;
+    let latest = latest_version();
+    if current > latest {
+        return Err(DbError::SchemaTooNew {
+            found: current,
+            supported: latest,
+        });
+    }
+    let mut applied = 0;
+    for (idx, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+        let version = idx as u32 + 1;
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", version)?;
+        tx.commit()?;
+        tracing::info!(version, "applied catalog db migration");
+        applied += 1;
+    }
+    Ok(applied)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fresh() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn
+    }
+
+    #[test]
+    fn migrates_empty_db() {
+        let mut conn = fresh();
+        assert_eq!(current_version(&conn).unwrap(), 0);
+        assert_eq!(migrate(&mut conn).unwrap(), MIGRATIONS.len());
+        assert_eq!(current_version(&conn).unwrap(), latest_version());
+    }
+
+    #[test]
+    fn migrate_is_idempotent() {
+        let mut conn = fresh();
+        migrate(&mut conn).unwrap();
+        assert_eq!(migrate(&mut conn).unwrap(), 0);
+        assert_eq!(migrate(&mut conn).unwrap(), 0);
+        assert_eq!(current_version(&conn).unwrap(), latest_version());
+    }
+
+    #[test]
+    fn migrate_keeps_existing_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrate(&mut conn).unwrap();
+            conn.execute(
+                "INSERT INTO artists (name, match_key, source, created_at) \
+                 VALUES ('Foo', 'foo', 'manual', '2026-01-01T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+        }
+        let mut conn = Connection::open(&path).unwrap();
+        assert_eq!(migrate(&mut conn).unwrap(), 0);
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM artists", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn rejects_newer_schema() {
+        let mut conn = fresh();
+        conn.pragma_update(None, "user_version", latest_version() + 1)
+            .unwrap();
+        let err = migrate(&mut conn).unwrap_err();
+        assert!(matches!(err, DbError::SchemaTooNew { .. }), "{err}");
+    }
+
+    #[test]
+    fn failed_migration_rolls_back() {
+        // Simuliert eine teilweise angelegte Tabelle: Migration 1 scheitert an
+        // `CREATE TABLE events`, user_version bleibt 0 und nichts sonst wird angelegt.
+        let mut conn = fresh();
+        conn.execute_batch("CREATE TABLE events (x INTEGER);")
+            .unwrap();
+        assert!(migrate(&mut conn).is_err());
+        assert_eq!(current_version(&conn).unwrap(), 0);
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'videos'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    /// Normalisiert SQL für den Vergleich: Kommentare und Leerraum entfernen.
+    fn normalize(sql: &str) -> String {
+        sql.lines()
+            .map(|l| l.split("--").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Akzeptanzkriterium: Schema identisch mit Design-Doc 8.2.
+    #[test]
+    fn schema_matches_design_doc() {
+        let doc = include_str!("../../../../docs/design-doc.md");
+        let section = doc
+            .split("### 8.2 Schema")
+            .nth(1)
+            .expect("section 8.2 in design doc");
+        let sql = section
+            .split("```sql")
+            .nth(1)
+            .and_then(|s| s.split("```").next())
+            .expect("sql block in 8.2");
+        assert_eq!(normalize(MIGRATIONS[0]), normalize(sql));
+    }
+
+    #[test]
+    fn all_tables_and_indexes_exist() {
+        let mut conn = fresh();
+        migrate(&mut conn).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type IN ('table','index') AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .unwrap();
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for expected in [
+            "artist_aliases",
+            "artists",
+            "duplicate_exceptions",
+            "duplicates",
+            "events",
+            "idx_events_corr",
+            "idx_events_type",
+            "idx_videos_sha256",
+            "idx_videos_status",
+            "rejects",
+            "sort_info",
+            "trash",
+            "videos",
+            "vpdq_frames",
+        ] {
+            assert!(names.iter().any(|n| n == expected), "missing {expected}");
+        }
+    }
+}
