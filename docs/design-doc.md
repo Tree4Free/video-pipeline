@@ -256,7 +256,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 - **Stabilitätsprüfung:** Größe und Änderungszeit über einen einstellbaren Zeitraum unverändert. Dateien mit `.part`/`.tmp` werden ignoriert.
 - **Systemdateien ignorieren:** Beim Kopieren vom Mac per SMB entstehen Begleitdateien, die keine Videos sind: `._*` (AppleDouble), `.DS_Store`, außerdem `Thumbs.db`, `desktop.ini` und alle versteckten Dateien. Sie werden übersprungen und nicht als Reject gemeldet.
 - **Unterordner:** Der relative Pfad in der Inbox (z. B. `Konzerte/2024/Lena Muster - Sommerlied.mp4`) wird als `inbox_relpath` gespeichert. Für die Sortierung zählt standardmäßig nur der Dateiname. Optional (Standard: aus) kann der direkte Elternordner als Künstler-Hinweis dienen, wenn der Dateiname keinen Künstler enthält.
-- **Aufräumen:** Unterordner, die nach der Übernahme leer sind (abgesehen von ignorierten Systemdateien), werden nach einer Wartezeit entfernt. Die Inbox selbst bleibt bestehen.
+- **Aufräumen:** Unterordner, die nach der Übernahme leer sind (abgesehen von ignorierten Systemdateien), werden nach einer Wartezeit entfernt. Die Inbox selbst bleibt bestehen. Mit entfernt werden dabei nur reine Systemdateien (`._*`, `.DS_Store`, `Thumbs.db`, `desktop.ini`); unfertige Kopien (`.part`/`.tmp`), sonstige versteckte Dateien und versteckte Ordner könnten Nutzerdaten sein und verhindern das Aufräumen.
 - Übernahme per atomarem `rename` nach `work/<video-id>/` und Event `vp.video.ingested`.
 - Der Download-Service (Phase 2) legt Dateien ebenfalls in `inbox` ab oder sendet `vp.file.available` mit Pfad und Quell-Metadaten (URL, Zeitpunkt). Der Analyzer behandelt beide Wege gleich.
 
