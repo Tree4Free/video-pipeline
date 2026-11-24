@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.artist.prerun",
+  "description": "Vorlauf vor dem Erstbestand starten (Design-Doc 7.2): Inbox nur lesend nach Künstlern durchsuchen.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "requested_by"
+  ],
+  "properties": {
+    "requested_by": {
+      "$ref": "../defs/user-name.schema.json",
+      "description": "Benutzer, der den Command in der UI ausgelöst hat."
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Zu scannender Ordner; Standard 'inbox'."
+    }
+  }
+}

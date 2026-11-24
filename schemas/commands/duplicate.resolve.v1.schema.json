@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.duplicate.resolve",
+  "description": "Entscheidung über ein Duplikat aus der UI (Design-Doc 5.8). Zeitstempel = time des Umschlags.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "existing_video_id",
+    "action",
+    "requested_by"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json",
+      "description": "Neue Datei."
+    },
+    "existing_video_id": {
+      "$ref": "../defs/video-id.schema.json",
+      "description": "Bestandsvideo."
+    },
+    "action": {
+      "$ref": "../defs/duplicate-resolution.schema.json"
+    },
+    "requested_by": {
+      "$ref": "../defs/user-name.schema.json",
+      "description": "Benutzer, der den Command in der UI ausgelöst hat."
+    }
+  }
+}

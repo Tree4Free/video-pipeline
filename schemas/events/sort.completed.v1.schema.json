@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.sort.completed",
+  "description": "Video wurde in der Bibliothek abgelegt (Design-Doc 7.2 Schritt 7).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "artist",
+    "title",
+    "rule",
+    "path"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "artist": {
+      "$ref": "../defs/artist-name.schema.json"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Titel (ohne Endung)."
+    },
+    "rule": {
+      "$ref": "../defs/sort-rule.schema.json"
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Finaler Pfad, z. B. 'library/jkl/Lena Muster/Sommerlied.mp4'."
+    },
+    "replaced_video_id": {
+      "$ref": "../defs/video-id.schema.json",
+      "description": "Ersetztes Bestandsvideo (Design-Doc 5.8); dessen Datei wandert in den Papierkorb (vp.trash.added, kind replaced), der Matcher entfernt seine Hashes."
+    }
+  }
+}

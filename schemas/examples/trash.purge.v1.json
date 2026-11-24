@@ -1,0 +1,14 @@
+{
+  "id": "01JD7X00000000000000000044",
+  "type": "trash.purge",
+  "version": 1,
+  "source": "catalog@nas-01",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "trash/01JD80A2B4C6D8E0F1G3H5J7K9",
+  "data": {
+    "requested_by": "admin",
+    "trash_ids": [
+      "01JD80A2B4C6D8E0F1G3H5J7K9"
+    ]
+  }
+}

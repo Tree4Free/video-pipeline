@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sortierregel",
+  "description": "Angewandte Sortierregel (Design-Doc 7.2, 8.2 sort_info.rule).",
+  "type": "string",
+  "enum": [
+    "separator",
+    "artist_list",
+    "manual",
+    "unorganized"
+  ]
+}

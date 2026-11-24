@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.encode.started",
+  "description": "Ein Encoder hat einen Job übernommen (Design-Doc 6.1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "profile",
+    "attempt"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "profile": {
+      "$ref": "../defs/encode-profile.schema.json"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Versuch Nummer (1 = erster Versuch)."
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Gelesenes Original."
+    }
+  }
+}

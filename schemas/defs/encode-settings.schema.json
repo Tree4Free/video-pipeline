@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Encoder-Einstellungen",
+  "description": "Tatsächlich verwendete Encoder-Einstellungen (videos.encode_settings). Der Host steht in 'source' des Umschlags.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tool",
+    "tool_version"
+  ],
+  "properties": {
+    "tool": {
+      "type": "string",
+      "enum": [
+        "svtav1-essential",
+        "xav",
+        "ffmpeg"
+      ],
+      "description": "Werkzeug laut Profil (Design-Doc 6.4)."
+    },
+    "tool_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "args": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Kommandozeilen der aufgerufenen Prozesse, je Prozess ein Eintrag."
+    },
+    "params": {
+      "type": "object",
+      "description": "Profilparameter (speed, quality, crf, preset, …). Bewusst offen, da je Werkzeug verschieden; nur skalare Werte.",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number",
+          "boolean",
+          "null"
+        ]
+      }
+    }
+  }
+}
