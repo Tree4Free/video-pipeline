@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Frame-Hash",
+  "description": "PDQ-Hash eines abgetasteten Frames (Design-Doc 5.3, 8.2 vpdq_frames).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "frame_number",
+    "timestamp_s",
+    "quality",
+    "pdq_hash"
+  ],
+  "properties": {
+    "frame_number": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Index des abgetasteten Frames (fortlaufend in Abtast-Reihenfolge, Lücken durch Ausdünnung)."
+    },
+    "timestamp_s": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Zeitpunkt im Video in Sekunden."
+    },
+    "quality": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "PDQ-Qualität 0–100."
+    },
+    "pdq_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "256-Bit-PDQ-Hash als 64 Hexadezimalzeichen (Kleinbuchstaben); in der DB als 32-Byte-BLOB."
+    }
+  }
+}

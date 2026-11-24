@@ -1,0 +1,34 @@
+{
+  "id": "01JD7X0000000000000000003Z",
+  "type": "artist.prerun_completed",
+  "version": 1,
+  "source": "sorter@nas-01",
+  "time": "2026-11-23T19:44:12.381Z",
+  "causation_id": "01JD7X0000000000000000003Y",
+  "data": {
+    "files_scanned": 10432,
+    "candidates": [
+      {
+        "name": "Lena Muster",
+        "match_key": "lena muster",
+        "count": 37,
+        "known": false,
+        "examples": [
+          "Lena Muster - Sommerlied.mkv",
+          "Lena Muster - Winterlied.mp4"
+        ]
+      },
+      {
+        "name": "Anna Beispiel",
+        "match_key": "anna beispiel",
+        "count": 4,
+        "known": true
+      }
+    ],
+    "unorganized_forecast": 812,
+    "unorganized_examples": [
+      "Sommerlied.mp4",
+      "VID_20240611_191233.mp4"
+    ]
+  }
+}

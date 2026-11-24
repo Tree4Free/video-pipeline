@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Herkunft",
+  "description": "Herkunft einer Datei: manuell in die Inbox gelegt oder vom Download-Service (Phase 2).",
+  "type": "string",
+  "enum": [
+    "manual",
+    "download"
+  ]
+}

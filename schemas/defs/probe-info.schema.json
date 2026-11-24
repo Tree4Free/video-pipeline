@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Probe-Info",
+  "description": "Technische Metadaten einer Videodatei aus ffprobe. Für das Original entspricht sie den src_*-Feldern in videos (Design-Doc 8.2; src_audio_codecs = audio_streams[].codec), für das Encoding-Ergebnis den Ergebnis-Feldern. duration_s ist in beiden Fällen enthalten.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "container",
+    "video_codec",
+    "width",
+    "height",
+    "duration_s",
+    "size_bytes",
+    "hdr",
+    "audio_streams",
+    "subtitle_streams"
+  ],
+  "properties": {
+    "container": {
+      "type": "string",
+      "minLength": 1,
+      "description": "ffprobe format_name, z. B. 'matroska,webm' oder 'mov,mp4,m4a,3gp,3g2,mj2'."
+    },
+    "video_codec": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Codec des ersten Videostreams, z. B. 'h264', 'hevc', 'av1'."
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "fps": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Bildrate (avg_frame_rate)."
+    },
+    "bit_depth": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16,
+      "description": "Farbtiefe aus pix_fmt."
+    },
+    "hdr": {
+      "type": "string",
+      "enum": [
+        "sdr",
+        "hdr10",
+        "hdr10plus",
+        "hlg",
+        "dolby_vision"
+      ],
+      "description": "HDR-Format aus Farbtransfer/Side-Data; 'sdr' wenn keins."
+    },
+    "duration_s": {
+      "type": "number",
+      "minimum": 0
+    },
+    "size_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "bitrate": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Gesamtbitrate in Bit/s."
+    },
+    "audio_streams": {
+      "type": "array",
+      "items": {
+        "$ref": "audio-stream.schema.json"
+      }
+    },
+    "subtitle_streams": {
+      "type": "array",
+      "items": {
+        "$ref": "subtitle-stream.schema.json"
+      }
+    }
+  }
+}

@@ -211,7 +211,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.file.available` | Event | Analyzer (Inbox-Watcher), Download | Analyzer |
 | `vp.video.ingested` | Event | Analyzer | Catalog |
 | `vp.video.probed` | Event | Analyzer | Catalog |
-| `vp.video.rejected` | Event | Analyzer, Encoder | Catalog |
+| `vp.video.rejected` | Event | Analyzer, Hash-Worker (`HASH_FAILED`), Encoder | Catalog |
 | `vp.hash.requested` | Command (Work-Queue) | Analyzer | Hash-Worker |
 | `vp.video.hashed` | Event | Hash-Worker | Matcher, Catalog |
 | `vp.match.completed` | Event | Matcher | Analyzer, Catalog |
@@ -220,17 +220,30 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.encode.requested.<profil>` | Command (Work-Queue) | Analyzer, Catalog | Encoder |
 | `vp.encode.started` / `.progress` / `.completed` / `.failed` | Event | Encoder | Catalog, UI |
 | `vp.verify.completed` / `.failed` | Event | Encoder | Catalog, Sorter |
-| `vp.sort.completed` / `.unorganized` / `.failed` | Event | Sorter | Catalog |
+| `vp.sort.completed` / `.unorganized` / `.failed` | Event | Sorter | Catalog; Matcher (ersetzte Videos aus dem Index entfernen) |
+| `vp.sort.suggested` | Event | Sorter | Catalog, UI |
 | `vp.artist.added` / `.renamed` / `.merged` | Event | Sorter, Catalog | Sorter, Catalog |
 | `vp.sort.assign` | Command | UI | Sorter |
+| `vp.artist.prerun` / `vp.artist.import` | Command | UI | Sorter |
+| `vp.artist.prerun_completed` | Event | Sorter | Catalog, UI |
 | `vp.trash.added` / `.restored` / `.purged` | Event | Sorter, Catalog | Catalog, UI |
 | `vp.trash.purge` / `vp.trash.restore` | Command | UI | Sorter |
-| `vp.duplicate.resolve` | Command | UI → Catalog | Catalog, Analyzer, Sorter |
+| `vp.duplicate.resolve` | Command | UI → Catalog | Catalog, Analyzer, Sorter, Matcher (Ausnahmeliste) |
 | `vp.job.retry` / `vp.job.cancel` | Command | UI | betroffener Service |
+| `vp.service.pause` / `vp.service.resume` | Command | UI | betroffener Service |
 | `vp.config.changed` | Event | Catalog | alle |
 | `vp.service.heartbeat` | Event (nicht persistent) | alle | Catalog, UI |
 
-- `*.progress` und `heartbeat` laufen über einfaches NATS ohne Persistenz, damit das Event-Log nicht überläuft. Alle anderen Subjects liegen im JetStream-Stream `VP_EVENTS`.
+- `*.progress` und `heartbeat` laufen über einfaches NATS ohne Persistenz, damit das Event-Log nicht überläuft. Die Work-Queues liegen in eigenen Streams (`VP_HASH` für `vp.hash.requested`, `VP_ENCODE` für `vp.encode.requested.>`), alle anderen Subjects im JetStream-Stream `VP_EVENTS`.
+- **Schemas:** Je Subject ein Payload-Schema unter `schemas/events/` bzw. `schemas/commands/`, Zuordnung und Streams in `schemas/catalog.json`, Übersicht in `schemas/README.md`. `type` im Umschlag ist das Subject ohne `vp.` und ohne Profil-Suffix (`encode.requested`).
+- **Video-ID:** eine ULID, die der Analyzer beim Ingest vergibt – auch für Dateien, die schon vor dem Ingest abgewiesen werden. Sie ist `correlation_id` aller Events des Videos und Ordnername in `work/`, `staging/`, `duplicates/`, `rejected/` und `trash/`. Die INTEGER-ID der DB (8.2) erscheint nicht in Events; die Zuordnung läuft über `videos.correlation_id`.
+- **Inhalte, die sich aus dem Ablauf ergeben:**
+  - `vp.video.ingested` enthält den SHA-256 des Originals; `vp.hash.requested` enthält logischen Pfad und SHA-256, der Hash-Worker reicht ihn in `vp.video.hashed` an den Matcher weiter.
+  - `vp.match.completed` enthält alle Kandidaten mit `match_type` (`exact` über SHA-256, `perceptual`, `partial`), beiden Prozentwerten (`query_match_pct`, `target_match_pct`) und den verwendeten Schwellwerten (5.5). Paare aus der Ausnahmeliste filtert der Matcher selbst heraus; leere Kandidatenliste = kein Duplikat.
+  - `vp.encode.requested.<profil>` enthält optional `replaces_video_id` (Ersetzen-Ablauf 5.8); Encoder und Sorter reichen das Feld über `vp.verify.completed` bis zur Ablage durch, `vp.sort.completed` meldet es als `replaced_video_id`.
+  - Nachsortieren (7.3): `vp.sort.suggested` je passendem Video in `_Unsortiert`; bestätigt wird mit `vp.sort.assign`.
+  - Vorlauf (7.2): `vp.artist.prerun` → `vp.artist.prerun_completed` (Kandidatenliste mit Häufigkeit, Beispielen und Prognose für `_Unsortiert`) → `vp.artist.import` (bestätigte Liste) → `vp.artist.added` mit `source: import`.
+  - Service-Steuerung (UI-Bereich „Services“): `vp.service.pause` / `vp.service.resume` für einen Service oder eine einzelne Instanz.
 - **Zustellung „mindestens einmal“:** Jeder Handler ist idempotent und merkt sich bereits verarbeitete Event-IDs.
 - **Ablauf als Choreografie:** Jeder Service reagiert auf das vorherige Event. Ein zentraler Orchestrator entfällt. Den Gesamtzustand eines Videos hält der Catalog, indem er die Events zu einer Zustandsmaschine verdichtet (siehe 10).
 

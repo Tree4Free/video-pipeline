@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Papierkorb-Art",
+  "description": "Art eines Papierkorb-Eintrags (Design-Doc 7.4, 8.2 trash.kind).",
+  "type": "string",
+  "enum": [
+    "original",
+    "replaced",
+    "discarded_duplicate",
+    "reject"
+  ]
+}

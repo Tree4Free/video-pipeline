@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Match-Key",
+  "description": "Normalisierter Vergleichsschlüssel eines Künstlernamens oder Alias: klein, ohne Akzente, NFC (Design-Doc 8.2 artists.match_key).",
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 255
+}

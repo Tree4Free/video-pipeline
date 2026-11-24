@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.job.retry",
+  "description": "Hängenden oder abgewiesenen Job erneut anstoßen (Design-Doc 5.2, 10). Der betroffene Service ergibt sich aus stage.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "stage",
+    "requested_by"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "stage": {
+      "$ref": "../defs/job-stage.schema.json"
+    },
+    "requested_by": {
+      "$ref": "../defs/user-name.schema.json",
+      "description": "Benutzer, der den Command in der UI ausgelöst hat."
+    }
+  }
+}
