@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.service.pause",
+  "description": "Service pausieren (UI-Bereich 'Services', Design-Doc 9): keine neuen Jobs annehmen, laufende zu Ende führen.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "service",
+    "requested_by"
+  ],
+  "properties": {
+    "service": {
+      "$ref": "../defs/service-name.schema.json"
+    },
+    "instance": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Bestimmte Instanz (wie im Heartbeat); fehlt = alle Instanzen des Services."
+    },
+    "reason": {
+      "type": "string"
+    },
+    "requested_by": {
+      "$ref": "../defs/user-name.schema.json",
+      "description": "Benutzer, der den Command in der UI ausgelöst hat."
+    }
+  }
+}

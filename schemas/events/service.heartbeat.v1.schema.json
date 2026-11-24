@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.service.heartbeat",
+  "description": "Lebenszeichen und Fähigkeiten einer Service-Instanz (Design-Doc 4.4, 9); nicht persistent (Core-NATS).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "service",
+    "instance",
+    "host",
+    "version",
+    "status"
+  ],
+  "properties": {
+    "service": {
+      "$ref": "../defs/service-name.schema.json"
+    },
+    "instance": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Eindeutiger Instanzname, z. B. 'encoder-macmini'."
+    },
+    "host": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Version des Services."
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "starting",
+        "running",
+        "paused",
+        "degraded",
+        "stopping"
+      ]
+    },
+    "status_detail": {
+      "type": "string",
+      "description": "z. B. Grund für 'degraded' (Freigabe nicht erreichbar)."
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "interval_s": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Abstand der Heartbeats; offline nach einem Vielfachen davon."
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "platform": {
+          "type": "string",
+          "description": "z. B. 'linux/amd64', 'darwin/arm64'."
+        },
+        "encode_profiles": {
+          "type": "array",
+          "items": {
+            "$ref": "../defs/encode-profile.schema.json"
+          },
+          "description": "Abonnierte Encoder-Profile."
+        },
+        "hwaccel": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "z. B. 'qsv', 'videotoolbox'."
+        },
+        "parallel_jobs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "tools": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Werkzeug → Version, z. B. {\"ffmpeg\": \"7.1\"}."
+        },
+        "storage_reachable": {
+          "type": "boolean",
+          "description": "storage_root erreichbar (Design-Doc 3.3)."
+        }
+      }
+    },
+    "load": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "active_jobs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cpu_percent": {
+          "type": "number",
+          "minimum": 0
+        },
+        "memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

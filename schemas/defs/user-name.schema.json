@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Benutzer",
+  "description": "Angemeldeter UI-Benutzer, der einen Command ausgelöst hat (Design-Doc 9: Aktionen werden mit dem Benutzer im Event-Log vermerkt).",
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 128
+}

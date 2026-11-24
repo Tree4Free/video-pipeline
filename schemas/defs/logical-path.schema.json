@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Logischer Pfad",
+  "description": "Pfad relativ zu storage_root (Design-Doc 3.3), mit '/' als Trenner, z. B. 'work/01JD7W…/original.mkv'. Nie absolut, keine Laufwerksbuchstaben, keine '..'-Segmente, keine leeren Segmente.",
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 4096,
+  "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!.*//)(?!(?:.*/)?\\.\\.(?:/|$))[^\\u0000]+$"
+}

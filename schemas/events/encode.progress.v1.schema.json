@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.encode.progress",
+  "description": "Fortschritt eines laufenden Encodings; nicht persistent (Core-NATS).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "profile",
+    "percent"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "profile": {
+      "$ref": "../defs/encode-profile.schema.json"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Versuch Nummer (1 = erster Versuch)."
+    },
+    "percent": {
+      "$ref": "../defs/percent.schema.json"
+    },
+    "encoded_s": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Bereits kodierte Videosekunden."
+    },
+    "fps": {
+      "type": "number",
+      "minimum": 0
+    },
+    "speed": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Vielfaches der Echtzeit."
+    },
+    "eta_s": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Geschätzte Restzeit in Sekunden."
+    }
+  }
+}

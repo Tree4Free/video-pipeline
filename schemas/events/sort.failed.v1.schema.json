@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.sort.failed",
+  "description": "Ablage gescheitert; die Datei bleibt in staging/.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "error"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "error": {
+      "type": "string",
+      "minLength": 1
+    },
+    "detail": {
+      "type": "string"
+    }
+  }
+}

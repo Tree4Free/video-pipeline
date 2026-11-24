@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.config.changed",
+  "description": "Konfiguration eines Services wurde im KV-Bucket vp-config geändert (Design-Doc 4.5).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "key",
+    "revision",
+    "changed_by"
+  ],
+  "properties": {
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "description": "Schlüssel im Bucket, in der Regel der Service-Name."
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Neue KV-Revision."
+    },
+    "previous_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "changed_by": {
+      "$ref": "../defs/user-name.schema.json"
+    },
+    "changed_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Geänderte Felder als JSON-Pointer, z. B. '/thresholds/distance_tolerance'."
+    },
+    "restored_from_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Gesetzt, wenn ein älterer Stand wiederhergestellt wurde."
+    }
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.artist.prerun_completed",
+  "description": "Ergebnis des Vorlaufs: Künstlerkandidaten zur Prüfung in der UI. causation_id = vp.artist.prerun.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "files_scanned",
+    "candidates",
+    "unorganized_forecast"
+  ],
+  "properties": {
+    "files_scanned": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "match_key",
+          "count",
+          "known"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "../defs/artist-name.schema.json"
+          },
+          "match_key": {
+            "$ref": "../defs/match-key.schema.json"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Anzahl Dateien mit diesem Künstler (Trennzeichen-Regel)."
+          },
+          "known": {
+            "type": "boolean",
+            "description": "Schon in der Künstlerliste."
+          },
+          "examples": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Beispiel-Dateinamen."
+          }
+        }
+      }
+    },
+    "unorganized_forecast": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Dateien, die nach Import aller Kandidaten in _Unsortiert landen würden."
+    },
+    "unorganized_examples": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}
