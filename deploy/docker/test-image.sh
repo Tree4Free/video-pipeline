@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Smoke-Tests für ein gebautes Service-Image (lokal und in .github/workflows/images.yml).
+#
+#   deploy/docker/test-image.sh <service> <image>
+#
+# <service>: analyzer | encoder | sorter | catalog | hash-service
+#
+# Geprüft wird: Start des Stubs, feste UID/GID, Größe der Rust-Images ohne FFmpeg,
+# vorhandene Werkzeuge (ffmpeg/ffprobe/SvtAv1EncApp) samt kurzem Test-Encode,
+# importierbare Hash-Bibliotheken und VAAPI-Unterstützung von FFmpeg.
+set -euo pipefail
+
+service="${1:?Aufruf: test-image.sh <service> <image>}"
+image="${2:?Aufruf: test-image.sh <service> <image>}"
+
+# Feste UID/GID (Design-Doc 11.1, Berechtigungen); per Build-Arg VP_UID/VP_GID änderbar.
+expected_user="${VP_UID:-568}:${VP_GID:-568}"
+# Obergrenze für Rust-Images ohne FFmpeg (Akzeptanzkriterium Issue #7).
+max_static_bytes=$((50 * 1024 * 1024))
+
+failures=0
+pass() { printf '  ok    %s\n' "$1"; }
+fail() { printf '  FEHLER %s\n' "$1" >&2; failures=$((failures + 1)); }
+
+check() {
+  local name="$1"
+  shift
+  local out
+  if out="$("$@" 2>&1)"; then
+    pass "$name"
+  else
+    fail "$name"
+    printf '%s\n' "$out" | sed 's/^/        /' >&2
+  fi
+}
+
+# Prüft, dass ein Befehl erfolgreich ist und die Ausgabe ein Muster enthält.
+check_output() {
+  local name="$1" pattern="$2"
+  shift 2
+  local out
+  if out="$("$@" 2>&1)" && grep -qE -- "$pattern" <<<"$out"; then
+    pass "$name"
+  else
+    fail "$name (erwartet: /$pattern/)"
+    printf '%s\n' "$out" | sed 's/^/        /' >&2
+  fi
+}
+
+run() { docker run --rm "$@"; }
+
+echo "Teste ${service}: ${image}"
+
+user="$(docker image inspect -f '{{.Config.User}}' "$image")"
+if [[ "$user" == "$expected_user" ]]; then
+  pass "läuft als ${expected_user}"
+else
+  fail "Image-User ist '${user}', erwartet '${expected_user}'"
+fi
+
+case "$service" in
+  analyzer | encoder | sorter | catalog)
+    check_output "Stub startet" "vp-${service}" run "$image"
+    ;;
+  hash-service)
+    check_output "Standardrolle worker startet" "vp-hash-service worker" run "$image"
+    check_output "Rolle worker startet" "vp-hash-service worker" run "$image" worker
+    check_output "Rolle matcher startet" "vp-hash-service matcher" run "$image" matcher
+    if run "$image" unbekannt >/dev/null 2>&1; then
+      fail "unbekannte Rolle wird abgelehnt"
+    else
+      pass "unbekannte Rolle wird abgelehnt"
+    fi
+    check "vpdq, pdqhash, faiss importierbar" \
+      run --entrypoint python "$image" -c 'import faiss, numpy, pdqhash, vpdq'
+    ;;
+  *)
+    echo "Unbekannter Service: ${service}" >&2
+    exit 2
+    ;;
+esac
+
+case "$service" in
+  sorter | catalog)
+    size="$(docker image inspect -f '{{.Size}}' "$image")"
+    if ((size < max_static_bytes)); then
+      pass "Image-Größe $((size / 1024 / 1024)) MB < 50 MB"
+    else
+      fail "Image-Größe $((size / 1024 / 1024)) MB >= 50 MB"
+    fi
+    if run --entrypoint ffprobe "$image" -version >/dev/null 2>&1; then
+      fail "enthält kein FFmpeg"
+    else
+      pass "enthält kein FFmpeg"
+    fi
+    ;;
+  analyzer | encoder | hash-service)
+    check_output "ffprobe vorhanden" "ffprobe version" run --entrypoint ffprobe "$image" -version
+    check_output "ffmpeg vorhanden" "ffmpeg version" run --entrypoint ffmpeg "$image" -version
+    ;;
+esac
+
+case "$service" in
+  encoder | hash-service)
+    check_output "ffmpeg mit VAAPI" "vaapi" run --entrypoint ffmpeg "$image" -hide_banner -hwaccels
+    ;;
+esac
+
+if [[ "$service" == "encoder" ]]; then
+  check_output "SvtAv1EncApp vorhanden" "SVT-AV1" run --entrypoint SvtAv1EncApp "$image" --version
+  # Kurzer Test-Encode wie im Encoder-Profil (Design-Doc 6.3): FFmpeg -> y4m -> SvtAv1EncApp.
+  check "Test-Encode über Pipe" run --entrypoint sh "$image" -euc '
+    ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=25 -frames:v 10 \
+      -pix_fmt yuv420p10le -f yuv4mpegpipe - \
+      | SvtAv1EncApp -i stdin --speed faster -b /tmp/out.ivf >/dev/null 2>&1
+    test -s /tmp/out.ivf
+    ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 /tmp/out.ivf \
+      | grep -qx av1'
+fi
+
+if ((failures > 0)); then
+  echo "${failures} Prüfung(en) fehlgeschlagen" >&2
+  exit 1
+fi
+echo "Alle Prüfungen bestanden"

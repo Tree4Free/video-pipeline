@@ -4,3 +4,58 @@
 - `truenas/`  Compose-Datei für die TrueNAS-Scale Custom App (Design-Doc 11.1)
 - `macos/`    launchd-Plist und Installationsanleitung für den nativen Encoder und den Erstbestand-Hash-Worker
 - `nats/`     NATS-Server-Konfiguration (JetStream, Auth, TLS), Stream- und KV-Definitionen
+
+## Container-Images
+
+Ein Image pro Service, Multi-Arch (`linux/amd64`, `linux/arm64`), gebaut von
+[`.github/workflows/images.yml`](../.github/workflows/images.yml). Bei Push auf `main` und bei Tags
+`v*` werden sie nach `ghcr.io/tree4free/video-pipeline/<service>` gepusht (`latest`, `main`,
+`sha-<commit>`, bei Tags `<version>` und `<major>.<minor>`); bei Pull Requests nur gebaut und getestet.
+
+| Image | Dockerfile | `--target` | Inhalt |
+|---|---|---|---|
+| `analyzer` | `docker/rust.Dockerfile` (`CRATE=analyzer`) | `runtime-ffmpeg` | Alpine, FFmpeg/ffprobe |
+| `encoder` | `docker/rust.Dockerfile` (`CRATE=encoder`) | `runtime-encoder` | wie analyzer, plus `SvtAv1EncApp` (SVT-AV1-Essential), auf amd64 Intel-Media-Treiber für QSV |
+| `sorter` | `docker/rust.Dockerfile` (`CRATE=sorter`) | `runtime-static` | distroless/static, nur die Binärdatei |
+| `catalog` | `docker/rust.Dockerfile` (`CRATE=catalog`) | `runtime-static` | distroless/static, nur die Binärdatei |
+| `hash-service` | `docker/hash-service.Dockerfile` | `runtime` | Python 3.13, FFmpeg (VAAPI/QSV), `vpdq`, `pdqhash`, `faiss-cpu` |
+
+Die Rust-Binärdateien sind statisch gegen musl gelinkt (der Build bricht sonst ab).
+Lokal bauen und testen (Build-Kontext ist die Repo-Wurzel):
+
+```bash
+docker buildx build -f deploy/docker/rust.Dockerfile --build-arg CRATE=sorter \
+  --target runtime-static -t vp-sorter:test .
+deploy/docker/test-image.sh sorter vp-sorter:test
+
+docker buildx build -f deploy/docker/hash-service.Dockerfile -t vp-hash-service:test .
+docker run --rm vp-hash-service:test worker      # bzw. matcher
+deploy/docker/test-image.sh hash-service vp-hash-service:test
+```
+
+**Berechtigungen (Design-Doc 11.1):** Alle Images laufen mit fester UID/GID `568:568`
+(TrueNAS-Benutzer `apps`). Abweichend per Build-Arg `VP_UID`/`VP_GID` oder zur Laufzeit per
+`user:` in der Compose-Datei. Für Quick Sync zusätzlich die GID der `render`-Gruppe per
+`group_add` geben.
+
+**Versionen:** Basis-Images und SVT-AV1-Essential sind per Build-Arg festgelegt
+(`RUST_IMAGE`, `ALPINE_IMAGE`, `STATIC_IMAGE`, `PYTHON_IMAGE`, `SVT_AV1_ESSENTIAL_VERSION`).
+
+### Lizenzhinweis (Design-Doc 13)
+
+Der Code des Projekts steht unter MIT. Die Images `analyzer`, `encoder` und `hash-service`
+enthalten jedoch FFmpeg aus den Paketquellen von Alpine bzw. Debian. Diese Builds sind mit
+GPL-Komponenten konfiguriert (u. a. **x265** und x264, `--enable-gpl`); FFmpeg steht damit als
+Ganzes unter der **GPL v2 oder später**, x265 selbst unter GPL v2. Das Label
+`org.opencontainers.image.licenses` dieser Images lautet deshalb `MIT AND GPL-2.0-or-later`.
+
+- **Eigener Betrieb** (TrueNAS, Mac) ist unkritisch.
+- **Weitergabe der Images** (z. B. öffentliches GHCR-Paket) ist eine Verbreitung von
+  GPL-Software: Dann müssen die Lizenztexte beiliegen (Debian: `/usr/share/doc/*/copyright`;
+  im Alpine-Image fehlen sie und wären nachzuinstallieren) und der Quellcode der enthaltenen
+  GPL-Komponenten in der verwendeten Version angeboten werden (Quellpakete von Alpine/Debian).
+  Vor einer Veröffentlichung prüfen; die Pakete sind derzeit privat.
+- SVT-AV1-Essential steht unter BSD-3-Clause-Clear mit AOMedia-Patentlizenz, der
+  Intel-Media-Treiber unter MIT/BSD, `vpdq`/`pdqhash` unter der BSD-Lizenz des
+  ThreatExchange-Repos, `faiss-cpu` unter MIT.
+- `sorter` und `catalog` enthalten keine GPL-Komponenten.

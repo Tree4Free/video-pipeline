@@ -1,0 +1,202 @@
+name: Images
+
+# Container-Images aller Services (Design-Doc 11): Multi-Arch (amd64, arm64), Push nach
+# ghcr.io/tree4free/video-pipeline/<service> bei Push auf main und bei Tags `v*`.
+# Bei Pull Requests werden die Images nur gebaut und getestet, nicht gepusht.
+#
+# Jede Architektur baut nativ auf einem eigenen Runner (kein QEMU für Rust/C++-Builds).
+# Steht kein arm64-Runner zur Verfügung, kann über die Repository-Variable `ARM64_RUNNER`
+# ein anderer Runner gesetzt werden (z. B. `ubuntu-24.04`); dann wird per QEMU emuliert.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_PREFIX: ghcr.io/tree4free/video-pipeline
+  PUSH: ${{ github.event_name != 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: hadolint
+        run: |
+          for f in deploy/docker/*.Dockerfile; do
+            echo "::group::$f"
+            docker run --rm -i hadolint/hadolint:v2.14.0 hadolint - < "$f"
+            echo "::endgroup::"
+          done
+      - name: shellcheck
+        run: shellcheck deploy/docker/test-image.sh
+
+  build:
+    needs: lint
+    name: build (${{ matrix.service }}, ${{ matrix.platform }})
+    runs-on: ${{ matrix.platform == 'linux/arm64' && (vars.ARM64_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [analyzer, encoder, sorter, catalog, hash-service]
+        platform: [linux/amd64, linux/arm64]
+        include:
+          - service: analyzer
+            dockerfile: deploy/docker/rust.Dockerfile
+            target: runtime-ffmpeg
+            crate: analyzer
+          - service: encoder
+            dockerfile: deploy/docker/rust.Dockerfile
+            target: runtime-encoder
+            crate: encoder
+          - service: sorter
+            dockerfile: deploy/docker/rust.Dockerfile
+            target: runtime-static
+            crate: sorter
+          - service: catalog
+            dockerfile: deploy/docker/rust.Dockerfile
+            target: runtime-static
+            crate: catalog
+          - service: hash-service
+            dockerfile: deploy/docker/hash-service.Dockerfile
+            target: runtime
+            crate: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Plattform-Kennung
+        id: platform
+        run: echo "pair=${PLATFORM//\//-}" >> "$GITHUB_OUTPUT"
+        env:
+          PLATFORM: ${{ matrix.platform }}
+
+      - name: QEMU (nur wenn arm64 nicht nativ gebaut wird)
+        if: matrix.platform == 'linux/arm64' && runner.arch != 'ARM64'
+        uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
+          build-args: CRATE=${{ matrix.crate }}
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: vp-${{ matrix.service }}:test
+          cache-from: type=gha,scope=${{ matrix.service }}-${{ steps.platform.outputs.pair }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}-${{ steps.platform.outputs.pair }}
+
+      - name: Smoke-Tests
+        run: deploy/docker/test-image.sh "${{ matrix.service }}" "vp-${{ matrix.service }}:test"
+
+      - name: Login GHCR
+        if: env.PUSH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push nach Digest
+        if: env.PUSH == 'true'
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
+          build-args: CRATE=${{ matrix.crate }}
+          platforms: ${{ matrix.platform }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=image,name=${{ env.IMAGE_PREFIX }}/${{ matrix.service }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.service }}-${{ steps.platform.outputs.pair }}
+
+      - name: Digest sichern
+        if: env.PUSH == 'true'
+        run: |
+          mkdir -p "${RUNNER_TEMP}/digests"
+          touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+
+      - name: Digest hochladen
+        if: env.PUSH == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.service }}-${{ steps.platform.outputs.pair }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [analyzer, encoder, sorter, catalog, hash-service]
+    steps:
+      - name: Digests laden
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-${{ matrix.service }}-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Tags bestimmen
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_PREFIX }}/${{ matrix.service }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+
+      - name: Login GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Multi-Arch-Manifest erstellen
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          # shellcheck disable=SC2046
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf "${IMAGE}@sha256:%s " *)
+        env:
+          IMAGE: ${{ env.IMAGE_PREFIX }}/${{ matrix.service }}
+
+      - name: Manifest prüfen
+        run: docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+        env:
+          IMAGE: ${{ env.IMAGE_PREFIX }}/${{ matrix.service }}
+          VERSION: ${{ steps.meta.outputs.version }}
