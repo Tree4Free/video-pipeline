@@ -30,6 +30,8 @@ RUN python -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
 WORKDIR /src
 COPY python/hash-service/ ./
+# Installiert das lokale Paket; Versionen der Abhängigkeiten legt pyproject.toml fest.
+# hadolint ignore=DL3013
 RUN pip install --no-compile ".[hashing]"
 
 # ---------------------------------------------------------------------------
