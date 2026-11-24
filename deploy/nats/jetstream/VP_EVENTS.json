@@ -14,7 +14,9 @@
     "vp.trash.>",
     "vp.duplicate.>",
     "vp.job.>",
-    "vp.config.>"
+    "vp.config.>",
+    "vp.service.pause",
+    "vp.service.resume"
   ],
   "retention": "limits",
   "storage": "file",

@@ -14,6 +14,7 @@ from catalog import (
     HASH_WORKER,
     SERVICE_USERS,
     STREAMS,
+    may_consume,
     subjects_in,
 )
 from conftest import api_request, connect
@@ -122,7 +123,7 @@ def test_consumer_creation_matches_catalog(streams):
             denied = conn.denied("Publish")
             for (s, subj, _), resp in zip(requests, responses, strict=True):
                 # Der Catalog liest den gesamten Event-Stream (Event-Log)
-                if user in s.consumers or (user == CATALOG and s.stream == "VP_EVENTS"):
+                if may_consume(user, s):
                     assert resp is not None and "error" not in resp, (
                         user,
                         s.name,
