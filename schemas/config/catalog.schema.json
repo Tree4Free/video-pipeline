@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Tree4Free/video-pipeline/schemas/config/catalog.schema.json",
+  "title": "CatalogConfig",
+  "description": "Konfiguration des Catalog-Service (Schlüssel `catalog` im KV-Bucket `vp-config`, Design-Doc 4.5). Fehlende Felder nehmen den Default an.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "stuck_jobs": {
+      "title": "StuckJobsConfig",
+      "description": "Erkennung hängender Jobs (Design-Doc 10): Steht ein Video länger als die Zeit ohne Event in einem Zwischenzustand, markiert die UI es.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default_timeout_s": {
+          "description": "Zeit ohne Event, nach der ein Video in einem Zwischenzustand als hängend gilt.",
+          "type": "integer",
+          "minimum": 60,
+          "default": 3600
+        },
+        "state_timeouts_s": {
+          "description": "Abweichende Zeiten je Zustand, z. B. länger für ENCODING.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/IntermediateState" },
+          "additionalProperties": { "type": "integer", "minimum": 60 },
+          "default": { "ENCODING": 86400 }
+        },
+        "ignored_states": {
+          "description": "Zustände, die nie als hängend gelten (Warteschlangen können beim Erstbestand wochenlang voll sein).",
+          "type": "array",
+          "items": { "$ref": "#/$defs/IntermediateState" },
+          "uniqueItems": true,
+          "default": ["HASH_QUEUED", "ENCODE_QUEUED"]
+        }
+      },
+      "default": {}
+    }
+  },
+  "$defs": {
+    "IntermediateState": {
+      "description": "Zwischenzustände der Zustandsmaschine (Design-Doc 10).",
+      "type": "string",
+      "enum": ["DISCOVERED", "INGESTED", "PROBED", "HASH_QUEUED", "HASHED", "ENCODE_QUEUED", "ENCODING", "VERIFIED"]
+    }
+  }
+}

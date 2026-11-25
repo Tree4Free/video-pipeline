@@ -10,8 +10,9 @@ schemas/
 ├── commands/<type>.v<N>.schema.json     Payload je Command, z. B. duplicate.resolve.v1.schema.json
 ├── defs/<name>.schema.json              gemeinsame Definitionen (per relativem $ref eingebunden)
 ├── examples/<type>.v<N>.json            mindestens eine vollständige Beispielnachricht (Umschlag + data) je Schema
+├── examples/config/<service>.json       Beispielkonfiguration je Service mit allen Defaults
 ├── tests/                               pytest: Metaschema, $refs, Beispiele, Negativfälle, Abgleich README ↔ catalog.json
-└── config/<service>.schema.json         Konfiguration je Service (KV-Bucket vp-config, eigenes Issue)
+└── config/<service>.schema.json         Konfiguration je Service (KV-Bucket vp-config)
 ```
 
 ## Regeln
@@ -28,6 +29,14 @@ schemas/
 - Zeitstempel in UTC mit `Z`; `requested_by` in Commands = angemeldeter UI-Benutzer.
 - Rust-Typen (`typify`) und Python-Modelle (`datamodel-code-generator`) werden generiert (Issue #8);
   dafür liegen alle Zuordnungen in `catalog.json`.
+
+## Konfiguration
+
+Design-Doc 4.5: je Service ein Schlüssel im KV-Bucket `vp-config` (`analyzer`, `hash-service`, `encoder`, `sorter`, `catalog`).
+Alle Felder sind optional und haben einen `default` (Startwerte aus dem Design-Doc); `tests/test_config_schemas.py` prüft,
+dass `examples/config/` genau diese Defaults enthält. Nicht im Schema prüfbare Bezüge prüft der Catalog beim Schreiben:
+`encoder.default_profile` und `analyzer.profile_rules[].profile` → Profil in `encoder.profiles`.
+Hostabhängige Einstellungen wie `storage_root` gehören nicht in den Bucket, sondern in die lokale Startkonfiguration.
 
 ## Event-Katalog
 

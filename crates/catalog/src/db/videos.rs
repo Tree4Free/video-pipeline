@@ -1,0 +1,792 @@
+//! Tabelle `videos` (Design-Doc 8.2) und Status nach der Zustandsmaschine (Abschnitt 10).
+
+use std::fmt;
+use std::str::FromStr;
+
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Value, ValueRef};
+use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
+
+use super::query::{Where, fetch_page};
+use super::{DbError, Page, PageRequest, Result, SortDirection};
+
+/// Status eines Videos (Design-Doc 10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VideoStatus {
+    Discovered,
+    Ingested,
+    Probed,
+    HashQueued,
+    Hashed,
+    Duplicate,
+    EncodeQueued,
+    Encoding,
+    Verified,
+    Stored,
+    Unorganized,
+    Discarded,
+    Rejected,
+    Replaced,
+}
+
+impl VideoStatus {
+    pub const ALL: [VideoStatus; 14] = [
+        Self::Discovered,
+        Self::Ingested,
+        Self::Probed,
+        Self::HashQueued,
+        Self::Hashed,
+        Self::Duplicate,
+        Self::EncodeQueued,
+        Self::Encoding,
+        Self::Verified,
+        Self::Stored,
+        Self::Unorganized,
+        Self::Discarded,
+        Self::Rejected,
+        Self::Replaced,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Discovered => "DISCOVERED",
+            Self::Ingested => "INGESTED",
+            Self::Probed => "PROBED",
+            Self::HashQueued => "HASH_QUEUED",
+            Self::Hashed => "HASHED",
+            Self::Duplicate => "DUPLICATE",
+            Self::EncodeQueued => "ENCODE_QUEUED",
+            Self::Encoding => "ENCODING",
+            Self::Verified => "VERIFIED",
+            Self::Stored => "STORED",
+            Self::Unorganized => "UNORGANIZED",
+            Self::Discarded => "DISCARDED",
+            Self::Rejected => "REJECTED",
+            Self::Replaced => "REPLACED",
+        }
+    }
+}
+
+impl fmt::Display for VideoStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for VideoStatus {
+    type Err = DbError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|v| v.as_str() == s)
+            .ok_or_else(|| DbError::InvalidValue {
+                column: "videos.status",
+                value: s.to_owned(),
+            })
+    }
+}
+
+impl ToSql for VideoStatus {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::from(self.as_str()))
+    }
+}
+
+impl FromSql for VideoStatus {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        value
+            .as_str()?
+            .parse()
+            .map_err(|e: DbError| FromSqlError::Other(Box::new(e)))
+    }
+}
+
+/// Technische Eigenschaften einer Datei (Quelle `src_*` bzw. Ergebnis).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MediaInfo {
+    pub container: Option<String>,
+    pub video_codec: Option<String>,
+    /// JSON-Array oder kommagetrennt, wie vom Erzeuger-Event geliefert.
+    pub audio_codecs: Option<String>,
+    pub size_bytes: Option<i64>,
+    pub bitrate: Option<i64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub fps: Option<f64>,
+    pub bit_depth: Option<i64>,
+}
+
+/// Ergebnis eines Encodes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EncodeInfo {
+    pub encode_profile: Option<String>,
+    /// JSON inkl. Encoder-Version und Host.
+    pub encode_settings: Option<String>,
+    pub encoded_on: Option<String>,
+    pub encode_seconds: Option<f64>,
+}
+
+/// Eine vollständige Zeile aus `videos`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Video {
+    pub id: i64,
+    pub correlation_id: String,
+    pub original_name: String,
+    pub origin: String,
+    pub origin_ref: Option<String>,
+    pub status: VideoStatus,
+    pub stored_path: Option<String>,
+    pub replaced_by: Option<i64>,
+    pub sha256_original: String,
+    pub sha256_stored: Option<String>,
+    pub source: MediaInfo,
+    pub src_hdr: Option<String>,
+    pub result: MediaInfo,
+    pub duration_s: Option<f64>,
+    pub encode: EncodeInfo,
+    pub warnings: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Daten zum Anlegen eines Videos (bei `video.ingested`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewVideo {
+    pub correlation_id: String,
+    pub original_name: String,
+    /// `manual` | `download`
+    pub origin: String,
+    pub origin_ref: Option<String>,
+    pub status: VideoStatus,
+    pub sha256_original: String,
+    /// Zeitpunkt für `created_at` und `updated_at`.
+    pub created_at: String,
+}
+
+const COLUMNS: &str = "id, correlation_id, original_name, origin, origin_ref, status, stored_path, \
+    replaced_by, sha256_original, sha256_stored, \
+    src_container, src_video_codec, src_audio_codecs, src_size_bytes, src_bitrate, \
+    src_width, src_height, src_fps, src_bit_depth, src_hdr, \
+    container, video_codec, audio_codecs, size_bytes, bitrate, width, height, fps, bit_depth, \
+    duration_s, encode_profile, encode_settings, encoded_on, encode_seconds, warnings, \
+    created_at, updated_at";
+
+fn map_row(r: &Row<'_>) -> rusqlite::Result<Video> {
+    Ok(Video {
+        id: r.get("id")?,
+        correlation_id: r.get("correlation_id")?,
+        original_name: r.get("original_name")?,
+        origin: r.get("origin")?,
+        origin_ref: r.get("origin_ref")?,
+        status: r.get("status")?,
+        stored_path: r.get("stored_path")?,
+        replaced_by: r.get("replaced_by")?,
+        sha256_original: r.get("sha256_original")?,
+        sha256_stored: r.get("sha256_stored")?,
+        source: MediaInfo {
+            container: r.get("src_container")?,
+            video_codec: r.get("src_video_codec")?,
+            audio_codecs: r.get("src_audio_codecs")?,
+            size_bytes: r.get("src_size_bytes")?,
+            bitrate: r.get("src_bitrate")?,
+            width: r.get("src_width")?,
+            height: r.get("src_height")?,
+            fps: r.get("src_fps")?,
+            bit_depth: r.get("src_bit_depth")?,
+        },
+        src_hdr: r.get("src_hdr")?,
+        result: MediaInfo {
+            container: r.get("container")?,
+            video_codec: r.get("video_codec")?,
+            audio_codecs: r.get("audio_codecs")?,
+            size_bytes: r.get("size_bytes")?,
+            bitrate: r.get("bitrate")?,
+            width: r.get("width")?,
+            height: r.get("height")?,
+            fps: r.get("fps")?,
+            bit_depth: r.get("bit_depth")?,
+        },
+        duration_s: r.get("duration_s")?,
+        encode: EncodeInfo {
+            encode_profile: r.get("encode_profile")?,
+            encode_settings: r.get("encode_settings")?,
+            encoded_on: r.get("encoded_on")?,
+            encode_seconds: r.get("encode_seconds")?,
+        },
+        warnings: r.get("warnings")?,
+        created_at: r.get("created_at")?,
+        updated_at: r.get("updated_at")?,
+    })
+}
+
+/// Legt ein Video an. Idempotent über `correlation_id`: existiert es schon, wird nichts
+/// geändert und die vorhandene ID geliefert.
+pub fn insert(conn: &Connection, v: &NewVideo) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO videos (correlation_id, original_name, origin, origin_ref, status,
+                             sha256_original, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+         ON CONFLICT(correlation_id) DO NOTHING",
+        params![
+            v.correlation_id,
+            v.original_name,
+            v.origin,
+            v.origin_ref,
+            v.status,
+            v.sha256_original,
+            v.created_at
+        ],
+    )?;
+    Ok(conn.query_row(
+        "SELECT id FROM videos WHERE correlation_id = ?1",
+        [&v.correlation_id],
+        |r| r.get(0),
+    )?)
+}
+
+pub fn get(conn: &Connection, id: i64) -> Result<Option<Video>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM videos WHERE id = ?1"),
+            [id],
+            map_row,
+        )
+        .optional()?)
+}
+
+pub fn get_by_correlation(conn: &Connection, correlation_id: &str) -> Result<Option<Video>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM videos WHERE correlation_id = ?1"),
+            [correlation_id],
+            map_row,
+        )
+        .optional()?)
+}
+
+pub fn get_by_stored_path(conn: &Connection, stored_path: &str) -> Result<Option<Video>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM videos WHERE stored_path = ?1"),
+            [stored_path],
+            map_row,
+        )
+        .optional()?)
+}
+
+/// Alle Videos mit derselben SHA-256 des Originals (exakte Duplikate).
+pub fn find_by_sha256_original(conn: &Connection, sha256: &str) -> Result<Vec<Video>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM videos WHERE sha256_original = ?1 ORDER BY id"
+    ))?;
+    let rows = stmt
+        .query_map([sha256], map_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn expect_one(n: usize) -> Result<bool> {
+    Ok(n == 1)
+}
+
+/// Setzt den Status. Liefert `false`, wenn es das Video nicht gibt.
+pub fn set_status(conn: &Connection, id: i64, status: VideoStatus, at: &str) -> Result<bool> {
+    expect_one(conn.execute(
+        "UPDATE videos SET status = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, status, at],
+    )?)
+}
+
+/// Schreibt die Probe-Ergebnisse der Quelle (`src_*`, `duration_s`).
+pub fn set_source_info(
+    conn: &Connection,
+    id: i64,
+    src: &MediaInfo,
+    src_hdr: Option<&str>,
+    duration_s: Option<f64>,
+    at: &str,
+) -> Result<bool> {
+    expect_one(conn.execute(
+        "UPDATE videos SET
+            src_container = :container, src_video_codec = :video_codec,
+            src_audio_codecs = :audio_codecs, src_size_bytes = :size_bytes,
+            src_bitrate = :bitrate, src_width = :width, src_height = :height,
+            src_fps = :fps, src_bit_depth = :bit_depth, src_hdr = :hdr,
+            duration_s = :duration_s, updated_at = :at
+         WHERE id = :id",
+        named_params! {
+            ":id": id,
+            ":container": src.container,
+            ":video_codec": src.video_codec,
+            ":audio_codecs": src.audio_codecs,
+            ":size_bytes": src.size_bytes,
+            ":bitrate": src.bitrate,
+            ":width": src.width,
+            ":height": src.height,
+            ":fps": src.fps,
+            ":bit_depth": src.bit_depth,
+            ":hdr": src_hdr,
+            ":duration_s": duration_s,
+            ":at": at,
+        },
+    )?)
+}
+
+/// Schreibt das Encode-Ergebnis (Ergebnis-Spalten und `encode_*`).
+pub fn set_encode_result(
+    conn: &Connection,
+    id: i64,
+    result: &MediaInfo,
+    encode: &EncodeInfo,
+    at: &str,
+) -> Result<bool> {
+    expect_one(conn.execute(
+        "UPDATE videos SET
+            container = :container, video_codec = :video_codec, audio_codecs = :audio_codecs,
+            size_bytes = :size_bytes, bitrate = :bitrate, width = :width, height = :height,
+            fps = :fps, bit_depth = :bit_depth,
+            encode_profile = :profile, encode_settings = :settings,
+            encoded_on = :encoded_on, encode_seconds = :seconds, updated_at = :at
+         WHERE id = :id",
+        named_params! {
+            ":id": id,
+            ":container": result.container,
+            ":video_codec": result.video_codec,
+            ":audio_codecs": result.audio_codecs,
+            ":size_bytes": result.size_bytes,
+            ":bitrate": result.bitrate,
+            ":width": result.width,
+            ":height": result.height,
+            ":fps": result.fps,
+            ":bit_depth": result.bit_depth,
+            ":profile": encode.encode_profile,
+            ":settings": encode.encode_settings,
+            ":encoded_on": encode.encoded_on,
+            ":seconds": encode.encode_seconds,
+            ":at": at,
+        },
+    )?)
+}
+
+/// Setzt Ablageort (relativ zu `storage_root`) und Hash der abgelegten Datei.
+/// `None` entfernt den Ablageort (z. B. nach dem Verschieben in den Papierkorb).
+pub fn set_stored(
+    conn: &Connection,
+    id: i64,
+    stored_path: Option<&str>,
+    sha256_stored: Option<&str>,
+    at: &str,
+) -> Result<bool> {
+    expect_one(conn.execute(
+        "UPDATE videos SET stored_path = ?2, sha256_stored = ?3, updated_at = ?4 WHERE id = ?1",
+        params![id, stored_path, sha256_stored, at],
+    )?)
+}
+
+pub fn set_replaced_by(
+    conn: &Connection,
+    id: i64,
+    replaced_by: Option<i64>,
+    at: &str,
+) -> Result<bool> {
+    expect_one(conn.execute(
+        "UPDATE videos SET replaced_by = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, replaced_by, at],
+    )?)
+}
+
+/// Warnungen als JSON (z. B. verworfene Untertitel).
+pub fn set_warnings(conn: &Connection, id: i64, warnings: Option<&str>, at: &str) -> Result<bool> {
+    expect_one(conn.execute(
+        "UPDATE videos SET warnings = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, warnings, at],
+    )?)
+}
+
+/// Anzahl Videos je Status (Dashboard).
+pub fn count_by_status(conn: &Connection) -> Result<Vec<(VideoStatus, u64)>> {
+    let mut stmt =
+        conn.prepare("SELECT status, COUNT(*) FROM videos GROUP BY status ORDER BY status")?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Sortierfeld für die Videoliste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoSort {
+    #[default]
+    Id,
+    CreatedAt,
+    UpdatedAt,
+    OriginalName,
+    SizeBytes,
+    SrcSizeBytes,
+    DurationS,
+}
+
+impl VideoSort {
+    fn column(self) -> &'static str {
+        match self {
+            Self::Id => "id",
+            Self::CreatedAt => "created_at",
+            Self::UpdatedAt => "updated_at",
+            Self::OriginalName => "original_name",
+            Self::SizeBytes => "size_bytes",
+            Self::SrcSizeBytes => "src_size_bytes",
+            Self::DurationS => "duration_s",
+        }
+    }
+}
+
+/// Filter für die Videosuche (Design-Doc 9, Bereich „Videos“).
+#[derive(Debug, Clone, Default)]
+pub struct VideoFilter {
+    /// Status; leer = alle.
+    pub statuses: Vec<VideoStatus>,
+    /// Teilstring in `original_name` oder `stored_path`.
+    pub text: Option<String>,
+    pub origin: Option<String>,
+    pub src_video_codec: Option<String>,
+    pub video_codec: Option<String>,
+    pub encode_profile: Option<String>,
+    pub encoded_on: Option<String>,
+    /// Nur Videos dieses Künstlers (über `sort_info`).
+    pub artist_id: Option<i64>,
+    pub sha256: Option<String>,
+    /// Inklusive Untergrenze für `created_at`.
+    pub created_from: Option<String>,
+    /// Exklusive Obergrenze für `created_at`.
+    pub created_to: Option<String>,
+    pub min_height: Option<i64>,
+    pub sort: VideoSort,
+    pub direction: SortDirection,
+}
+
+impl VideoFilter {
+    fn to_where(&self) -> Where {
+        let mut w = Where::default();
+        w.any_of(
+            "status",
+            self.statuses.iter().map(|s| Value::Text(s.as_str().into())),
+        );
+        if let Some(t) = &self.text {
+            w.contains_any(&["original_name", "stored_path"], t);
+        }
+        if let Some(v) = &self.origin {
+            w.eq("origin", v.clone());
+        }
+        if let Some(v) = &self.src_video_codec {
+            w.eq("src_video_codec", v.clone());
+        }
+        if let Some(v) = &self.video_codec {
+            w.eq("video_codec", v.clone());
+        }
+        if let Some(v) = &self.encode_profile {
+            w.eq("encode_profile", v.clone());
+        }
+        if let Some(v) = &self.encoded_on {
+            w.eq("encoded_on", v.clone());
+        }
+        if let Some(a) = self.artist_id {
+            w.raw(
+                "id IN (SELECT video_id FROM sort_info WHERE artist_id = ?)",
+                [Value::Integer(a)],
+            );
+        }
+        if let Some(h) = &self.sha256 {
+            w.raw(
+                "(sha256_original = ? OR sha256_stored = ?)",
+                [Value::Text(h.clone()), Value::Text(h.clone())],
+            );
+        }
+        if let Some(t) = &self.created_from {
+            w.raw("created_at >= ?", [Value::Text(t.clone())]);
+        }
+        if let Some(t) = &self.created_to {
+            w.raw("created_at < ?", [Value::Text(t.clone())]);
+        }
+        if let Some(h) = self.min_height {
+            w.raw("COALESCE(height, src_height) >= ?", [Value::Integer(h)]);
+        }
+        w
+    }
+}
+
+/// Seitenweise Videosuche.
+pub fn list(conn: &Connection, filter: &VideoFilter, page: PageRequest) -> Result<Page<Video>> {
+    let dir = filter.direction.sql();
+    let order = match filter.sort {
+        VideoSort::Id => format!("id {dir}"),
+        other => format!("{} {dir} NULLS LAST, id {dir}", other.column()),
+    };
+    fetch_page(
+        conn,
+        "videos",
+        COLUMNS,
+        &filter.to_where(),
+        &order,
+        page,
+        map_row,
+    )
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::db::testutil;
+
+    pub(crate) fn new_video(corr: &str) -> NewVideo {
+        NewVideo {
+            correlation_id: corr.into(),
+            original_name: format!("{corr}.mkv"),
+            origin: "manual".into(),
+            origin_ref: None,
+            status: VideoStatus::Ingested,
+            sha256_original: format!("sha-{corr}"),
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+        }
+    }
+
+    pub(crate) fn add(conn: &Connection, corr: &str) -> i64 {
+        insert(conn, &new_video(corr)).unwrap()
+    }
+
+    #[test]
+    fn status_roundtrip() {
+        for s in VideoStatus::ALL {
+            assert_eq!(s.as_str().parse::<VideoStatus>().unwrap(), s);
+        }
+        assert!("nope".parse::<VideoStatus>().is_err());
+    }
+
+    #[test]
+    fn insert_is_idempotent_and_get_works() {
+        let conn = testutil::conn();
+        let id = add(&conn, "c1");
+        let mut again = new_video("c1");
+        again.original_name = "other.mkv".into();
+        assert_eq!(insert(&conn, &again).unwrap(), id);
+        let v = get(&conn, id).unwrap().unwrap();
+        assert_eq!(v.original_name, "c1.mkv");
+        assert_eq!(v.status, VideoStatus::Ingested);
+        assert_eq!(v.created_at, v.updated_at);
+        assert_eq!(get_by_correlation(&conn, "c1").unwrap().unwrap().id, id);
+        assert!(get(&conn, 999).unwrap().is_none());
+        assert!(get_by_correlation(&conn, "x").unwrap().is_none());
+    }
+
+    #[test]
+    fn invalid_status_in_db_is_an_error() {
+        let conn = testutil::conn();
+        let id = add(&conn, "c1");
+        conn.execute("UPDATE videos SET status = 'BOGUS' WHERE id = ?1", [id])
+            .unwrap();
+        assert!(get(&conn, id).is_err());
+    }
+
+    #[test]
+    fn updates() {
+        let conn = testutil::conn();
+        let id = add(&conn, "c1");
+        let t = "2026-01-02T00:00:00.000Z";
+
+        assert!(set_status(&conn, id, VideoStatus::Probed, t).unwrap());
+        assert!(!set_status(&conn, 999, VideoStatus::Probed, t).unwrap());
+
+        let src = MediaInfo {
+            container: Some("mkv".into()),
+            video_codec: Some("h264".into()),
+            audio_codecs: Some(r#"["aac"]"#.into()),
+            size_bytes: Some(1000),
+            bitrate: Some(8000),
+            width: Some(1920),
+            height: Some(1080),
+            fps: Some(25.0),
+            bit_depth: Some(8),
+        };
+        assert!(set_source_info(&conn, id, &src, Some("sdr"), Some(60.5), t).unwrap());
+
+        let res = MediaInfo {
+            container: Some("mp4".into()),
+            video_codec: Some("av1".into()),
+            size_bytes: Some(400),
+            ..src.clone()
+        };
+        let enc = EncodeInfo {
+            encode_profile: Some("av1-svt-essential".into()),
+            encode_settings: Some(r#"{"crf":30}"#.into()),
+            encoded_on: Some("encoder@macmini".into()),
+            encode_seconds: Some(12.5),
+        };
+        assert!(set_encode_result(&conn, id, &res, &enc, t).unwrap());
+        assert!(set_stored(&conn, id, Some("library/A/a.mp4"), Some("sha-out"), t).unwrap());
+        assert!(set_warnings(&conn, id, Some(r#"["subs dropped"]"#), t).unwrap());
+
+        let id2 = add(&conn, "c2");
+        assert!(set_replaced_by(&conn, id, Some(id2), t).unwrap());
+
+        let v = get(&conn, id).unwrap().unwrap();
+        assert_eq!(v.status, VideoStatus::Probed);
+        assert_eq!(v.source, src);
+        assert_eq!(v.src_hdr.as_deref(), Some("sdr"));
+        assert_eq!(v.duration_s, Some(60.5));
+        assert_eq!(v.result, res);
+        assert_eq!(v.encode, enc);
+        assert_eq!(v.stored_path.as_deref(), Some("library/A/a.mp4"));
+        assert_eq!(v.sha256_stored.as_deref(), Some("sha-out"));
+        assert_eq!(v.replaced_by, Some(id2));
+        assert_eq!(v.warnings.as_deref(), Some(r#"["subs dropped"]"#));
+        assert_eq!(v.updated_at, t);
+        assert_eq!(
+            get_by_stored_path(&conn, "library/A/a.mp4")
+                .unwrap()
+                .unwrap()
+                .id,
+            id
+        );
+
+        // stored_path ist UNIQUE.
+        assert!(set_stored(&conn, id2, Some("library/A/a.mp4"), None, t).is_err());
+        // replaced_by ist ein Fremdschlüssel.
+        assert!(set_replaced_by(&conn, id, Some(999), t).is_err());
+    }
+
+    #[test]
+    fn find_by_sha_and_count_by_status() {
+        let conn = testutil::conn();
+        let a = add(&conn, "c1");
+        let mut nv = new_video("c2");
+        nv.sha256_original = "sha-c1".into();
+        let b = insert(&conn, &nv).unwrap();
+        add(&conn, "c3");
+        set_status(&conn, b, VideoStatus::Duplicate, "t").unwrap();
+        let found: Vec<_> = find_by_sha256_original(&conn, "sha-c1")
+            .unwrap()
+            .into_iter()
+            .map(|v| v.id)
+            .collect();
+        assert_eq!(found, [a, b]);
+        let counts = count_by_status(&conn).unwrap();
+        assert_eq!(
+            counts,
+            [(VideoStatus::Duplicate, 1), (VideoStatus::Ingested, 2)]
+        );
+    }
+
+    #[test]
+    fn list_filters_sorts_and_pages() {
+        let conn = testutil::conn();
+        let a = add(&conn, "alpha");
+        let b = add(&conn, "beta_100%");
+        let c = add(&conn, "gamma");
+        set_status(&conn, c, VideoStatus::Stored, "2026-01-03T00:00:00.000Z").unwrap();
+        let src = MediaInfo {
+            video_codec: Some("hevc".into()),
+            height: Some(2160),
+            size_bytes: Some(5),
+            ..Default::default()
+        };
+        set_source_info(&conn, b, &src, None, Some(10.0), "t").unwrap();
+        set_stored(&conn, c, Some("library/G/Gamma - x.mp4"), None, "t").unwrap();
+        conn.execute(
+            "UPDATE videos SET created_at = '2026-02-01T00:00:00.000Z' WHERE id = ?1",
+            [c],
+        )
+        .unwrap();
+
+        let ids = |f: &VideoFilter| -> Vec<i64> {
+            list(&conn, f, PageRequest::default())
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|v| v.id)
+                .collect()
+        };
+
+        assert_eq!(ids(&VideoFilter::default()), [c, b, a]);
+        assert_eq!(
+            ids(&VideoFilter {
+                statuses: vec![VideoStatus::Stored, VideoStatus::Rejected],
+                ..Default::default()
+            }),
+            [c]
+        );
+        assert_eq!(
+            ids(&VideoFilter {
+                text: Some("GAMMA -".into()),
+                ..Default::default()
+            }),
+            [c],
+            "matches stored_path, case-insensitive"
+        );
+        assert_eq!(
+            ids(&VideoFilter {
+                text: Some("100%".into()),
+                ..Default::default()
+            }),
+            [b]
+        );
+        assert_eq!(
+            ids(&VideoFilter {
+                text: Some("alph_".into()),
+                ..Default::default()
+            }),
+            Vec::<i64>::new(),
+            "underscore is literal"
+        );
+        assert_eq!(
+            ids(&VideoFilter {
+                src_video_codec: Some("hevc".into()),
+                min_height: Some(1080),
+                ..Default::default()
+            }),
+            [b]
+        );
+        assert_eq!(
+            ids(&VideoFilter {
+                created_from: Some("2026-01-15T00:00:00.000Z".into()),
+                ..Default::default()
+            }),
+            [c]
+        );
+        assert_eq!(
+            ids(&VideoFilter {
+                created_to: Some("2026-01-15T00:00:00.000Z".into()),
+                direction: SortDirection::Asc,
+                ..Default::default()
+            }),
+            [a, b]
+        );
+        assert_eq!(
+            ids(&VideoFilter {
+                sha256: Some("sha-alpha".into()),
+                ..Default::default()
+            }),
+            [a]
+        );
+        assert_eq!(
+            ids(&VideoFilter {
+                sort: VideoSort::OriginalName,
+                direction: SortDirection::Asc,
+                ..Default::default()
+            }),
+            [a, b, c]
+        );
+        assert_eq!(
+            ids(&VideoFilter {
+                sort: VideoSort::SrcSizeBytes,
+                direction: SortDirection::Desc,
+                ..Default::default()
+            }),
+            [b, c, a],
+            "NULLs last"
+        );
+
+        let p = list(&conn, &VideoFilter::default(), PageRequest::new(1, 1)).unwrap();
+        assert_eq!(p.total, 3);
+        assert_eq!(p.items.len(), 1);
+        assert_eq!(p.items[0].id, b);
+    }
+}

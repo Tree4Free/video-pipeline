@@ -8,3 +8,15 @@ Design-Doc 5.3/5.4. Ein Image, zwei Rollen:
 ```bash
 cd python/hash-service && pip install -e '.[dev]' && pytest
 ```
+
+## Hashing (`hash_service.hashing`)
+
+`compute_frame_hashes(path, config, hwaccel)` dekodiert per `ffmpeg` (QSV, VideoToolbox oder Software, `auto` wählt nach Plattform), wählt Frames exakt wie `vpdq` aus, hasht sie mit `pdqhash` und wendet Qualitätsfilter und Ausdünnung an. Scheitert die Hardware-Dekodierung, fällt es mit Warnung auf Software zurück. Der Datentyp `FrameHash` liegt in `hash_service.types`.
+
+Abweichung zu `vpdq.computeHash` messen (benötigt das Extra `hashing`):
+
+```bash
+python -m hash_service.reference VIDEO [VIDEO ...] --hwaccel qsv
+```
+
+Tests mit echtem FFmpeg tragen den Marker `native` und werden ohne `ffmpeg` bzw. ohne `pip install -e '.[hashing]'` übersprungen (`vpdq` braucht zum Bauen die libav-Header, siehe CI-Job `python-native`).

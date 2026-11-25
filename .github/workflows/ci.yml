@@ -37,6 +37,26 @@ jobs:
       - run: ruff format --check .
       - run: pytest
 
+  python-native:
+    # Hashing-Tests mit echtem FFmpeg, pdqhash und vpdq (Marker `native`).
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: python/hash-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: FFmpeg und libav-Header (vpdq wird gegen libav gebaut)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg pkg-config \
+            libavdevice-dev libavfilter-dev libavformat-dev libavcodec-dev \
+            libswresample-dev libswscale-dev libavutil-dev
+      - run: pip install -e '.[dev,hashing]'
+      - run: pytest -m native -rs
+
   schemas:
     runs-on: ubuntu-latest
     steps:
@@ -53,6 +73,12 @@ jobs:
         run: |
           pip install -r schemas/tests/requirements.txt
           pytest schemas/tests
+      - name: Beispielkonfigurationen gegen ihr Schema validieren
+        run: |
+          for example in schemas/examples/config/*.json; do
+            service=$(basename "$example" .json)
+            check-jsonschema --schemafile "schemas/config/$service.schema.json" "$example"
+          done
       # Drift-Prüfung des generierten Codes kommt mit dem Codegen-Issue hinzu.
 
   api:
@@ -94,3 +120,35 @@ jobs:
           npm run check --if-present
           npm test --if-present
           npm run build
+
+  nats:
+    runs-on: ubuntu-latest
+    env:
+      NATS_SERVER_VERSION: "2.12.15"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: nats-server installieren
+        run: |
+          curl -sSfL "https://github.com/nats-io/nats-server/releases/download/v${NATS_SERVER_VERSION}/nats-server-v${NATS_SERVER_VERSION}-linux-amd64.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          echo "NATS_SERVER_BIN=$RUNNER_TEMP/nats-server-v${NATS_SERVER_VERSION}-linux-amd64/nats-server" >> "$GITHUB_ENV"
+      - run: pip install -r deploy/nats/tests/requirements.txt
+      - run: ruff check deploy/nats/tests && ruff format --check deploy/nats/tests
+      - name: Tests mit eigenem nats-server
+        run: pytest deploy/nats/tests
+        env:
+          VP_REQUIRE_NATS_SERVER: "1"
+      - name: Dev-Stack starten
+        run: docker compose -f deploy/dev/compose.yml up -d --wait
+      - name: Tests gegen den Dev-Stack
+        run: pytest deploy/nats/tests
+        env:
+          VP_NATS_URL: nats://127.0.0.1:4222
+      - name: Logs des Dev-Stacks
+        if: failure()
+        run: docker compose -f deploy/dev/compose.yml logs
+      - name: Dev-Stack stoppen
+        if: always()
+        run: docker compose -f deploy/dev/compose.yml down -v

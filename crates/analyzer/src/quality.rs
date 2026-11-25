@@ -4,11 +4,11 @@
 //! Videos mit den **Quell-Metadaten** (`src_*`-Felder, Design-Doc 8.2) des Bestandsvideos und
 //! liefert ein [`Comparison`], das als JSON in `duplicates.comparison` gespeichert wird.
 //!
-//! Die Kriterien werden lexikografisch in der konfigurierten Reihenfolge ausgewertet: Das erste
-//! Kriterium, bei dem sich die beiden Videos (über die jeweilige Toleranz hinaus) unterscheiden,
-//! entscheidet. Kriterien, die nicht in [`QualityConfig::order`] stehen, werden nicht ausgewertet.
-//! Fehlen Werte auf einer Seite, ist das Kriterium `unknown` und entscheidet nicht. Entscheidet
-//! kein Kriterium, gilt das neue Video als *nicht* besser (der Bestand bleibt).
+//! Bewertung nach `quality_comparison` in `schemas/config/analyzer.schema.json`: Jedes aktive
+//! Kriterium ergibt +1 (neues Video besser), −1 (schlechter) oder 0 (gleich bzw. unbekannt). Die
+//! Summe aus Vorzeichen × Gewicht entscheidet; das neue Video ist besser, wenn sie größer als 0
+//! ist. Mit absteigenden Zweierpotenzen als Gewichten (Standard 16/8/4/2/1) entspricht das einem
+//! strikten Vergleich in Listenreihenfolge: Ein höheres Kriterium schlägt alle niedrigeren.
 
 // Wird erst mit der Duplikat-Entscheidung (#24) aus `main` aufgerufen.
 #![cfg_attr(not(test), allow(dead_code))]
@@ -16,12 +16,22 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use vp_common::probe::{HdrFormat, ProbeInfo};
+
+/// Zwei Dauern gelten als gleich, wenn sie höchstens so viele Sekunden auseinander liegen.
+pub const DURATION_TOLERANCE_S: f64 = 2.0;
+/// Relative Toleranz (10 %), innerhalb derer die effektive Qualität als gleich gilt.
+pub const EFFECTIVE_QUALITY_TOLERANCE: f64 = 0.1;
+/// Relative Toleranz (10 %), innerhalb derer Audio-Bitraten als gleich gelten.
+pub const AUDIO_BITRATE_TOLERANCE: f64 = 0.1;
+/// Effizienzfaktor für Codecs, die nicht in [`QualityConfig::codec_efficiency`] stehen.
+pub const UNKNOWN_CODEC_EFFICIENCY: f64 = 1.0;
 
 /// Eingabe für den Vergleich, angelehnt an die `src_*`-Felder aus Design-Doc 8.2.
 ///
-/// Bewusst ein eigenes, kleines Struct: Es wird später auf das ffprobe-Metadatenmodell (#6)
-/// bzw. auf eine `videos`-Zeile abgebildet. Alle Felder sind optional, weil ffprobe nicht immer
-/// alles liefert.
+/// Für ein neues Video entsteht sie per `From<&ProbeInfo>`; für das Bestandsvideo wird sie aus den
+/// `src_*`-Spalten der `videos`-Zeile befüllt. Alle Felder sind optional, weil nicht jede Quelle
+/// alles liefert; fehlende Werte machen das betroffene Kriterium `unknown`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VideoQuality {
     /// `src_width`
@@ -33,20 +43,42 @@ pub struct VideoQuality {
     /// `src_fps`
     pub fps: Option<f64>,
     /// `src_bit_depth`, z. B. 8 oder 10
-    pub bit_depth: Option<u32>,
-    /// `src_hdr`, z. B. `hdr10`, `hlg`, `dolby_vision`; `None`, leer, `sdr` oder `none` = SDR
-    pub hdr: Option<String>,
-    /// `src_video_codec`, ffprobe-Codecname, z. B. `h264`, `hevc`, `av1`
+    pub bit_depth: Option<u8>,
+    /// `src_hdr`; `None` gilt als SDR
+    pub hdr: Option<HdrFormat>,
+    /// `src_video_codec`, ffprobe-`codec_name`, z. B. `h264`, `hevc`, `av1`
     pub video_codec: Option<String>,
-    /// Video-Bitrate in Bit/s; ersatzweise die Gesamtbitrate `src_bitrate`
-    pub video_bitrate: Option<u64>,
+    /// `src_bitrate` (Gesamtbitrate in Bit/s)
+    pub bitrate: Option<u64>,
     /// Kanäle der besten Audiospur
     pub audio_channels: Option<u32>,
     /// Bitrate der besten Audiospur in Bit/s
     pub audio_bitrate: Option<u64>,
 }
 
-/// Ein Vergleichskriterium aus Design-Doc 5.7.
+impl From<&ProbeInfo> for VideoQuality {
+    fn from(probe: &ProbeInfo) -> Self {
+        // Beste Audiospur: meiste Kanäle, dann höchste Bitrate.
+        let best_audio = probe
+            .audio_streams
+            .iter()
+            .max_by_key(|a| (a.channels.unwrap_or(0), a.bitrate.unwrap_or(0)));
+        Self {
+            width: Some(probe.width),
+            height: Some(probe.height),
+            duration_s: Some(probe.duration_s),
+            fps: probe.fps,
+            bit_depth: probe.bit_depth,
+            hdr: Some(probe.hdr),
+            video_codec: Some(probe.video_codec.clone()),
+            bitrate: probe.bitrate,
+            audio_channels: best_audio.and_then(|a| a.channels),
+            audio_bitrate: best_audio.and_then(|a| a.bitrate),
+        }
+    }
+}
+
+/// Ein Vergleichskriterium (`$defs/QualityCriterion/criterion` im Analyzer-Config-Schema).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Criterion {
@@ -55,67 +87,86 @@ pub enum Criterion {
     /// Dauer; bei Ausschnitten entscheidend
     Duration,
     /// HDR vor SDR, danach Farbtiefe in Bit
-    ColorDepth,
-    /// Bit pro Pixel und Frame, normiert auf H.264 über den Codec-Effizienzfaktor
+    ColorDepthHdr,
+    /// Bit pro Pixel und Frame × Codec-Effizienzfaktor
     EffectiveQuality,
     /// Audio-Kanäle, danach Audio-Bitrate
     Audio,
 }
 
-impl Criterion {
-    /// Standardreihenfolge nach Design-Doc 5.7.
-    pub const DEFAULT_ORDER: [Criterion; 5] = [
-        Criterion::Resolution,
-        Criterion::Duration,
-        Criterion::ColorDepth,
-        Criterion::EffectiveQuality,
-        Criterion::Audio,
-    ];
+/// Ein Eintrag in `quality_comparison.criteria`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CriterionConfig {
+    pub criterion: Criterion,
+    #[serde(default = "default_weight")]
+    pub weight: f64,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
 }
 
-/// Einstellungen für den Qualitätsvergleich (Teil der Analyzer-Konfiguration, Design-Doc 4.5).
+fn default_weight() -> f64 {
+    1.0
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// `quality_comparison` aus der Analyzer-Konfiguration (Design-Doc 4.5).
+///
+/// Felder und Startwerte entsprechen `schemas/config/analyzer.schema.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct QualityConfig {
-    /// Reihenfolge der Kriterien; nicht aufgeführte Kriterien werden ignoriert.
-    pub order: Vec<Criterion>,
-    /// Absolute Toleranz in Sekunden, unterhalb derer zwei Dauern als gleich gelten.
-    pub duration_tolerance_s: f64,
-    /// Relative Toleranz (0.1 = 10 %) für die effektive Qualität.
-    pub effective_quality_tolerance: f64,
-    /// Relative Toleranz (0.1 = 10 %) für die Audio-Bitrate.
-    pub audio_bitrate_tolerance: f64,
-    /// Codec-Effizienzfaktoren: benötigte Bitrate relativ zu H.264 für gleiche Bildqualität.
+    /// Kriterien in Reihenfolge ihrer Priorität; nicht aufgeführte oder deaktivierte zählen nicht.
+    pub criteria: Vec<CriterionConfig>,
+    /// Faktor je Videocodec (ffprobe-`codec_name`): effektive Qualität = Bit pro Pixel und Frame ×
+    /// Faktor. Ein höherer Faktor heißt: Der Codec erreicht mit gleicher Bitrate mehr Qualität.
     ///
-    /// Schlüssel sind ffprobe-Codecnamen (klein geschrieben; gängige Aliasse wie `h265`, `avc1`
-    /// oder `av01` werden normalisiert). Startwerte – grobe Faustwerte, mit dem Testset zu
-    /// kalibrieren:
+    /// Startwerte (laut Schema, Kalibrierung in M3; unbekannte Codecs zählen mit 1,0):
     ///
-    /// | Codec | Faktor | Bedeutung |
-    /// |---|---|---|
-    /// | `h264` | 1.0 | Referenz |
-    /// | `hevc` | 0.6 | braucht ca. 60 % der H.264-Bitrate |
-    /// | `vp9`  | 0.6 | etwa wie HEVC |
-    /// | `av1`  | 0.5 | braucht ca. 50 % der H.264-Bitrate |
-    ///
-    /// Die effektive Qualität ist `bitrate / (Breite × Höhe × fps) / Faktor`.
+    /// | Codec | Faktor |
+    /// |---|---|
+    /// | `mpeg2video` | 0.5 |
+    /// | `mpeg4` | 0.7 |
+    /// | `h264` | 1.0 (Referenz) |
+    /// | `vp9` | 1.4 |
+    /// | `hevc` | 1.5 |
+    /// | `av1` | 1.8 |
     pub codec_efficiency: BTreeMap<String, f64>,
-    /// Faktor für Codecs, die nicht in `codec_efficiency` stehen oder unbekannt sind.
-    pub default_codec_efficiency: f64,
 }
 
 impl Default for QualityConfig {
     fn default() -> Self {
+        let criteria = [
+            (Criterion::Resolution, 16.0),
+            (Criterion::Duration, 8.0),
+            (Criterion::ColorDepthHdr, 4.0),
+            (Criterion::EffectiveQuality, 2.0),
+            (Criterion::Audio, 1.0),
+        ]
+        .into_iter()
+        .map(|(criterion, weight)| CriterionConfig {
+            criterion,
+            weight,
+            enabled: true,
+        })
+        .collect();
+        let codec_efficiency = [
+            ("mpeg2video", 0.5),
+            ("mpeg4", 0.7),
+            ("h264", 1.0),
+            ("vp9", 1.4),
+            ("hevc", 1.5),
+            ("av1", 1.8),
+        ]
+        .into_iter()
+        .map(|(codec, factor)| (codec.to_owned(), factor))
+        .collect();
         Self {
-            order: Criterion::DEFAULT_ORDER.to_vec(),
-            duration_tolerance_s: 2.0,
-            effective_quality_tolerance: 0.1,
-            audio_bitrate_tolerance: 0.1,
-            codec_efficiency: [("h264", 1.0), ("hevc", 0.6), ("vp9", 0.6), ("av1", 0.5)]
-                .into_iter()
-                .map(|(codec, factor)| (codec.to_owned(), factor))
-                .collect(),
-            default_codec_efficiency: 1.0,
+            criteria,
+            codec_efficiency,
         }
     }
 }
@@ -123,43 +174,35 @@ impl Default for QualityConfig {
 /// Fehler in einer [`QualityConfig`].
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum QualityConfigError {
-    #[error("Kriterium {0:?} kommt in der Reihenfolge mehrfach vor")]
+    #[error("Kriterium {0:?} kommt mehrfach vor")]
     DuplicateCriterion(Criterion),
-    #[error("{name} muss eine endliche, nicht negative Zahl sein (ist {value})")]
-    InvalidTolerance { name: &'static str, value: f64 },
+    #[error("Gewicht für {criterion:?} muss endlich und mindestens 0 sein (ist {value})")]
+    InvalidWeight { criterion: Criterion, value: f64 },
     #[error("Codec-Effizienzfaktor für {codec} muss endlich und größer als 0 sein (ist {value})")]
     InvalidCodecEfficiency { codec: String, value: f64 },
 }
 
 impl QualityConfig {
-    /// Prüft die Konfiguration, bevor sie übernommen wird.
+    /// Prüft die Konfiguration über das hinaus, was serde erzwingt (wie im Schema).
     pub fn validate(&self) -> Result<(), QualityConfigError> {
-        for (i, criterion) in self.order.iter().enumerate() {
-            if self.order[..i].contains(criterion) {
-                return Err(QualityConfigError::DuplicateCriterion(*criterion));
+        for (i, entry) in self.criteria.iter().enumerate() {
+            if self.criteria[..i]
+                .iter()
+                .any(|e| e.criterion == entry.criterion)
+            {
+                return Err(QualityConfigError::DuplicateCriterion(entry.criterion));
+            }
+            if !entry.weight.is_finite() || entry.weight < 0.0 {
+                return Err(QualityConfigError::InvalidWeight {
+                    criterion: entry.criterion,
+                    value: entry.weight,
+                });
             }
         }
-        for (name, value) in [
-            ("duration_tolerance_s", self.duration_tolerance_s),
-            (
-                "effective_quality_tolerance",
-                self.effective_quality_tolerance,
-            ),
-            ("audio_bitrate_tolerance", self.audio_bitrate_tolerance),
-        ] {
-            if !value.is_finite() || value < 0.0 {
-                return Err(QualityConfigError::InvalidTolerance { name, value });
-            }
-        }
-        let factors = self
-            .codec_efficiency
-            .iter()
-            .map(|(codec, value)| (codec.as_str(), *value))
-            .chain([("<default>", self.default_codec_efficiency)]);
-        for (codec, value) in factors {
+        for (codec, &value) in &self.codec_efficiency {
             if !is_valid_factor(value) {
                 return Err(QualityConfigError::InvalidCodecEfficiency {
-                    codec: codec.to_owned(),
+                    codec: codec.clone(),
                     value,
                 });
             }
@@ -167,18 +210,11 @@ impl QualityConfig {
         Ok(())
     }
 
-    /// Effizienzfaktor für einen (ggf. unnormalisierten) Codecnamen.
-    fn efficiency(&self, codec: Option<&str>) -> (Option<String>, f64) {
-        let Some(codec) = codec else {
-            return (None, self.default_codec_efficiency);
-        };
-        let normalized = normalize_codec(codec);
-        let factor = self
-            .codec_efficiency
-            .iter()
-            .find(|(key, _)| normalize_codec(key) == normalized)
-            .map_or(self.default_codec_efficiency, |(_, factor)| *factor);
-        (Some(normalized), factor)
+    fn efficiency(&self, codec: &str) -> f64 {
+        self.codec_efficiency
+            .get(&normalize_codec(codec))
+            .copied()
+            .unwrap_or(UNKNOWN_CODEC_EFFICIENCY)
     }
 }
 
@@ -186,14 +222,14 @@ fn is_valid_factor(value: f64) -> bool {
     value.is_finite() && value > 0.0
 }
 
-/// Normalisiert gängige Codec-Aliasse auf ffprobe-Codecnamen.
+/// Normalisiert gängige Codec-Aliasse auf ffprobe-`codec_name`.
 fn normalize_codec(codec: &str) -> String {
     let lower = codec.trim().to_ascii_lowercase();
     match lower.as_str() {
-        "avc" | "avc1" | "h.264" | "x264" => "h264".to_owned(),
-        "h265" | "h.265" | "hvc1" | "hev1" | "x265" => "hevc".to_owned(),
+        "avc" | "avc1" | "h.264" => "h264".to_owned(),
+        "h265" | "h.265" | "hvc1" | "hev1" => "hevc".to_owned(),
         "vp09" => "vp9".to_owned(),
-        "av01" | "libaom-av1" | "libsvtav1" => "av1".to_owned(),
+        "av01" => "av1".to_owned(),
         _ => lower,
     }
 }
@@ -210,6 +246,16 @@ pub enum Outcome {
     Unknown,
 }
 
+impl Outcome {
+    fn sign(self) -> f64 {
+        match self {
+            Outcome::NewBetter => 1.0,
+            Outcome::ExistingBetter => -1.0,
+            Outcome::Equal | Outcome::Unknown => 0.0,
+        }
+    }
+}
+
 /// Für die UI aufbereitete Werte einer Seite; nur die zum Kriterium gehörenden Felder sind gesetzt.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CriterionValues {
@@ -224,7 +270,7 @@ pub struct CriterionValues {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bit_depth: Option<u32>,
+    pub bit_depth: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_codec: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -232,7 +278,7 @@ pub struct CriterionValues {
     /// Bit pro Pixel und Frame, ungewichtet
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bits_per_pixel_frame: Option<f64>,
-    /// `bits_per_pixel_frame / codec_efficiency` (H.264-Äquivalent)
+    /// `bits_per_pixel_frame × codec_efficiency`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_quality: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,6 +291,7 @@ pub struct CriterionValues {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CriterionResult {
     pub criterion: Criterion,
+    pub weight: f64,
     pub outcome: Outcome,
     pub new: CriterionValues,
     pub existing: CriterionValues,
@@ -253,48 +300,47 @@ pub struct CriterionResult {
 /// Gesamtergebnis; wird als JSON in `duplicates.comparison` gespeichert.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Comparison {
-    /// `true`, wenn das neue Video nach der konfigurierten Reihenfolge vorne liegt.
+    /// `true`, wenn `score > 0`.
     pub new_is_better: bool,
-    /// Das Kriterium, das entschieden hat; `None`, wenn alle gleich oder unbekannt waren.
-    pub decided_by: Option<Criterion>,
-    /// Alle ausgewerteten Kriterien in der konfigurierten Reihenfolge.
+    /// Summe aus Vorzeichen × Gewicht über alle ausgewerteten Kriterien.
+    pub score: f64,
+    /// Alle aktiven Kriterien in der konfigurierten Reihenfolge.
     pub criteria: Vec<CriterionResult>,
 }
 
 /// Vergleicht ein neues Video mit den Quell-Metadaten des Bestandsvideos (Design-Doc 5.7).
 pub fn compare(new: &VideoQuality, existing: &VideoQuality, config: &QualityConfig) -> Comparison {
     let criteria: Vec<CriterionResult> = config
-        .order
+        .criteria
         .iter()
-        .map(|&criterion| evaluate(criterion, new, existing, config))
+        .filter(|entry| entry.enabled)
+        .map(|entry| evaluate(entry, new, existing, config))
         .collect();
-    let decisive = criteria
-        .iter()
-        .find(|r| matches!(r.outcome, Outcome::NewBetter | Outcome::ExistingBetter));
+    let score: f64 = criteria.iter().map(|r| r.outcome.sign() * r.weight).sum();
     Comparison {
-        new_is_better: decisive.is_some_and(|r| r.outcome == Outcome::NewBetter),
-        decided_by: decisive.map(|r| r.criterion),
+        new_is_better: score > 0.0,
+        score,
         criteria,
     }
 }
 
 fn evaluate(
-    criterion: Criterion,
+    entry: &CriterionConfig,
     new: &VideoQuality,
     existing: &VideoQuality,
     config: &QualityConfig,
 ) -> CriterionResult {
-    let (outcome, new_values, existing_values) = match criterion {
+    let (outcome, new_values, existing_values) = match entry.criterion {
         Criterion::Resolution => {
             let (n, e) = (resolution_values(new), resolution_values(existing));
             (compare_ord(n.pixels, e.pixels), n, e)
         }
         Criterion::Duration => {
             let (n, e) = (duration_values(new), duration_values(existing));
-            let outcome = compare_abs(n.duration_s, e.duration_s, config.duration_tolerance_s);
+            let outcome = compare_abs(n.duration_s, e.duration_s, DURATION_TOLERANCE_S);
             (outcome, n, e)
         }
-        Criterion::ColorDepth => {
+        Criterion::ColorDepthHdr => {
             let (n, e) = (color_values(new), color_values(existing));
             let outcome = match compare_ord(n.hdr, e.hdr) {
                 Outcome::Equal => compare_ord(n.bit_depth, e.bit_depth),
@@ -308,7 +354,7 @@ fn evaluate(
             let outcome = compare_rel(
                 n.effective_quality,
                 e.effective_quality,
-                config.effective_quality_tolerance,
+                EFFECTIVE_QUALITY_TOLERANCE,
             );
             (outcome, n, e)
         }
@@ -318,7 +364,7 @@ fn evaluate(
                 Outcome::Equal | Outcome::Unknown => compare_rel(
                     n.audio_bitrate.map(|b| b as f64),
                     e.audio_bitrate.map(|b| b as f64),
-                    config.audio_bitrate_tolerance,
+                    AUDIO_BITRATE_TOLERANCE,
                 ),
                 other => other,
             };
@@ -326,7 +372,8 @@ fn evaluate(
         }
     };
     CriterionResult {
-        criterion,
+        criterion: entry.criterion,
+        weight: entry.weight,
         outcome,
         new: new_values,
         existing: existing_values,
@@ -351,33 +398,36 @@ fn duration_values(v: &VideoQuality) -> CriterionValues {
 
 fn color_values(v: &VideoQuality) -> CriterionValues {
     CriterionValues {
-        hdr: Some(is_hdr(v.hdr.as_deref())),
+        hdr: Some(v.hdr.is_some_and(|h| h != HdrFormat::Sdr)),
         bit_depth: v.bit_depth.filter(|d| *d > 0),
         ..Default::default()
     }
 }
 
 fn effective_quality_values(v: &VideoQuality, config: &QualityConfig) -> CriterionValues {
-    let (codec, factor) = config.efficiency(v.video_codec.as_deref());
-    let bits_per_pixel_frame = match (v.video_bitrate, pixels(v), v.fps) {
+    let factor = v
+        .video_codec
+        .as_deref()
+        .map(|c| config.efficiency(c))
+        .filter(|f| is_valid_factor(*f));
+    let bits_per_pixel_frame = match (v.bitrate, pixels(v), v.fps) {
         (Some(bitrate), Some(pixels), Some(fps)) if bitrate > 0 && fps.is_finite() && fps > 0.0 => {
             Some(bitrate as f64 / (pixels as f64 * fps))
         }
         _ => None,
     };
-    let factor = is_valid_factor(factor).then_some(factor);
     CriterionValues {
-        video_codec: codec,
+        video_codec: v.video_codec.as_deref().map(normalize_codec),
         codec_efficiency: factor,
         bits_per_pixel_frame,
-        effective_quality: bits_per_pixel_frame.zip(factor).map(|(bpp, f)| bpp / f),
+        effective_quality: bits_per_pixel_frame.zip(factor).map(|(bpp, f)| bpp * f),
         ..Default::default()
     }
 }
 
 fn audio_values(v: &VideoQuality) -> CriterionValues {
     CriterionValues {
-        audio_channels: v.audio_channels,
+        audio_channels: v.audio_channels.filter(|c| *c > 0),
         audio_bitrate: v.audio_bitrate.filter(|b| *b > 0),
         ..Default::default()
     }
@@ -388,11 +438,6 @@ fn pixels(v: &VideoQuality) -> Option<u64> {
         (Some(w), Some(h)) if w > 0 && h > 0 => Some(u64::from(w) * u64::from(h)),
         _ => None,
     }
-}
-
-fn is_hdr(hdr: Option<&str>) -> bool {
-    hdr.map(|s| s.trim().to_ascii_lowercase())
-        .is_some_and(|s| !matches!(s.as_str(), "" | "sdr" | "none"))
 }
 
 fn compare_ord<T: Ord>(new: Option<T>, existing: Option<T>) -> Outcome {
@@ -429,8 +474,9 @@ fn compare_rel(new: Option<f64>, existing: Option<f64>, tolerance: f64) -> Outco
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vp_common::probe::AudioStream;
 
-    /// 1080p, 60 s, 8 Bit SDR, H.264 mit 8 Mbit/s, Stereo 192 kbit/s.
+    /// 1080p30, 60 s, 8 Bit SDR, H.264 mit 8 Mbit/s, Stereo 192 kbit/s.
     fn base() -> VideoQuality {
         VideoQuality {
             width: Some(1920),
@@ -438,9 +484,9 @@ mod tests {
             duration_s: Some(60.0),
             fps: Some(30.0),
             bit_depth: Some(8),
-            hdr: None,
+            hdr: Some(HdrFormat::Sdr),
             video_codec: Some("h264".into()),
-            video_bitrate: Some(8_000_000),
+            bitrate: Some(8_000_000),
             audio_channels: Some(2),
             audio_bitrate: Some(192_000),
         }
@@ -448,7 +494,25 @@ mod tests {
 
     fn only(criterion: Criterion) -> QualityConfig {
         QualityConfig {
-            order: vec![criterion],
+            criteria: vec![CriterionConfig {
+                criterion,
+                weight: 1.0,
+                enabled: true,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn weighted(entries: &[(Criterion, f64)]) -> QualityConfig {
+        QualityConfig {
+            criteria: entries
+                .iter()
+                .map(|&(criterion, weight)| CriterionConfig {
+                    criterion,
+                    weight,
+                    enabled: true,
+                })
+                .collect(),
             ..Default::default()
         }
     }
@@ -465,7 +529,7 @@ mod tests {
     fn identical_videos_keep_existing() {
         let cmp = compare(&base(), &base(), &QualityConfig::default());
         assert!(!cmp.new_is_better);
-        assert_eq!(cmp.decided_by, None);
+        assert_eq!(cmp.score, 0.0);
         assert_eq!(cmp.criteria.len(), 5);
         assert!(cmp.criteria.iter().all(|r| r.outcome == Outcome::Equal));
     }
@@ -481,12 +545,11 @@ mod tests {
         };
         let cmp = compare(&new, &base(), &only(Criterion::Resolution));
         assert!(cmp.new_is_better);
-        assert_eq!(cmp.decided_by, Some(Criterion::Resolution));
         assert_eq!(cmp.criteria[0].new.pixels, Some(3840 * 2160));
 
         let cmp = compare(&base(), &new, &only(Criterion::Resolution));
         assert!(!cmp.new_is_better);
-        assert_eq!(cmp.decided_by, Some(Criterion::Resolution));
+        assert_eq!(cmp.score, -1.0);
     }
 
     #[test]
@@ -516,35 +579,34 @@ mod tests {
             bit_depth: Some(10),
             ..base()
         };
-        let cmp = compare(&ten_bit, &base(), &only(Criterion::ColorDepth));
-        assert_eq!(outcome(&cmp, Criterion::ColorDepth), Outcome::NewBetter);
+        let cmp = compare(&ten_bit, &base(), &only(Criterion::ColorDepthHdr));
+        assert_eq!(outcome(&cmp, Criterion::ColorDepthHdr), Outcome::NewBetter);
 
-        // HDR mit 10 Bit schlägt SDR mit 10 Bit; HDR schlägt auch eine höhere Bittiefe ohne HDR.
+        // HDR schlägt SDR bei gleicher Bittiefe und auch SDR mit höherer Bittiefe.
         let hdr = VideoQuality {
-            hdr: Some("hdr10".into()),
+            hdr: Some(HdrFormat::Hdr10),
             bit_depth: Some(10),
             ..base()
         };
         let sdr_12 = VideoQuality {
-            hdr: Some("sdr".into()),
             bit_depth: Some(12),
             ..base()
         };
-        let cmp = compare(&hdr, &ten_bit, &only(Criterion::ColorDepth));
-        assert_eq!(outcome(&cmp, Criterion::ColorDepth), Outcome::NewBetter);
-        let cmp = compare(&sdr_12, &hdr, &only(Criterion::ColorDepth));
+        let cmp = compare(&hdr, &ten_bit, &only(Criterion::ColorDepthHdr));
+        assert_eq!(outcome(&cmp, Criterion::ColorDepthHdr), Outcome::NewBetter);
+        let cmp = compare(&sdr_12, &hdr, &only(Criterion::ColorDepthHdr));
         assert_eq!(
-            outcome(&cmp, Criterion::ColorDepth),
+            outcome(&cmp, Criterion::ColorDepthHdr),
             Outcome::ExistingBetter
         );
     }
 
     #[test]
     fn effective_quality_weighs_codec_efficiency() {
-        // HEVC mit 6 Mbit/s entspricht 10 Mbit/s H.264 und schlägt damit 8 Mbit/s H.264.
+        // HEVC mit 6 Mbit/s × 1,5 entspricht 9 Mbit/s H.264 und schlägt damit 8 Mbit/s H.264.
         let hevc = VideoQuality {
             video_codec: Some("hevc".into()),
-            video_bitrate: Some(6_000_000),
+            bitrate: Some(6_000_000),
             ..base()
         };
         let cmp = compare(&hevc, &base(), &only(Criterion::EffectiveQuality));
@@ -553,12 +615,12 @@ mod tests {
             Outcome::NewBetter
         );
         let values = &cmp.criteria[0].new;
-        assert_eq!(values.codec_efficiency, Some(0.6));
+        assert_eq!(values.codec_efficiency, Some(1.5));
         let bpp = 6_000_000.0 / (1920.0 * 1080.0 * 30.0);
         assert!((values.bits_per_pixel_frame.unwrap() - bpp).abs() < 1e-12);
-        assert!((values.effective_quality.unwrap() - bpp / 0.6).abs() < 1e-12);
+        assert!((values.effective_quality.unwrap() - bpp * 1.5).abs() < 1e-12);
 
-        // Ohne Gewichtung (alle Faktoren 1.0) wäre H.264 vorne.
+        // Ohne Gewichtung wäre H.264 vorne.
         let mut unweighted = only(Criterion::EffectiveQuality);
         unweighted.codec_efficiency.insert("hevc".into(), 1.0);
         let cmp = compare(&hevc, &base(), &unweighted);
@@ -567,10 +629,10 @@ mod tests {
             Outcome::ExistingBetter
         );
 
-        // Innerhalb der Toleranz (10 %) gleich: AV1 4,2 Mbit/s ≈ 8,4 Mbit/s H.264.
+        // Innerhalb der Toleranz gleich: AV1 4,5 Mbit/s × 1,8 = 8,1 Mbit/s H.264-Äquivalent.
         let av1 = VideoQuality {
             video_codec: Some("av01".into()),
-            video_bitrate: Some(4_200_000),
+            bitrate: Some(4_500_000),
             ..base()
         };
         let cmp = compare(&av1, &base(), &only(Criterion::EffectiveQuality));
@@ -593,21 +655,14 @@ mod tests {
     }
 
     #[test]
-    fn unknown_codec_uses_default_efficiency() {
-        let config = QualityConfig {
-            default_codec_efficiency: 2.0,
-            ..only(Criterion::EffectiveQuality)
-        };
+    fn unknown_codec_counts_as_one() {
         let new = VideoQuality {
-            video_codec: Some("mpeg2video".into()),
+            video_codec: Some("theora".into()),
             ..base()
         };
-        let cmp = compare(&new, &base(), &config);
-        assert_eq!(cmp.criteria[0].new.codec_efficiency, Some(2.0));
-        assert_eq!(
-            outcome(&cmp, Criterion::EffectiveQuality),
-            Outcome::ExistingBetter
-        );
+        let cmp = compare(&new, &base(), &only(Criterion::EffectiveQuality));
+        assert_eq!(cmp.criteria[0].new.codec_efficiency, Some(1.0));
+        assert_eq!(outcome(&cmp, Criterion::EffectiveQuality), Outcome::Equal);
     }
 
     #[test]
@@ -626,31 +681,28 @@ mod tests {
         };
         let cmp = compare(&better_bitrate, &base(), &only(Criterion::Audio));
         assert_eq!(outcome(&cmp, Criterion::Audio), Outcome::NewBetter);
-
         let cmp = compare(&base(), &better_bitrate, &only(Criterion::Audio));
         assert_eq!(outcome(&cmp, Criterion::Audio), Outcome::ExistingBetter);
     }
 
     #[test]
-    fn missing_values_are_unknown_and_do_not_decide() {
-        let unknown = VideoQuality::default();
-        let cmp = compare(&unknown, &base(), &QualityConfig::default());
+    fn missing_values_are_unknown_and_do_not_count() {
+        let cmp = compare(&VideoQuality::default(), &base(), &QualityConfig::default());
         for criterion in [
             Criterion::Resolution,
             Criterion::Duration,
+            Criterion::ColorDepthHdr,
             Criterion::EffectiveQuality,
             Criterion::Audio,
         ] {
             assert_eq!(outcome(&cmp, criterion), Outcome::Unknown, "{criterion:?}");
         }
-        // Fehlendes HDR-Feld gilt als SDR; ohne Bittiefe ist der Rest unbekannt.
-        assert_eq!(outcome(&cmp, Criterion::ColorDepth), Outcome::Unknown);
+        assert_eq!(cmp.score, 0.0);
         assert!(!cmp.new_is_better);
-        assert_eq!(cmp.decided_by, None);
     }
 
     #[test]
-    fn unknown_criterion_is_skipped_for_next_one() {
+    fn unknown_criterion_lets_lower_one_decide() {
         let new = VideoQuality {
             width: None,
             duration_s: Some(120.0),
@@ -658,11 +710,11 @@ mod tests {
         };
         let cmp = compare(&new, &base(), &QualityConfig::default());
         assert_eq!(outcome(&cmp, Criterion::Resolution), Outcome::Unknown);
-        assert_eq!(cmp.decided_by, Some(Criterion::Duration));
+        assert_eq!(outcome(&cmp, Criterion::Duration), Outcome::NewBetter);
         assert!(cmp.new_is_better);
     }
 
-    // --- Reihenfolge ---
+    // --- Reihenfolge und Gewichte ---
 
     #[test]
     fn higher_criterion_beats_lower_ones() {
@@ -671,21 +723,17 @@ mod tests {
             width: Some(3840),
             height: Some(2160),
             duration_s: Some(30.0),
-            bit_depth: Some(8),
-            video_bitrate: Some(2_000_000),
+            bitrate: Some(2_000_000),
             audio_channels: Some(1),
-            audio_bitrate: Some(64_000),
             ..base()
         };
         let existing = VideoQuality {
             bit_depth: Some(10),
-            hdr: Some("hdr10".into()),
+            hdr: Some(HdrFormat::Hdr10),
             audio_channels: Some(6),
             ..base()
         };
         let cmp = compare(&new, &existing, &QualityConfig::default());
-        assert!(cmp.new_is_better);
-        assert_eq!(cmp.decided_by, Some(Criterion::Resolution));
         let outcomes: Vec<_> = cmp.criteria.iter().map(|r| r.outcome).collect();
         assert_eq!(
             outcomes,
@@ -697,6 +745,8 @@ mod tests {
                 Outcome::ExistingBetter,
             ]
         );
+        assert_eq!(cmp.score, 16.0 - 8.0 - 4.0 - 2.0 - 1.0);
+        assert!(cmp.new_is_better);
     }
 
     #[test]
@@ -706,14 +756,14 @@ mod tests {
             |v| v.width = Some(3840),
             |v| v.duration_s = Some(90.0),
             |v| v.bit_depth = Some(10),
-            |v| v.video_bitrate = Some(16_000_000),
+            |v| v.bitrate = Some(16_000_000),
             |v| v.audio_channels = Some(6),
         ];
         let worse: [fn(&mut VideoQuality); 5] = [
             |v| v.width = Some(1280),
             |v| v.duration_s = Some(30.0),
             |v| v.bit_depth = Some(6),
-            |v| v.video_bitrate = Some(2_000_000),
+            |v| v.bitrate = Some(2_000_000),
             |v| v.audio_channels = Some(1),
         ];
         let config = QualityConfig::default();
@@ -724,8 +774,19 @@ mod tests {
                 apply(&mut new);
             }
             let cmp = compare(&new, &base(), &config);
-            assert_eq!(cmp.decided_by, Some(config.order[i]), "position {i}");
-            assert!(cmp.new_is_better, "position {i}");
+            assert_eq!(cmp.criteria[i].outcome, Outcome::NewBetter, "position {i}");
+            assert!(cmp.new_is_better, "position {i}: score {}", cmp.score);
+
+            // Gegenprobe: neu bei i schlechter, bei allen späteren besser.
+            let mut new = base();
+            worse[i](&mut new);
+            for apply in &better[i + 1..] {
+                apply(&mut new);
+            }
+            assert!(
+                !compare(&new, &base(), &config).new_is_better,
+                "position {i}"
+            );
         }
     }
 
@@ -735,24 +796,22 @@ mod tests {
         // das neue Video ist das vollständige 5-Minuten-Video in gleicher Auflösung.
         let full = VideoQuality {
             duration_s: Some(300.0),
-            video_bitrate: Some(4_000_000),
+            bitrate: Some(4_000_000),
             ..base()
         };
         let clip = VideoQuality {
             duration_s: Some(45.0),
             bit_depth: Some(10),
-            video_bitrate: Some(12_000_000),
+            bitrate: Some(12_000_000),
             ..base()
         };
         let cmp = compare(&full, &clip, &QualityConfig::default());
         assert_eq!(outcome(&cmp, Criterion::Resolution), Outcome::Equal);
-        assert_eq!(cmp.decided_by, Some(Criterion::Duration));
+        assert_eq!(outcome(&cmp, Criterion::Duration), Outcome::NewBetter);
         assert!(cmp.new_is_better);
 
         // Umgekehrt: Der Ausschnitt ist nicht besser als das vollständige Bestandsvideo.
-        let cmp = compare(&clip, &full, &QualityConfig::default());
-        assert_eq!(cmp.decided_by, Some(Criterion::Duration));
-        assert!(!cmp.new_is_better);
+        assert!(!compare(&clip, &full, &QualityConfig::default()).new_is_better);
     }
 
     #[test]
@@ -763,43 +822,69 @@ mod tests {
             audio_channels: Some(1),
             ..base()
         };
-        let cmp = compare(&new, &base(), &QualityConfig::default());
-        assert!(cmp.new_is_better);
-        assert_eq!(cmp.decided_by, Some(Criterion::Resolution));
+        assert!(compare(&new, &base(), &QualityConfig::default()).new_is_better);
 
-        let audio_first = QualityConfig {
-            order: vec![Criterion::Audio, Criterion::Resolution],
-            ..Default::default()
-        };
+        let audio_first = weighted(&[(Criterion::Audio, 2.0), (Criterion::Resolution, 1.0)]);
         let cmp = compare(&new, &base(), &audio_first);
         assert!(!cmp.new_is_better);
-        assert_eq!(cmp.decided_by, Some(Criterion::Audio));
+        assert_eq!(cmp.score, -1.0);
         let order: Vec<_> = cmp.criteria.iter().map(|r| r.criterion).collect();
         assert_eq!(order, [Criterion::Audio, Criterion::Resolution]);
+    }
 
-        // Aus der Reihenfolge entferntes Kriterium wird nicht ausgewertet.
-        let no_resolution = QualityConfig {
-            order: vec![Criterion::Duration, Criterion::Audio],
-            ..Default::default()
+    #[test]
+    fn equal_weights_add_up() {
+        // Gleiche Gewichte: zwei schlechtere Kriterien überstimmen ein besseres.
+        let new = VideoQuality {
+            width: Some(3840),
+            height: Some(2160),
+            duration_s: Some(30.0),
+            audio_channels: Some(1),
+            ..base()
         };
-        let cmp = compare(&new, &base(), &no_resolution);
-        assert_eq!(cmp.decided_by, Some(Criterion::Audio));
+        let config = weighted(&[
+            (Criterion::Resolution, 1.0),
+            (Criterion::Duration, 1.0),
+            (Criterion::Audio, 1.0),
+        ]);
+        let cmp = compare(&new, &base(), &config);
+        assert_eq!(cmp.score, -1.0);
+        assert!(!cmp.new_is_better);
+    }
+
+    #[test]
+    fn disabled_criterion_is_skipped() {
+        let new = VideoQuality {
+            width: Some(3840),
+            height: Some(2160),
+            audio_channels: Some(1),
+            ..base()
+        };
+        let mut config = QualityConfig::default();
+        config.criteria[0].enabled = false;
+        let cmp = compare(&new, &base(), &config);
         assert!(
             cmp.criteria
                 .iter()
                 .all(|r| r.criterion != Criterion::Resolution)
         );
+        assert!(!cmp.new_is_better);
     }
 
     #[test]
     fn configured_order_from_json_changes_result() {
-        let config: QualityConfig =
-            serde_json::from_str(r#"{"order": ["duration", "resolution"]}"#).unwrap();
+        let config: QualityConfig = serde_json::from_str(
+            r#"{"criteria": [{"criterion": "duration", "weight": 2},
+                             {"criterion": "resolution"}]}"#,
+        )
+        .unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.criteria[1].weight, 1.0);
+        assert!(config.criteria[1].enabled);
         assert_eq!(
             config.codec_efficiency,
             QualityConfig::default().codec_efficiency
         );
-        config.validate().unwrap();
 
         let shorter_4k = VideoQuality {
             width: Some(3840),
@@ -807,35 +892,45 @@ mod tests {
             duration_s: Some(30.0),
             ..base()
         };
-        let cmp = compare(&shorter_4k, &base(), &config);
-        assert_eq!(cmp.decided_by, Some(Criterion::Duration));
-        assert!(!cmp.new_is_better);
+        assert!(!compare(&shorter_4k, &base(), &config).new_is_better);
         assert!(compare(&shorter_4k, &base(), &QualityConfig::default()).new_is_better);
     }
 
-    // --- Konfiguration und Serialisierung ---
+    // --- Konfiguration, Abbildung und Serialisierung ---
 
     #[test]
-    fn default_config_is_valid() {
-        let config = QualityConfig::default();
-        config.validate().unwrap();
-        assert_eq!(config.order, Criterion::DEFAULT_ORDER);
-        assert_eq!(config.codec_efficiency["h264"], 1.0);
-        assert_eq!(config.codec_efficiency["hevc"], 0.6);
-        assert_eq!(config.codec_efficiency["vp9"], 0.6);
-        assert_eq!(config.codec_efficiency["av1"], 0.5);
+    fn default_config_matches_schema_defaults() {
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../../../schemas/config/analyzer.schema.json"))
+                .unwrap();
+        let defaults = &schema["properties"]["quality_comparison"]["properties"];
+        let from_schema = QualityConfig {
+            criteria: serde_json::from_value(defaults["criteria"]["default"].clone()).unwrap(),
+            codec_efficiency: serde_json::from_value(
+                defaults["codec_efficiency"]["default"].clone(),
+            )
+            .unwrap(),
+        };
+        assert_eq!(QualityConfig::default(), from_schema);
+        QualityConfig::default().validate().unwrap();
+        // Leeres Objekt (Schema-Default `{}`) ergibt die Standardwerte.
+        let empty: QualityConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, QualityConfig::default());
     }
 
     #[test]
     fn invalid_config_is_rejected() {
-        let duplicate = QualityConfig {
-            order: vec![Criterion::Duration, Criterion::Duration],
-            ..Default::default()
-        };
+        let duplicate = weighted(&[(Criterion::Duration, 1.0), (Criterion::Duration, 2.0)]);
         assert_eq!(
             duplicate.validate(),
             Err(QualityConfigError::DuplicateCriterion(Criterion::Duration))
         );
+
+        let negative = weighted(&[(Criterion::Audio, -1.0)]);
+        assert!(matches!(
+            negative.validate(),
+            Err(QualityConfigError::InvalidWeight { .. })
+        ));
 
         let mut zero_factor = QualityConfig::default();
         zero_factor.codec_efficiency.insert("av1".into(), 0.0);
@@ -844,17 +939,7 @@ mod tests {
             Err(QualityConfigError::InvalidCodecEfficiency { .. })
         ));
 
-        let negative_tolerance = QualityConfig {
-            duration_tolerance_s: -1.0,
-            ..Default::default()
-        };
-        assert!(matches!(
-            negative_tolerance.validate(),
-            Err(QualityConfigError::InvalidTolerance {
-                name: "duration_tolerance_s",
-                ..
-            })
-        ));
+        assert!(serde_json::from_str::<QualityConfig>(r#"{"order": []}"#).is_err());
     }
 
     #[test]
@@ -866,6 +951,40 @@ mod tests {
     }
 
     #[test]
+    fn from_probe_info_picks_best_audio_stream() {
+        let audio = |channels, bitrate| AudioStream {
+            codec: "aac".into(),
+            channels: Some(channels),
+            bitrate: Some(bitrate),
+            sample_rate: None,
+            language: None,
+        };
+        let probe = ProbeInfo {
+            container: "mov,mp4,m4a,3gp,3g2,mj2".into(),
+            video_codec: "hevc".into(),
+            width: 3840,
+            height: 2160,
+            fps: Some(25.0),
+            bit_depth: Some(10),
+            hdr: HdrFormat::Hlg,
+            duration_s: 12.5,
+            size_bytes: 1_000_000,
+            bitrate: Some(640_000),
+            audio_streams: vec![audio(2, 256_000), audio(6, 384_000), audio(6, 448_000)],
+            subtitle_streams: vec![],
+        };
+        let q = VideoQuality::from(&probe);
+        assert_eq!(q.width, Some(3840));
+        assert_eq!(q.hdr, Some(HdrFormat::Hlg));
+        assert_eq!(q.video_codec.as_deref(), Some("hevc"));
+        assert_eq!(q.bitrate, Some(640_000));
+        assert_eq!(
+            (q.audio_channels, q.audio_bitrate),
+            (Some(6), Some(448_000))
+        );
+    }
+
+    #[test]
     fn comparison_serializes_to_json_for_duplicates_table() {
         let new = VideoQuality {
             duration_s: Some(120.0),
@@ -874,10 +993,12 @@ mod tests {
         let cmp = compare(&new, &base(), &QualityConfig::default());
         let json = serde_json::to_value(&cmp).unwrap();
         assert_eq!(json["new_is_better"], true);
-        assert_eq!(json["decided_by"], "duration");
+        assert_eq!(json["score"], 8.0);
         assert_eq!(json["criteria"][0]["criterion"], "resolution");
         assert_eq!(json["criteria"][0]["outcome"], "equal");
+        assert_eq!(json["criteria"][1]["outcome"], "new_better");
         assert_eq!(json["criteria"][1]["new"]["duration_s"], 120.0);
+        assert_eq!(json["criteria"][2]["criterion"], "color_depth_hdr");
         // Nur die zum Kriterium gehörenden Werte werden geschrieben.
         assert!(json["criteria"][1]["new"].get("width").is_none());
 

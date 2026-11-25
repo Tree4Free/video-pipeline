@@ -1,0 +1,4 @@
+# lokale Daten und Zertifikate des Dev-Stacks
+data/
+tls/
+.env
