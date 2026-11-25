@@ -1,0 +1,51 @@
+profile: av1-svt-essential
+backend: svtav1-essential
+mode: Encode
+container: Mkv
+video_codec: av1
+output: /var/lib/vp/encoder/01JABCDEF/out.mkv
+steps:
+  - encode (weight 0.95, progress svtav1@1 total_frames=Some(15000))
+    ffmpeg \
+      -hide_banner \
+      -nostdin \
+      -y \
+      -loglevel error \
+      -i /data/work/01JABCDEF/original.mkv \
+      -map 0:0 \
+      -pix_fmt yuv420p10le \
+      -f yuv4mpegpipe \
+      -strict -1 - \
+      | SvtAv1EncApp \
+      -i stdin \
+      --speed slow \
+      --quality medium \
+      --scd 1 \
+      -b /var/lib/vp/encoder/01JABCDEF/video.ivf
+  - mux (weight 0.05, progress ffmpeg@0)
+    ffmpeg \
+      -hide_banner \
+      -nostdin \
+      -y \
+      -loglevel error \
+      -nostats \
+      -progress pipe:1 \
+      -i /var/lib/vp/encoder/01JABCDEF/video.ivf \
+      -i /data/work/01JABCDEF/original.mkv \
+      -map 0:v:0 \
+      -map 1:1 \
+      -map 1:2 \
+      -map 1:3 \
+      -map 1:4 \
+      -map 1:5 \
+      -map_metadata 1 \
+      -map_chapters 1 \
+      -c:v copy \
+      -c:a:0 copy \
+      -c:a:1 copy \
+      -c:s:0 copy \
+      -c:s:1 copy \
+      -c:t copy /var/lib/vp/encoder/01JABCDEF/out.mkv
+warnings:
+  - CONTAINER_FALLBACK_MKV: Auf MKV ausgewichen, da nicht verlustfrei in MP4: Audiospur 2 (dts), Untertitel 4 (hdmv_pgs_subtitle)
+requirements: tools=["ffmpeg", "SvtAv1EncApp"] ffmpeg_encoders={}

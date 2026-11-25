@@ -1055,6 +1055,12 @@ dependencies = [
 name = "vp-encoder"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
  "vp-common",
 ]
 

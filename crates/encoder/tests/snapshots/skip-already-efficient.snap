@@ -1,0 +1,28 @@
+profile: av1-svt-essential
+backend: remux
+mode: Remux
+container: Mp4
+video_codec: hevc
+output: /var/lib/vp/encoder/01JABCDEF/out.mp4
+steps:
+  - remux (weight 1, progress ffmpeg@0)
+    ffmpeg \
+      -hide_banner \
+      -nostdin \
+      -y \
+      -loglevel error \
+      -nostats \
+      -progress pipe:1 \
+      -i /data/work/01JABCDEF/original.mkv \
+      -map 0:0 \
+      -map 0:1 \
+      -map_metadata 0 \
+      -map_chapters 0 \
+      -c:v copy \
+      -tag:v hvc1 \
+      -c:a:0 copy \
+      -movflags +faststart /var/lib/vp/encoder/01JABCDEF/out.mp4
+warnings:
+  - ALREADY_EFFICIENT: Quelle ist bereits hevc mit niedriger Bitrate (0.049 bit/Pixel), nur umgepackt
+  - VIDEO_STREAM_DROPPED: Coverbild 2 (mjpeg) verworfen
+requirements: tools=["ffmpeg"] ffmpeg_encoders={}
