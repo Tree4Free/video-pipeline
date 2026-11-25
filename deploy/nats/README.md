@@ -48,7 +48,10 @@ Die Rechte setzen einige Konventionen voraus:
   - async-nats: `consumer::pull::Config { name: Some(…), durable_name: Some(…), filter_subject: …, .. }`.
 - **Streams idempotent anlegen = erst `STREAM.INFO`, dann `CREATE` (fehlt) bzw. `UPDATE` (vorhanden)** – so wie `get_or_create_stream`. Ein zweites `CREATE` auf einen bestehenden Stream reserviert `max_bytes` erneut und scheitert an `max_file_store`.
 - Antworten (JetStream-Acks, Request/Reply) kommen auf `_INBOX.>` – den Standard-Inbox-Präfix nicht ändern.
-- Encoder: ein Consumer je Profil auf `VP_ENCODE` mit Filter `vp.encode.requested.<profil>`, Name z. B. `encoder-<profil>`; alle Encoder-Instanzen teilen ihn, JetStream verteilt die Jobs.
+- **Consumer-Namenskonvention** (`vp_common::nats::consumer_name`, verbindlich auch für Python, #23): `<service>-<subject ohne "vp.">`, wobei `.` und `_` zu `-`, `>` zu `all` und `*` zu `any` werden, z. B. `analyzer-match-completed`, `hash-worker-hash-requested`, `sorter-job-all`. Alle Instanzen eines Dienstes teilen sich diesen Consumer (Work-Queue-Verteilung).
+- **Broadcast-Abos** (Pause/Resume, Config, Job-Commands – jede Instanz muss sie sehen) bekommen je Instanz einen eigenen Consumer: Name wie oben plus `-<8 Hex-Zeichen>` (FNV-1a der Instanz, `instance_consumer_name`), `deliver_policy: new` und `inactive_threshold` 1 h, damit verwaiste Consumer verfallen.
+- Encoder: ein Consumer je Profil auf `VP_ENCODE` mit Filter `vp.encode.requested.<profil>`, Name `encoder-encode-requested-<profil>` (Unterstriche → Bindestriche); alle Encoder-Instanzen teilen ihn, JetStream verteilt die Jobs.
+- **`StreamSetup`:** Worker rufen `ensure_streams(…, StreamSetup::CreateOnly)` (fehlende Streams anlegen, Abweichungen nur loggen), der Catalog `StreamSetup::CreateOrUpdate` (gleicht per `STREAM.UPDATE` an die Referenz an). Die Sollwerte stehen in `crates/common/src/nats/streams.rs`; der Test `stream_configs_match_reference_json` hält sie mit `jetstream/*.json` synchron.
 
 ## Streams und KV
 
