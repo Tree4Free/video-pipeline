@@ -10,9 +10,6 @@
 //! ist. Mit absteigenden Zweierpotenzen als Gewichten (Standard 16/8/4/2/1) entspricht das einem
 //! strikten Vergleich in Listenreihenfolge: Ein höheres Kriterium schlägt alle niedrigeren.
 
-// Wird erst mit der Duplikat-Entscheidung (#24) aus `main` aufgerufen.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
