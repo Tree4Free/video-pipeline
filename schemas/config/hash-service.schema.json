@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Tree4Free/video-pipeline/schemas/config/hash-service.schema.json",
+  "title": "HashServiceConfig",
+  "description": "Konfiguration des Hash-Service, gilt für Hash-Worker und Matcher (Schlüssel `hash-service` im KV-Bucket `vp-config`, Design-Doc 4.5). Fehlende Felder nehmen den Default an.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "hashing": {
+      "title": "HashingConfig",
+      "description": "Hash-Berechnung im Hash-Worker (Design-Doc 5.3, 5.5). Änderungen an `sample_interval_s` und `frame_dedupe_distance` erfordern ein Neu-Hashing aller Videos (5.4).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sample_interval_s": {
+          "description": "Abtastintervall für vPDQ in Sekunden.",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1.0
+        },
+        "frame_dedupe_distance": {
+          "description": "Aufeinanderfolgende Frames mit einer Hamming-Distanz kleiner als dieser Wert zum vorherigen werden nicht gespeichert.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 256,
+          "default": 10
+        },
+        "hwaccel": {
+          "description": "Hardware-Dekodierung: auto wählt QSV (Linux mit /dev/dri) bzw. VideoToolbox (macOS), sonst Software.",
+          "type": "string",
+          "enum": ["auto", "qsv", "videotoolbox", "none"],
+          "default": "auto"
+        }
+      },
+      "default": {}
+    },
+    "matching": {
+      "title": "MatchingConfig",
+      "description": "Kandidatensuche und Vergleich im Matcher (Design-Doc 5.4, 5.5). Lässt sich ohne Neuaufbau des Index ändern.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "distance_tolerance": {
+          "description": "Maximale Hamming-Distanz zweier Frame-Hashes.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 256,
+          "default": 31
+        },
+        "quality_tolerance": {
+          "description": "Frames mit geringerer PDQ-Qualität werden ignoriert (z. B. Schwarzbilder).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 50
+        },
+        "candidate_sample_frames": {
+          "description": "Anzahl gleichmäßig verteilter Frames des neuen Videos, die im FAISS-Index abgefragt werden.",
+          "type": "integer",
+          "minimum": 1,
+          "default": 64
+        },
+        "candidate_min_hits": {
+          "description": "Mindesttreffer in der Stichprobe, damit ein Bestandsvideo Kandidat wird.",
+          "type": "integer",
+          "minimum": 1,
+          "default": 8
+        }
+      },
+      "default": {}
+    }
+  }
+}

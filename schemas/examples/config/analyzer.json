@@ -1,0 +1,81 @@
+{
+  "inbox": {
+    "extensions": [
+      "mp4",
+      "m4v",
+      "mkv",
+      "mov",
+      "avi",
+      "webm",
+      "wmv",
+      "flv",
+      "mpg",
+      "mpeg",
+      "ts",
+      "m2ts",
+      "mts",
+      "3gp",
+      "ogv",
+      "vob"
+    ],
+    "stability_period_s": 30,
+    "full_scan_interval_s": 900,
+    "ignored_suffixes": [
+      ".part",
+      ".tmp"
+    ],
+    "ignored_names": [
+      "._*",
+      ".DS_Store",
+      "Thumbs.db",
+      "desktop.ini"
+    ],
+    "ignore_hidden_files": true,
+    "cleanup_empty_dirs_after_s": 3600
+  },
+  "probe": {
+    "min_duration_s": 10
+  },
+  "duplicate_decision": {
+    "match_percent_duplicate": 80,
+    "match_percent_partial": 80
+  },
+  "quality_comparison": {
+    "criteria": [
+      {
+        "criterion": "resolution",
+        "weight": 16,
+        "enabled": true
+      },
+      {
+        "criterion": "duration",
+        "weight": 8,
+        "enabled": true
+      },
+      {
+        "criterion": "color_depth_hdr",
+        "weight": 4,
+        "enabled": true
+      },
+      {
+        "criterion": "effective_quality",
+        "weight": 2,
+        "enabled": true
+      },
+      {
+        "criterion": "audio",
+        "weight": 1,
+        "enabled": true
+      }
+    ],
+    "codec_efficiency": {
+      "mpeg2video": 0.5,
+      "mpeg4": 0.7,
+      "h264": 1.0,
+      "vp9": 1.4,
+      "hevc": 1.5,
+      "av1": 1.8
+    }
+  },
+  "profile_rules": []
+}
