@@ -75,7 +75,14 @@ class NatsServer:
         if self.conf:
             args += ["-c", str(self.conf), "-m", str(_free_port())]
         else:
-            args += ["-js", "-sd", str(self.store_dir)]
+            # max_file_store explizit: sonst begrenzt der freie Plattenplatz (CI-Runner) die
+            # Reservierung der Streams (max_bytes 10 GB) → "insufficient storage resources".
+            plain = self.store_dir.parent / "plain.conf"
+            plain.write_text(
+                f'jetstream {{ store_dir: "{self.store_dir}", max_file_store: 100GB }}\n',
+                encoding="utf-8",
+            )
+            args += ["-c", str(plain)]
         self.log.unlink(missing_ok=True)
         self.process = subprocess.Popen(args, env=self.env)
         deadline = time.monotonic() + 10
