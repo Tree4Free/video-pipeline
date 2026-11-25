@@ -47,7 +47,15 @@ jobs:
       - run: pip install -e '.[dev]'
       - run: ruff check .
       - run: ruff format --check .
+      # Integrationstests der Runtime (#23) brauchen einen echten nats-server mit JetStream.
+      - name: nats-server installieren
+        working-directory: .
+        run: |
+          curl -sSfL "https://github.com/nats-io/nats-server/releases/download/v2.12.15/nats-server-v2.12.15-linux-amd64.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          echo "NATS_SERVER_BIN=$RUNNER_TEMP/nats-server-v2.12.15-linux-amd64/nats-server" >> "$GITHUB_ENV"
       - run: pytest
+        env:
+          VP_REQUIRE_NATS_SERVER: "1"
 
   python-native:
     # Hashing-Tests mit echtem FFmpeg, pdqhash und vpdq (Marker `native`).
