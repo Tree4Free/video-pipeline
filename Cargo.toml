@@ -27,6 +27,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 async-nats = "0.53"
 futures = "0.3"
+tokio-util = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ulid = { version = "3", features = ["serde"] }
