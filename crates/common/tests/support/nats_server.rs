@@ -54,10 +54,17 @@ impl NatsServer {
             std::fs::write(&copy, text).unwrap();
             cmd.arg("-c").arg(copy);
         } else {
-            // Port -1 = der Server wählt selbst (kein Wettlauf zwischen parallelen Tests)
-            cmd.args(["-js", "-a", "127.0.0.1", "-p", "-1", "-m", "-1"])
-                .arg("-sd")
-                .arg(store_dir.path().join("js"));
+            // Port -1: der Server wählt selbst (kein Wettlauf zwischen parallelen Tests).
+            // Explizites Speicherlimit: ohne `max_file_store` richtet der Server sich nach dem
+            // freien Plattenplatz, und die Streams (zus. 12 GiB `max_bytes`) passen auf
+            // kleinen CI-Runnern nicht hinein. Reserviert wird nur, nichts belegt.
+            let conf = format!(
+                "listen: 127.0.0.1:-1\nhttp: 127.0.0.1:-1\njetstream {{ store_dir: \"{}\"\n max_file_store: 1TB }}\n",
+                store_dir.path().join("js").display()
+            );
+            let copy = store_dir.path().join("plain.conf");
+            std::fs::write(&copy, conf).unwrap();
+            cmd.arg("-c").arg(copy);
         }
         cmd.envs(env.iter().copied())
             .stdout(Stdio::from(log.try_clone().unwrap()))
