@@ -207,8 +207,31 @@ pub struct EncoderConfig {
     pub image_subtitles: ImageSubtitlePolicy,
     /// Automatisch auf MKV ausweichen, wenn MP4 nicht verlustfrei möglich ist (Standard: aus).
     pub mkv_fallback: bool,
+    /// Ist das Ergebnis größer als das Original, stattdessen das Original umpacken (6.6).
+    pub keep_original_if_larger: bool,
+    /// Einstellungen der Verifikation nach dem Encoding (6.6).
+    pub verify: VerifySettings,
     /// Pfade der externen Werkzeuge.
     pub tools: ToolPaths,
+}
+
+/// `encoder.verify` (6.6). Namen und Standardwerte wie in `encoder.schema.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VerifySettings {
+    /// Erlaubte Abweichung der Dauer zwischen Quelle und Ergebnis in Sekunden.
+    pub max_duration_diff_s: f64,
+    /// Optionale VMAF-Stichprobe (rein informativ).
+    pub sample_vmaf: bool,
+}
+
+impl Default for VerifySettings {
+    fn default() -> Self {
+        Self {
+            max_duration_diff_s: 1.0,
+            sample_vmaf: false,
+        }
+    }
 }
 
 impl Default for EncoderConfig {
@@ -221,6 +244,8 @@ impl Default for EncoderConfig {
             audio_bitrate_per_channel_kbps: 80,
             image_subtitles: ImageSubtitlePolicy::Discard,
             mkv_fallback: false,
+            keep_original_if_larger: true,
+            verify: VerifySettings::default(),
             tools: ToolPaths::default(),
         }
     }
@@ -269,5 +294,25 @@ mod tests {
         assert!(cfg.skip_if_already_efficient);
         assert!(!cfg.mkv_fallback);
         assert_eq!(cfg.image_subtitles, ImageSubtitlePolicy::Discard);
+        assert!(cfg.keep_original_if_larger);
+        assert_eq!(cfg.verify, VerifySettings::default());
+        assert_eq!(cfg.verify.max_duration_diff_s, 1.0);
+        assert!(!cfg.verify.sample_vmaf);
+    }
+
+    #[test]
+    fn verify_fields_parse_from_example_config() {
+        let example: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../schemas/examples/config/encoder.json"
+        ))
+        .unwrap();
+        let subset = serde_json::json!({
+            "keep_original_if_larger": example["keep_original_if_larger"],
+            "verify": example["verify"],
+        });
+        let cfg: EncoderConfig = serde_json::from_value(subset).unwrap();
+        assert!(cfg.keep_original_if_larger);
+        assert_eq!(cfg.verify.max_duration_diff_s, 1.0);
+        assert!(serde_json::from_str::<EncoderConfig>(r#"{"verify": {"typo": 1}}"#).is_err());
     }
 }
