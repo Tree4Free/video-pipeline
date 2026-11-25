@@ -15,9 +15,13 @@ chrono = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+unicode-normalization = { workspace = true }
+jsonschema = { workspace = true }
+async-nats = { workspace = true }
+futures = { workspace = true }
 
 [dev-dependencies]
-jsonschema = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]
