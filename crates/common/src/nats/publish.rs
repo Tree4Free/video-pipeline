@@ -1,0 +1,105 @@
+//! Typisiertes Veröffentlichen.
+
+use async_nats::{Client, HeaderMap, jetstream};
+
+use super::NatsError;
+use super::envelope::{EventContext, Source, build_envelope};
+use crate::generated::Envelope;
+use crate::message::Message;
+
+/// Veröffentlicht Events/Commands mit Umschlag. Persistente Nachrichten gehen per JetStream
+/// (mit `Nats-Msg-Id` = Event-ID, Bestätigung abgewartet), alle anderen per Core-NATS.
+#[derive(Clone)]
+pub struct Publisher {
+    client: Client,
+    js: jetstream::Context,
+    source: Source,
+}
+
+impl Publisher {
+    pub fn new(client: Client, source: Source) -> Self {
+        let js = jetstream::new(client.clone());
+        Self { client, js, source }
+    }
+
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
+    pub fn jetstream(&self) -> &jetstream::Context {
+        &self.js
+    }
+
+    pub async fn publish<M: Message>(
+        &self,
+        payload: &M,
+        ctx: &EventContext,
+    ) -> Result<Envelope, NatsError> {
+        self.send(M::SUBJECT.to_string(), payload, ctx).await
+    }
+
+    /// Mit Subject-Suffix, z. B. `encode.requested.<profil>`.
+    pub async fn publish_to<M: Message>(
+        &self,
+        subject_suffix: &str,
+        payload: &M,
+        ctx: &EventContext,
+    ) -> Result<Envelope, NatsError> {
+        self.send(format!("{}.{subject_suffix}", M::SUBJECT), payload, ctx)
+            .await
+    }
+
+    /// Sendet einen fertigen Umschlag erneut (gleiche Event-ID, daher innerhalb des
+    /// Deduplizierungsfensters wirkungslos). Gedacht für Wiederholungen nach Fehlern.
+    pub async fn republish<M: Message>(&self, envelope: &Envelope) -> Result<(), NatsError> {
+        self.send_envelope::<M>(M::SUBJECT.to_string(), envelope)
+            .await
+    }
+
+    async fn send_envelope<M: Message>(
+        &self,
+        subject: String,
+        envelope: &Envelope,
+    ) -> Result<(), NatsError> {
+        let bytes = serde_json::to_vec(envelope)?;
+        let max = self.client.server_info().max_payload;
+        if max > 0 && bytes.len() > max {
+            return Err(NatsError::TooLarge {
+                size: bytes.len(),
+                max,
+            });
+        }
+        if M::STREAM.is_some() {
+            let mut headers = HeaderMap::new();
+            headers.insert("Nats-Msg-Id", envelope.id.as_str());
+            self.js
+                .publish_with_headers(subject, headers, bytes.into())
+                .await
+                .map_err(|e| NatsError::Publish(e.to_string()))?
+                .await
+                .map_err(|e| NatsError::Publish(e.to_string()))?;
+        } else {
+            self.client
+                .publish(subject, bytes.into())
+                .await
+                .map_err(|e| NatsError::Publish(e.to_string()))?;
+            // Core-NATS bestätigt nichts; Flush stellt wenigstens sicher, dass die Bytes raus sind.
+            self.client
+                .flush()
+                .await
+                .map_err(|e| NatsError::Publish(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    async fn send<M: Message>(
+        &self,
+        subject: String,
+        payload: &M,
+        ctx: &EventContext,
+    ) -> Result<Envelope, NatsError> {
+        let envelope = build_envelope(payload, &self.source, ctx)?;
+        self.send_envelope::<M>(subject, &envelope).await?;
+        Ok(envelope)
+    }
+}
