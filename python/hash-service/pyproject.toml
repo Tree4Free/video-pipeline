@@ -12,7 +12,7 @@ dependencies = [
 [project.optional-dependencies]
 # Native Hash-Bibliotheken separat, damit CI-Smoke-Tests ohne FFmpeg laufen.
 hashing = ["vpdq>=0.2.5", "pdqhash", "faiss-cpu>=1.16"]
-dev = ["pytest>=8", "pytest-asyncio", "ruff==0.17.6", "datamodel-code-generator==0.102.0", "faiss-cpu>=1.16"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "jsonschema", "referencing", "ruff==0.17.6", "datamodel-code-generator==0.102.0", "faiss-cpu>=1.16"]
 
 [project.scripts]
 vp-hash-service = "hash_service.__main__:main"
@@ -38,6 +38,9 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
+    "nats: benötigt einen nats-server mit JetStream (NATS_SERVER_BIN oder PATH)",
     "native: benötigt ffmpeg/ffprobe und das Extra `hashing` (sonst übersprungen)",
 ]
