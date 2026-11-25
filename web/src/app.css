@@ -1,0 +1,72 @@
+:root {
+    --bg: #f6f7f9;
+    --fg: #1c2127;
+    --muted: #5d6b7a;
+    --panel: #ffffff;
+    --line: #d9dee4;
+    --accent: #2459d3;
+    --ok: #1b7f3b;
+    --warn: #b26a00;
+    --bad: #b3261e;
+    font-family: system-ui, sans-serif;
+    color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #14181d;
+        --fg: #e6e9ed;
+        --muted: #93a0ae;
+        --panel: #1d232a;
+        --line: #2f3841;
+        --accent: #7aa2ff;
+        --ok: #5fcf80;
+        --warn: #f0b24d;
+        --bad: #ff8a80;
+    }
+}
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+}
+a {
+    color: var(--accent);
+}
+h1 {
+    margin-top: 0;
+    font-size: 1.4rem;
+}
+button,
+input {
+    font: inherit;
+}
+button {
+    padding: 0.4rem 0.9rem;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+    color: var(--fg);
+    cursor: pointer;
+}
+button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+}
+input {
+    padding: 0.4rem 0.6rem;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+    color: var(--fg);
+}
+pre {
+    overflow: auto;
+    padding: 0.8rem;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+}
+.error {
+    color: var(--bad);
+}
