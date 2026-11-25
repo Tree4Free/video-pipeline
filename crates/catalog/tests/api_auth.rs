@@ -183,3 +183,42 @@ async fn all_protected_operations_require_session() {
     }
     assert!(checked > 40, "only {checked} operations checked");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rate_limit_holds_under_concurrency() {
+    let app = test_app();
+    let mut tasks = Vec::new();
+    for _ in 0..20 {
+        let router = app.router.clone();
+        tasks.push(tokio::spawn(async move {
+            post_login(&router, USER, "bad").await.status
+        }));
+    }
+    let mut unauthorized = 0;
+    let mut limited = 0;
+    for t in tasks {
+        match t.await.unwrap() {
+            StatusCode::UNAUTHORIZED => unauthorized += 1,
+            StatusCode::TOO_MANY_REQUESTS => limited += 1,
+            s => panic!("unexpected {s}"),
+        }
+    }
+    assert_eq!(unauthorized, 5);
+    assert_eq!(limited, 15);
+}
+
+#[tokio::test]
+async fn login_requires_json_content_type() {
+    let app = test_app();
+    let r = axum::http::Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/auth/login")
+        .header("content-type", "text/plain")
+        .body(axum::body::Body::from(
+            json!({"username": USER, "password": PASSWORD}).to_string(),
+        ))
+        .unwrap();
+    use tower::ServiceExt;
+    let resp = app.router.clone().oneshot(r).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}

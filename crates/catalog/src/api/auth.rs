@@ -78,37 +78,30 @@ impl Auth {
         (self.clock)()
     }
 
-    /// Sekunden bis zur nächsten erlaubten Anmeldung, falls die IP gesperrt ist.
-    fn blocked_for(&self, ip: IpAddr) -> Option<u64> {
+    /// Reserviert atomar einen Versuch für `ip` (Prüfen und Zählen unter einem Lock), damit
+    /// gleichzeitige Anfragen das Limit nicht umgehen. Ist die IP gesperrt, liefert es die
+    /// Sekunden bis zum nächsten erlaubten Versuch. Veraltete Einträge aller IPs werden entfernt.
+    fn try_begin_attempt(&self, ip: IpAddr) -> Result<(), u64> {
         let now = self.now();
         let mut map = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        let q = map.get_mut(&ip)?;
-        while q
-            .front()
-            .is_some_and(|t| now.duration_since(*t).unwrap_or_default() >= FAILURE_WINDOW)
-        {
-            q.pop_front();
+        map.retain(|_, q| {
+            while q
+                .front()
+                .is_some_and(|t| now.duration_since(*t).unwrap_or_default() >= FAILURE_WINDOW)
+            {
+                q.pop_front();
+            }
+            !q.is_empty()
+        });
+        let q = map.entry(ip).or_default();
+        if q.len() >= MAX_FAILURES {
+            let elapsed = now
+                .duration_since(q.front().copied().unwrap_or(now))
+                .unwrap_or_default();
+            return Err((FAILURE_WINDOW - elapsed).as_secs_f64().ceil().max(1.0) as u64);
         }
-        if q.is_empty() {
-            map.remove(&ip);
-            return None;
-        }
-        if q.len() < MAX_FAILURES {
-            return None;
-        }
-        let oldest = *q.front()?;
-        let elapsed = now.duration_since(oldest).unwrap_or_default();
-        Some((FAILURE_WINDOW - elapsed).as_secs_f64().ceil().max(1.0) as u64)
-    }
-
-    fn record_failure(&self, ip: IpAddr) {
-        let now = self.now();
-        self.failures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(ip)
-            .or_default()
-            .push_back(now);
+        q.push_back(now);
+        Ok(())
     }
 
     fn clear_failures(&self, ip: IpAddr) {
@@ -125,9 +118,8 @@ impl Auth {
         username: &str,
         password: &str,
     ) -> Result<(String, Session), ApiError> {
-        if let Some(retry_after_s) = self.blocked_for(ip) {
-            return Err(ApiError::TooManyRequests { retry_after_s });
-        }
+        self.try_begin_attempt(ip)
+            .map_err(|retry_after_s| ApiError::TooManyRequests { retry_after_s })?;
         let this = Arc::clone(self);
         let (user, pw) = (username.to_owned(), password.to_owned());
         // Das Passwort wird immer geprüft, damit falscher Benutzer und falsches Passwort
@@ -141,7 +133,7 @@ impl Auth {
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
         if !ok {
-            self.record_failure(ip);
+            // Der Versuch ist schon reserviert und zählt damit als Fehlversuch.
             return Err(ApiError::Unauthorized);
         }
         self.clear_failures(ip);
@@ -240,8 +232,22 @@ struct LoginRequest {
 async fn login(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("application/json")
+        });
+    if !is_json {
+        return Err(ApiError::bad_request(
+            "content type must be application/json",
+        ));
+    }
     let req: LoginRequest = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request(format!("invalid login request: {e}")))?;
     if req.username.is_empty() || req.password.is_empty() {

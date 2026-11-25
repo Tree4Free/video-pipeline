@@ -83,7 +83,28 @@ jobs:
             service=$(basename "$example" .json)
             check-jsonschema --schemafile "schemas/config/$service.schema.json" "$example"
           done
-      # Drift-Prüfung des generierten Codes kommt mit dem Codegen-Issue hinzu.
+
+  codegen:
+    # Generierter Code (Rust und Python) muss zu den Schemas passen (Issue #8).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e 'python/hash-service[dev]'
+      - run: tools/codegen.sh
+      - name: Drift-Prüfung
+        run: |
+          git add -N crates/common/src/generated python/hash-service/src/hash_service/models
+          if ! git diff --exit-code -- crates/common/src/generated python/hash-service/src/hash_service/models; then
+            echo "::error::Generierter Code ist veraltet: tools/codegen.sh ausführen und das Ergebnis einchecken."
+            exit 1
+          fi
 
   api:
     runs-on: ubuntu-latest
