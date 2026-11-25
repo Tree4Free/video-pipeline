@@ -8,26 +8,17 @@
 //! - `config`: typisierte Konfiguration und Beobachtung des KV-Buckets `vp-config`
 //! - `paths`: Abbildung logischer Pfade auf `storage_root`
 //! - `telemetry`: `tracing`-Initialisierung
-//! - `heartbeat`, Pause/Resume, Laufzeit/Shutdown: siehe #84
+//! - `runtime`: gemeinsamer Start der Services (CLI/Env, NATS, Streams, Signale, Shutdown)
+//! - `heartbeat`: Heartbeat-Zustand und `build_heartbeat`
+//! - `pause`: Pause/Resume per Command, `PauseGate`
 
 pub mod config;
 pub mod generated;
+pub mod heartbeat;
 pub mod message;
 pub mod nats;
 pub mod paths;
+pub mod pause;
 pub mod probe;
+pub mod runtime;
 pub mod telemetry;
-
-/// Platzhalter bis die echten Module existieren. Wird von den Service-Stubs aufgerufen,
-/// damit der Workspace von Anfang an baut. Entfernen, sobald `telemetry` existiert.
-pub fn init_placeholder(service: &str) {
-    println!("vp-{service}: noch nicht implementiert");
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn workspace_builds() {
-        super::init_placeholder("test");
-    }
-}

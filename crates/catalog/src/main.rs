@@ -4,6 +4,9 @@
 
 use clap::Parser;
 use vp_catalog::server::{self, config::Cli, config::Command};
+use vp_common::generated::ServiceName;
+use vp_common::nats::StreamSetup;
+use vp_common::runtime::{Runtime, ServiceInfo};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -11,14 +14,23 @@ async fn main() -> anyhow::Result<()> {
     if let Some(Command::HashPassword) = cli.command {
         return server::hash_password_from_stdin();
     }
-    tracing_subscriber::fmt()
-        .json()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+    vp_common::telemetry::init("catalog")?;
     let config = cli
         .server
         .into_config(std::env::var("VP_CATALOG_PASSWORD_HASH").ok())?;
-    server::run(config).await
+    let runtime = Runtime::start(
+        ServiceInfo {
+            service: ServiceName::Catalog,
+            version: env!("CARGO_PKG_VERSION"),
+            stream_setup: StreamSetup::CreateOrUpdate,
+        },
+        cli.runtime,
+    )
+    .await?;
+    // HTTP-Server und Laufzeit enden gemeinsam: Signal -> Token -> beide.
+    let token = runtime.shutdown.clone();
+    let served = server::run(config, token.clone()).await;
+    token.cancel();
+    runtime.run_until_shutdown().await?;
+    served
 }
