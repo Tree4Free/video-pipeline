@@ -95,6 +95,12 @@ pub fn timeline(conn: &Connection, correlation_id: &str) -> Result<Vec<EventReco
 pub struct EventFilter {
     /// Exakte Typen; leer = alle.
     pub types: Vec<String>,
+    /// Typ-Präfixe (z. B. `"encode."`); ODER-verknüpft mit `types`.
+    pub type_prefixes: Vec<String>,
+    /// Exakte `source`, z. B. `"analyzer@nas-01"`.
+    pub source: Option<String>,
+    /// Teilstring im Payload (`data`), ohne Beachtung der Groß-/Kleinschreibung (ASCII).
+    pub data_contains: Option<String>,
     /// Präfix von `source`, z. B. `"analyzer"` oder `"analyzer@nas-01"`.
     pub source_prefix: Option<String>,
     pub correlation_id: Option<String>,
@@ -108,9 +114,37 @@ pub struct EventFilter {
 }
 
 impl EventFilter {
+    /// `(type IN (…) OR type LIKE 'präfix%' …)`; ohne Angaben keine Einschränkung.
+    fn type_clause(&self, w: &mut Where) {
+        if self.type_prefixes.is_empty() {
+            w.any_of("type", self.types.iter().cloned().map(Value::Text));
+            return;
+        }
+        let mut parts = Vec::new();
+        let mut params = Vec::new();
+        if !self.types.is_empty() {
+            parts.push(format!(
+                "type IN ({})",
+                vec!["?"; self.types.len()].join(", ")
+            ));
+            params.extend(self.types.iter().cloned().map(Value::Text));
+        }
+        for p in &self.type_prefixes {
+            parts.push("type LIKE ? ESCAPE '\\'".to_owned());
+            params.push(Value::Text(format!("{}%", super::query::escape_like(p))));
+        }
+        w.raw(&format!("({})", parts.join(" OR ")), params);
+    }
+
     fn to_where(&self) -> Where {
         let mut w = Where::default();
-        w.any_of("type", self.types.iter().cloned().map(Value::Text));
+        self.type_clause(&mut w);
+        if let Some(s) = &self.source {
+            w.eq("source", s.clone());
+        }
+        if let Some(q) = &self.data_contains {
+            w.contains_any(&["data"], q);
+        }
         if let Some(p) = &self.source_prefix {
             w.starts_with("source", p);
         }
@@ -239,6 +273,45 @@ pub(crate) mod tests {
 
     fn ids(p: &Page<EventRecord>) -> Vec<&str> {
         p.items.iter().map(|e| e.id.as_str()).collect()
+    }
+
+    #[test]
+    fn list_filters_prefix_source_and_payload() {
+        let conn = testutil::conn();
+        seed(&conn);
+        let n = |f: EventFilter| count(&conn, &f).unwrap();
+
+        let f = EventFilter {
+            type_prefixes: vec!["encode.".into()],
+            ..Default::default()
+        };
+        assert_eq!(n(f), 2);
+        let f = EventFilter {
+            type_prefixes: vec!["encode.".into()],
+            types: vec!["video.probed".into()],
+            ..Default::default()
+        };
+        assert_eq!(n(f), 3);
+        let f = EventFilter {
+            type_prefixes: vec!["enc%".into()],
+            ..Default::default()
+        };
+        assert_eq!(n(f), 0, "LIKE wildcards in prefixes are escaped");
+        let f = EventFilter {
+            source: Some("analyzer@nas-01".into()),
+            ..Default::default()
+        };
+        assert_eq!(n(f), 2);
+        let f = EventFilter {
+            data_contains: Some("\"A\"".into()),
+            ..Default::default()
+        };
+        assert_eq!(n(f), 5, "payload text matches case-insensitively");
+        let f = EventFilter {
+            data_contains: Some("%".into()),
+            ..Default::default()
+        };
+        assert_eq!(n(f), 0);
     }
 
     #[test]

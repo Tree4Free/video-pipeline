@@ -1,5 +1,7 @@
-//! vp-catalog als Bibliothek: Datenzugriffsschicht und (später) Projektion und API.
+//! vp-catalog als Bibliothek: Datenzugriffsschicht, HTTP-API und Server (später Projektion).
 //!
-//! Siehe docs/design-doc.md Abschnitt 8.
+//! Siehe docs/design-doc.md Abschnitt 8 und 9.
 
+pub mod api;
 pub mod db;
+pub mod server;

@@ -25,3 +25,25 @@ cargo test -p vp-catalog --release --lib -- --nocapture one_million_frames
 | Debug | 3,0 s | ≈ 340.000 | 59,1 MiB | 0,65 s |
 
 Gemessen in einem Cloud-Container mit 4 vCPUs (nicht auf dem N95). Hochgerechnet: 9 Mio. Zeilen ≈ 530 MiB, 18 Mio. ≈ 1,1 GiB.
+
+## HTTP-API und Web-UI (`src/api/`, `src/server/`)
+
+Start: `vp-catalog` (Konfiguration über Flags oder Umgebungsvariablen).
+
+| Variable | Default | Bedeutung |
+|---|---|---|
+| `VP_CATALOG_BIND` | `127.0.0.1:8080` | Listen-Adresse. Bewusst nur Loopback als sicherer Standard; im Container gibt das Compose (#16) Port und LAN-Adresse des NAS gezielt frei. |
+| `VP_CATALOG_DB` | `/data/catalog/catalog.db` | SQLite-Datei |
+| `VP_CATALOG_WEB_DIR` | `web/dist` | gebaute Web-UI (`index.html` + Assets) |
+| `VP_CATALOG_USER` | `admin` | Benutzername des einzigen Benutzers |
+| `VP_CATALOG_PASSWORD_HASH` | – (**Pflicht**) | argon2-PHC-String; ohne gültigen Wert startet der Server nicht |
+| `VP_CATALOG_SESSION_TTL_HOURS` | `12` | gleitende Sitzungsdauer |
+| `VP_CATALOG_SECURE_COOKIE` | aus | `Secure`-Attribut am Cookie (nur hinter HTTPS; sonst LAN/HTTP) |
+
+Passwort-Hash erzeugen: `printf '%s\n' 'mein Passwort' | vp-catalog hash-password`.
+
+- Alle Pfade liegen unter `/api/v1` ([`docs/api/openapi.yaml`](../../docs/api/openapi.yaml)); nur `POST /auth/login` und `GET /health` sind öffentlich, alles andere (auch unbekannte Pfade) liefert ohne Sitzung `401`. Fehler sind `application/problem+json`.
+- Sitzungen leben **im Speicher** (nur der SHA-256 des Tokens wird gehalten) und sind nach einem Neustart weg – bei einem einzigen Benutzer bewusst so. Cookie `vp_session`: `HttpOnly; SameSite=Strict; Path=/`.
+- Login-Rate-Limit: 5 Fehlversuche je Client-IP in 60 s, danach `429` mit `Retry-After`.
+- Die UI wird ohne Anmeldung ausgeliefert (die Login-Seite ist Teil der SPA); unbekannte Nicht-`/api`-Pfade liefern `index.html` (SPA-Fallback). Fehlt `web/dist`, antwortet der Server für die UI mit `503`, die API läuft trotzdem.
+- Neue Bereiche: `fn routes() -> Router<AppState>` im eigenen Modul und in `api::router` einhängen. Contract-Tests nutzen `tests/support` (`OpenApi::validate_response`).

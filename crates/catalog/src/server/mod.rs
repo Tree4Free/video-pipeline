@@ -1,0 +1,85 @@
+//! Start des HTTP-Servers (Design-Doc 8.1).
+
+pub mod config;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
+
+use anyhow::Context;
+use argon2::Argon2;
+use argon2::password_hash::{PasswordHasher, SaltString};
+
+use crate::api::auth::{Auth, AuthConfig};
+use crate::api::{self, AppState};
+use crate::db;
+use config::ServerConfig;
+
+/// Erzeugt einen argon2id-PHC-String aus dem Passwort (ohne Zeilenende).
+pub fn hash_password(password: &str) -> anyhow::Result<String> {
+    let salt = SaltString::encode_b64(&rand::random::<[u8; 16]>())
+        .map_err(|e| anyhow::anyhow!("salt: {e}"))?;
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| anyhow::anyhow!("hashing failed: {e}"))
+}
+
+/// `vp-catalog hash-password`: Passwort von stdin lesen, PHC-String ausgeben.
+pub fn hash_password_from_stdin() -> anyhow::Result<()> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let password = line.trim_end_matches(['\r', '\n']);
+    anyhow::ensure!(!password.is_empty(), "empty password");
+    println!("{}", hash_password(password)?);
+    Ok(())
+}
+
+/// Öffnet die Datenbank und bedient HTTP bis SIGTERM/SIGINT.
+pub async fn run(config: ServerConfig) -> anyhow::Result<()> {
+    if let Some(parent) = config.db.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    let (_writer, readers) = db::open(&config.db, db::DEFAULT_READERS)
+        .with_context(|| format!("cannot open {}", config.db.display()))?;
+    let auth = Auth::new(
+        AuthConfig {
+            user: config.user.clone(),
+            password_hash: config.password_hash.clone(),
+            ttl: config.session_ttl,
+            secure_cookie: config.secure_cookie,
+        },
+        Arc::new(SystemTime::now),
+    );
+    let state = AppState {
+        readers: Arc::new(readers),
+        auth: Arc::new(auth),
+        started_at: Instant::now(),
+    };
+    if !config.web_dir.join("index.html").is_file() {
+        tracing::warn!(web_dir = %config.web_dir.display(), "web UI not found; serving API only");
+    }
+    let app = api::router(state, Some(config.web_dir.clone()));
+    let listener = tokio::net::TcpListener::bind(config.bind)
+        .await
+        .with_context(|| format!("cannot bind {}", config.bind))?;
+    tracing::info!(addr = %config.bind, "catalog listening");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+    tokio::select! {
+        _ = term.recv() => {},
+        _ = tokio::signal::ctrl_c() => {},
+    }
+    tracing::info!("shutting down");
+}
