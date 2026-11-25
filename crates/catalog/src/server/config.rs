@@ -1,0 +1,133 @@
+//! Kommandozeile und Umgebungsvariablen des Catalog-Servers.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use argon2::password_hash::PasswordHash;
+use clap::{Args, Parser, Subcommand};
+
+#[derive(Debug, Parser)]
+#[command(name = "vp-catalog", version, about)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+    #[command(flatten)]
+    pub server: ServerArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Liest ein Passwort von stdin und gibt den argon2-PHC-String aus
+    /// (für `VP_CATALOG_PASSWORD_HASH`).
+    HashPassword,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ServerArgs {
+    /// Adresse des HTTP-Servers.
+    #[arg(long, env = "VP_CATALOG_BIND", default_value = "127.0.0.1:8080")]
+    pub bind: SocketAddr,
+    /// Pfad der SQLite-Datenbank.
+    #[arg(
+        long,
+        env = "VP_CATALOG_DB",
+        default_value = "/data/catalog/catalog.db"
+    )]
+    pub db: PathBuf,
+    /// Verzeichnis der gebauten Web-UI.
+    #[arg(long, env = "VP_CATALOG_WEB_DIR", default_value = "web/dist")]
+    pub web_dir: PathBuf,
+    /// Benutzername des einzigen Benutzers.
+    #[arg(long = "user", env = "VP_CATALOG_USER", default_value = "admin")]
+    pub user: String,
+    /// Gleitende Gültigkeit einer Sitzung in Stunden.
+    #[arg(long, env = "VP_CATALOG_SESSION_TTL_HOURS", default_value_t = 12)]
+    pub session_ttl_hours: u64,
+    /// `Secure`-Attribut am Cookie setzen (nur hinter HTTPS sinnvoll).
+    #[arg(long, env = "VP_CATALOG_SECURE_COOKIE")]
+    pub secure_cookie: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("VP_CATALOG_PASSWORD_HASH is not set; create one with `vp-catalog hash-password`")]
+    MissingPasswordHash,
+    #[error("VP_CATALOG_PASSWORD_HASH is not a valid argon2 PHC string: {0}")]
+    InvalidPasswordHash(String),
+    #[error("session TTL must be at least one hour")]
+    InvalidTtl,
+}
+
+/// Geprüfte Konfiguration.
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    pub bind: SocketAddr,
+    pub db: PathBuf,
+    pub web_dir: PathBuf,
+    pub user: String,
+    pub password_hash: String,
+    pub session_ttl: Duration,
+    pub secure_cookie: bool,
+}
+
+impl ServerArgs {
+    /// Prüft die Angaben; `password_hash` stammt aus `VP_CATALOG_PASSWORD_HASH`.
+    pub fn into_config(self, password_hash: Option<String>) -> Result<ServerConfig, ConfigError> {
+        let hash = password_hash
+            .filter(|h| !h.trim().is_empty())
+            .ok_or(ConfigError::MissingPasswordHash)?;
+        let hash = hash.trim().to_owned();
+        PasswordHash::new(&hash).map_err(|e| ConfigError::InvalidPasswordHash(e.to_string()))?;
+        if self.session_ttl_hours == 0 {
+            return Err(ConfigError::InvalidTtl);
+        }
+        Ok(ServerConfig {
+            bind: self.bind,
+            db: self.db,
+            web_dir: self.web_dir,
+            user: self.user,
+            password_hash: hash,
+            session_ttl: Duration::from_secs(self.session_ttl_hours * 3600),
+            secure_cookie: self.secure_cookie,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args() -> ServerArgs {
+        Cli::parse_from(["vp-catalog"]).server
+    }
+
+    #[test]
+    fn missing_password_hash_fails() {
+        assert!(matches!(
+            args().into_config(None),
+            Err(ConfigError::MissingPasswordHash)
+        ));
+        assert!(matches!(
+            args().into_config(Some("  ".into())),
+            Err(ConfigError::MissingPasswordHash)
+        ));
+    }
+
+    #[test]
+    fn invalid_phc_string_fails() {
+        assert!(matches!(
+            args().into_config(Some("not-a-hash".into())),
+            Err(ConfigError::InvalidPasswordHash(_))
+        ));
+    }
+
+    #[test]
+    fn valid_hash_and_defaults() {
+        let hash = "$argon2id$v=19$m=8,t=1,p=1$c29tZXNhbHQ$YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo";
+        let c = args().into_config(Some(hash.into())).unwrap();
+        assert_eq!(c.bind.to_string(), "127.0.0.1:8080");
+        assert_eq!(c.session_ttl, Duration::from_secs(12 * 3600));
+        assert_eq!(c.user, "admin");
+    }
+}
