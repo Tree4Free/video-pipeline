@@ -1,0 +1,130 @@
+import { http, HttpResponse, ws, type RequestHandler, type WebSocketHandler } from 'msw';
+import * as d from './data';
+
+const BASE = '/api/v1';
+export const MOCK_PASSWORD = 'mock';
+
+let loggedIn = false;
+export function resetMockSession(value = false): void {
+  loggedIn = value;
+}
+
+const unauthorized = () =>
+  HttpResponse.json(
+    { title: 'Unauthorized', status: 401, detail: 'Anmeldung erforderlich' },
+    { status: 401, headers: { 'Content-Type': 'application/problem+json' } }
+  );
+
+/** Liest sind nur mit Sitzung erlaubt. */
+const authed = (body: unknown) => () =>
+  loggedIn ? HttpResponse.json(body as never) : unauthorized();
+
+const lists: Record<string, unknown> = {
+  '/dashboard': d.dashboard,
+  '/services': { items: d.services },
+  '/videos': d.videoPage,
+  '/duplicates': d.duplicatePage,
+  '/rejects': d.rejectPage,
+  '/unsorted': d.unsortedPage,
+  '/artists': d.artistPage,
+  '/trash': d.trashPage,
+  '/settings': { items: d.settings },
+  '/events': d.eventPage
+};
+
+export const authHandlers: RequestHandler[] = [
+  http.post(`${BASE}/auth/login`, async ({ request }) => {
+    const body = (await request.json()) as { username?: string; password?: string };
+    if (body.password === MOCK_PASSWORD && body.username) {
+      loggedIn = true;
+      return HttpResponse.json({ ...d.session, username: body.username });
+    }
+    return HttpResponse.json(
+      { title: 'Unauthorized', status: 401, detail: 'Benutzername oder Passwort falsch' },
+      { status: 401, headers: { 'Content-Type': 'application/problem+json' } }
+    );
+  }),
+  http.post(`${BASE}/auth/logout`, () => {
+    loggedIn = false;
+    return new HttpResponse(null, { status: 204 });
+  }),
+  http.get(`${BASE}/auth/session`, () => (loggedIn ? HttpResponse.json(d.session) : unauthorized()))
+];
+
+export const readHandlers: RequestHandler[] = Object.entries(lists).map(([path, body]) =>
+  http.get(`${BASE}${path}`, authed(body))
+);
+
+/** Alle Command-Endpunkte (POST/PUT/PATCH/DELETE außer Auth) → 202 CommandAccepted. */
+export const commandHandlers: RequestHandler[] = (['post', 'put', 'patch', 'delete'] as const).map(
+  (method) =>
+    http[method](`${BASE}/*`, ({ request }) => {
+      if (new URL(request.url).pathname.startsWith(`${BASE}/auth/`)) return undefined;
+      return loggedIn ? HttpResponse.json(d.commandAccepted(), { status: 202 }) : unauthorized();
+    })
+);
+
+export const liveLink = ws.link('*/api/v1/ws');
+
+export const liveHandlers: WebSocketHandler[] = [
+  liveLink.addEventListener('connection', ({ client }) => {
+    client.send(
+      JSON.stringify({
+        type: 'hello',
+        server_time: new Date().toISOString(),
+        api_version: '0.1.0',
+        last_event_id: null
+      })
+    );
+    const subs = new Map<string, string[]>();
+    let n = 0;
+    const timer = setInterval(() => {
+      n += 1;
+      for (const [id, channels] of subs) {
+        if (channels.includes('heartbeats')) {
+          client.send(
+            JSON.stringify({
+              type: 'heartbeat',
+              subscription: id,
+              instance: { ...d.services[0], last_heartbeat_at: new Date().toISOString() }
+            })
+          );
+        }
+        if (channels.includes('progress')) {
+          client.send(
+            JSON.stringify({
+              type: 'progress',
+              subscription: id,
+              event_type: 'encode.progress',
+              progress: { ...d.progress, percent: Math.min(100, d.progress.percent + n) }
+            })
+          );
+        }
+      }
+    }, 2000);
+    client.addEventListener('message', (ev) => {
+      const msg = JSON.parse(String(ev.data)) as {
+        type: string;
+        id?: string;
+        channels?: string[];
+        nonce?: string;
+      };
+      if (msg.type === 'subscribe' && msg.id) {
+        subs.set(msg.id, msg.channels ?? []);
+        client.send(
+          JSON.stringify({ type: 'subscribed', id: msg.id, channels: msg.channels ?? [] })
+        );
+      } else if (msg.type === 'unsubscribe' && msg.id) subs.delete(msg.id);
+      else if (msg.type === 'ping') client.send(JSON.stringify({ type: 'pong', nonce: msg.nonce }));
+    });
+    client.addEventListener('close', () => clearInterval(timer));
+  })
+];
+
+/** Reihenfolge: spezifische Handler vor dem generischen Command-Catch-all. */
+export const handlers: (RequestHandler | WebSocketHandler)[] = [
+  ...authHandlers,
+  ...readHandlers,
+  ...commandHandlers,
+  ...liveHandlers
+];

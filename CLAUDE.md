@@ -27,6 +27,12 @@ cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && carg
 cd python/hash-service && pip install -e '.[dev]' && ruff check . && ruff format --check . && pytest
 ```
 
+```bash
+cd web && npm ci && npm run lint && npm run check && npm test && npm run build
+```
+
+Nach Änderungen an `docs/api/openapi.yaml` in `web/` zusätzlich `npm run gen:api` ausführen und `src/lib/api/schema.d.ts` mit einchecken.
+
 Nach jeder Schema-Änderung den Codegen ausführen und den generierten Code mit einchecken (CI-Job `codegen` prüft auf Drift; Voraussetzung: `pip install -e 'python/hash-service[dev]'`):
 
 ```bash
