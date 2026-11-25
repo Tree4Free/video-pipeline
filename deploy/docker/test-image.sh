@@ -59,8 +59,21 @@ else
 fi
 
 case "$service" in
-  analyzer | encoder | sorter | catalog)
+  analyzer | encoder | sorter)
     check_output "Stub startet" "vp-${service}" run "$image"
+    ;;
+  catalog)
+    # Ohne VP_CATALOG_PASSWORD_HASH muss der Server bewusst abbrechen.
+    if out="$(run "$image" 2>&1)"; then
+      fail "Start ohne VP_CATALOG_PASSWORD_HASH wird abgelehnt"
+    elif grep -q "VP_CATALOG_PASSWORD_HASH" <<<"$out"; then
+      pass "Start ohne VP_CATALOG_PASSWORD_HASH wird abgelehnt"
+    else
+      fail "Start ohne Hash bricht nicht mit klarer Meldung ab"
+      printf '%s\n' "$out" | sed 's/^/        /' >&2
+    fi
+    check_output "hash-password erzeugt argon2-Hash" '^\$argon2id\$' \
+      bash -c "printf 'geheim\n' | docker run --rm -i '$image' hash-password"
     ;;
   hash-service)
     check_output "Standardrolle worker startet" "vp-hash-service worker" run "$image"
