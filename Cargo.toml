@@ -42,6 +42,7 @@ tower-http = { version = "0.7", features = ["fs", "trace"] }
 typify = "0.10"
 tempfile = "3"
 jsonschema = { version = "0.63", default-features = false }
+proptest = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

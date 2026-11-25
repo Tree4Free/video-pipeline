@@ -554,9 +554,9 @@ library/
 **Buchstabengruppe:** Sie ergibt sich aus dem ersten Buchstaben des Künstlernamens:
 - Umlaute und Akzente zählen als Grundbuchstabe (Ä → a, Ö → o, Ü → u, É → e), ß als s.
 - Die Gruppen folgen der **Telefontastatur**: `abc`, `def`, `ghi`, `jkl`, `mno`, `pqrs`, `tuv`, `wxyz`. Sie sind konfigurierbar.
-- Künstler, die mit einer Ziffer oder einem Sonderzeichen beginnen, kommen in die eigene Gruppe `0-9`.
+- Künstler, die mit einer Ziffer oder einem Sonderzeichen beginnen, kommen in die eigene Gruppe `0-9`. Ebenso Buchstaben ohne lateinischen Grundbuchstaben (z. B. Ø, Æ, Kyrillisch) und Buchstaben, die in keiner konfigurierten Gruppe vorkommen. Gruppennamen werden ohne Unterscheidung von Groß- und Kleinschreibung verglichen.
 - Der Ordner `_Unsortiert` liegt neben den Gruppen. Der Unterstrich sorgt dafür, dass er in der Sortierung vor den Buchstabengruppen erscheint. Im Finder und im Windows-Explorer steht er meist ganz oben; Programme, die streng nach Zeichencode sortieren, zeigen ihn zwischen `0-9` und `abc`.
-- Optional (Standard: aus) wird ein führender Artikel ignoriert („The Beispiels“ → Gruppe `abc` statt `tuv`).
+- Optional (Standard: aus) wird ein führender Artikel ignoriert („The Beispiels“ → Gruppe `abc` statt `tuv`). `ignore_leading_articles: true` nutzt die Standardliste `The`, `Die`, `Der`, `Das`; alternativ kann eine eigene Liste angegeben werden. Der Artikel muss als ganzes Wort vor einem weiteren Wort stehen; der Künstlername selbst bleibt unverändert.
 
 Die Ordner für Gruppen und Künstler legt der Sorter bei Bedarf an; die Künstlerliste **startet leer**.
 
@@ -574,9 +574,10 @@ Die Ordner für Gruppen und Künstler legt der Sorter bei Bedarf an; die Künstl
 
 1. **Normalisieren:** Endung entfernen, Unterstriche und Mehrfach-Leerzeichen bereinigen, Unicode nach NFC.
 2. **Trennzeichen-Regel:** Enthält der Name ` - ` (auch ` – ` oder ` — `), wird am **ersten** Vorkommen getrennt: links Künstler, rechts Titel. Weitere Bindestriche gehören zum Titel („Künstler - Titel - Live“ → Titel „Titel - Live“). Ist der Künstler ein bekannter Alias, wird er auf den Hauptnamen abgebildet. Ein über diese Regel gefundener **neuer Künstler wird automatisch in die Künstlerliste aufgenommen**.
-3. **Künstlerlisten-Regel:** Kein Trennzeichen → der Name wird mit allen bekannten Künstlern (inklusive Aliassen) verglichen, ohne Unterscheidung von Groß- und Kleinschreibung und Akzenten. Gesucht wird der **längste** Künstlername, mit dem der Dateiname an einer Wortgrenze beginnt. Der Rest ist der Titel. So gewinnt „Lena Muster Band“ gegen „Lena Muster“, wenn beide bekannt sind.
+3. **Künstlerlisten-Regel:** Kein Trennzeichen → der Name wird mit allen bekannten Künstlern (inklusive Aliassen) verglichen, ohne Unterscheidung von Groß- und Kleinschreibung und Akzenten. Gesucht wird der **längste** Künstlername, mit dem der Dateiname an einer Wortgrenze beginnt. Der Rest ist der Titel; Satzzeichen und Leerraum zwischen Künstler und Titel (`, ; : . - – —`) werden abgeschnitten („Lena Muster, Sommerlied“ → Titel „Sommerlied“). So gewinnt „Lena Muster Band“ gegen „Lena Muster“, wenn beide bekannt sind. Der längste Treffer entscheidet allein: Bleibt nach ihm kein Titel übrig (Name ist nur „Lena Muster“), wird nicht auf einen kürzeren Künstler („Lena“ mit Titel „Muster“) ausgewichen, sondern Schritt 4 greift.
+   - **Elternordner-Hinweis** (optional, `inbox_parent_folder_as_artist_hint`, Standard: aus): Greifen Schritt 2 und 3 nicht und lag die Datei in der Inbox in einem Unterordner, dessen Name ein bekannter Künstler oder Alias ist (gleicher Vergleich wie in Schritt 3, Unterstriche als Leerzeichen), wird dieser Künstler verwendet; der ganze normalisierte Dateiname wird zum Titel. Unbekannte Ordnernamen werden ignoriert. Angewandte Regel: `parent_folder`.
 4. **Kein Treffer** (unbekannter Künstler ohne Trennzeichen, oder nur ein Titel): `_Unsortiert/<Originalname>.mp4`, Status `UNORGANIZED`.
-5. **Zielpfad bilden:** `<Gruppe>/<Künstler>/<Titel>.mp4`. Zeichen, die in Datei- oder Ordnernamen unzulässig sind (`/ \ : * ? " < > |`), werden ersetzt; Namen werden auf eine sichere Länge gekürzt. Für den Mac und SMB werden außerdem führende und abschließende Punkte und Leerzeichen entfernt.
+5. **Zielpfad bilden:** `<Gruppe>/<Künstler>/<Titel>.mp4`. Zeichen, die in Datei- oder Ordnernamen unzulässig sind (`/ \ : * ? " < > |`), werden ersetzt; Namen werden auf eine sichere Länge gekürzt: höchstens **200 Bytes (UTF-8) je Pfadbestandteil**, bei Dateien inklusive Endung, gekürzt an einer Zeichengrenze; die Reserve zu 255 Bytes deckt Kollisions-Suffix und `.part` ab. Für den Mac und SMB werden außerdem führende und abschließende Punkte und Leerzeichen entfernt, Steuerzeichen ersetzt und reservierte Windows-Gerätenamen (`CON`, `NUL`, `COM1` …) mit `_` präfixiert. Bleibt nichts übrig, wird `_` verwendet.
 6. **Kollision** am Ziel: Suffix ` (2)`, ` (3)` …; nie überschreiben.
 7. Ablage per `rename` von `staging/<id>/out.mp4`, danach `vp.sort.completed` mit Künstler, Titel, angewandter Regel und finalem Pfad.
 
@@ -595,7 +596,7 @@ sorter:
   library_root: library
   letter_groups: [abc, def, ghi, jkl, mno, pqrs, tuv, wxyz]   # Telefontastatur
   other_group: "0-9"
-  ignore_leading_articles: false      # z. B. ["The", "Die", "Der", "Das"]
+  ignore_leading_articles: false      # true = ["The", "Die", "Der", "Das"] oder eigene Liste
   separators: [" - ", " – ", " — "]
   unorganized_dir: _Unsortiert
   inbox_parent_folder_as_artist_hint: false
@@ -732,7 +733,7 @@ CREATE TABLE sort_info (
     video_id    INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
     artist_id   INTEGER REFERENCES artists(id),   -- NULL bei _Unsortiert
     title       TEXT NOT NULL,
-    rule        TEXT NOT NULL,               -- separator | artist_list | manual | unorganized
+    rule        TEXT NOT NULL,               -- separator | artist_list | parent_folder | manual | unorganized
     suggested_artist_id INTEGER REFERENCES artists(id)  -- Vorschlag beim Nachsortieren
 );
 
