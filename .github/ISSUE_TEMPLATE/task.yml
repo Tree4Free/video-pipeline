@@ -1,6 +1,6 @@
 name: Task
-description: Arbeitspaket, das ein Agent (oder Mensch) eigenständig umsetzen kann
-labels: ["type:task", "status:ready"]
+description: Arbeitspaket – wird vom Planer-Agenten geplant und danach von einem Implementierer umgesetzt
+labels: ["type:task", "status:needs-plan"]
 body:
   - type: textarea
     id: context
