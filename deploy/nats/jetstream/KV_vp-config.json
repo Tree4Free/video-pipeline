@@ -1,0 +1,10 @@
+{
+  "bucket": "vp-config",
+  "description": "Konfiguration je Service, ein Schlüssel pro Service (Design-Doc 4.5)",
+  "history": 64,
+  "allow_direct": true,
+  "storage": "file",
+  "num_replicas": 1,
+  "max_value_size": 1048576,
+  "max_bytes": 67108864
+}

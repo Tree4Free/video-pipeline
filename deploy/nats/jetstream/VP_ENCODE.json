@@ -1,0 +1,19 @@
+{
+  "name": "VP_ENCODE",
+  "description": "Work-Queues der Encoding-Aufträge, ein Subject je Profil (Design-Doc 4.4)",
+  "subjects": ["vp.encode.requested.*"],
+  "retention": "workqueue",
+  "storage": "file",
+  "num_replicas": 1,
+  "max_consumers": -1,
+  "max_msgs": -1,
+  "max_bytes": 1073741824,
+  "max_age": 0,
+  "max_msg_size": 1048576,
+  "max_msgs_per_subject": -1,
+  "discard": "new",
+  "duplicate_window": 120000000000,
+  "allow_direct": false,
+  "deny_delete": false,
+  "deny_purge": false
+}
