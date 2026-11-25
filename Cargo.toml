@@ -48,6 +48,13 @@ schemars = "0.8"
 tempfile = "3"
 jsonschema = { version = "0.63", default-features = false }
 proptest = "1"
+argon2 = "0.5"
+form_urlencoded = "1"
+rand = "0.9"
+base64 = "0.22"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+serde_yaml = "0.9"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

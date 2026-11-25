@@ -1,0 +1,51 @@
+//! HTTP-API des Catalog (OpenAPI: `docs/api/openapi.yaml`, alle Pfade unter `/api/v1`).
+//!
+//! Neue Bereiche liefern `fn routes() -> Router<AppState>` und werden in [`router`] im
+//! geschützten Teil eingehängt; Anmeldung und `401` übernimmt die Middleware.
+
+pub mod auth;
+pub mod error;
+pub mod events;
+pub mod health;
+pub mod model;
+pub mod paging;
+pub mod query;
+pub mod static_files;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::Router;
+use axum::middleware::from_fn_with_state;
+use axum::routing::{any, get};
+
+use crate::db::Readers;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub readers: Arc<Readers>,
+    pub auth: Arc<auth::Auth>,
+    pub started_at: Instant,
+}
+
+/// Baut den kompletten Router: `/api/v1/*` (Rest-API) und die Web-UI für alle übrigen Pfade.
+pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
+    // Unbekannte Pfade sind ohne Sitzung ebenfalls `401` (kein Pfad-Orakel), mit Sitzung `404`.
+    let protected = Router::new()
+        .merge(auth::protected_routes())
+        .merge(events::routes())
+        .layer(from_fn_with_state(state.clone(), auth::require_session));
+
+    let v1 = Router::new()
+        .merge(auth::public_routes())
+        .route("/health", get(health::health))
+        .merge(protected)
+        .with_state(state.clone());
+
+    Router::new()
+        .nest("/api/v1", v1)
+        // Alles unter `/api/`, was keine Route ist, bekommt Problem-JSON – nie `index.html`.
+        .route("/api/{*rest}", any(auth::fallback).with_state(state))
+        .fallback_service(static_files::service(web_dir))
+}
