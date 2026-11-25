@@ -27,8 +27,10 @@ schemas/
   Die INTEGER-ID der Catalog-DB taucht in Events nicht auf.
 - Pfade in Events sind **logisch** (`defs/logical-path`, relativ zu `storage_root`, Design-Doc 3.3).
 - Zeitstempel in UTC mit `Z`; `requested_by` in Commands = angemeldeter UI-Benutzer.
-- Rust-Typen (`typify`) und Python-Modelle (`datamodel-code-generator`) werden generiert (Issue #8);
-  dafür liegen alle Zuordnungen in `catalog.json`.
+- Rust-Typen (`typify`) und Python-Modelle (`datamodel-code-generator`) werden mit `tools/codegen.sh` generiert und eingecheckt
+  (`crates/common/src/generated/`, `python/hash-service/src/hash_service/models/`); die
+  Subject↔Payload-Zuordnung kommt aus `catalog.json`. Nach jeder Schema-Änderung ausführen;
+  der CI-Job `codegen` schlägt bei veraltetem Code fehl.
 
 ## Konfiguration
 

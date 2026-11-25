@@ -6,6 +6,7 @@ members = [
     "crates/encoder",
     "crates/sorter",
     "crates/catalog",
+    "tools/codegen",
 ]
 
 [workspace.package]
@@ -40,6 +41,10 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.7", features = ["fs", "trace"] }
 typify = "0.10"
+prettyplease = "0.2"
+syn = { version = "2", features = ["full"] }
+regress = "0.12"
+schemars = "0.8"
 tempfile = "3"
 jsonschema = { version = "0.63", default-features = false }
 proptest = "1"

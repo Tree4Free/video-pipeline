@@ -1,13 +1,17 @@
 //! Gemeinsame Bausteine aller Rust-Services.
 //!
 //! Geplante Module (siehe Issues mit Label `area:common`):
-//! - `envelope`: Event-Umschlag nach Design-Doc 4.2 (generierte Typen aus `/schemas`)
+//! - `generated`: Rust-Typen und Subject↔Payload-Registry, erzeugt aus `/schemas` mit
+//!   `tools/codegen.sh` (`Envelope`, `*Config`, Payloads; Trait [`message::Message`])
+//! - `envelope`: Event-Umschlag nach Design-Doc 4.2 (Logik; Typen siehe `generated`)
 //! - `nats`: Verbindung, JetStream-Streams, Work-Queues, idempotente Handler
 //! - `config`: Beobachtung des KV-Buckets `vp-config`
 //! - `heartbeat`: `vp.service.heartbeat`
 //! - `paths`: Abbildung logischer Pfade auf `storage_root`
 //! - `telemetry`: `tracing`-Initialisierung
 
+pub mod generated;
+pub mod message;
 pub mod probe;
 
 /// Platzhalter bis die echten Module existieren. Wird von den Service-Stubs aufgerufen,

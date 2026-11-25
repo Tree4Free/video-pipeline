@@ -27,6 +27,12 @@ cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && carg
 cd python/hash-service && pip install -e '.[dev]' && ruff check . && ruff format --check . && pytest
 ```
 
+Nach jeder Schema-Änderung den Codegen ausführen und den generierten Code mit einchecken (CI-Job `codegen` prüft auf Drift; Voraussetzung: `pip install -e 'python/hash-service[dev]'`):
+
+```bash
+tools/codegen.sh
+```
+
 ## Workflow: Planen → Implementieren → Review & Merge
 
 Drei Rollen, jede mit festem Modell. Ein Issue durchläuft die Status-Labels in dieser Reihenfolge:
