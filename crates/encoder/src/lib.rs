@@ -6,6 +6,7 @@
 //! - [`backend`] – `svtav1-essential`, `ffmpeg`, `remux`
 //! - [`mapping`] – MP4-Regeln (6.5)
 //! - [`runner`] – Ausführung mit Pipes, Fortschritt, Abbruch
+//! - [`verify`] – Verifikation der Ergebnisdatei (6.6)
 //! - [`capabilities`] – Welche Werkzeuge/Encoder gibt es auf dieser Maschine?
 
 pub mod backend;
@@ -16,5 +17,6 @@ pub mod probe;
 pub mod profile;
 pub mod progress;
 pub mod runner;
+pub mod verify;
 
 pub use plan::{EncodePlan, PlanError, PlanIo, PlanMode, PlanWarning, plan};
