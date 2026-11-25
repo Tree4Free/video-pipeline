@@ -120,9 +120,18 @@ impl ServiceState {
 
     pub(crate) fn job_finished(&self) {
         // Nie unter 0 fallen, auch bei Fehlbedienung.
-        let _ = self
-            .active_jobs
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        let mut cur = self.active_jobs.load(Ordering::SeqCst);
+        while cur > 0 {
+            match self.active_jobs.compare_exchange_weak(
+                cur,
+                cur - 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
     /// Statuspriorität: `Stopping` > `Starting` > `Paused` > `Degraded` > `Running`.
