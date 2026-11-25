@@ -23,7 +23,7 @@ npm run lint && npm run check && npm test && npm run build
 
 - `VP_API_TARGET` (Standard `http://localhost:8080`): Ziel des Dev-Proxys.
 - `npm run check` schlägt fehl, wenn `schema.d.ts` nicht zu `openapi.yaml` passt („npm run gen:api“).
-- `npm run build` prüft nachgelagert (`postbuild`), dass kein MSW-Code im Bundle liegt. `static/mockServiceWorker.js` wird mit ausgeliefert, ist ohne Aktivierung aber wirkungslos.
+- `npm run build` prüft nachgelagert (`postbuild`), dass kein MSW-Code im Bundle liegt. `static/mockServiceWorker.js` wird dabei wieder aus `dist/` entfernt, damit es nicht ausgeliefert wird.
 
 ## Aufbau
 
