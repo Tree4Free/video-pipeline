@@ -20,11 +20,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Encoder-Integrationstests (#30) brauchen echtes ffmpeg mit libx265/libsvtav1.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      # NATS-Integrationstests (#9, #10) brauchen einen echten nats-server mit JetStream.
+      - name: nats-server
+        run: |
+          curl -fsSL -o nats.tgz https://github.com/nats-io/nats-server/releases/download/v2.10.22/nats-server-v2.10.22-linux-amd64.tar.gz
+          tar xzf nats.tgz
+          echo "NATS_SERVER_BIN=$PWD/nats-server-v2.10.22-linux-amd64/nats-server" >> "$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
         env:
           VP_REQUIRE_FFMPEG: "1"
+          VP_REQUIRE_NATS_SERVER: "1"
 
   python:
     runs-on: ubuntu-latest

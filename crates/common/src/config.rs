@@ -1,0 +1,328 @@
+//! Typisierte Konfiguration je Service aus dem KV-Bucket `vp-config` (Design-Doc 4.5).
+//!
+//! - Schema-Defaults (`schemas/examples/config/<key>.json`) werden mit dem Wert aus dem KV
+//!   zusammengeführt (Objekte rekursiv, alles andere ersetzt).
+//! - Der gemergte Wert wird gegen `schemas/config/<key>.schema.json` validiert, weil die
+//!   generierten Typen nicht alle Schemaregeln (`allOf`/`contains`/`oneOf`) abbilden.
+//! - [`ConfigWatch`] beobachtet den Schlüssel; ungültige Werte werden abgelehnt, der alte Wert bleibt.
+
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+use async_nats::jetstream::{self, kv::Operation};
+use futures::StreamExt;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use tokio::{sync::watch, task::JoinHandle};
+
+use crate::generated::{
+    AnalyzerConfig, CatalogConfig, EncoderConfig, HashServiceConfig, SorterConfig,
+};
+
+/// Name des KV-Buckets.
+pub const BUCKET: &str = "vp-config";
+const BUCKET_RETRY: Duration = Duration::from_secs(30);
+const WATCH_RETRY: Duration = Duration::from_secs(1);
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("config is not valid JSON: {0}")]
+    InvalidJson(serde_json::Error),
+    #[error("config violates schema: {}", .0.join("; "))]
+    SchemaViolation(Vec<String>),
+    #[error("config does not match the generated type: {0}")]
+    Deserialize(serde_json::Error),
+    #[error("NATS error: {0}")]
+    Nats(String),
+}
+
+/// Konfigurationstyp eines Services.
+pub trait ServiceConfig: DeserializeOwned + Serialize + Clone + Send + Sync + 'static {
+    /// Schlüssel im Bucket (`analyzer`, `hash-service`, `encoder`, `sorter`, `catalog`).
+    const KEY: &'static str;
+    /// JSON-Schema der Konfiguration (gebündelt, ohne externe `$ref`s).
+    const SCHEMA: &'static str;
+    /// Alle Defaults als JSON.
+    const DEFAULTS: &'static str;
+
+    /// Kompilierter Validator (einmal je Typ).
+    fn validator() -> &'static jsonschema::Validator;
+}
+
+macro_rules! service_config {
+    ($ty:ty, $key:literal) => {
+        impl ServiceConfig for $ty {
+            const KEY: &'static str = $key;
+            const SCHEMA: &'static str =
+                include_str!(concat!("../../../schemas/config/", $key, ".schema.json"));
+            const DEFAULTS: &'static str =
+                include_str!(concat!("../../../schemas/examples/config/", $key, ".json"));
+
+            fn validator() -> &'static jsonschema::Validator {
+                static V: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
+                    let schema: Value = serde_json::from_str(<$ty as ServiceConfig>::SCHEMA)
+                        .expect("config schema is valid JSON");
+                    jsonschema::draft202012::new(&schema).expect("config schema compiles")
+                });
+                &V
+            }
+        }
+    };
+}
+
+service_config!(AnalyzerConfig, "analyzer");
+service_config!(EncoderConfig, "encoder");
+service_config!(SorterConfig, "sorter");
+service_config!(CatalogConfig, "catalog");
+service_config!(HashServiceConfig, "hash-service");
+
+/// Objekte rekursiv zusammenführen; alles andere (Arrays, Skalare, `null`) ersetzt den Default.
+pub fn merge_defaults(defaults: &Value, overrides: &Value) -> Value {
+    match (defaults, overrides) {
+        (Value::Object(d), Value::Object(o)) => {
+            let mut out = d.clone();
+            for (k, ov) in o {
+                let merged = match d.get(k) {
+                    Some(dv) => merge_defaults(dv, ov),
+                    None => ov.clone(),
+                };
+                out.insert(k.clone(), merged);
+            }
+            Value::Object(out)
+        }
+        (_, o) => o.clone(),
+    }
+}
+
+/// Wirksame Konfiguration: Defaults, überlagert mit dem Rohwert aus dem KV (falls vorhanden),
+/// gegen das Schema validiert.
+pub fn effective_config<C: ServiceConfig>(raw: Option<&[u8]>) -> Result<C, ConfigError> {
+    let defaults: Value = serde_json::from_str(C::DEFAULTS).expect("defaults are valid JSON");
+    let merged = match raw {
+        None => defaults,
+        Some(bytes) => {
+            let overrides: Value =
+                serde_json::from_slice(bytes).map_err(ConfigError::InvalidJson)?;
+            if !overrides.is_object() {
+                return Err(ConfigError::SchemaViolation(vec![
+                    "/: config must be a JSON object".into(),
+                ]));
+            }
+            merge_defaults(&defaults, &overrides)
+        }
+    };
+    let errors: Vec<String> = C::validator()
+        .iter_errors(&merged)
+        .map(|e| format!("{}: {e}", e.instance_path()))
+        .collect();
+    if !errors.is_empty() {
+        return Err(ConfigError::SchemaViolation(errors));
+    }
+    serde_json::from_value(merged).map_err(ConfigError::Deserialize)
+}
+
+/// Konfigurationsstand; `revision` ist die KV-Revision (`None` = Defaults).
+#[derive(Debug)]
+pub struct ConfigSnapshot<C> {
+    pub value: Arc<C>,
+    pub revision: Option<u64>,
+}
+
+impl<C> Clone for ConfigSnapshot<C> {
+    fn clone(&self) -> Self {
+        Self {
+            value: self.value.clone(),
+            revision: self.revision,
+        }
+    }
+}
+
+/// Beobachtet den Konfigurationsschlüssel eines Services.
+pub struct ConfigWatch<C> {
+    rx: watch::Receiver<ConfigSnapshot<C>>,
+    task: JoinHandle<()>,
+}
+
+impl<C> Drop for ConfigWatch<C> {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn defaults_snapshot<C: ServiceConfig>() -> ConfigSnapshot<C> {
+    ConfigSnapshot {
+        value: Arc::new(effective_config::<C>(None).expect("defaults match the schema")),
+        revision: None,
+    }
+}
+
+impl<C: ServiceConfig> ConfigWatch<C> {
+    /// Startet die Beobachtung. Fehlt der Bucket oder der Schlüssel, gelten die Defaults
+    /// (der Bucket wird im Hintergrund weiter gesucht).
+    pub async fn start(js: jetstream::Context) -> Result<Self, ConfigError> {
+        let (tx, rx) = watch::channel(defaults_snapshot::<C>());
+        let task = tokio::spawn(run::<C>(js, tx));
+        Ok(Self { rx, task })
+    }
+
+    pub fn current(&self) -> ConfigSnapshot<C> {
+        self.rx.borrow().clone()
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<ConfigSnapshot<C>> {
+        self.rx.clone()
+    }
+}
+
+fn apply<C: ServiceConfig>(
+    tx: &watch::Sender<ConfigSnapshot<C>>,
+    op: Operation,
+    value: &[u8],
+    revision: u64,
+) {
+    let snapshot = match op {
+        Operation::Put => match effective_config::<C>(Some(value)) {
+            Ok(c) => ConfigSnapshot {
+                value: Arc::new(c),
+                revision: Some(revision),
+            },
+            Err(e) => {
+                tracing::error!(key = C::KEY, revision, error = %e, "invalid config rejected, keeping previous");
+                return;
+            }
+        },
+        _ => {
+            tracing::warn!(key = C::KEY, revision, "config key removed, using defaults");
+            defaults_snapshot::<C>()
+        }
+    };
+    tracing::info!(key = C::KEY, revision, "config updated");
+    tx.send_replace(snapshot);
+}
+
+async fn run<C: ServiceConfig>(js: jetstream::Context, tx: watch::Sender<ConfigSnapshot<C>>) {
+    loop {
+        let store = match js.get_key_value(BUCKET).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(bucket = BUCKET, error = %e, "KV bucket not available, using defaults");
+                tx.send_replace(defaults_snapshot::<C>());
+                tokio::time::sleep(BUCKET_RETRY).await;
+                continue;
+            }
+        };
+        // `watch_with_history` liefert zuerst den letzten Wert des Schlüssels (falls vorhanden),
+        // danach alle Änderungen.
+        let mut watcher = match store.watch_with_history(C::KEY).await {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!(key = C::KEY, error = %e, "config watch failed, retrying");
+                tokio::time::sleep(WATCH_RETRY).await;
+                continue;
+            }
+        };
+        while let Some(item) = watcher.next().await {
+            match item {
+                Ok(entry) => apply::<C>(&tx, entry.operation, &entry.value, entry.revision),
+                Err(e) => {
+                    tracing::warn!(key = C::KEY, error = %e, "config watch error");
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(WATCH_RETRY).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn defaults_equal_example<C: ServiceConfig + PartialEq + std::fmt::Debug>() {
+        let from_example: C = serde_json::from_str(C::DEFAULTS).unwrap();
+        assert_eq!(
+            effective_config::<C>(None).unwrap(),
+            from_example,
+            "{}",
+            C::KEY
+        );
+        let schema: Value = serde_json::from_str(C::SCHEMA).unwrap();
+        assert!(schema.is_object());
+    }
+
+    #[test]
+    fn defaults_match_examples_for_all_services() {
+        defaults_equal_example::<AnalyzerConfig>();
+        defaults_equal_example::<EncoderConfig>();
+        defaults_equal_example::<SorterConfig>();
+        defaults_equal_example::<CatalogConfig>();
+        defaults_equal_example::<HashServiceConfig>();
+    }
+
+    #[test]
+    fn partial_override_keeps_defaults() {
+        let base = effective_config::<AnalyzerConfig>(None).unwrap();
+        let cfg = effective_config::<AnalyzerConfig>(Some(br#"{"probe": {"min_duration_s": 5}}"#))
+            .unwrap();
+        let v = serde_json::to_value(&cfg).unwrap();
+        let b = serde_json::to_value(&base).unwrap();
+        assert_eq!(v["probe"]["min_duration_s"].as_f64(), Some(5.0));
+        assert_eq!(v["inbox"], b["inbox"]);
+        assert_eq!(v["duplicate_decision"], b["duplicate_decision"]);
+    }
+
+    #[test]
+    fn arrays_replace_defaults() {
+        let merged = merge_defaults(
+            &json!({"a": [1, 2, 3], "b": {"c": 1, "d": 2}}),
+            &json!({"a": [9], "b": {"c": 5}}),
+        );
+        assert_eq!(merged, json!({"a": [9], "b": {"c": 5, "d": 2}}));
+    }
+
+    #[test]
+    fn invalid_json_rejected() {
+        assert!(matches!(
+            effective_config::<AnalyzerConfig>(Some(b"{nope")),
+            Err(ConfigError::InvalidJson(_))
+        ));
+        assert!(matches!(
+            effective_config::<AnalyzerConfig>(Some(b"[1]")),
+            Err(ConfigError::SchemaViolation(_))
+        ));
+    }
+
+    #[test]
+    fn schema_violation_reported_with_path() {
+        let Err(ConfigError::SchemaViolation(errs)) =
+            effective_config::<AnalyzerConfig>(Some(br#"{"probe": {"min_duration_s": "x"}}"#))
+        else {
+            panic!("expected schema violation");
+        };
+        assert!(errs.iter().any(|e| e.starts_with("/probe")), "{errs:?}");
+    }
+
+    #[test]
+    fn duplicate_quality_criterion_rejected() {
+        let base: Value = serde_json::from_str(AnalyzerConfig::DEFAULTS).unwrap();
+        let crit = base["quality_comparison"]["criteria"][0].clone();
+        let raw = json!({"quality_comparison": {"criteria": [crit.clone(), crit]}});
+        let res = effective_config::<AnalyzerConfig>(Some(raw.to_string().as_bytes()));
+        assert!(
+            matches!(res, Err(ConfigError::SchemaViolation(_))),
+            "{res:?}"
+        );
+    }
+
+    #[test]
+    fn unknown_field_rejected() {
+        assert!(effective_config::<AnalyzerConfig>(Some(br#"{"bogus": 1}"#)).is_err());
+    }
+
+    #[test]
+    fn keys_match_file_names() {
+        assert_eq!(AnalyzerConfig::KEY, "analyzer");
+        assert_eq!(HashServiceConfig::KEY, "hash-service");
+    }
+}
