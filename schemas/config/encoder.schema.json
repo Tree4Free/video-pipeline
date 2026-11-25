@@ -1,0 +1,333 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Tree4Free/video-pipeline/schemas/config/encoder.schema.json",
+  "title": "EncoderConfig",
+  "description": "Konfiguration des Encoders (Schlüssel `encoder` im KV-Bucket `vp-config`, Design-Doc 4.5, 6.4–6.6). Fehlende Felder nehmen den Default an. Laufende Jobs behalten die Einstellungen, mit denen sie gestartet wurden.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "default_profile": {
+      "description": "Profil, wenn keine Regel aus `analyzer.profile_rules` passt. Muss in `profiles` vorkommen.",
+      "$ref": "#/$defs/ProfileName",
+      "default": "av1-svt-essential"
+    },
+    "container": {
+      "description": "Ausgabe-Container (Design-Doc 6.5).",
+      "type": "string",
+      "enum": ["mp4", "mkv"],
+      "default": "mp4"
+    },
+    "parallel_jobs": {
+      "description": "Gleichzeitige Jobs je Encoder-Instanz (M6: Startwert, per Benchmark festlegen). Ein Profil kann den Wert überschreiben.",
+      "type": "integer",
+      "minimum": 1,
+      "default": 3
+    },
+    "workdir": {
+      "description": "Lokales Arbeitsverzeichnis auf der SSD (physischer Pfad der Encoder-Instanz).",
+      "type": "string",
+      "minLength": 1,
+      "default": "/var/lib/vp/encoder"
+    },
+    "skip_if_already_efficient": {
+      "description": "AV1/HEVC mit niedriger Bitrate nicht neu kodieren, nur umpacken (Schwelle: `already_efficient`).",
+      "type": "boolean",
+      "default": true
+    },
+    "already_efficient": {
+      "title": "AlreadyEfficientConfig",
+      "description": "Wann eine Quelle als bereits effizient gilt.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "video_codecs": {
+          "description": "ffprobe-`codec_name` der Quelle.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+          "uniqueItems": true,
+          "default": ["av1", "hevc"]
+        },
+        "max_bits_per_pixel_frame": {
+          "description": "Höchstens diese Video-Bitrate pro Pixel und Frame (Startwert, Kalibrierung in M4).",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 0.05
+        }
+      },
+      "default": {}
+    },
+    "keep_original_if_larger": {
+      "description": "Ist das Ergebnis größer als das Original, wird das Original nur umgepackt (Design-Doc 6.6).",
+      "type": "boolean",
+      "default": true
+    },
+    "audio": {
+      "title": "AudioConfig",
+      "description": "Audio-Regeln (Design-Doc 6.5).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "copy_codecs": {
+          "description": "Diese Audio-Codecs (ffprobe-`codec_name`) werden unverändert kopiert.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+          "uniqueItems": true,
+          "default": ["aac", "opus"]
+        },
+        "transcode_codec": {
+          "description": "Zielformat für alle anderen Audio-Codecs (z. B. DTS, TrueHD, PCM).",
+          "type": "string",
+          "enum": ["aac", "opus"],
+          "default": "aac"
+        },
+        "transcode_bitrate_kbps_per_channel": {
+          "description": "Bitrate beim Umwandeln je Kanal (Stereo = 2×).",
+          "type": "integer",
+          "minimum": 16,
+          "default": 96
+        }
+      },
+      "default": {}
+    },
+    "subtitles": {
+      "title": "SubtitleConfig",
+      "description": "Untertitel-Regeln (Design-Doc 6.5). Text-Untertitel werden im MP4 nach `mov_text` umgewandelt. In beiden Fällen von `image_subtitles` wird eine Warnung vermerkt.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image_subtitles": {
+          "description": "Bild-Untertitel (PGS, VobSub) passen nicht in MP4: drop = verwerfen, sidecar = als Begleitdatei neben dem Video ablegen.",
+          "type": "string",
+          "enum": ["drop", "sidecar"],
+          "default": "sidecar"
+        }
+      },
+      "default": {}
+    },
+    "mkv_fallback": {
+      "description": "Automatisch auf MKV ausweichen, wenn ein Video nur mit MKV verlustfrei abbildbar ist (Design-Doc 6.5).",
+      "type": "boolean",
+      "default": false
+    },
+    "max_retries": {
+      "description": "Wiederholungen nach fehlgeschlagenem Encoding oder Verifikation, danach `vp.video.rejected` mit `ENCODE_FAILED` bzw. `VERIFY_FAILED` (Design-Doc 6.6).",
+      "type": "integer",
+      "minimum": 0,
+      "default": 2
+    },
+    "verify": {
+      "title": "VerifyConfig",
+      "description": "Verifikation nach dem Encoding (Design-Doc 6.6).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_duration_diff_s": {
+          "description": "Maximale Abweichung der Dauer vom Original.",
+          "type": "number",
+          "minimum": 0,
+          "default": 1.0
+        },
+        "sample_vmaf": {
+          "description": "Optionale Stichproben-Qualitätsmessung (VMAF an einigen Ausschnitten).",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "default": {}
+    },
+    "profiles": {
+      "description": "Encoder-Profile (Design-Doc 6.4); der Name ist Teil des Work-Queue-Subjects `vp.encode.requested.<profil>`.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/ProfileName" },
+      "additionalProperties": { "$ref": "#/$defs/Profile" },
+      "minProperties": 1,
+      "default": {
+        "av1-svt-essential": {
+          "tool": "svtav1-essential",
+          "speed": "slow",
+          "quality": "medium",
+          "scd": true
+        },
+        "av1-xav": {
+          "tool": "xav",
+          "parallel_jobs": 1,
+          "workers": "auto",
+          "target_quality": null
+        },
+        "av1-svt-mainline": {
+          "tool": "ffmpeg",
+          "vcodec": "libsvtav1",
+          "crf": 32,
+          "preset": 6,
+          "pix_fmt": "yuv420p10le"
+        },
+        "hevc-x265": {
+          "tool": "ffmpeg",
+          "vcodec": "libx265",
+          "crf": 24,
+          "preset": "medium",
+          "tag": "hvc1"
+        },
+        "hevc-videotoolbox": {
+          "tool": "ffmpeg",
+          "vcodec": "hevc_videotoolbox",
+          "quality": 60,
+          "tag": "hvc1"
+        },
+        "hevc-qsv": {
+          "tool": "ffmpeg",
+          "vcodec": "hevc_qsv",
+          "global_quality": 24,
+          "tag": "hvc1"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "ProfileName": {
+      "description": "Profilname; wird Teil des Subjects `vp.encode.requested.<profil>`.",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "maxLength": 64
+    },
+    "Profile": {
+      "description": "Ein Encoder-Profil; `tool` bestimmt das aufgerufene Programm und die erlaubten Felder.",
+      "oneOf": [
+        { "$ref": "#/$defs/SvtAv1EssentialProfile" },
+        { "$ref": "#/$defs/XavProfile" },
+        { "$ref": "#/$defs/FfmpegProfile" }
+      ]
+    },
+    "SvtAv1EssentialProfile": {
+      "title": "SvtAv1EssentialProfile",
+      "description": "SvtAv1EncApp (SVT-AV1-Essential) in einer Pipe hinter FFmpeg (Design-Doc 6.3).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool"],
+      "properties": {
+        "tool": { "const": "svtav1-essential" },
+        "parallel_jobs": { "$ref": "#/$defs/ProfileParallelJobs" },
+        "speed": {
+          "description": "`--speed`; passt sich automatisch an die Auflösung an.",
+          "type": "string",
+          "enum": ["slower", "slow", "medium", "fast", "faster"],
+          "default": "slow"
+        },
+        "quality": {
+          "description": "`--quality`; passt sich automatisch an die Auflösung an.",
+          "type": "string",
+          "enum": ["higher", "high", "medium", "low", "lower"],
+          "default": "medium"
+        },
+        "scd": {
+          "description": "`--scd`: Keyframes an Szenenwechseln.",
+          "type": "boolean",
+          "default": true
+        },
+        "preset": {
+          "description": "`--preset`; überschreibt `speed`, falls gesetzt.",
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 13
+        },
+        "crf": {
+          "description": "`--crf`; überschreibt `quality`, falls gesetzt.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 63
+        }
+      }
+    },
+    "XavProfile": {
+      "title": "XavProfile",
+      "description": "xav: parallelisiert das AV1-Encoding über Chunks (Design-Doc 6.3).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool"],
+      "properties": {
+        "tool": { "const": "xav" },
+        "parallel_jobs": { "$ref": "#/$defs/ProfileParallelJobs" },
+        "workers": {
+          "description": "Anzahl gleichzeitiger Chunk-Encoder oder `auto`.",
+          "oneOf": [
+            { "type": "string", "const": "auto" },
+            { "type": "integer", "minimum": 1 }
+          ],
+          "default": "auto"
+        },
+        "target_quality": {
+          "description": "Optionale Zielqualität (nur mit unterstützter GPU über vship); null = aus.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["metric", "target"],
+              "properties": {
+                "metric": {
+                  "type": "string",
+                  "enum": ["cvvdp", "butteraugli", "ssimulacra2"]
+                },
+                "target": { "type": "number" }
+              }
+            }
+          ],
+          "default": null
+        }
+      }
+    },
+    "FfmpegProfile": {
+      "title": "FfmpegProfile",
+      "description": "Encoding direkt mit FFmpeg (libsvtav1, libx265, hevc_videotoolbox, hevc_qsv …).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "vcodec"],
+      "properties": {
+        "tool": { "const": "ffmpeg" },
+        "parallel_jobs": { "$ref": "#/$defs/ProfileParallelJobs" },
+        "vcodec": {
+          "description": "`-c:v`",
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "crf": {
+          "description": "`-crf`",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 63
+        },
+        "preset": {
+          "description": "`-preset`; je nach Codec Zahl (libsvtav1) oder Name (libx265).",
+          "type": ["integer", "string"]
+        },
+        "pix_fmt": {
+          "description": "`-pix_fmt`",
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "quality": {
+          "description": "`-q:v` (z. B. hevc_videotoolbox, 1–100).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "global_quality": {
+          "description": "`-global_quality` (z. B. hevc_qsv).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 51
+        },
+        "tag": {
+          "description": "`-tag:v`; `hvc1` ist für H.265 in MP4 auf Apple-Geräten nötig.",
+          "type": "string",
+          "pattern": "^[a-z0-9]{4}$"
+        }
+      }
+    },
+    "ProfileParallelJobs": {
+      "description": "Überschreibt `parallel_jobs` für dieses Profil (xav parallelisiert selbst, daher 1).",
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

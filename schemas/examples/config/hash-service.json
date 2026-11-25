@@ -1,0 +1,13 @@
+{
+  "hashing": {
+    "sample_interval_s": 1.0,
+    "frame_dedupe_distance": 10,
+    "hwaccel": "auto"
+  },
+  "matching": {
+    "distance_tolerance": 31,
+    "quality_tolerance": 50,
+    "candidate_sample_frames": 64,
+    "candidate_min_hits": 8
+  }
+}

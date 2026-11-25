@@ -53,6 +53,12 @@ jobs:
         run: |
           pip install -r schemas/tests/requirements.txt
           pytest schemas/tests
+      - name: Beispielkonfigurationen gegen ihr Schema validieren
+        run: |
+          for example in schemas/examples/config/*.json; do
+            service=$(basename "$example" .json)
+            check-jsonschema --schemafile "schemas/config/$service.schema.json" "$example"
+          done
       # Drift-Prüfung des generierten Codes kommt mit dem Codegen-Issue hinzu.
 
   api:
