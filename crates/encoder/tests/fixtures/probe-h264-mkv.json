@@ -1,0 +1,13 @@
+{
+  "format_name": "matroska,webm",
+  "duration_s": 600.0,
+  "bit_rate": 9500000,
+  "streams": [
+    { "index": 0, "kind": "video", "codec_name": "h264", "width": 1920, "height": 1080, "fps": 25.0, "bit_rate": 8000000 },
+    { "index": 1, "kind": "audio", "codec_name": "aac", "channels": 2, "bit_rate": 192000 },
+    { "index": 2, "kind": "audio", "codec_name": "dts", "channels": 6, "bit_rate": 1500000 },
+    { "index": 3, "kind": "subtitle", "codec_name": "subrip" },
+    { "index": 4, "kind": "subtitle", "codec_name": "hdmv_pgs_subtitle" },
+    { "index": 5, "kind": "attachment", "codec_name": "ttf" }
+  ]
+}

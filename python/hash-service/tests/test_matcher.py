@@ -1,0 +1,410 @@
+"""Tests für den Matcher-Kern mit synthetischen PDQ-Hashes (ohne FFmpeg)."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from hash_service.matcher import (
+    HASH_BYTES,
+    SNAPSHOT_VERSION,
+    Match,
+    Matcher,
+    MatcherError,
+    SnapshotError,
+    Thresholds,
+    hash_to_bytes,
+)
+
+# TODO(#21): durch hash_service.types.FrameHash ersetzen, sobald gemergt.
+# Gleiche Felder wie dort: (frame_number, timestamp_s, quality, hash).
+
+
+@dataclass(frozen=True)
+class FrameHash:
+    frame_number: int
+    timestamp_s: float
+    quality: int
+    hash: bytes
+
+
+T = Thresholds()
+
+
+def random_video(rng: np.random.Generator, n: int, quality: int = 100) -> list[FrameHash]:
+    codes = rng.integers(0, 256, size=(n, HASH_BYTES), dtype=np.uint8)
+    return [FrameHash(i, float(i), quality, codes[i].tobytes()) for i in range(n)]
+
+
+def flip_bits(rng: np.random.Generator, frame: FrameHash, bits: int) -> FrameHash:
+    """Simuliert Re-Encoding: genau ``bits`` zufällige Bits kippen."""
+    arr = np.unpackbits(np.frombuffer(frame.hash, dtype=np.uint8))
+    positions = rng.choice(arr.size, size=bits, replace=False)
+    arr[positions] ^= 1
+    return FrameHash(
+        frame.frame_number, frame.timestamp_s, frame.quality, np.packbits(arr).tobytes()
+    )
+
+
+def reencode(rng: np.random.Generator, frames: list[FrameHash], bits: int = 8) -> list[FrameHash]:
+    return [flip_bits(rng, f, bits) for f in frames]
+
+
+def sha(n: int) -> str:
+    return f"{n:064x}"
+
+
+@pytest.fixture
+def rng() -> np.random.Generator:
+    return np.random.default_rng(1234)
+
+
+def test_identical_video_reencoded_is_perceptual(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    original = random_video(rng, 300)
+    matcher.add(1, original, sha(1))
+    matcher.add(2, random_video(rng, 300), sha(2))
+
+    matches = matcher.query(reencode(rng, original), sha(99), T, video_id=3)
+
+    assert len(matches) == 1
+    match = matches[0]
+    assert (match.existing_id, match.match_type) == (1, "perceptual")
+    assert match.query_match_pct == pytest.approx(100.0)
+    assert match.target_match_pct == pytest.approx(100.0)
+    assert match.candidate_hits >= T.candidate_min_hits
+
+
+def test_same_sha256_is_exact(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    frames = random_video(rng, 50)
+    matcher.add(1, frames, sha(1))
+
+    assert matcher.query(frames, sha(1).upper(), T, video_id=2) == [
+        Match(1, "exact", 100.0, 100.0, 0)
+    ]
+
+
+def test_clip_of_existing_video_is_partial(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    full = random_video(rng, 600)
+    matcher.add(1, full, sha(1))
+
+    clip = reencode(rng, full[200:290])
+    matches = matcher.query(clip, sha(2), T, video_id=2)
+
+    assert len(matches) == 1
+    match = matches[0]
+    assert (match.existing_id, match.match_type) == (1, "partial")
+    assert match.query_match_pct == pytest.approx(100.0)
+    assert match.target_match_pct == pytest.approx(15.0)
+
+
+def test_existing_clip_inside_new_video_is_partial(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    full = random_video(rng, 200)
+    matcher.add(1, full[50:150], sha(1))
+
+    matches = matcher.query(reencode(rng, full), sha(2), T, video_id=2)
+
+    assert [(m.existing_id, m.match_type) for m in matches] == [(1, "partial")]
+    assert matches[0].query_match_pct == pytest.approx(50.0)
+    assert matches[0].target_match_pct == pytest.approx(100.0)
+
+
+def test_unrelated_videos_do_not_match(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    for video_id in range(1, 21):
+        matcher.add(video_id, random_video(rng, 120), sha(video_id))
+
+    assert matcher.query(random_video(rng, 120), sha(99), T, video_id=99) == []
+
+
+def test_low_quality_frames_are_ignored(rng: np.random.Generator) -> None:
+    black = random_video(rng, 1, quality=0)[0]
+    blacks = [black] * 40
+    matcher = Matcher()
+    matcher.add(1, blacks + random_video(rng, 60), sha(1))
+
+    # Gleiche Schwarzbilder, sonst unabhängiger Inhalt → kein Treffer.
+    assert matcher.query(blacks + random_video(rng, 60), sha(2), T, video_id=2) == []
+    # Nur Schwarzbilder → nichts abzufragen.
+    assert matcher.query(blacks, sha(3), T, video_id=3) == []
+
+
+def test_exception_pair_is_not_reported(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    frames = random_video(rng, 100)
+    matcher.add(1, frames, sha(1))
+    copy = reencode(rng, frames)
+
+    matcher.add_exception(2, 1)
+    assert matcher.is_exception(1, 2)
+    assert matcher.query(copy, sha(2), T, video_id=2) == []
+    assert matcher.query(frames, sha(1), T, video_id=2) == []  # auch nicht als exact
+    # Andere Videos sind von der Ausnahme nicht betroffen.
+    assert [m.existing_id for m in matcher.query(copy, sha(3), T, video_id=3)] == [1]
+
+    matcher.remove_exception(1, 2)
+    assert [m.existing_id for m in matcher.query(copy, sha(2), T, video_id=2)] == [1]
+
+
+def test_changed_radius_takes_effect_without_rebuild(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    frames = random_video(rng, 200)
+    matcher.add(1, frames, sha(1))
+    copy = reencode(rng, frames, bits=20)
+    revision = matcher.revision
+
+    strict = Thresholds(distance_tolerance=10)
+    assert matcher.query(copy, sha(2), strict, video_id=2) == []
+
+    loose = Thresholds(distance_tolerance=31)
+    matches = matcher.query(copy, sha(2), loose, video_id=2)
+    assert [(m.existing_id, m.match_type) for m in matches] == [(1, "perceptual")]
+    assert matcher.revision == revision  # Index unverändert
+
+
+def test_changed_percent_thresholds_take_effect(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    full = random_video(rng, 600)
+    matcher.add(1, full, sha(1))
+    clip = reencode(rng, full[200:290])
+
+    assert matcher.query(clip, sha(2), Thresholds(match_percent_partial=101), video_id=2) == []
+    dup = Thresholds(match_percent_duplicate=10)
+    assert [m.match_type for m in matcher.query(clip, sha(2), dup, video_id=2)] == ["perceptual"]
+
+
+def test_candidate_min_hits(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    full = random_video(rng, 640)
+    matcher.add(1, full[:20], sha(1))
+    # Stichprobe von 64 aus 640 Frames trifft den 20-Frame-Ausschnitt nur 2-mal.
+    query = reencode(rng, full)
+    assert matcher.query(query, sha(2), T, video_id=2) == []
+    relaxed = Thresholds(candidate_min_hits=2, match_percent_partial=100)
+    assert [m.existing_id for m in matcher.query(query, sha(2), relaxed, video_id=2)] == [1]
+
+
+def test_two_copies_added_back_to_back_are_detected(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    frames = random_video(rng, 150)
+
+    assert matcher.query_and_add(1, frames, sha(1), T) == []
+    second = matcher.query_and_add(2, reencode(rng, frames), sha(2), T)
+    assert [(m.existing_id, m.match_type) for m in second] == [(1, "perceptual")]
+    third = matcher.query_and_add(3, frames, sha(1), T)
+    assert [(m.existing_id, m.match_type) for m in third] == [(1, "exact")]
+
+
+def test_query_excludes_itself(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    frames = random_video(rng, 80)
+    matcher.add(1, frames, sha(1))
+    assert matcher.query(frames, sha(1), T, video_id=1) == []
+
+
+def test_add_is_idempotent_and_replaces_changed_entry(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    frames = random_video(rng, 80)
+    assert matcher.add(1, frames, sha(1)) is True
+    assert matcher.add(1, frames, sha(1)) is False
+    assert matcher.total_frames == 80
+
+    other = random_video(rng, 80)
+    assert matcher.add(1, other, sha(5)) is True
+    assert len(matcher) == 1
+    assert matcher.query(reencode(rng, frames), sha(2), T, video_id=2) == []
+    assert [m.existing_id for m in matcher.query(reencode(rng, other), sha(2), T, 2)] == [1]
+    assert matcher.query(frames, sha(1), T, video_id=2) == []  # alte SHA ist weg
+
+
+def test_remove_uses_tombstones_and_compacts(rng: np.random.Generator) -> None:
+    matcher = Matcher(compact_ratio=0.5)
+    videos = {i: random_video(rng, 100) for i in range(1, 5)}
+    for video_id, frames in videos.items():
+        matcher.add(video_id, frames, sha(video_id))
+
+    assert matcher.remove(2) is True
+    assert matcher.remove(2) is False
+    assert 2 not in matcher
+    assert matcher.total_frames == 400  # Tombstone, noch nicht kompaktiert
+    assert matcher.tombstone_ratio == pytest.approx(0.25)
+    assert matcher.query(reencode(rng, videos[2]), sha(9), T, video_id=9) == []
+    assert matcher.query(videos[2], sha(2), T, video_id=9) == []
+
+    assert matcher.remove(3) is True  # 50 % → noch nicht über compact_ratio
+    assert matcher.remove(1) is True  # 75 % → Neuaufbau
+    assert matcher.total_frames == 100
+    assert matcher.tombstone_ratio == 0.0
+    assert [m.existing_id for m in matcher.query(reencode(rng, videos[4]), sha(9), T, 9)] == [4]
+
+    # Erneut aufnehmen nach dem Entfernen funktioniert.
+    matcher.add(2, videos[2], sha(2))
+    assert [m.existing_id for m in matcher.query(reencode(rng, videos[2]), sha(9), T, 9)] == [2]
+
+
+def test_compact_keeps_query_results(rng: np.random.Generator) -> None:
+    matcher = Matcher(compact_ratio=1.0)
+    videos = {i: random_video(rng, 60) for i in range(1, 6)}
+    for video_id, frames in videos.items():
+        matcher.add(video_id, frames, sha(video_id))
+    matcher.remove(1)
+    matcher.remove(3)
+    queries = [reencode(rng, videos[i]) for i in range(1, 6)]
+    before = [matcher.query(q, sha(99), T, video_id=99) for q in queries]
+    matcher.compact()
+    assert matcher.total_frames == 180
+    assert [matcher.query(q, sha(99), T, video_id=99) for q in queries] == before
+
+
+def test_snapshot_roundtrip_gives_identical_results(
+    rng: np.random.Generator, tmp_path: Path
+) -> None:
+    matcher = Matcher(compact_ratio=0.9)
+    full = random_video(rng, 400)
+    videos = {
+        1: full,
+        2: random_video(rng, 120),
+        3: random_video(rng, 120),
+        4: full[100:180],
+    }
+    for video_id, frames in videos.items():
+        matcher.add(video_id, frames, sha(video_id))
+    matcher.remove(3)  # Tombstone muss den Snapshot überleben
+    matcher.add_exception(4, 7)
+
+    queries = [
+        (reencode(rng, full), sha(7), 7),
+        (reencode(rng, full[120:160]), sha(8), 8),
+        (videos[2], sha(2), 9),
+        (reencode(rng, videos[3]), sha(10), 10),
+        (random_video(rng, 100), sha(11), 11),
+    ]
+    before = [matcher.query(f, s, T, video_id=v) for f, s, v in queries]
+    assert any(before)
+
+    path = tmp_path / "state" / "matcher.snapshot"
+    matcher.save_snapshot(path)
+    loaded = Matcher.load_snapshot(path)
+
+    assert [loaded.query(f, s, T, video_id=v) for f, s, v in queries] == before
+    assert len(loaded) == len(matcher)
+    assert loaded.total_frames == matcher.total_frames
+    assert loaded.revision == matcher.revision
+    assert loaded.is_exception(7, 4)
+    assert list(tmp_path.joinpath("state").iterdir()) == [path]  # keine Temp-Datei übrig
+
+    # Nach dem Laden weiter inkrementell nutzbar.
+    new = random_video(rng, 90)
+    loaded.add(5, new, sha(5))
+    assert [m.existing_id for m in loaded.query(reencode(rng, new), sha(12), T, 12)] == [5]
+
+
+def test_snapshot_of_empty_matcher(tmp_path: Path) -> None:
+    path = tmp_path / "empty.snapshot"
+    Matcher().save_snapshot(path)
+    loaded = Matcher.load_snapshot(path)
+    assert len(loaded) == 0
+    assert loaded.query(random_video(np.random.default_rng(0), 10), sha(1), T) == []
+
+
+def test_snapshot_errors(tmp_path: Path) -> None:
+    with pytest.raises(SnapshotError):
+        Matcher.load_snapshot(tmp_path / "missing.snapshot")
+
+    broken = tmp_path / "broken.snapshot"
+    broken.write_bytes(b"not a snapshot")
+    with pytest.raises(SnapshotError):
+        Matcher.load_snapshot(broken)
+
+    old = tmp_path / "old.snapshot"
+    Matcher().save_snapshot(old)
+    with np.load(old) as data:
+        arrays = dict(data)
+    meta = json.loads(arrays["meta"].tobytes())
+    meta["version"] = SNAPSHOT_VERSION + 1
+    arrays["meta"] = np.frombuffer(json.dumps(meta).encode(), dtype=np.uint8)
+    with old.open("wb") as fh:
+        np.savez(fh, **arrays)
+    with pytest.raises(SnapshotError, match="Version"):
+        Matcher.load_snapshot(old)
+
+
+def _rewrite_snapshot(path: Path, **changes: object) -> None:
+    with np.load(path) as data:
+        arrays = dict(data)
+    meta = json.loads(arrays["meta"].tobytes())
+    for key, value in changes.items():
+        if value is None:
+            meta.pop(key)
+        else:
+            meta[key] = value
+    arrays["meta"] = np.frombuffer(json.dumps(meta).encode(), dtype=np.uint8)
+    with path.open("wb") as fh:
+        np.savez(fh, **arrays)
+
+
+def _filled_snapshot(path: Path) -> bytes:
+    matcher = Matcher()
+    matcher.add(1, random_video(np.random.default_rng(5), 50), sha(1))
+    matcher.save_snapshot(path)
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        pytest.param(lambda raw: raw[: len(raw) // 2], id="truncated"),  # zipfile.BadZipFile
+        pytest.param(lambda raw: b"", id="empty"),  # EOFError
+        pytest.param(lambda raw: b"PK\x03\x04" + b"\x00" * 64, id="foreign-zip"),
+    ],
+)
+def test_corrupt_snapshot_raises_snapshot_error(tmp_path: Path, corrupt) -> None:
+    path = tmp_path / "matcher.snapshot"
+    raw = _filled_snapshot(path)
+    path.write_bytes(corrupt(raw))
+    with pytest.raises(SnapshotError):
+        Matcher.load_snapshot(path)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({"videos": None}, id="missing-key"),
+        pytest.param({"nhash": None}, id="missing-nhash"),
+        pytest.param({"videos": 5}, id="wrong-type"),
+        pytest.param({"exceptions": [[1]]}, id="bad-pair"),
+    ],
+)
+def test_snapshot_with_bad_metadata_raises_snapshot_error(tmp_path: Path, changes) -> None:
+    path = tmp_path / "matcher.snapshot"
+    _filled_snapshot(path)
+    _rewrite_snapshot(path, **changes)
+    with pytest.raises(SnapshotError):
+        Matcher.load_snapshot(path)
+
+
+def test_hash_formats() -> None:
+    raw = bytes(range(32))
+    assert hash_to_bytes(raw) == raw
+    assert hash_to_bytes(raw.hex()) == raw
+    assert hash_to_bytes(np.arange(32, dtype=np.uint8)) == raw
+    with pytest.raises(MatcherError):
+        hash_to_bytes(b"\x00" * 31)
+    with pytest.raises(MatcherError):
+        hash_to_bytes("zz" * 32)
+
+
+def test_threshold_validation() -> None:
+    with pytest.raises(ValueError):
+        Thresholds(distance_tolerance=256)
+    with pytest.raises(ValueError):
+        Thresholds(candidate_min_hits=0)
+    with pytest.raises(ValueError):
+        Matcher(nhash=17, bits_per_hash=16)

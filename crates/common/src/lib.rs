@@ -8,6 +8,8 @@
 //! - `paths`: Abbildung logischer Pfade auf `storage_root`
 //! - `telemetry`: `tracing`-Initialisierung
 
+pub mod probe;
+
 /// Platzhalter bis die echten Module existieren. Wird von den Service-Stubs aufgerufen,
 /// damit der Workspace von Anfang an baut. Entfernen, sobald `telemetry` existiert.
 pub fn init_placeholder(service: &str) {

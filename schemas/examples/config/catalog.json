@@ -1,0 +1,12 @@
+{
+  "stuck_jobs": {
+    "default_timeout_s": 3600,
+    "state_timeouts_s": {
+      "ENCODING": 86400
+    },
+    "ignored_states": [
+      "HASH_QUEUED",
+      "ENCODE_QUEUED"
+    ]
+  }
+}
