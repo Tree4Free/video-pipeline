@@ -1,0 +1,55 @@
+name: Abhängige Issues freigeben
+
+# Wird ein Issue geschlossen, werden alle offenen Issues mit `status:blocked`,
+# deren Blocker (Abschnitt „## Blockiert durch“ im Issue-Text) nun alle
+# geschlossen sind, auf `status:needs-plan` gesetzt. Manuell auslösbar für
+# einen vollständigen Abgleich.
+
+on:
+  issues:
+    types: [closed, reopened, edited]
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: unblock
+  cancel-in-progress: false
+
+jobs:
+  unblock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const blocked = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'open', labels: 'status:blocked', per_page: 100,
+            });
+            const stateCache = new Map();
+            async function isClosed(n) {
+              if (!stateCache.has(n)) {
+                try {
+                  const { data } = await github.rest.issues.get({ owner, repo, issue_number: n });
+                  stateCache.set(n, data.state === 'closed');
+                } catch (e) {
+                  core.warning(`#${n} nicht lesbar: ${e.message}`);
+                  stateCache.set(n, false);
+                }
+              }
+              return stateCache.get(n);
+            }
+            for (const issue of blocked) {
+              if (issue.pull_request) continue;
+              const m = (issue.body || '').match(/#{2,3} Blockiert durch\s*\n([\s\S]*?)(?=\n#{2,3} |\n---|$)/);
+              if (!m) { core.info(`#${issue.number}: kein Abschnitt „Blockiert durch“ – übersprungen`); continue; }
+              const deps = [...m[1].matchAll(/#(\d+)/g)].map(x => Number(x[1]));
+              const open = [];
+              for (const d of deps) if (!(await isClosed(d))) open.push(d);
+              if (open.length) { core.info(`#${issue.number}: wartet noch auf ${open.map(n => '#' + n).join(', ')}`); continue; }
+              await github.rest.issues.removeLabel({ owner, repo, issue_number: issue.number, name: 'status:blocked' });
+              await github.rest.issues.addLabels({ owner, repo, issue_number: issue.number, labels: ['status:needs-plan'] });
+              core.notice(`#${issue.number} → status:needs-plan`);
+            }

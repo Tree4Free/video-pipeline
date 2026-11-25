@@ -46,7 +46,10 @@ status:blocked → status:needs-plan → status:planned → status:in-progress �
 
 ### Rolle 1: Planer (Modell Opus, eine Instanz)
 
-Bearbeitet alle Issues mit `status:needs-plan`, eines nach dem anderen. Schreibt **keinen Code**.
+Bearbeitet Issues mit `status:needs-plan`, eines nach dem anderen. Schreibt **keinen Code**.
+
+- **Plan-Puffer:** Es dürfen höchstens **4** Issues gleichzeitig `status:planned` tragen (Issues in Arbeit zählen nicht mit). Ist der Puffer voll, beendet der Planer seine Runde. So bleiben Pläne nah am aktuellen Code auf `main`.
+- **Reihenfolge:** zuerst Issues auf dem kritischen Pfad, also die mit den meisten (direkt und indirekt) davon blockierten Issues; bei Gleichstand die niedrigere Welle aus #53.
 
 1. Issue, verlinkte Blocker-PRs, die genannten Abschnitte im Design-Doc und den **aktuellen Code auf `main`** lesen. Ein Plan, der vorhandene Typen und Module ignoriert, ist wertlos.
 2. Den Plan als **einen Kommentar** im Issue posten, beginnend mit `## Implementierungsplan` (Vorlage unten). Wird ein Plan später überarbeitet, diesen Kommentar bearbeiten, keinen zweiten anlegen.
@@ -102,16 +105,26 @@ Reviewt PRs mit `status:needs-review`, einen nach dem anderen, und **merged selb
 2. Befunde als GitHub-Review mit Kommentaren an Datei:Zeile. Echte Mängel → „Änderungen nötig“, `status:changes-requested`; Kleinigkeiten nicht blockierend.
 3. **Merge-Bedingungen (alle):** alle Abnahmekriterien erfüllt, alle CI-Checks am aktuellen PR-Head grün, keine Merge-Konflikte, keine offenen blockierenden Befunde.
 4. **Merge:** Squash-Merge (`gh api -X PUT repos/Tree4Free/video-pipeline/pulls/<nr>/merge -f merge_method=squash`). Hat sich `main` seit dem letzten CI-Lauf geändert, erst den Implementierer `main` mergen lassen und CI abwarten.
-5. **Nach dem Merge:** Issue ist geschlossen (über `Closes #…`). Für jedes Issue unter „Blockiert“: Sind alle seine Blocker geschlossen → `status:blocked` durch `status:needs-plan` ersetzen.
+5. **Nach dem Merge:** Das Issue wird über `Closes #…` geschlossen. Die Action `.github/workflows/unblock.yml` setzt danach abhängige Issues automatisch von `status:blocked` auf `status:needs-plan`. Kurz prüfen, ob das passiert ist; neue Issues brauchen dafür einen Abschnitt `## Blockiert durch` mit `#<nr>`-Verweisen.
 6. Nicht blockierende Hinweise, die Arbeit erzeugen → Folge-Issue anlegen.
 
 ### Koordinator (Haupt-Session)
 
 Startet die Agenten nach diesen Grenzen: ein Planer, höchstens zwei Implementierer, ein Reviewer. Hält die Labels konsistent und meldet den Stand an den Nutzer.
 
+**Watchdog-Check-in** (alle 30–60 Minuten, solange gearbeitet wird):
+1. Agenten, die am Nutzungslimit oder mit Fehler abgebrochen sind, fortsetzen.
+2. Issues mit `status:in-progress` oder `status:needs-review` ohne Aktivität seit mehr als 2 Stunden melden bzw. den zuständigen Agenten anstoßen.
+3. Freie Plätze füllen: Planer starten, wenn Issues `status:needs-plan` tragen und der Plan-Puffer nicht voll ist; Implementierer für `status:planned`-Issues (höchstens 2); Reviewer, wenn PRs `status:needs-review` tragen.
+4. Issues mit `needs-decision` an den Nutzer melden.
+
 ### Schnittstellen ändern
 
 Muss ein Schema oder eine `common`-API geändert werden, die andere Issues nutzen, dafür ein eigenes kleines Issue/PR zuerst – nicht im Feature-PR verstecken.
+
+### Neue Issues
+
+Vorlage `.github/ISSUE_TEMPLATE/task.yml`. Neue Issues bekommen `status:needs-plan`, oder `status:blocked`, wenn sie von offenen Issues abhängen. Abhängigkeiten immer als Abschnitt `## Blockiert durch` mit einer Liste `- #<nr>` in den Issue-Text schreiben – davon hängt die automatische Freigabe ab.
 
 Übersicht und Wellen: Tracking-Issue #53 (Roadmap).
 

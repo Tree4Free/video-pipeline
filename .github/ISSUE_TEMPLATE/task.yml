@@ -29,8 +29,8 @@ body:
   - type: textarea
     id: deps
     attributes:
-      label: Abhängigkeiten
-      description: "Blockiert durch #… / blockiert #…"
+      label: Blockiert durch
+      description: "Liste der Issues, die vorher erledigt sein müssen, je Zeile `- #123`. Leer lassen, wenn keine. Davon hängt die automatische Freigabe ab."
   - type: textarea
     id: out
     attributes:
