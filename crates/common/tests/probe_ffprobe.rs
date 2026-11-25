@@ -96,16 +96,15 @@ async fn probes_generated_files() {
             "lavfi",
             "-i",
             "testsrc2=s=160x120:r=10:d=1",
+            // Farbeigenschaften per Filter an den Frames setzen: Ab ffmpeg 7
+            // überschreiben die Frame-Eigenschaften die Encoder-Optionen
+            // `-color_trc`/`-color_primaries`/`-colorspace`.
+            "-vf",
+            "setparams=color_trc=arib-std-b67:color_primaries=bt2020:colorspace=bt2020nc",
             "-c:v",
             "ffv1",
             "-pix_fmt",
             "yuv420p10le",
-            "-color_trc",
-            "arib-std-b67",
-            "-color_primaries",
-            "bt2020",
-            "-colorspace",
-            "bt2020nc",
         ],
         &mkv,
     );
