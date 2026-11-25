@@ -72,7 +72,7 @@ case "$service" in
       fail "Start ohne Hash bricht nicht mit klarer Meldung ab"
       printf '%s\n' "$out" | sed 's/^/        /' >&2
     fi
-    check_output "hash-password erzeugt argon2-Hash" '^\$argon2id\$' \
+    check_output "hash-password erzeugt argon2-Hash" '^[$]argon2id[$]' \
       bash -c "printf 'geheim\n' | docker run --rm -i '$image' hash-password"
     ;;
   hash-service)
