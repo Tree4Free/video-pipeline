@@ -12,7 +12,7 @@ dependencies = [
 [project.optional-dependencies]
 # Native Hash-Bibliotheken separat, damit CI-Smoke-Tests ohne FFmpeg laufen.
 hashing = ["vpdq>=0.2.5", "pdqhash", "faiss-cpu>=1.16"]
-dev = ["pytest>=8", "pytest-asyncio", "ruff", "datamodel-code-generator", "faiss-cpu>=1.16"]
+dev = ["pytest>=8", "pytest-asyncio", "ruff==0.17.6", "datamodel-code-generator==0.102.0", "faiss-cpu>=1.16"]
 
 [project.scripts]
 vp-hash-service = "hash_service.__main__:main"
@@ -30,6 +30,10 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# Erzeugt von tools/codegen.sh (Beschreibungen aus den Schemas sind lang).
+"src/hash_service/models/generated.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
