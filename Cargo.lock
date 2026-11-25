@@ -1017,6 +1017,8 @@ name = "vp-analyzer"
 version = "0.1.0"
 dependencies = [
  "notify",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
