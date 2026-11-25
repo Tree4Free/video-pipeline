@@ -119,6 +119,11 @@ pub fn evaluate_probe(result: Result<ProbeInfo, ProbeError>, rules: &RejectRules
         })
     };
     match result {
+        // NaN/∞ wären sonst durch den Vergleich unten „durchgerutscht“.
+        Ok(p) if !p.duration_s.is_finite() => probe_failed(format!(
+            "Ungültige Dauer in ffprobe-Ausgabe: {}",
+            p.duration_s
+        )),
         Ok(p) if p.duration_s < rules.min_duration_s => Verdict::Reject(Reject {
             reason: RejectReason::TooShort,
             detail: format!(
@@ -276,6 +281,17 @@ mod tests {
             &rules,
         ));
         assert_eq!(r.reason, RejectReason::TooShort);
+    }
+
+    #[test]
+    fn non_finite_duration_is_probe_failed() {
+        for d in [f64::NAN, f64::INFINITY] {
+            let r = reject_of(evaluate_probe(
+                Ok(probe_with_duration(d)),
+                &RejectRules::default(),
+            ));
+            assert_eq!(r.reason, RejectReason::ProbeFailed);
+        }
     }
 
     #[test]
