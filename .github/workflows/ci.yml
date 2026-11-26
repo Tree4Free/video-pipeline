@@ -193,3 +193,24 @@ jobs:
       - name: Dev-Stack stoppen
         if: always()
         run: docker compose -f deploy/dev/compose.yml down -v
+
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r deploy/truenas/tests/requirements.txt ruff
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
+      - run: shellcheck deploy/truenas/init-storage.sh
+      - run: docker compose -f deploy/truenas/compose.yml --env-file deploy/truenas/vp.env.example --profile qsv config -q
+      - run: ruff check deploy/truenas/tests && ruff format --check deploy/truenas/tests
+      - run: pytest deploy/truenas/tests
+        env:
+          VP_REQUIRE_DOCKER: "1"
+      # Init-Skript zweimal im alpine-Container (Idempotenz, busybox-stat)
+      - run: |
+          for i in 1 2; do
+            docker run --rm -v "$PWD/deploy/truenas/init-storage.sh:/i.sh:ro" -e VP_DATA_DIR=/data alpine:3.22 sh -c "mkdir -p /data && sh /i.sh"
+          done

@@ -16,3 +16,6 @@ web/build/
 .DS_Store
 /data/
 web/.svelte-kit/
+
+# TrueNAS-Deployment: echte Variablen
+deploy/truenas/vp.env
