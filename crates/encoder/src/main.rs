@@ -6,18 +6,23 @@ use clap::Parser;
 use vp_common::generated::ServiceName;
 use vp_common::nats::StreamSetup;
 use vp_common::runtime::{Runtime, RuntimeArgs, ServiceInfo};
+use vp_encoder::config::ToolPaths;
 
 #[derive(Debug, Parser)]
 #[command(name = "vp-encoder", version, about)]
 struct Cli {
     #[command(flatten)]
     runtime: RuntimeArgs,
+    /// Pfade der externen Werkzeuge (hostabhängig, nicht Teil der Konfiguration).
+    #[command(flatten)]
+    tools: ToolPaths,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     vp_common::telemetry::init("encoder")?;
+    tracing::info!(tools = ?cli.tools, "Werkzeugpfade");
     let runtime = Runtime::start(
         ServiceInfo {
             service: ServiceName::Encoder,

@@ -8,9 +8,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use vp_common::config::effective_config;
+use vp_common::generated::{AudioConfig, SubtitleConfig};
+use vp_common::probe::{ProbeInfo, parse_probe_json};
+use vp_encoder::config::{Backend, EncoderConfig, ImageSubtitlePolicy};
 use vp_encoder::plan::{EncodePlan, PlanIo, ProgressSource};
-use vp_encoder::probe::ProbeInfo;
-use vp_encoder::profile::{EncoderConfig, EncoderProfile, ImageSubtitlePolicy};
 use vp_encoder::{PlanError, plan};
 
 fn fixture(name: &str) -> String {
@@ -20,12 +22,35 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn profiles() -> BTreeMap<String, EncoderProfile> {
-    serde_json::from_str(&fixture("profiles.json")).unwrap()
+/// Profile der Fixture; sie ist eine Encoder-Konfiguration und läuft durch `effective_config`.
+fn profiles() -> BTreeMap<String, Backend> {
+    let cfg: EncoderConfig = effective_config(Some(fixture("profiles.json").as_bytes())).unwrap();
+    cfg.profiles
+        .iter()
+        .map(|(name, p)| (name.to_string(), Backend::from_profile(p).unwrap()))
+        .collect()
 }
 
+/// Fixtures liegen als ffprobe-Rohausgabe vor und laufen durch den gemeinsamen Parser.
 fn probe(name: &str) -> ProbeInfo {
-    serde_json::from_str(&fixture(name)).unwrap()
+    parse_probe_json(fixture(name).as_bytes()).unwrap()
+}
+
+/// Die Schema-Defaults haben sich gegenüber den vorläufigen Encoder-Typen geändert
+/// (Audio 96 statt 80 kbit/s je Kanal, Bild-Untertitel standardmäßig `sidecar`).
+/// Die Snapshots behalten ihre bisherigen Einstellungen, damit sich nur die
+/// Stream-Auswahl (relative Spezifizierer) in den Kommandozeilen ändert.
+fn base_config() -> EncoderConfig {
+    EncoderConfig {
+        audio: Some(AudioConfig {
+            transcode_bitrate_kbps_per_channel: 80,
+            ..Default::default()
+        }),
+        subtitles: Some(SubtitleConfig {
+            image_subtitles: ImageSubtitlePolicy::Drop,
+        }),
+        ..Default::default()
+    }
 }
 
 fn io() -> PlanIo {
@@ -132,8 +157,8 @@ fn assert_snapshot(name: &str, actual: &str) {
 
 #[test]
 fn every_design_doc_profile() {
-    let probe = probe("probe-h264-mkv.json");
-    let config = EncoderConfig::default();
+    let probe = probe("probe-h264-mkv.ffprobe.json");
+    let config = base_config();
     for (name, profile) in profiles() {
         match plan(&profile, &probe, &config, &io()) {
             Ok(p) => assert_snapshot(&name, &render(&name, &p)),
@@ -148,8 +173,8 @@ fn already_efficient_hevc_is_remuxed() {
     let profiles = profiles();
     let p = plan(
         &profiles["av1-svt-essential"],
-        &probe("probe-hevc-efficient.json"),
-        &EncoderConfig::default(),
+        &probe("probe-hevc-efficient.ffprobe.json"),
+        &base_config(),
         &io(),
     )
     .unwrap();
@@ -160,11 +185,11 @@ fn already_efficient_hevc_is_remuxed() {
 fn mkv_fallback() {
     let config = EncoderConfig {
         mkv_fallback: true,
-        ..Default::default()
+        ..base_config()
     };
     let p = plan(
         &profiles()["av1-svt-essential"],
-        &probe("probe-h264-mkv.json"),
+        &probe("probe-h264-mkv.ffprobe.json"),
         &config,
         &io(),
     )
@@ -175,12 +200,14 @@ fn mkv_fallback() {
 #[test]
 fn image_subtitle_sidecar() {
     let config = EncoderConfig {
-        image_subtitles: ImageSubtitlePolicy::Sidecar,
-        ..Default::default()
+        subtitles: Some(SubtitleConfig {
+            image_subtitles: ImageSubtitlePolicy::Sidecar,
+        }),
+        ..base_config()
     };
     let p = plan(
         &profiles()["hevc-x265"],
-        &probe("probe-h264-mkv.json"),
+        &probe("probe-h264-mkv.ffprobe.json"),
         &config,
         &io(),
     )
@@ -191,9 +218,9 @@ fn image_subtitle_sidecar() {
 #[test]
 fn remux_profile() {
     let p = plan(
-        &EncoderProfile::Remux,
-        &probe("probe-h264-mkv.json"),
-        &EncoderConfig::default(),
+        &Backend::Remux,
+        &probe("probe-h264-mkv.ffprobe.json"),
+        &base_config(),
         &io(),
     )
     .unwrap();

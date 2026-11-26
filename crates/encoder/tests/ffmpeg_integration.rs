@@ -9,10 +9,11 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use vp_common::config::effective_config;
+use vp_common::probe::{FfprobeRunner, ProbeInfo, Prober};
 use vp_encoder::capabilities::{self, TokioToolInvoker};
+use vp_encoder::config::{Backend, EncoderConfig, ToolPaths};
 use vp_encoder::plan::{PlanIo, ProcessSpec, ProgressSource, Step, Tool};
-use vp_encoder::probe::{ProbeInfo, ProbeStream, StreamKind};
-use vp_encoder::profile::{EncoderConfig, EncoderProfile, ToolPaths};
 use vp_encoder::runner::{
     CancelToken, PlanProgress, ProcessRunner, RunError, TokioProcessRunner, execute_plan,
 };
@@ -55,7 +56,7 @@ fn run(cmd: &mut Command) {
 }
 
 /// 3 s, 320×240, 25 fps, MPEG-4 Part 2 + PCM-Stereo + SRT in MKV.
-fn make_clip(dir: &Path) -> (PathBuf, ProbeInfo) {
+async fn make_clip(dir: &Path) -> (PathBuf, ProbeInfo) {
     let srt = dir.join("subs.srt");
     std::fs::write(
         &srt,
@@ -96,30 +97,26 @@ fn make_clip(dir: &Path) -> (PathBuf, ProbeInfo) {
         "srt",
         clip.to_str().unwrap(),
     ]));
-    let probe = ProbeInfo {
-        format_name: "matroska,webm".into(),
-        duration_s: Some(3.0),
-        bit_rate: None,
-        streams: vec![
-            ProbeStream {
-                width: Some(320),
-                height: Some(240),
-                fps: Some(25.0),
-                ..ProbeStream::new(0, StreamKind::Video, "mpeg4")
-            },
-            ProbeStream {
-                channels: Some(2),
-                ..ProbeStream::new(1, StreamKind::Audio, "pcm_s16le")
-            },
-            ProbeStream::new(2, StreamKind::Subtitle, "subrip"),
-        ],
-    };
+    let probe = probe_file(&clip).await;
     (clip, probe)
 }
 
-fn profiles() -> BTreeMap<String, EncoderProfile> {
+/// Probt mit dem gemeinsamen `Prober`, wie es auch der Job-Ablauf tut.
+async fn probe_file(path: &Path) -> ProbeInfo {
+    Prober::new(FfprobeRunner::new())
+        .probe(path)
+        .await
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// Profile aus der Fixture, die wie in Produktion durch `effective_config` läuft.
+fn profiles() -> BTreeMap<String, Backend> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profiles.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    let cfg: EncoderConfig = effective_config(Some(&std::fs::read(path).unwrap())).unwrap();
+    cfg.profiles
+        .iter()
+        .map(|(name, p)| (name.to_string(), Backend::from_profile(p).unwrap()))
+        .collect()
 }
 
 /// Streams der Ausgabe als (codec_type, codec_name, codec_tag_string).
@@ -162,19 +159,15 @@ fn mp4_atoms(file: &Path) -> Vec<String> {
 }
 
 /// Plant und führt aus, prüft Ergebnis nach 6.5 und Dekodierbarkeit (6.6).
-async fn encode_and_verify(profile: &EncoderProfile, tools: ToolPaths, expect_codec: &str) {
+async fn encode_and_verify(profile: &Backend, tools: ToolPaths, expect_codec: &str) {
     let dir = tempfile::tempdir().unwrap();
-    let (clip, probe) = make_clip(dir.path());
+    let (clip, probe) = make_clip(dir.path()).await;
     let workdir = dir.path().join("work");
     std::fs::create_dir(&workdir).unwrap();
-    let config = EncoderConfig {
-        tools: tools.clone(),
-        ..Default::default()
-    };
     let p = plan(
         profile,
         &probe,
-        &config,
+        &EncoderConfig::default(),
         &PlanIo {
             input: clip,
             workdir,
@@ -338,13 +331,12 @@ async fn failure_reports_stderr_excerpt() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let probe = ProbeInfo {
-        duration_s: Some(3.0),
-        streams: vec![ProbeStream::new(0, StreamKind::Video, "h264")],
-        ..Default::default()
-    };
+    let probe = vp_common::probe::parse_probe_json(include_bytes!(
+        "../../common/tests/fixtures/probe/h264_mp4.json"
+    ))
+    .unwrap();
     let p = plan(
-        &EncoderProfile::Remux,
+        &Backend::Remux,
         &probe,
         &EncoderConfig::default(),
         &PlanIo {
@@ -399,9 +391,112 @@ async fn detects_real_ffmpeg() {
     assert!(caps.ffmpeg_encoders.contains("aac"));
     assert!(caps.ffmpeg_encoders.contains("mov_text"));
     assert_eq!(caps.svtav1_version, None);
-    assert!(caps.supports_profile(&EncoderProfile::Remux).is_ok());
+    assert!(caps.supports_profile(&Backend::Remux).is_ok());
     assert!(
         caps.supports_profile(&profiles()["av1-svt-essential"])
             .is_err()
     );
+}
+
+/// MP4 mit Coverbild (`attached_pic`) als zweitem Videostream. Der MP4-Muxer legt
+/// angehängte Bilder hinter das Video; ein Quell-Layout mit vorangestelltem
+/// Cover lässt sich mit ffmpeg nicht erzeugen (die Reihenfolge deckt der
+/// Unit-Test `video_uses_capital_v_to_skip_cover` ab).
+fn make_clip_with_cover(dir: &Path) -> PathBuf {
+    let cover = dir.join("cover.jpg");
+    run(Command::new("ffmpeg").args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=red:size=64x64",
+        "-frames:v",
+        "1",
+        cover.to_str().unwrap(),
+    ]));
+    let clip = dir.join("with-cover.mp4");
+    run(Command::new("ffmpeg").args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        cover.to_str().unwrap(),
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x240:rate=25:duration=2",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000:duration=2",
+        "-map",
+        "0:v",
+        "-map",
+        "1:v",
+        "-map",
+        "2:a",
+        "-c:v:0",
+        "mjpeg",
+        "-disposition:v:0",
+        "attached_pic",
+        "-c:v:1",
+        "mpeg4",
+        "-c:a",
+        "aac",
+        clip.to_str().unwrap(),
+    ]));
+    clip
+}
+
+/// Mit Coverbild im Original entsteht genau ein Videostream, nämlich das Hauptvideo (`0:V:0`).
+#[tokio::test]
+async fn cover_art_not_used_as_video() {
+    if !have_ffmpeg(&["libx265", "aac", "mov_text"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let clip = make_clip_with_cover(dir.path());
+    let streams = probe_output(&clip);
+    assert!(
+        streams.iter().any(|s| s.0 == "video" && s.1 == "mjpeg"),
+        "Coverbild fehlt im Original: {streams:?}"
+    );
+    let probe = probe_file(&clip).await;
+    assert_eq!(probe.video_codec, "mpeg4");
+
+    let mut profiles = profiles();
+    for name in ["hevc-x265", "remux"] {
+        let profile = profiles.remove(name).unwrap_or(Backend::Remux);
+        let workdir = dir.path().join(name);
+        std::fs::create_dir(&workdir).unwrap();
+        let p = plan(
+            &profile,
+            &probe,
+            &EncoderConfig::default(),
+            &PlanIo {
+                input: clip.clone(),
+                workdir,
+            },
+        )
+        .unwrap();
+        execute_plan(
+            &TokioProcessRunner::new(ToolPaths::default()),
+            &p,
+            &mut |_| {},
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+
+        let out = probe_output(&p.output);
+        let videos: Vec<_> = out.iter().filter(|s| s.0 == "video").collect();
+        assert_eq!(videos.len(), 1, "{name}: {out:?}");
+        let expect = if name == "remux" { "mpeg4" } else { "hevc" };
+        assert_eq!(videos[0].1, expect, "{name}");
+        assert_eq!(out.iter().filter(|s| s.0 == "audio").count(), 1, "{name}");
+    }
 }
