@@ -15,7 +15,10 @@ use serde_json::Value;
 use tower::ServiceExt;
 use vp_catalog::api::auth::{Auth, AuthConfig, Clock};
 use vp_catalog::api::{self, AppState};
+use vp_catalog::db::videos::StuckPolicy;
 use vp_catalog::db::{self, Writer};
+use vp_catalog::thumbnails::{FrameExtractor, FrameFuture, ThumbnailService};
+use vp_common::paths::StorageRoot;
 
 pub const USER: &str = "admin";
 pub const PASSWORD: &str = "correct horse";
@@ -36,17 +39,66 @@ impl TestClock {
     }
 }
 
+/// Ersatz für ffmpeg: liefert ein Mini-JPEG und zählt die Aufrufe.
+#[derive(Default)]
+pub struct MockExtractor {
+    pub calls: std::sync::atomic::AtomicUsize,
+}
+
+impl FrameExtractor for MockExtractor {
+    fn extract<'a>(&'a self, _: &'a std::path::Path, _: f64, _: u32) -> FrameFuture<'a> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(vec![0xFF, 0xD8, 0xFF, 0xD9]) })
+    }
+}
+
+/// Simuliert eine ffmpeg-Zeitüberschreitung.
+pub struct TimeoutExtractor;
+
+impl FrameExtractor for TimeoutExtractor {
+    fn extract<'a>(&'a self, _: &'a std::path::Path, _: f64, _: u32) -> FrameFuture<'a> {
+        Box::pin(async { Err(vp_catalog::thumbnails::ThumbError::Timeout) })
+    }
+}
+
 pub struct TestApp {
     pub router: Router,
     pub writer: Writer,
     pub clock: TestClock,
+    pub extractor: Arc<MockExtractor>,
+    _thumb_dir: tempfile::TempDir,
 }
 
 pub fn test_app() -> TestApp {
-    test_app_with_web(None)
+    build_app(None, None, None)
 }
 
 pub fn test_app_with_web(web_dir: Option<std::path::PathBuf>) -> TestApp {
+    build_app(web_dir, None, None)
+}
+
+/// App mit Medienwurzel `storage_root` für die Vorschaubilder.
+pub fn test_app_with_storage(storage_root: &std::path::Path) -> TestApp {
+    build_app(None, Some(StorageRoot::new(storage_root).unwrap()), None)
+}
+
+/// Wie [`test_app_with_storage`], aber mit eigenem Extractor (`TestApp::extractor` zählt dann nicht).
+pub fn test_app_with_storage_extractor(
+    storage_root: &std::path::Path,
+    extractor: Arc<dyn FrameExtractor>,
+) -> TestApp {
+    build_app(
+        None,
+        Some(StorageRoot::new(storage_root).unwrap()),
+        Some(extractor),
+    )
+}
+
+fn build_app(
+    web_dir: Option<std::path::PathBuf>,
+    storage_root: Option<StorageRoot>,
+    custom: Option<Arc<dyn FrameExtractor>>,
+) -> TestApp {
     let (writer, readers) = db::open_in_memory(2).unwrap();
     // Schwache Parameter, damit die Tests schnell bleiben; der Hash enthält sie selbst.
     let salt = SaltString::encode_b64(b"0123456789abcdef").unwrap();
@@ -73,15 +125,25 @@ pub fn test_app_with_web(web_dir: Option<std::path::PathBuf>) -> TestApp {
         },
         clock.as_clock(),
     );
+    let extractor = Arc::new(MockExtractor::default());
+    let thumb_dir = tempfile::tempdir().unwrap();
     let state = AppState {
         readers: Arc::new(readers),
         auth: Arc::new(auth),
         started_at: std::time::Instant::now(),
+        thumbnails: Arc::new(ThumbnailService::new(
+            custom.unwrap_or_else(|| extractor.clone()),
+            thumb_dir.path().to_owned(),
+            storage_root,
+        )),
+        stuck_policy: Arc::new(StuckPolicy::default()),
     };
     TestApp {
         router: api::router(state, web_dir),
         writer,
         clock,
+        extractor,
+        _thumb_dir: thumb_dir,
     }
 }
 

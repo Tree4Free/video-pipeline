@@ -31,7 +31,13 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     // HTTP-Server und Laufzeit enden gemeinsam: Signal -> Token -> beide.
     let token = runtime.shutdown.clone();
-    let served = server::run(config, token.clone(), Some(runtime.js.clone())).await;
+    let served = server::run(
+        config,
+        runtime.storage_root.clone(),
+        token.clone(),
+        Some(runtime.js.clone()),
+    )
+    .await;
     token.cancel();
     runtime.run_until_shutdown().await?;
     served

@@ -11,6 +11,7 @@ pub mod model;
 pub mod paging;
 pub mod query;
 pub mod static_files;
+pub mod videos;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,12 +22,17 @@ use axum::middleware::from_fn_with_state;
 use axum::routing::{any, get};
 
 use crate::db::Readers;
+use crate::db::videos::StuckPolicy;
+use crate::thumbnails::ThumbnailService;
 
 #[derive(Clone)]
 pub struct AppState {
     pub readers: Arc<Readers>,
     pub auth: Arc<auth::Auth>,
     pub started_at: Instant,
+    pub thumbnails: Arc<ThumbnailService>,
+    /// Regeln für „hängende“ Videos (Design-Doc 10).
+    pub stuck_policy: Arc<StuckPolicy>,
 }
 
 /// Baut den kompletten Router: `/api/v1/*` (Rest-API) und die Web-UI für alle übrigen Pfade.
@@ -35,6 +41,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
     let protected = Router::new()
         .merge(auth::protected_routes())
         .merge(events::routes())
+        .merge(videos::routes())
         .layer(from_fn_with_state(state.clone(), auth::require_session));
 
     let v1 = Router::new()

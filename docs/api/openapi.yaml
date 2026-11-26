@@ -389,6 +389,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VideoDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -414,6 +416,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EventPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -456,8 +460,12 @@ paths:
                 contentMediaType: image/jpeg
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /videos/{video_id}/jobs/retry:
     post:
       tags: [videos]
@@ -1767,6 +1775,17 @@ components:
             $ref: '#/components/schemas/Problem'
     TooManyRequests:
       description: Zu viele Anmeldeversuche
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+    ServiceUnavailable:
+      description: Vorübergehend nicht verfügbar (z. B. ffmpeg-Zeitüberschreitung); später erneut versuchen
       headers:
         Retry-After:
           schema:
