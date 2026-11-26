@@ -2,7 +2,9 @@
 //!
 //! Siehe docs/design-doc.md und crates/analyzer/README.md.
 
+use anyhow::Context as _;
 use clap::Parser;
+use vp_analyzer::lock::InstanceLock;
 use vp_common::generated::ServiceName;
 use vp_common::nats::StreamSetup;
 use vp_common::runtime::{Runtime, RuntimeArgs, ServiceInfo};
@@ -18,6 +20,13 @@ struct Cli {
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     vp_common::telemetry::init("analyzer")?;
+    // Genau eine Instanz: Sperre vor dem Verbinden holen und bis zum Ende halten.
+    let storage_root = cli
+        .runtime
+        .storage_root
+        .clone()
+        .context("VP_STORAGE_ROOT ist nicht gesetzt")?;
+    let _lock = InstanceLock::acquire(&storage_root.join("work"))?;
     let runtime = Runtime::start(
         ServiceInfo {
             service: ServiceName::Analyzer,
@@ -27,7 +36,5 @@ async fn main() -> anyhow::Result<()> {
         cli.runtime,
     )
     .await?;
-    // Fachlogik folgt in eigenen Issues.
-    runtime.run_until_shutdown().await?;
-    Ok(())
+    vp_analyzer::service::run(runtime).await
 }
