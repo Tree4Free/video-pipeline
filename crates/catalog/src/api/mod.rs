@@ -15,6 +15,7 @@ pub mod model;
 pub mod paging;
 pub mod query;
 pub mod rejects;
+pub mod services;
 pub mod static_files;
 pub mod videos;
 
@@ -42,7 +43,9 @@ pub struct AppState {
     /// Regeln für „hängende“ Videos (Design-Doc 10).
     pub stuck_policy: Arc<StuckPolicy>,
     /// Live-Fortschritt laufender Encodes (Dashboard).
-    pub progress: Arc<dyn crate::progress::ProgressSource>,
+    pub progress: Arc<crate::live::progress::LiveProgress>,
+    /// Service-Instanzen aus Heartbeats.
+    pub services: Arc<crate::live::services::ServiceRegistry>,
 }
 
 /// Baut den kompletten Router: `/api/v1/*` (Rest-API) und die Web-UI für alle übrigen Pfade.
@@ -56,6 +59,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .merge(dashboard::routes())
         .merge(duplicates::routes())
         .merge(rejects::routes())
+        .merge(services::routes())
         .layer(from_fn_with_state(state.clone(), auth::require_session));
 
     let v1 = Router::new()

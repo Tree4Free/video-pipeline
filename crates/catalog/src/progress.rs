@@ -1,7 +1,7 @@
 //! Live-Fortschritt laufender Encodes (nicht persistent).
 //!
 //! Das Dashboard liest ihn über [`ProgressSource`]; die echte Quelle (`vp.encode.progress`)
-//! liefert #14. Bis dahin ist [`NoProgress`] eingestellt.
+//! ist [`crate::live::progress::LiveProgress`]. [`NoProgress`] gilt ohne NATS.
 
 use serde::Serialize;
 

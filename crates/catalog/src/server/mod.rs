@@ -14,6 +14,8 @@ use crate::api::auth::{Auth, AuthConfig};
 use crate::api::{self, AppState};
 use crate::db;
 use crate::db::videos::StuckPolicy;
+use crate::live::progress::LiveProgress;
+use crate::live::services::ServiceRegistry;
 use crate::thumbnails::{FfmpegExtractor, ThumbnailService};
 use config::ServerConfig;
 use tokio_util::sync::CancellationToken;
@@ -47,6 +49,7 @@ pub async fn run(
     shutdown: CancellationToken,
     js: Option<async_nats::jetstream::Context>,
     publisher: Option<vp_common::nats::Publisher>,
+    client: Option<async_nats::Client>,
 ) -> anyhow::Result<()> {
     if let Some(parent) = config.db.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
@@ -63,8 +66,15 @@ pub async fn run(
         },
         Arc::new(SystemTime::now),
     );
+    let readers = Arc::new(readers);
+    let clock = crate::live::system_clock();
+    let services = Arc::new(ServiceRegistry::new(
+        clock.clone(),
+        config.service_offline_factor,
+    ));
+    let progress = Arc::new(LiveProgress::new(readers.clone(), clock));
     let state = AppState {
-        readers: Arc::new(readers),
+        readers,
         auth: Arc::new(auth),
         started_at: Instant::now(),
         commands: match publisher {
@@ -78,7 +88,8 @@ pub async fn run(
             storage_root,
         )),
         stuck_policy: Arc::new(StuckPolicy::default()),
-        progress: Arc::new(crate::progress::NoProgress),
+        progress: progress.clone(),
+        services: services.clone(),
     };
     if !config.web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %config.web_dir.display(), "web UI not found; serving API only");
@@ -89,6 +100,15 @@ pub async fn run(
         tokio::spawn(async move {
             if let Err(e) = crate::projection::consumer::run(js, w, t).await {
                 tracing::error!(error = %e, "event consumer stopped");
+            }
+        })
+    });
+    // Live-Daten (Heartbeats, Fortschritt); ohne NATS bleiben die Listen leer.
+    let live = client.map(|client| {
+        let (s, p, t) = (services, progress, shutdown.clone());
+        tokio::spawn(async move {
+            if let Err(e) = crate::live::subscriber::run(client, s, p, t).await {
+                tracing::error!(error = %e, "live subscriber stopped");
             }
         })
     });
@@ -106,9 +126,12 @@ pub async fn run(
         async move { shutdown.cancelled().await }
     })
     .await?;
+    shutdown.cancel();
     if let Some(c) = consumer {
-        shutdown.cancel();
         let _ = c.await;
+    }
+    if let Some(l) = live {
+        let _ = l.await;
     }
     Ok(())
 }

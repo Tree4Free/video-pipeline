@@ -10,6 +10,7 @@ use super::AppState;
 use super::error::ApiError;
 use super::query::QueryParams;
 use crate::db::{dashboard, videos};
+use crate::progress::ProgressSource;
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/dashboard", get(get_dashboard))

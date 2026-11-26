@@ -54,6 +54,10 @@ pub struct ServerArgs {
     /// `Secure`-Attribut am Cookie setzen (nur hinter HTTPS sinnvoll).
     #[arg(long, env = "VP_CATALOG_SECURE_COOKIE")]
     pub secure_cookie: bool,
+    /// Eine Service-Instanz gilt als `offline`, wenn ihr letzter Heartbeat älter ist als
+    /// dieses Vielfache ihres Heartbeat-Intervalls.
+    #[arg(long, env = "VP_SERVICE_OFFLINE_FACTOR", default_value_t = 3.0)]
+    pub service_offline_factor: f64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -64,6 +68,8 @@ pub enum ConfigError {
     InvalidPasswordHash(String),
     #[error("session TTL must be at least one hour")]
     InvalidTtl,
+    #[error("service offline factor must be a finite number >= 1")]
+    InvalidOfflineFactor,
 }
 
 /// Geprüfte Konfiguration.
@@ -77,6 +83,7 @@ pub struct ServerConfig {
     pub password_hash: String,
     pub session_ttl: Duration,
     pub secure_cookie: bool,
+    pub service_offline_factor: f64,
 }
 
 impl ServerArgs {
@@ -89,6 +96,9 @@ impl ServerArgs {
         PasswordHash::new(&hash).map_err(|e| ConfigError::InvalidPasswordHash(e.to_string()))?;
         if self.session_ttl_hours == 0 {
             return Err(ConfigError::InvalidTtl);
+        }
+        if !self.service_offline_factor.is_finite() || self.service_offline_factor < 1.0 {
+            return Err(ConfigError::InvalidOfflineFactor);
         }
         let thumb_dir = self.thumb_dir.unwrap_or_else(|| {
             self.db
@@ -105,6 +115,7 @@ impl ServerArgs {
             password_hash: hash,
             session_ttl: Duration::from_secs(self.session_ttl_hours * 3600),
             secure_cookie: self.secure_cookie,
+            service_offline_factor: self.service_offline_factor,
         })
     }
 }
@@ -130,6 +141,17 @@ mod tests {
     }
 
     #[test]
+    fn offline_factor_below_one_fails() {
+        let hash = "$argon2id$v=19$m=8,t=1,p=1$c29tZXNhbHQ$YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo";
+        let mut a = args();
+        a.service_offline_factor = 0.5;
+        assert!(matches!(
+            a.into_config(Some(hash.into())),
+            Err(ConfigError::InvalidOfflineFactor)
+        ));
+    }
+
+    #[test]
     fn invalid_phc_string_fails() {
         assert!(matches!(
             args().into_config(Some("not-a-hash".into())),
@@ -144,6 +166,7 @@ mod tests {
         assert_eq!(c.bind.to_string(), "127.0.0.1:8080");
         assert_eq!(c.session_ttl, Duration::from_secs(12 * 3600));
         assert_eq!(c.user, "admin");
+        assert_eq!(c.service_offline_factor, 3.0);
         assert_eq!(c.thumb_dir, std::path::Path::new("/data/catalog/thumbs"));
     }
 }

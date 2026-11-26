@@ -1689,6 +1689,7 @@ export interface operations {
                     "application/json": components["schemas"]["ServiceInstance"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };

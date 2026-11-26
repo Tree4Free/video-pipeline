@@ -104,6 +104,8 @@ pub struct TestApp {
     pub clock: TestClock,
     pub extractor: Arc<MockExtractor>,
     pub publisher: Arc<MockPublisher>,
+    pub services: Arc<vp_catalog::live::services::ServiceRegistry>,
+    pub progress: Arc<vp_catalog::live::progress::LiveProgress>,
     _thumb_dir: tempfile::TempDir,
 }
 
@@ -182,8 +184,21 @@ fn build_app(
         fail: Default::default(),
     });
     let thumb_dir = tempfile::tempdir().unwrap();
+    let readers = Arc::new(readers);
+    let live_clock: vp_catalog::live::Clock = {
+        let c = clock.clone();
+        Arc::new(move || UNIX_EPOCH + Duration::from_secs(c.0.load(Ordering::SeqCst)))
+    };
+    let services = Arc::new(vp_catalog::live::services::ServiceRegistry::new(
+        live_clock.clone(),
+        3.0,
+    ));
+    let progress = Arc::new(vp_catalog::live::progress::LiveProgress::new(
+        readers.clone(),
+        live_clock,
+    ));
     let state = AppState {
-        readers: Arc::new(readers),
+        readers,
         auth: Arc::new(auth),
         started_at: std::time::Instant::now(),
         thumbnails: Arc::new(ThumbnailService::new(
@@ -192,7 +207,8 @@ fn build_app(
             storage_root,
         )),
         stuck_policy: Arc::new(StuckPolicy::default()),
-        progress: Arc::new(vp_catalog::progress::NoProgress),
+        progress: progress.clone(),
+        services: services.clone(),
         commands: commands.unwrap_or_else(|| publisher.clone()),
         idempotency: Arc::default(),
     };
@@ -202,6 +218,8 @@ fn build_app(
         clock,
         extractor,
         publisher,
+        services,
+        progress,
         _thumb_dir: thumb_dir,
     }
 }
