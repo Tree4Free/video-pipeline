@@ -78,6 +78,7 @@ pub async fn run(
             storage_root,
         )),
         stuck_policy: Arc::new(StuckPolicy::default()),
+        progress: Arc::new(crate::progress::NoProgress),
     };
     if !config.web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %config.web_dir.display(), "web UI not found; serving API only");

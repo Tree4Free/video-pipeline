@@ -6,12 +6,15 @@
 pub mod actions;
 pub mod auth;
 pub mod commands;
+pub mod dashboard;
+pub mod duplicates;
 pub mod error;
 pub mod events;
 pub mod health;
 pub mod model;
 pub mod paging;
 pub mod query;
+pub mod rejects;
 pub mod static_files;
 pub mod videos;
 
@@ -38,6 +41,8 @@ pub struct AppState {
     pub thumbnails: Arc<ThumbnailService>,
     /// Regeln für „hängende“ Videos (Design-Doc 10).
     pub stuck_policy: Arc<StuckPolicy>,
+    /// Live-Fortschritt laufender Encodes (Dashboard).
+    pub progress: Arc<dyn crate::progress::ProgressSource>,
 }
 
 /// Baut den kompletten Router: `/api/v1/*` (Rest-API) und die Web-UI für alle übrigen Pfade.
@@ -48,6 +53,9 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .merge(events::routes())
         .merge(actions::routes())
         .merge(videos::routes())
+        .merge(dashboard::routes())
+        .merge(duplicates::routes())
+        .merge(rejects::routes())
         .layer(from_fn_with_state(state.clone(), auth::require_session));
 
     let v1 = Router::new()

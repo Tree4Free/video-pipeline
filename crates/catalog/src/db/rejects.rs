@@ -117,27 +117,43 @@ pub fn set_resolved(conn: &Connection, id: i64, resolution: RejectResolution) ->
     Ok(n == 1)
 }
 
+/// Filter auf den Bearbeitungsstand eines Rejects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResolvedFilter {
+    /// Nur offene (`resolved IS NULL`).
+    Open,
+    Retried,
+    Deleted,
+    /// Kein Filter.
+    #[default]
+    Any,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RejectFilter {
-    /// Nur offene (`resolved IS NULL`).
-    pub unresolved_only: bool,
+    pub resolved: ResolvedFilter,
     pub service: Option<String>,
-    pub reason_code: Option<String>,
+    /// Leer = alle Gründe.
+    pub reason_codes: Vec<String>,
     pub video_id: Option<i64>,
 }
 
 /// Seitenweise Liste, neueste zuerst.
 pub fn list(conn: &Connection, filter: &RejectFilter, page: PageRequest) -> Result<Page<Reject>> {
     let mut w = Where::default();
-    if filter.unresolved_only {
-        w.raw("resolved IS NULL", std::iter::empty::<Value>());
+    match filter.resolved {
+        ResolvedFilter::Open => w.raw("resolved IS NULL", std::iter::empty::<Value>()),
+        ResolvedFilter::Retried => w.eq("resolved", RejectResolution::Retried.as_str().to_owned()),
+        ResolvedFilter::Deleted => w.eq("resolved", RejectResolution::Deleted.as_str().to_owned()),
+        ResolvedFilter::Any => {}
     }
     if let Some(s) = &filter.service {
         w.eq("service", s.clone());
     }
-    if let Some(c) = &filter.reason_code {
-        w.eq("reason_code", c.clone());
-    }
+    w.any_of(
+        "reason_code",
+        filter.reason_codes.iter().map(|c| Value::Text(c.clone())),
+    );
     if let Some(v) = filter.video_id {
         w.eq("video_id", v);
     }
@@ -220,7 +236,7 @@ mod tests {
         assert_eq!(ids(RejectFilter::default()), [r2, r1]);
         assert_eq!(
             ids(RejectFilter {
-                unresolved_only: true,
+                resolved: ResolvedFilter::Open,
                 ..Default::default()
             }),
             [r2]
@@ -234,7 +250,7 @@ mod tests {
         );
         assert_eq!(
             ids(RejectFilter {
-                reason_code: Some("ENCODE_FAILED".into()),
+                reason_codes: vec!["ENCODE_FAILED".into()],
                 video_id: Some(v),
                 ..Default::default()
             }),
