@@ -15,6 +15,10 @@ pub enum ApiError {
     Unauthorized,
     #[error("not found")]
     NotFound,
+    #[error("not found: {0}")]
+    NotFoundDetail(String),
+    #[error("service unavailable, retry in {retry_after_s}s")]
+    Unavailable { retry_after_s: u64 },
     #[error("too many requests, retry in {retry_after_s}s")]
     TooManyRequests { retry_after_s: u64 },
     #[error("internal error: {0}")]
@@ -44,6 +48,12 @@ impl ApiError {
                 StatusCode::NOT_FOUND,
                 "Not Found",
                 "no such resource".into(),
+            ),
+            ApiError::NotFoundDetail(m) => (StatusCode::NOT_FOUND, "Not Found", m.clone()),
+            ApiError::Unavailable { retry_after_s } => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Service Unavailable",
+                format!("temporarily unavailable, retry in {retry_after_s} s"),
             ),
             ApiError::TooManyRequests { retry_after_s } => (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -77,7 +87,9 @@ impl IntoResponse for ApiError {
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/problem+json"),
         );
-        if let ApiError::TooManyRequests { retry_after_s } = self {
+        if let ApiError::TooManyRequests { retry_after_s }
+        | ApiError::Unavailable { retry_after_s } = self
+        {
             resp.headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_s));
         }
