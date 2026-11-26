@@ -7,5 +7,6 @@ pub mod db;
 pub mod live;
 pub mod progress;
 pub mod projection;
+pub mod queries;
 pub mod server;
 pub mod thumbnails;

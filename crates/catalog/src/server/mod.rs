@@ -49,7 +49,7 @@ pub async fn run(
     shutdown: CancellationToken,
     js: Option<async_nats::jetstream::Context>,
     publisher: Option<vp_common::nats::Publisher>,
-    client: Option<async_nats::Client>,
+    nats: Option<async_nats::Client>,
 ) -> anyhow::Result<()> {
     if let Some(parent) = config.db.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
@@ -74,7 +74,7 @@ pub async fn run(
     ));
     let progress = Arc::new(LiveProgress::new(readers.clone(), clock));
     let state = AppState {
-        readers,
+        readers: readers.clone(),
         auth: Arc::new(auth),
         started_at: Instant::now(),
         commands: match publisher {
@@ -104,11 +104,20 @@ pub async fn run(
         })
     });
     // Live-Daten (Heartbeats, Fortschritt); ohne NATS bleiben die Listen leer.
-    let live = client.map(|client| {
+    let live = nats.clone().map(|client| {
         let (s, p, t) = (services, progress, shutdown.clone());
         tokio::spawn(async move {
             if let Err(e) = crate::live::subscriber::run(client, s, p, t).await {
                 tracing::error!(error = %e, "live subscriber stopped");
+            }
+        })
+    });
+    // NATS-Abfragen (Hash-Export, Video, Künstlerliste) für andere Services.
+    let responder = nats.map(|client| {
+        let (r, t) = (readers.clone(), shutdown.clone());
+        tokio::spawn(async move {
+            if let Err(e) = crate::queries::run(client, r, t).await {
+                tracing::error!(error = %e, "query responder stopped");
             }
         })
     });
@@ -132,6 +141,9 @@ pub async fn run(
     }
     if let Some(l) = live {
         let _ = l.await;
+    }
+    if let Some(r) = responder {
+        let _ = r.await;
     }
     Ok(())
 }

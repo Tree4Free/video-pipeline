@@ -1,0 +1,202 @@
+# TrueNAS-Scale Custom App der Video-Pipeline (Issue #16, Design-Doc 11.1).
+# Einrichtung: README.md. Variablen: vp.env.example (als `.env` bzw. `--env-file` verwenden).
+#
+# Secrets landen nur in den Services, die sie brauchen (kein gemeinsames env_file).
+name: video-pipeline
+
+x-vp-common: &vp-common
+  user: "${VP_UID:-568}:${VP_GID:-568}"
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+x-vp-env: &vp-env
+  RUST_LOG: ${RUST_LOG:-info}
+  VP_NATS_URL: ${VP_NATS_URL:-tls://nats:4222}
+  VP_NATS_CA_FILE: /etc/nats-tls/ca.pem
+  VP_STORAGE_ROOT: /data
+
+x-vp-data: &vp-data ${VP_VIDEOS_DATASET:?}:/data
+x-vp-tls: &vp-tls ${VP_APPS_DATASET:?}/tls:/etc/nats-tls:ro
+
+x-vp-after-init: &vp-after-init
+  nats:
+    condition: service_healthy
+  storage-init:
+    condition: service_completed_successfully
+
+services:
+  # Legt einmalig die Ordnerstruktur an (Design-Doc 3.2); läuft als einziger Dienst als root.
+  storage-init:
+    image: alpine:3.22
+    user: "0:0"
+    restart: "no"
+    command: ["sh", "/init-storage.sh"]
+    environment:
+      VP_UID: ${VP_UID:-568}
+      VP_GID: ${VP_GID:-568}
+      VP_DATA_DIR: /data
+    volumes:
+      - *vp-data
+      - ./init-storage.sh:/init-storage.sh:ro
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
+  nats:
+    <<: *vp-common
+    image: nats:2.12.15-alpine
+    command: ["-c", "/etc/nats/${VP_NATS_CONFIG:-nats-tls.conf}"]
+    environment:
+      GOMEMLIMIT: 200MiB
+      VP_NATS_TLS_CERT: /etc/nats-tls/server.pem
+      VP_NATS_TLS_KEY: /etc/nats-tls/server-key.pem
+      # Server-seitig bcrypt-Hashes (Klartext geht nur an den jeweiligen Client)
+      VP_NATS_SYS_PASSWORD: ${VP_NATS_SYS_PASSWORD:?}
+      VP_NATS_ADMIN_PASSWORD: ${VP_NATS_ADMIN_PASSWORD:?}
+      VP_NATS_ANALYZER_PASSWORD: ${VP_NATS_ANALYZER_PASSWORD:?}
+      VP_NATS_HASH_WORKER_PASSWORD: ${VP_NATS_HASH_WORKER_PASSWORD:?}
+      VP_NATS_MATCHER_PASSWORD: ${VP_NATS_MATCHER_PASSWORD:?}
+      VP_NATS_ENCODER_PASSWORD: ${VP_NATS_ENCODER_PASSWORD:?}
+      VP_NATS_SORTER_PASSWORD: ${VP_NATS_SORTER_PASSWORD:?}
+      VP_NATS_CATALOG_PASSWORD: ${VP_NATS_CATALOG_PASSWORD:?}
+    ports:
+      - "${VP_LAN_IP:?}:4222:4222"
+      - "127.0.0.1:8222:8222"
+    volumes:
+      - ${VP_APPS_DATASET:?}/nats:/var/lib/nats
+      - ${VP_NATS_CONFIG_DIR:-../nats}:/etc/nats:ro
+      - *vp-tls
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  catalog:
+    <<: *vp-common
+    image: ${VP_IMAGE_PREFIX:-ghcr.io/tree4free/video-pipeline}/catalog:${VP_VERSION:-latest}
+    depends_on: *vp-after-init
+    environment:
+      <<: *vp-env
+      VP_NATS_USER: catalog
+      VP_NATS_PASSWORD: ${VP_NATS_CATALOG_CLIENT_PASSWORD:?}
+      VP_CATALOG_BIND: 0.0.0.0:8080
+      VP_CATALOG_DB: /var/lib/vp/catalog.db
+      VP_CATALOG_WEB_DIR: /usr/share/vp/web
+      VP_CATALOG_USER: ${VP_CATALOG_USER:-admin}
+      VP_CATALOG_PASSWORD_HASH: ${VP_CATALOG_PASSWORD_HASH:?}
+    ports:
+      - "${VP_LAN_IP:?}:${VP_UI_PORT:-8080}:8080"
+    volumes:
+      - *vp-data
+      - *vp-tls
+      - ${VP_APPS_DATASET:?}/catalog:/var/lib/vp
+      # Web-UI (web/dist) liegt noch nicht im Image: Build-Ausgabe nach apps/vp/web kopieren
+      - ${VP_APPS_DATASET:?}/web:/usr/share/vp/web:ro
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  analyzer:
+    <<: *vp-common
+    image: ${VP_IMAGE_PREFIX:-ghcr.io/tree4free/video-pipeline}/analyzer:${VP_VERSION:-latest}
+    depends_on: *vp-after-init
+    environment:
+      <<: *vp-env
+      VP_NATS_USER: analyzer
+      VP_NATS_PASSWORD: ${VP_NATS_ANALYZER_CLIENT_PASSWORD:?}
+    volumes:
+      - *vp-data
+      - *vp-tls
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  hash-worker:
+    <<: *vp-common
+    image: ${VP_IMAGE_PREFIX:-ghcr.io/tree4free/video-pipeline}/hash-service:${VP_VERSION:-latest}
+    command: ["worker"]
+    depends_on: *vp-after-init
+    environment:
+      <<: *vp-env
+      VP_NATS_USER: hash-worker
+      VP_NATS_PASSWORD: ${VP_NATS_HASH_WORKER_CLIENT_PASSWORD:?}
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    group_add:
+      - "${VP_RENDER_GID:?}"
+    volumes:
+      - ${VP_VIDEOS_DATASET:?}:/data:ro
+      - *vp-tls
+    deploy:
+      resources:
+        limits:
+          cpus: "3"
+          memory: 512M
+
+  matcher:
+    <<: *vp-common
+    image: ${VP_IMAGE_PREFIX:-ghcr.io/tree4free/video-pipeline}/hash-service:${VP_VERSION:-latest}
+    command: ["matcher"]
+    depends_on: *vp-after-init
+    environment:
+      <<: *vp-env
+      VP_NATS_USER: matcher
+      VP_NATS_PASSWORD: ${VP_NATS_MATCHER_CLIENT_PASSWORD:?}
+    volumes:
+      - ${VP_APPS_DATASET:?}/matcher:/state
+      - *vp-tls
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+  sorter:
+    <<: *vp-common
+    image: ${VP_IMAGE_PREFIX:-ghcr.io/tree4free/video-pipeline}/sorter:${VP_VERSION:-latest}
+    depends_on: *vp-after-init
+    environment:
+      <<: *vp-env
+      VP_NATS_USER: sorter
+      VP_NATS_PASSWORD: ${VP_NATS_SORTER_CLIENT_PASSWORD:?}
+    volumes:
+      - *vp-data
+      - *vp-tls
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  # Optional: Encoder auf dem NAS (Quick Sync); Start mit `--profile qsv`.
+  encoder-qsv:
+    <<: *vp-common
+    profiles: ["qsv"]
+    image: ${VP_IMAGE_PREFIX:-ghcr.io/tree4free/video-pipeline}/encoder:${VP_VERSION:-latest}
+    depends_on: *vp-after-init
+    environment:
+      <<: *vp-env
+      VP_NATS_USER: encoder
+      VP_NATS_PASSWORD: ${VP_NATS_ENCODER_CLIENT_PASSWORD:?}
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    group_add:
+      - "${VP_RENDER_GID:?}"
+    volumes:
+      - *vp-data
+      - *vp-tls
+    deploy:
+      resources:
+        limits:
+          memory: 256M

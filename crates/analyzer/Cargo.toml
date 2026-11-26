@@ -11,6 +11,12 @@ rust-version.workspace = true
 vp-common = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
+fs4 = { workspace = true }
+futures = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio-util = { workspace = true }
+ulid = { workspace = true }
 notify = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
@@ -19,6 +25,8 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+sha2 = { workspace = true }
+jsonschema = { workspace = true }
 tempfile = { workspace = true }
 async-nats = { workspace = true }
 futures = { workspace = true }
