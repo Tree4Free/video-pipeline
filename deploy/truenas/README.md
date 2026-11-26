@@ -25,7 +25,7 @@ Betrieb der Pipeline auf dem NAS (Design-Doc 11.1, 3.2, 3.3). Enthalten:
 | Dataset | Zweck | recordsize | compression |
 |---|---|---|---|
 | `<pool>/videos` | **ein** Dataset für `inbox`, `work`, `staging`, `library`, `duplicates`, `rejected`, `trash` (atomare `rename`, Design-Doc 3.2) | `1M` | `lz4` |
-| `<pool>/apps/vp` | NATS-Daten, `catalog.db`, Index-Snapshot, TLS-Dateien | `16K` (SQLite) | `lz4` |
+| `<pool>/apps/vp` | NATS-Daten, `catalog.db`, Index-Snapshot, TLS-Dateien | `16K` (SQLite; Design-Doc 11.1) | `lz4` |
 
 Unterordner in `apps/vp`: `nats`, `nats-config`, `catalog`, `matcher`, `tls`, `web`.
 
@@ -33,6 +33,10 @@ Unterordner in `apps/vp`: `nats`, `nats-config`, `catalog`, `matcher`, `tls`, `w
 mkdir -p /mnt/<pool>/apps/vp/{nats,nats-config,catalog,matcher,tls,web}
 chown -R 568:568 /mnt/<pool>/apps/vp/{nats,catalog,matcher}
 ```
+
+Der NATS-Container läuft als 568: `tls/server-key.pem` muss für 568 lesbar sein (`chgrp 568` und Modus `0640`, nie weltlesbar).
+
+Optional: `apps/vp/catalog` als eigenes Dataset mit `16K` und den Rest (`nats`, `matcher`) mit `128K`, da NATS-Daten und Index-Snapshot größere Records bevorzugen.
 
 `apps/vp` bevorzugt auf SSD-Pool legen und regelmäßig per ZFS-Snapshot sichern (*Data Protection → Periodic Snapshot Tasks*; ergänzt das SQLite-Backup, #48).
 **Keine Unter-Datasets** für `videos` anlegen: sonst wird jedes Verschieben zu Kopieren + Löschen.
