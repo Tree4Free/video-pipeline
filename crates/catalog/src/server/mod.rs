@@ -47,6 +47,7 @@ pub async fn run(
     shutdown: CancellationToken,
     js: Option<async_nats::jetstream::Context>,
     publisher: Option<vp_common::nats::Publisher>,
+    nats: Option<async_nats::Client>,
 ) -> anyhow::Result<()> {
     if let Some(parent) = config.db.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
@@ -63,8 +64,9 @@ pub async fn run(
         },
         Arc::new(SystemTime::now),
     );
+    let readers = Arc::new(readers);
     let state = AppState {
-        readers: Arc::new(readers),
+        readers: readers.clone(),
         auth: Arc::new(auth),
         started_at: Instant::now(),
         commands: match publisher {
@@ -92,6 +94,15 @@ pub async fn run(
             }
         })
     });
+    // NATS-Abfragen (Hash-Export, Video, Künstlerliste) für andere Services.
+    let responder = nats.map(|client| {
+        let (r, t) = (readers.clone(), shutdown.clone());
+        tokio::spawn(async move {
+            if let Err(e) = crate::queries::run(client, r, t).await {
+                tracing::error!(error = %e, "query responder stopped");
+            }
+        })
+    });
     let app = api::router(state, Some(config.web_dir.clone()));
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
@@ -106,9 +117,12 @@ pub async fn run(
         async move { shutdown.cancelled().await }
     })
     .await?;
+    shutdown.cancel();
     if let Some(c) = consumer {
-        shutdown.cancel();
         let _ = c.await;
+    }
+    if let Some(r) = responder {
+        let _ = r.await;
     }
     Ok(())
 }
