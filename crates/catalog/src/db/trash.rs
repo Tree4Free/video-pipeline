@@ -87,6 +87,26 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<TrashEntry>> {
         .optional()?)
 }
 
+/// ULID des Sorters für den Eintrag (`None`, solange `vp.trash.added` nicht projiziert wurde).
+pub fn get_ulid(conn: &Connection, id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT trash_ulid FROM trash WHERE id = ?1", [id], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .optional()?
+        .flatten())
+}
+
+/// Setzt die ULID des Sorters (nur, wenn noch keine gesetzt ist). Liefert `false`, wenn der
+/// Eintrag fehlt oder schon eine ULID trägt.
+pub fn set_ulid(conn: &Connection, id: i64, ulid: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE trash SET trash_ulid = ?2 WHERE id = ?1 AND trash_ulid IS NULL",
+        params![id, ulid],
+    )?;
+    Ok(n == 1)
+}
+
 /// Vermerkt das endgültige Löschen. Liefert `false`, wenn der Eintrag nicht (mehr) im
 /// Papierkorb liegt.
 pub fn mark_purged(conn: &Connection, id: i64, at: &str) -> Result<bool> {
@@ -231,6 +251,20 @@ mod tests {
             }),
             [t1]
         );
+    }
+
+    #[test]
+    fn ulid_is_set_once() {
+        let conn = testutil::conn();
+        let t = insert(&conn, &entry("trash/a", "original", 1)).unwrap();
+        assert_eq!(get_ulid(&conn, t).unwrap(), None);
+        assert!(set_ulid(&conn, t, "01JD80A2B4C6D8E0F1G3H5J7K9").unwrap());
+        assert!(!set_ulid(&conn, t, "01JD80A2B4C6D8E0F1G3H5J7KA").unwrap());
+        assert_eq!(
+            get_ulid(&conn, t).unwrap().as_deref(),
+            Some("01JD80A2B4C6D8E0F1G3H5J7K9")
+        );
+        assert_eq!(get_ulid(&conn, 999).unwrap(), None);
     }
 
     #[test]

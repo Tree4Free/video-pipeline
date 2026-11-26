@@ -3,7 +3,9 @@
 //! Neue Bereiche liefern `fn routes() -> Router<AppState>` und werden in [`router`] im
 //! geschützten Teil eingehängt; Anmeldung und `401` übernimmt die Middleware.
 
+pub mod actions;
 pub mod auth;
+pub mod commands;
 pub mod error;
 pub mod events;
 pub mod health;
@@ -27,6 +29,9 @@ pub struct AppState {
     pub readers: Arc<Readers>,
     pub auth: Arc<auth::Auth>,
     pub started_at: Instant,
+    /// Veröffentlicht Commands auf NATS (ohne Verbindung: `503`).
+    pub commands: Arc<dyn commands::CommandPublisher>,
+    pub idempotency: Arc<commands::IdempotencyCache>,
 }
 
 /// Baut den kompletten Router: `/api/v1/*` (Rest-API) und die Web-UI für alle übrigen Pfade.
@@ -35,6 +40,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
     let protected = Router::new()
         .merge(auth::protected_routes())
         .merge(events::routes())
+        .merge(actions::routes())
         .layer(from_fn_with_state(state.clone(), auth::require_session));
 
     let v1 = Router::new()

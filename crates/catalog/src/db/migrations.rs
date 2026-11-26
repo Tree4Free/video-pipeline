@@ -10,7 +10,10 @@ use rusqlite::Connection;
 use super::{DbError, Result};
 
 /// Alle Migrationen in Reihenfolge.
-pub const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_initial.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/0001_initial.sql"),
+    include_str!("migrations/0002_trash_ulid.sql"),
+];
 
 /// Schema-Version, die dieses Programm erzeugt.
 pub fn latest_version() -> u32 {
@@ -170,6 +173,7 @@ mod tests {
             "idx_events_corr",
             "idx_events_type",
             "idx_videos_sha256",
+            "idx_trash_ulid",
             "idx_videos_status",
             "rejects",
             "sort_info",

@@ -42,6 +42,7 @@ pub async fn run(
     config: ServerConfig,
     shutdown: CancellationToken,
     js: Option<async_nats::jetstream::Context>,
+    publisher: Option<vp_common::nats::Publisher>,
 ) -> anyhow::Result<()> {
     if let Some(parent) = config.db.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
@@ -62,6 +63,11 @@ pub async fn run(
         readers: Arc::new(readers),
         auth: Arc::new(auth),
         started_at: Instant::now(),
+        commands: match publisher {
+            Some(p) => Arc::new(api::commands::NatsCommandPublisher::new(p)),
+            None => Arc::new(api::commands::UnavailableCommandPublisher::default()),
+        },
+        idempotency: Arc::default(),
     };
     if !config.web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %config.web_dir.display(), "web UI not found; serving API only");

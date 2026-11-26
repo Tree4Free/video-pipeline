@@ -62,6 +62,27 @@ pub fn insert(conn: &Connection, e: &EventRecord) -> Result<bool> {
 }
 
 /// Wurde das Event mit dieser ID schon gespeichert?
+/// Läuft ein Künstler-Vorlauf? Ja, wenn das letzte `artist.prerun` neuer ist als das letzte
+/// `artist.prerun_completed` (bzw. noch keines abgeschlossen wurde).
+pub fn artist_prerun_running(conn: &Connection) -> Result<bool> {
+    let last = |ty: &str| -> Result<Option<(String, String)>> {
+        Ok(conn
+            .query_row(
+                "SELECT time, id FROM events WHERE type = ?1 ORDER BY time DESC, id DESC LIMIT 1",
+                [ty],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    };
+    let started = last("artist.prerun")?;
+    let done = last("artist.prerun_completed")?;
+    Ok(match (started, done) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(s), Some(d)) => s > d,
+    })
+}
+
 pub fn exists(conn: &Connection, id: &str) -> Result<bool> {
     Ok(conn
         .query_row("SELECT 1 FROM events WHERE id = ?1", [id], |_| Ok(()))
