@@ -1,0 +1,61 @@
+{
+  "streams": [
+    {
+      "index": 0,
+      "codec_type": "video",
+      "codec_name": "h264",
+      "width": 1920,
+      "height": 1080,
+      "pix_fmt": "yuv420p",
+      "avg_frame_rate": "25/1",
+      "r_frame_rate": "25/1",
+      "disposition": {
+        "default": 1
+      }
+    },
+    {
+      "index": 1,
+      "codec_type": "audio",
+      "codec_name": "aac",
+      "channels": 2,
+      "sample_rate": "48000",
+      "bit_rate": "192000",
+      "disposition": {
+        "default": 1
+      }
+    },
+    {
+      "index": 2,
+      "codec_type": "audio",
+      "codec_name": "dts",
+      "channels": 6,
+      "sample_rate": "48000",
+      "bit_rate": "1500000",
+      "disposition": {}
+    },
+    {
+      "index": 3,
+      "codec_type": "subtitle",
+      "codec_name": "subrip",
+      "disposition": {}
+    },
+    {
+      "index": 4,
+      "codec_type": "subtitle",
+      "codec_name": "hdmv_pgs_subtitle",
+      "disposition": {}
+    },
+    {
+      "index": 5,
+      "codec_type": "attachment",
+      "codec_name": "ttf",
+      "disposition": {}
+    }
+  ],
+  "format": {
+    "format_name": "matroska,webm",
+    "duration": "600.0",
+    "size": "712500000",
+    "bit_rate": "9500000"
+  }
+}

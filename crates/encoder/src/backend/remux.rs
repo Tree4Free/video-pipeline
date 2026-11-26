@@ -2,9 +2,9 @@
 //! Wird auch bei `skip_if_already_efficient` verwendet.
 
 use super::{BackendBuild, BackendContext, EncoderBackend, ffmpeg_prelude, mismatch, path_arg};
-use crate::mapping::{MuxInputs, output_args};
+use crate::config::Backend;
+use crate::mapping::{MuxInputs, main_video_spec, output_args};
 use crate::plan::{PlanError, ProcessSpec, ProgressSource, Requirements, Step, Tool};
-use crate::profile::EncoderProfile;
 
 pub struct RemuxBackend;
 
@@ -13,24 +13,18 @@ impl EncoderBackend for RemuxBackend {
         "remux"
     }
 
-    fn requirements(&self, profile: &EncoderProfile) -> Result<Requirements, PlanError> {
+    fn requirements(&self, profile: &Backend) -> Result<Requirements, PlanError> {
         match profile {
-            EncoderProfile::Remux => Ok(Requirements::default().tool(Tool::Ffmpeg)),
+            Backend::Remux => Ok(Requirements::default().tool(Tool::Ffmpeg)),
             other => Err(mismatch(self.id(), other)),
         }
     }
 
     fn build(&self, ctx: &BackendContext<'_>) -> Result<BackendBuild, PlanError> {
-        if !matches!(ctx.profile, EncoderProfile::Remux) {
+        if !matches!(ctx.profile, Backend::Remux) {
             return Err(mismatch(self.id(), ctx.profile));
         }
-        let video_codec = ctx
-            .probe
-            .streams
-            .iter()
-            .find(|s| s.index == ctx.stream_map.video_index)
-            .map(|s| s.codec_name.clone())
-            .unwrap_or_default();
+        let video_codec = ctx.probe.video_codec.clone();
         let copy = ["-c:v".to_string(), "copy".to_string()];
 
         let mut args = ffmpeg_prelude(true);
@@ -38,7 +32,7 @@ impl EncoderBackend for RemuxBackend {
         args.extend(output_args(
             ctx.stream_map,
             &MuxInputs {
-                video: format!("0:{}", ctx.stream_map.video_index),
+                video: main_video_spec(0),
                 original_input: 0,
                 video_codec_args: &copy,
                 output_codec: &video_codec,
@@ -53,7 +47,7 @@ impl EncoderBackend for RemuxBackend {
                 pipeline: vec![ProcessSpec::new(Tool::Ffmpeg, args)],
                 progress: ProgressSource::FfmpegProgress {
                     process: 0,
-                    duration_s: ctx.probe.duration_s,
+                    duration_s: Some(ctx.probe.duration_s),
                 },
                 weight: 1.0,
             }],

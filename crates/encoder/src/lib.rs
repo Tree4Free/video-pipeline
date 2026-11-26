@@ -1,7 +1,7 @@
 //! vp-encoder: Encoding nach Profil (AV1/H.265), Dekodier-Prüfung.
 //!
-//! - [`profile`] – Profile und Encoder-Einstellungen (Design-Doc 6.4)
-//! - [`probe`] – Probe-Daten der Quelle (Eingabe der Planung)
+//! - [`config`] – Encoder-Konfiguration aus dem Schema, [`config::Backend`], [`config::ToolPaths`]
+//! - [`probe_ext`] – Hilfen über dem gemeinsamen `vp_common::probe::ProbeInfo`
 //! - [`plan()`] – reine Planung → [`EncodePlan`] (Prozesse, Mapping, Warnungen)
 //! - [`backend`] – `svtav1-essential`, `ffmpeg`, `remux`
 //! - [`mapping`] – MP4-Regeln (6.5)
@@ -11,10 +11,10 @@
 
 pub mod backend;
 pub mod capabilities;
+pub mod config;
 pub mod mapping;
 pub mod plan;
-pub mod probe;
-pub mod profile;
+pub mod probe_ext;
 pub mod progress;
 pub mod runner;
 pub mod verify;

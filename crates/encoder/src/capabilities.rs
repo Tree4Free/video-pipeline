@@ -15,8 +15,8 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::backend;
+use crate::config::{Backend, ToolPaths};
 use crate::plan::{PlanError, Requirements, Tool};
-use crate::profile::{EncoderProfile, ToolPaths};
 
 /// Zeitlimit für einen Erkennungsaufruf.
 const DETECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -135,7 +135,7 @@ impl Capabilities {
     /// Ob ein Profil auf dieser Maschine grundsätzlich ausführbar ist.
     /// Audio-/Untertitel-Encoder hängen von der Quelle ab und stehen in
     /// [`crate::EncodePlan::requirements`].
-    pub fn supports_profile(&self, profile: &EncoderProfile) -> Result<(), UnsupportedProfile> {
+    pub fn supports_profile(&self, profile: &Backend) -> Result<(), UnsupportedProfile> {
         let req = backend::backend_for(profile)?.requirements(profile)?;
         let missing = self.missing(&req);
         if missing.is_empty() {
@@ -217,7 +217,7 @@ pub async fn detect<I: ToolInvoker>(invoker: &I, tools: &ToolPaths) -> Capabilit
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::FfmpegSettings;
+    use crate::config::FfmpegProfile;
     use std::collections::HashMap;
 
     const ENCODERS: &str = "Encoders:
@@ -290,21 +290,23 @@ mod tests {
         }
     }
 
-    fn x265() -> EncoderProfile {
-        EncoderProfile::Ffmpeg(FfmpegSettings {
-            vcodec: "libx265".into(),
-            crf: Some(24),
-            preset: None,
-            pix_fmt: None,
-            quality: None,
-            global_quality: None,
-            tag: None,
-            extra_args: vec![],
-        })
+    fn ffmpeg_profile(vcodec: &str) -> Backend {
+        Backend::Ffmpeg(
+            serde_json::from_value::<FfmpegProfile>(
+                serde_json::json!({"tool": "ffmpeg", "vcodec": vcodec, "crf": 24}),
+            )
+            .unwrap(),
+        )
     }
 
-    fn essential() -> EncoderProfile {
-        EncoderProfile::SvtAv1Essential(Default::default())
+    fn x265() -> Backend {
+        ffmpeg_profile("libx265")
+    }
+
+    fn essential() -> Backend {
+        Backend::SvtAv1Essential(
+            serde_json::from_value(serde_json::json!({"tool": "svtav1-essential"})).unwrap(),
+        )
     }
 
     #[tokio::test]
@@ -322,23 +324,18 @@ mod tests {
         assert!(caps.svtav1_is_essential());
         assert!(caps.supports_profile(&essential()).is_ok());
         assert!(caps.supports_profile(&x265()).is_ok());
-        assert!(caps.supports_profile(&EncoderProfile::Remux).is_ok());
+        assert!(caps.supports_profile(&Backend::Remux).is_ok());
 
-        let qsv = EncoderProfile::Ffmpeg(FfmpegSettings {
-            vcodec: "hevc_qsv".into(),
-            ..match x265() {
-                EncoderProfile::Ffmpeg(s) => s,
-                _ => unreachable!(),
-            }
-        });
+        let qsv = ffmpeg_profile("hevc_qsv");
         assert_eq!(
             caps.supports_profile(&qsv),
             Err(UnsupportedProfile::Missing(vec![Missing::FfmpegEncoder(
                 "hevc_qsv".into()
             )]))
         );
+        let xav = Backend::Xav(serde_json::from_value(serde_json::json!({"tool": "xav"})).unwrap());
         assert!(matches!(
-            caps.supports_profile(&EncoderProfile::Xav {}),
+            caps.supports_profile(&xav),
             Err(UnsupportedProfile::Plan(_))
         ));
     }

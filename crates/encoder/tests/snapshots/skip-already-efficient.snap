@@ -14,8 +14,8 @@ steps:
       -nostats \
       -progress pipe:1 \
       -i /data/work/01JABCDEF/original.mkv \
-      -map 0:0 \
-      -map 0:1 \
+      -map 0:V:0 \
+      -map 0:a:0 \
       -map_metadata 0 \
       -map_chapters 0 \
       -c:v copy \
@@ -24,5 +24,4 @@ steps:
       -movflags +faststart /var/lib/vp/encoder/01JABCDEF/out.mp4
 warnings:
   - ALREADY_EFFICIENT: Quelle ist bereits hevc mit niedriger Bitrate (0.049 bit/Pixel), nur umgepackt
-  - VIDEO_STREAM_DROPPED: Coverbild 2 (mjpeg) verworfen
 requirements: tools=["ffmpeg"] ffmpeg_encoders={}

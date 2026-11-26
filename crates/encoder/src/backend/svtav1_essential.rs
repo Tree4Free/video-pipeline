@@ -2,12 +2,13 @@
 //! IVF, danach Remux mit Audio/Untertiteln aus dem Original (Design-Doc 6.3).
 
 use super::{BackendBuild, BackendContext, EncoderBackend, ffmpeg_prelude, mismatch, path_arg};
-use crate::mapping::{MuxInputs, output_args};
+use crate::config::Backend;
+use crate::mapping::{MuxInputs, main_video_spec, output_args};
 use crate::plan::{PlanError, ProcessSpec, ProgressSource, Requirements, Step, Tool};
-use crate::profile::EncoderProfile;
+use crate::probe_ext;
 
-/// Pixelformat der Pipe, wenn das Profil keines angibt (Essential erzwingt 10 Bit).
-const DEFAULT_PIX_FMT: &str = "yuv420p10le";
+/// Pixelformat der Pipe (Essential erzwingt 10 Bit; das Schema kennt dafür keine Einstellung).
+const PIX_FMT: &str = "yuv420p10le";
 
 pub struct SvtAv1EssentialBackend;
 
@@ -16,9 +17,9 @@ impl EncoderBackend for SvtAv1EssentialBackend {
         "svtav1-essential"
     }
 
-    fn requirements(&self, profile: &EncoderProfile) -> Result<Requirements, PlanError> {
+    fn requirements(&self, profile: &Backend) -> Result<Requirements, PlanError> {
         match profile {
-            EncoderProfile::SvtAv1Essential(_) => Ok(Requirements::default()
+            Backend::SvtAv1Essential(_) => Ok(Requirements::default()
                 .tool(Tool::Ffmpeg)
                 .tool(Tool::SvtAv1EncApp)),
             other => Err(mismatch(self.id(), other)),
@@ -26,7 +27,7 @@ impl EncoderBackend for SvtAv1EssentialBackend {
     }
 
     fn build(&self, ctx: &BackendContext<'_>) -> Result<BackendBuild, PlanError> {
-        let EncoderProfile::SvtAv1Essential(s) = ctx.profile else {
+        let Backend::SvtAv1Essential(s) = ctx.profile else {
             return Err(mismatch(self.id(), ctx.profile));
         };
         let ivf = ctx.io.workdir.join("video.ivf");
@@ -37,9 +38,9 @@ impl EncoderBackend for SvtAv1EssentialBackend {
             "-i".into(),
             input.clone(),
             "-map".into(),
-            format!("0:{}", ctx.stream_map.video_index),
+            main_video_spec(0),
             "-pix_fmt".into(),
-            s.pix_fmt.clone().unwrap_or_else(|| DEFAULT_PIX_FMT.into()),
+            PIX_FMT.into(),
             "-f".into(),
             "yuv4mpegpipe".into(),
             "-strict".into(),
@@ -48,22 +49,15 @@ impl EncoderBackend for SvtAv1EssentialBackend {
         ]);
 
         let mut svt: Vec<String> = vec!["-i".into(), "stdin".into()];
-        if let Some(speed) = &s.speed {
-            svt.extend(["--speed".into(), speed.clone()]);
-        }
-        if let Some(quality) = &s.quality {
-            svt.extend(["--quality".into(), quality.clone()]);
-        }
+        svt.extend(["--speed".into(), s.speed.to_string()]);
+        svt.extend(["--quality".into(), s.quality.to_string()]);
         if let Some(preset) = s.preset {
             svt.extend(["--preset".into(), preset.to_string()]);
         }
         if let Some(crf) = s.crf {
             svt.extend(["--crf".into(), crf.to_string()]);
         }
-        if let Some(scd) = s.scd {
-            svt.extend(["--scd".into(), u8::from(scd).to_string()]);
-        }
-        svt.extend(s.extra_args.iter().cloned());
+        svt.extend(["--scd".into(), u8::from(s.scd).to_string()]);
         svt.extend(["-b".into(), path_arg(&ivf)]);
 
         let encode = Step {
@@ -74,7 +68,7 @@ impl EncoderBackend for SvtAv1EssentialBackend {
             ],
             progress: ProgressSource::SvtAv1 {
                 process: 1,
-                total_frames: ctx.probe.estimated_frames(),
+                total_frames: probe_ext::estimated_frames(ctx.probe),
             },
             weight: 0.95,
         };
@@ -98,7 +92,7 @@ impl EncoderBackend for SvtAv1EssentialBackend {
             pipeline: vec![ProcessSpec::new(Tool::Ffmpeg, mux)],
             progress: ProgressSource::FfmpegProgress {
                 process: 0,
-                duration_s: ctx.probe.duration_s,
+                duration_s: Some(ctx.probe.duration_s),
             },
             weight: 0.05,
         };

@@ -17,8 +17,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, watch};
 
+use crate::config::ToolPaths;
 use crate::plan::{EncodePlan, ProgressSource, Step, Tool};
-use crate::profile::ToolPaths;
 use crate::progress::{FfmpegProgressParser, StepProgress, SvtAv1ProgressParser};
 
 /// Anzahl der stderr-Zeilen, die je Prozess für Fehlermeldungen behalten werden.
@@ -495,16 +495,9 @@ mod tests {
     }
 
     fn plan_with_steps(steps: &[(&str, f64)]) -> EncodePlan {
-        let probe = crate::probe::ProbeInfo {
-            streams: vec![crate::probe::ProbeStream::new(
-                0,
-                crate::probe::StreamKind::Video,
-                "h264",
-            )],
-            ..Default::default()
-        };
+        let probe = crate::probe_ext::testing::probe();
         let mut plan = crate::plan::plan(
-            &crate::profile::EncoderProfile::Remux,
+            &crate::config::Backend::Remux,
             &probe,
             &Default::default(),
             &crate::plan::PlanIo {

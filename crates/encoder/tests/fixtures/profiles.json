@@ -1,8 +1,11 @@
 {
-  "av1-svt-essential": { "tool": "svtav1-essential", "speed": "slow", "quality": "medium", "scd": true },
-  "av1-xav": { "tool": "xav", "parallel_jobs": 1, "workers": "auto", "target_quality": null },
-  "av1-svt-mainline": { "tool": "ffmpeg", "vcodec": "libsvtav1", "crf": 32, "preset": 6, "pix_fmt": "yuv420p10le" },
-  "hevc-x265": { "tool": "ffmpeg", "vcodec": "libx265", "crf": 24, "preset": "medium", "tag": "hvc1" },
-  "hevc-videotoolbox": { "tool": "ffmpeg", "vcodec": "hevc_videotoolbox", "quality": 60, "tag": "hvc1" },
-  "hevc-qsv": { "tool": "ffmpeg", "vcodec": "hevc_qsv", "global_quality": 24, "tag": "hvc1" }
+  "default_profile": "av1-svt-essential",
+  "profiles": {
+    "av1-svt-essential": { "tool": "svtav1-essential", "speed": "slow", "quality": "medium", "scd": true },
+    "av1-xav": { "tool": "xav", "parallel_jobs": 1, "workers": "auto", "target_quality": null },
+    "av1-svt-mainline": { "tool": "ffmpeg", "vcodec": "libsvtav1", "crf": 32, "preset": 6, "pix_fmt": "yuv420p10le" },
+    "hevc-x265": { "tool": "ffmpeg", "vcodec": "libx265", "crf": 24, "preset": "medium", "tag": "hvc1" },
+    "hevc-videotoolbox": { "tool": "ffmpeg", "vcodec": "hevc_videotoolbox", "quality": 60, "tag": "hvc1" },
+    "hevc-qsv": { "tool": "ffmpeg", "vcodec": "hevc_qsv", "global_quality": 24, "tag": "hvc1" }
+  }
 }

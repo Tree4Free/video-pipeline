@@ -16,14 +16,15 @@ pub use ffmpeg::FfmpegBackend;
 pub use remux::RemuxBackend;
 pub use svtav1_essential::SvtAv1EssentialBackend;
 
+use vp_common::probe::ProbeInfo;
+
+use crate::config::{Backend, EncoderConfig};
 use crate::mapping::StreamMap;
 use crate::plan::{PlanError, PlanIo, Requirements, Step};
-use crate::probe::ProbeInfo;
-use crate::profile::{EncoderConfig, EncoderProfile};
 
 /// Alles, was ein Backend zum Planen braucht.
 pub struct BackendContext<'a> {
-    pub profile: &'a EncoderProfile,
+    pub profile: &'a Backend,
     pub probe: &'a ProbeInfo,
     pub config: &'a EncoderConfig,
     pub io: &'a PlanIo,
@@ -48,19 +49,19 @@ pub trait EncoderBackend: Send + Sync {
 
     /// Werkzeuge und FFmpeg-Encoder, die das Profil auf dieser Maschine braucht
     /// (ohne die von der Quelle abhängigen Audio-/Untertitel-Encoder).
-    fn requirements(&self, profile: &EncoderProfile) -> Result<Requirements, PlanError>;
+    fn requirements(&self, profile: &Backend) -> Result<Requirements, PlanError>;
 
     /// Erzeugt die Prozessschritte. Führt nichts aus.
     fn build(&self, ctx: &BackendContext<'_>) -> Result<BackendBuild, PlanError>;
 }
 
 /// Wählt das Backend für ein Profil.
-pub fn backend_for(profile: &EncoderProfile) -> Result<&'static dyn EncoderBackend, PlanError> {
+pub fn backend_for(profile: &Backend) -> Result<&'static dyn EncoderBackend, PlanError> {
     match profile {
-        EncoderProfile::SvtAv1Essential(_) => Ok(&SvtAv1EssentialBackend),
-        EncoderProfile::Ffmpeg(_) => Ok(&FfmpegBackend),
-        EncoderProfile::Remux => Ok(&RemuxBackend),
-        EncoderProfile::Xav {} => Err(PlanError::UnsupportedTool("xav")),
+        Backend::SvtAv1Essential(_) => Ok(&SvtAv1EssentialBackend),
+        Backend::Ffmpeg(_) => Ok(&FfmpegBackend),
+        Backend::Remux => Ok(&RemuxBackend),
+        Backend::Xav(_) => Err(PlanError::UnsupportedTool("xav")),
     }
 }
 
@@ -76,7 +77,7 @@ pub fn ffmpeg_prelude(progress: bool) -> Vec<String> {
     a
 }
 
-fn mismatch(backend: &str, profile: &EncoderProfile) -> PlanError {
+fn mismatch(backend: &str, profile: &Backend) -> PlanError {
     PlanError::InvalidProfile(format!(
         "Backend `{backend}` erhielt Profil mit tool `{}`",
         profile.tool_name()

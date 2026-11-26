@@ -20,8 +20,8 @@ use serde::Serialize;
 use tokio::io::AsyncReadExt;
 use vp_common::probe::{FfprobeRunner, ProbeError, ProbeInfo, ProbeRunner, Prober};
 
+use crate::config::{EncoderConfig, EncoderConfigExt, ToolPaths, VerifySettings};
 use crate::plan::{EncodePlan, PlanMode};
-use crate::profile::{EncoderConfig, VerifySettings};
 
 /// Maximale Länge des `detail`-Textes.
 const MAX_DETAIL_CHARS: usize = 2000;
@@ -73,15 +73,11 @@ pub struct VerifyExpectation {
 
 impl VerifyExpectation {
     /// Leitet die Erwartung aus Plan und Quell-Probe ab. `None`, wenn die
-    /// Quelldauer unbekannt ist (dann ist keine Dauerprüfung möglich).
-    pub fn from_plan(
-        plan: &EncodePlan,
-        source: &crate::probe::ProbeInfo,
-        cfg: &VerifySettings,
-    ) -> Option<Self> {
-        Some(Self {
+    /// Quelldauer unbekannt (0) ist, dann ist keine Dauerprüfung möglich.
+    pub fn from_plan(plan: &EncodePlan, source: &ProbeInfo, cfg: &VerifySettings) -> Option<Self> {
+        (source.duration_s > 0.0).then(|| Self {
             video_codec: plan.video_codec.clone(),
-            duration_s: source.duration_s?,
+            duration_s: source.duration_s,
             audio_streams: plan.stream_map.audio.len(),
             max_duration_diff_s: cfg.max_duration_diff_s,
         })
@@ -279,12 +275,12 @@ pub struct Verifier<D, P = FfprobeRunner> {
 }
 
 impl Verifier<FfmpegDecodeRunner, FfprobeRunner> {
-    /// Echte Werkzeuge nach `cfg.tools`.
-    pub fn from_config(cfg: &EncoderConfig) -> Self {
+    /// Echte Werkzeuge nach `tools`, Einstellungen aus `cfg`.
+    pub fn from_config(cfg: &EncoderConfig, tools: &ToolPaths) -> Self {
         Self::new(
-            FfmpegDecodeRunner::new(cfg.tools.ffmpeg.clone()),
-            Prober::new(FfprobeRunner::new().with_binary(cfg.tools.ffprobe.clone())),
-            cfg.verify.clone(),
+            FfmpegDecodeRunner::new(tools.ffmpeg.clone()),
+            Prober::new(FfprobeRunner::new().with_binary(tools.ffprobe.clone())),
+            cfg.verify_settings(),
             cfg.keep_original_if_larger,
         )
     }
@@ -971,8 +967,8 @@ mod tests {
 
     #[test]
     fn expectation_from_plan_needs_source_duration() {
+        use crate::config::Container;
         use crate::mapping::StreamMap;
-        use crate::profile::Container;
         let plan = EncodePlan {
             backend: "ffmpeg",
             mode: PlanMode::Encode,
@@ -982,29 +978,26 @@ mod tests {
             sidecars: vec![],
             stream_map: StreamMap {
                 container: Container::Mp4,
-                video_index: 0,
                 audio: vec![crate::mapping::AudioAction::Copy {
-                    index: 1,
+                    index: 0,
                     codec: "aac".into(),
                 }],
                 subtitles: vec![],
-                attachments: vec![],
+                attachments: false,
                 sidecars: vec![],
             },
             steps: vec![],
             warnings: vec![],
             requirements: Default::default(),
         };
-        let mut source = crate::probe::ProbeInfo {
-            duration_s: Some(12.5),
-            ..Default::default()
-        };
+        let mut source = crate::probe_ext::testing::probe();
+        source.duration_s = 12.5;
         let exp = VerifyExpectation::from_plan(&plan, &source, &settings(false)).unwrap();
         assert_eq!(exp.video_codec, "av1");
         assert_eq!(exp.duration_s, 12.5);
         assert_eq!(exp.audio_streams, 1);
         assert_eq!(exp.max_duration_diff_s, 1.0);
-        source.duration_s = None;
+        source.duration_s = 0.0;
         assert!(VerifyExpectation::from_plan(&plan, &source, &settings(false)).is_none());
     }
 }

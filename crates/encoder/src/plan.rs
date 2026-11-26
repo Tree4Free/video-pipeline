@@ -8,13 +8,17 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+use vp_common::probe::ProbeInfo;
+
 use crate::backend::{self, BackendContext};
+use crate::config::{
+    AudioCodecExt, Backend, BackendError, Container, ContainerExt, EncoderConfig, EncoderConfigExt,
+};
 use crate::mapping::{self, StreamMap};
-use crate::probe::ProbeInfo;
-use crate::profile::{Container, EncoderConfig, EncoderProfile};
+use crate::probe_ext;
 
 /// Externes Werkzeug. Der Pfad wird erst beim Ausführen über
-/// [`crate::profile::ToolPaths`] aufgelöst.
+/// [`crate::config::ToolPaths`] aufgelöst.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tool {
@@ -150,18 +154,6 @@ pub enum PlanWarning {
         codec: String,
         path: PathBuf,
     },
-    UnknownSubtitleDiscarded {
-        index: u32,
-        codec: String,
-    },
-    VideoStreamDropped {
-        index: u32,
-        codec: String,
-        attached_pic: bool,
-    },
-    AttachmentsDropped {
-        count: usize,
-    },
     ContainerFallbackMkv {
         reasons: Vec<String>,
     },
@@ -188,27 +180,6 @@ impl fmt::Display for PlanWarning {
                 "Bild-Untertitel {index} ({codec}) als Begleitdatei {} abgelegt",
                 path.display()
             ),
-            Self::UnknownSubtitleDiscarded { index, codec } => {
-                write!(
-                    f,
-                    "Untertitel {index} mit unbekanntem Format {codec} verworfen"
-                )
-            }
-            Self::VideoStreamDropped {
-                index,
-                codec,
-                attached_pic,
-            } => {
-                let what = if *attached_pic {
-                    "Coverbild"
-                } else {
-                    "Zusätzliche Videospur"
-                };
-                write!(f, "{what} {index} ({codec}) verworfen")
-            }
-            Self::AttachmentsDropped { count } => {
-                write!(f, "{count} Anhang/Anhänge (z. B. Schriften) verworfen")
-            }
             Self::ContainerFallbackMkv { reasons } => write!(
                 f,
                 "Auf MKV ausgewichen, da nicht verlustfrei in MP4: {}",
@@ -221,12 +192,16 @@ impl fmt::Display for PlanWarning {
 /// Fehler der Planung.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum PlanError {
-    #[error("kein Videostream in der Quelle")]
-    NoVideoStream,
     #[error("Werkzeug `{0}` wird von diesem Encoder nicht unterstützt")]
     UnsupportedTool(&'static str),
     #[error("ungültiges Profil: {0}")]
     InvalidProfile(String),
+}
+
+impl From<BackendError> for PlanError {
+    fn from(e: BackendError) -> Self {
+        Self::InvalidProfile(e.to_string())
+    }
 }
 
 /// Ein- und Ausgabeorte eines Jobs (lokale Pfade auf der Encoder-Maschine).
@@ -273,30 +248,22 @@ impl EncodePlan {
     }
 }
 
-/// Bits pro Pixel und Frame des Haupt-Videostreams, falls berechenbar.
-pub fn bits_per_pixel(probe: &ProbeInfo) -> Option<f64> {
-    let v = probe.primary_video()?;
-    let pixels = f64::from(v.width?) * f64::from(v.height?) * v.fps?;
-    let br = probe.video_bit_rate()? as f64;
-    (pixels > 0.0).then(|| br / pixels)
-}
-
-/// Prüft `skip_if_already_efficient`: AV1/HEVC mit niedriger Bitrate.
+/// Prüft `skip_if_already_efficient`: Codec aus `already_efficient.video_codecs`
+/// mit niedriger Bitrate.
 fn already_efficient(probe: &ProbeInfo, config: &EncoderConfig) -> Option<PlanWarning> {
-    let v = probe.primary_video()?;
-    if !matches!(v.codec_name.as_str(), "av1" | "hevc") {
+    if !config.efficient_video_codecs().contains(&probe.video_codec) {
         return None;
     }
-    let bpp = bits_per_pixel(probe)?;
-    (bpp <= config.efficient_max_bits_per_pixel).then(|| PlanWarning::AlreadyEfficient {
-        codec: v.codec_name.clone(),
+    let bpp = probe_ext::bits_per_pixel(probe)?;
+    (bpp <= config.max_bits_per_pixel()).then(|| PlanWarning::AlreadyEfficient {
+        codec: probe.video_codec.clone(),
         bits_per_pixel: bpp,
     })
 }
 
-/// Plant das Encoding von `io.input` nach `profile`.
+/// Plant das Encoding von `io.input` mit `profile` (aus [`Backend::from_profile`]).
 pub fn plan(
-    profile: &EncoderProfile,
+    profile: &Backend,
     probe: &ProbeInfo,
     config: &EncoderConfig,
     io: &PlanIo,
@@ -304,8 +271,8 @@ pub fn plan(
     let mut warnings = Vec::new();
 
     let mut profile = profile;
-    let remux = EncoderProfile::Remux;
-    if config.skip_if_already_efficient && *profile != EncoderProfile::Remux {
+    let remux = Backend::Remux;
+    if config.skip_if_already_efficient && *profile != Backend::Remux {
         if let Some(w) = already_efficient(probe, config) {
             warnings.push(w);
             profile = &remux;
@@ -314,8 +281,7 @@ pub fn plan(
     let backend = backend::backend_for(profile)?;
 
     let stem = io.workdir.join("out");
-    let stream_map = mapping::build_stream_map(probe, config, &stem, &mut warnings)
-        .ok_or(PlanError::NoVideoStream)?;
+    let stream_map = mapping::build_stream_map(probe, config, &stem, &mut warnings);
     let output = stem.with_extension(stream_map.container.extension());
 
     let ctx = BackendContext {
@@ -356,7 +322,7 @@ pub fn plan(
         requirements.tools.insert(Tool::Ffmpeg);
     }
 
-    let mode = if matches!(profile, EncoderProfile::Remux) {
+    let mode = if matches!(profile, Backend::Remux) {
         PlanMode::Remux
     } else {
         PlanMode::Encode
@@ -379,8 +345,9 @@ pub fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::probe::{ProbeStream, StreamKind};
-    use crate::profile::{FfmpegSettings, SvtAv1EssentialSettings};
+    use crate::config::{FfmpegProfile, SvtAv1EssentialProfile};
+    use crate::probe_ext::testing::{audio, probe, sub};
+    use vp_common::probe::SubtitleKind;
 
     fn io() -> PlanIo {
         PlanIo {
@@ -389,28 +356,33 @@ mod tests {
         }
     }
 
+    /// 1920×1080 bei 30 fps, `bit_rate` als Gesamtbitrate (kein Audio).
     fn probe_with(codec: &str, bit_rate: u64) -> ProbeInfo {
         ProbeInfo {
-            format_name: "matroska,webm".into(),
-            duration_s: Some(60.0),
-            bit_rate: None,
-            streams: vec![ProbeStream {
-                width: Some(1920),
-                height: Some(1080),
-                fps: Some(30.0),
-                bit_rate: Some(bit_rate),
-                ..ProbeStream::new(0, StreamKind::Video, codec)
-            }],
+            video_codec: codec.into(),
+            fps: Some(30.0),
+            duration_s: 60.0,
+            bitrate: Some(bit_rate),
+            ..probe()
         }
     }
 
-    fn essential() -> EncoderProfile {
-        EncoderProfile::SvtAv1Essential(SvtAv1EssentialSettings {
-            speed: Some("slow".into()),
-            quality: Some("medium".into()),
-            scd: Some(true),
-            ..Default::default()
-        })
+    fn essential() -> Backend {
+        Backend::SvtAv1Essential(
+            serde_json::from_value::<SvtAv1EssentialProfile>(
+                serde_json::json!({"tool": "svtav1-essential"}),
+            )
+            .unwrap(),
+        )
+    }
+
+    fn x265() -> Backend {
+        Backend::Ffmpeg(
+            serde_json::from_value::<FfmpegProfile>(
+                serde_json::json!({"tool": "ffmpeg", "vcodec": "libx265", "crf": 24}),
+            )
+            .unwrap(),
+        )
     }
 
     #[test]
@@ -463,49 +435,18 @@ mod tests {
     }
 
     #[test]
-    fn no_video_is_an_error() {
-        let probe = ProbeInfo {
-            streams: vec![ProbeStream::new(0, StreamKind::Audio, "aac")],
-            ..Default::default()
-        };
-        assert_eq!(
-            plan(&essential(), &probe, &Default::default(), &io()),
-            Err(PlanError::NoVideoStream)
-        );
-    }
-
-    #[test]
     fn xav_is_not_supported_here() {
-        let err = plan(
-            &EncoderProfile::Xav {},
-            &probe_with("h264", 1),
-            &Default::default(),
-            &io(),
-        )
-        .unwrap_err();
+        let xav = Backend::Xav(serde_json::from_value(serde_json::json!({"tool": "xav"})).unwrap());
+        let err = plan(&xav, &probe_with("h264", 1), &Default::default(), &io()).unwrap_err();
         assert_eq!(err, PlanError::UnsupportedTool("xav"));
     }
 
     #[test]
     fn requirements_include_audio_and_subtitle_encoders() {
         let mut probe = probe_with("h264", 5_000_000);
-        probe
-            .streams
-            .push(ProbeStream::new(1, StreamKind::Audio, "dts"));
-        probe
-            .streams
-            .push(ProbeStream::new(2, StreamKind::Subtitle, "subrip"));
-        let profile = EncoderProfile::Ffmpeg(FfmpegSettings {
-            vcodec: "libx265".into(),
-            crf: Some(24),
-            preset: None,
-            pix_fmt: None,
-            quality: None,
-            global_quality: None,
-            tag: None,
-            extra_args: vec![],
-        });
-        let p = plan(&profile, &probe, &Default::default(), &io()).unwrap();
+        probe.audio_streams = vec![audio("dts", 2)];
+        probe.subtitle_streams = vec![sub("subrip", SubtitleKind::Text)];
+        let p = plan(&x265(), &probe, &Default::default(), &io()).unwrap();
         let enc: Vec<_> = p.requirements.ffmpeg_encoders.iter().cloned().collect();
         assert_eq!(enc, ["aac", "libx265", "mov_text"]);
     }

@@ -3,25 +3,31 @@
 //! Entscheidet je Quellstream, ob er kopiert, umgewandelt, verworfen oder als
 //! Begleitdatei abgelegt wird, und erzeugt die gemeinsamen Ausgabeargumente
 //! für alle Backends (Mapping, Audio/Untertitel, `hvc1`, `faststart`).
+//!
+//! Die gemeinsame `ProbeInfo` kennt keine absoluten Stream-Indizes. Gemappt
+//! wird deshalb über relative Spezifizierer: Video `0:V:0` (großes `V` =
+//! Videostreams ohne angehängtes Coverbild), Audio `0:a:N`, Untertitel `0:s:N`
+//! (`N` = Position in `audio_streams` bzw. `subtitle_streams`, entspricht der
+//! ffprobe-Reihenfolge) und Anhänge `0:t?` (nur MKV).
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use vp_common::probe::{ProbeInfo, SubtitleKind};
 
+use crate::config::{
+    AudioCodec, AudioCodecExt, Container, EncoderConfig, EncoderConfigExt, ImageSubtitlePolicy,
+};
 use crate::plan::PlanWarning;
-use crate::probe::{ProbeInfo, StreamKind};
-use crate::profile::{AudioCodec, Container, EncoderConfig, ImageSubtitlePolicy};
 
-/// Audio-Codecs, die unverändert in MP4 übernommen werden.
-const MP4_COPY_AUDIO: &[&str] = &["aac", "opus"];
+/// Stream-Spezifizierer des Hauptvideos im Eingang `input`: erster Videostream
+/// ohne angehängtes Coverbild (großes `V`).
+pub fn main_video_spec(input: usize) -> String {
+    format!("{input}:V:0")
+}
 
-/// Text-Untertitel, die nach `mov_text` umgewandelt werden können.
-const TEXT_SUBTITLES: &[&str] = &["subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"];
-
-/// Bild-Untertitel, die nicht in MP4 passen.
-const IMAGE_SUBTITLES: &[&str] = &["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"];
-
-/// Was mit einer Audiospur geschieht.
+/// Was mit einer Audiospur geschieht. `index` ist die 0-basierte Position unter
+/// den Audiospuren der Quelle (`0:a:<index>`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum AudioAction {
@@ -45,7 +51,8 @@ impl AudioAction {
     }
 }
 
-/// Was mit einer Untertitelspur in der Ausgabedatei geschieht.
+/// Was mit einer Untertitelspur in der Ausgabedatei geschieht. `index` ist die
+/// 0-basierte Position unter den Untertitelspuren der Quelle (`0:s:<index>`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum SubtitleAction {
@@ -61,7 +68,7 @@ impl SubtitleAction {
     }
 }
 
-/// Bild-Untertitel, der als Begleitdatei abgelegt wird.
+/// Bild-Untertitel, der als Begleitdatei abgelegt wird (`index` wie bei [`SubtitleAction`]).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Sidecar {
     pub index: u32,
@@ -74,34 +81,24 @@ pub struct Sidecar {
 pub struct StreamMap {
     /// Tatsächlicher Zielcontainer (ggf. nach MKV-Ausweichregel).
     pub container: Container,
-    /// Absoluter Index des Haupt-Videostreams im Original.
-    pub video_index: u32,
     pub audio: Vec<AudioAction>,
     pub subtitles: Vec<SubtitleAction>,
-    /// Anhänge (z. B. Schriften), nur in MKV übernommen.
-    pub attachments: Vec<u32>,
+    /// Anhänge (z. B. Schriften) werden übernommen (`-map 0:t?`), nur in MKV.
+    pub attachments: bool,
     pub sidecars: Vec<Sidecar>,
 }
 
-fn is_text_subtitle(codec: &str) -> bool {
-    TEXT_SUBTITLES.contains(&codec)
-}
-
-fn is_image_subtitle(codec: &str) -> bool {
-    IMAGE_SUBTITLES.contains(&codec)
-}
-
 /// Gründe, warum eine Quelle nicht verlustfrei in MP4 passt.
-fn mp4_lossy_reasons(probe: &ProbeInfo) -> Vec<String> {
+fn mp4_lossy_reasons(probe: &ProbeInfo, copy_codecs: &[String]) -> Vec<String> {
     let mut reasons = Vec::new();
-    for s in probe.streams_of(StreamKind::Audio) {
-        if !MP4_COPY_AUDIO.contains(&s.codec_name.as_str()) {
-            reasons.push(format!("Audiospur {} ({})", s.index, s.codec_name));
+    for (n, a) in probe.audio_streams.iter().enumerate() {
+        if !copy_codecs.contains(&a.codec) {
+            reasons.push(format!("Audiospur {n} ({})", a.codec));
         }
     }
-    for s in probe.streams_of(StreamKind::Subtitle) {
-        if !is_text_subtitle(&s.codec_name) {
-            reasons.push(format!("Untertitel {} ({})", s.index, s.codec_name));
+    for (n, s) in probe.subtitle_streams.iter().enumerate() {
+        if s.kind != SubtitleKind::Text {
+            reasons.push(format!("Untertitel {n} ({})", s.codec));
         }
     }
     reasons
@@ -109,125 +106,93 @@ fn mp4_lossy_reasons(probe: &ProbeInfo) -> Vec<String> {
 
 /// Baut die Stream-Auswahl für `probe` nach den Regeln aus 6.5.
 ///
-/// `output` ist die geplante Ausgabedatei; daraus werden die Namen der
-/// Begleitdateien abgeleitet. Liefert `None`, wenn kein Videostream existiert.
+/// `output_stem` ist die geplante Ausgabedatei ohne Endung; daraus werden die
+/// Namen der Begleitdateien abgeleitet.
 pub fn build_stream_map(
     probe: &ProbeInfo,
     config: &EncoderConfig,
     output_stem: &Path,
     warnings: &mut Vec<PlanWarning>,
-) -> Option<StreamMap> {
-    let video = probe.primary_video()?;
+) -> StreamMap {
+    let copy_codecs = config.audio_copy_codecs();
 
     let mut container = config.container;
     if container == Container::Mp4 && config.mkv_fallback {
-        let reasons = mp4_lossy_reasons(probe);
+        let reasons = mp4_lossy_reasons(probe, &copy_codecs);
         if !reasons.is_empty() {
             container = Container::Mkv;
             warnings.push(PlanWarning::ContainerFallbackMkv { reasons });
         }
     }
 
-    for extra in probe
-        .streams_of(StreamKind::Video)
-        .filter(|s| s.index != video.index)
-    {
-        warnings.push(PlanWarning::VideoStreamDropped {
-            index: extra.index,
-            codec: extra.codec_name.clone(),
-            attached_pic: extra.attached_pic,
-        });
-    }
-
+    let transcode_to = config.audio_transcode_codec();
     let mut audio = Vec::new();
-    for s in probe.streams_of(StreamKind::Audio) {
-        let copy = container == Container::Mkv || MP4_COPY_AUDIO.contains(&s.codec_name.as_str());
-        if copy {
+    for (n, s) in probe.audio_streams.iter().enumerate() {
+        let index = n as u32;
+        if container == Container::Mkv || copy_codecs.contains(&s.codec) {
             audio.push(AudioAction::Copy {
-                index: s.index,
-                codec: s.codec_name.clone(),
+                index,
+                codec: s.codec.clone(),
             });
         } else {
             let channels = s.channels.unwrap_or(2).max(1);
-            let action = AudioAction::Transcode {
-                index: s.index,
-                from: s.codec_name.clone(),
-                to: config.audio_fallback_codec,
-                bitrate_kbps: channels * config.audio_bitrate_per_channel_kbps,
-            };
             warnings.push(PlanWarning::AudioTranscoded {
-                index: s.index,
-                from: s.codec_name.clone(),
-                to: config.audio_fallback_codec.codec_name().to_string(),
+                index,
+                from: s.codec.clone(),
+                to: transcode_to.codec_name().to_string(),
             });
-            audio.push(action);
+            audio.push(AudioAction::Transcode {
+                index,
+                from: s.codec.clone(),
+                to: transcode_to,
+                bitrate_kbps: channels * config.audio_bitrate_per_channel_kbps(),
+            });
         }
     }
 
     let mut subtitles = Vec::new();
     let mut sidecars = Vec::new();
-    for s in probe.streams_of(StreamKind::Subtitle) {
-        let codec = s.codec_name.as_str();
+    for (n, s) in probe.subtitle_streams.iter().enumerate() {
+        let index = n as u32;
         if container == Container::Mkv {
-            subtitles.push(SubtitleAction::Copy { index: s.index });
-        } else if is_text_subtitle(codec) {
+            subtitles.push(SubtitleAction::Copy { index });
+        } else if s.kind == SubtitleKind::Text {
             subtitles.push(SubtitleAction::ToMovText {
-                index: s.index,
-                from: s.codec_name.clone(),
+                index,
+                from: s.codec.clone(),
             });
-        } else if is_image_subtitle(codec) {
-            match config.image_subtitles {
-                ImageSubtitlePolicy::Discard => {
+        } else {
+            match config.image_subtitles() {
+                ImageSubtitlePolicy::Drop => {
                     warnings.push(PlanWarning::ImageSubtitleDiscarded {
-                        index: s.index,
-                        codec: s.codec_name.clone(),
+                        index,
+                        codec: s.codec.clone(),
                     });
                 }
                 ImageSubtitlePolicy::Sidecar => {
-                    let path = sidecar_path(output_stem, s.index);
+                    let path = sidecar_path(output_stem, index);
                     warnings.push(PlanWarning::ImageSubtitleSidecar {
-                        index: s.index,
-                        codec: s.codec_name.clone(),
+                        index,
+                        codec: s.codec.clone(),
                         path: path.clone(),
                     });
                     sidecars.push(Sidecar {
-                        index: s.index,
-                        codec: s.codec_name.clone(),
+                        index,
+                        codec: s.codec.clone(),
                         path,
                     });
                 }
             }
-        } else {
-            warnings.push(PlanWarning::UnknownSubtitleDiscarded {
-                index: s.index,
-                codec: s.codec_name.clone(),
-            });
         }
     }
 
-    let attachments: Vec<u32> = probe
-        .streams_of(StreamKind::Attachment)
-        .map(|s| s.index)
-        .collect();
-    let attachments = if container == Container::Mkv {
-        attachments
-    } else {
-        if !attachments.is_empty() {
-            warnings.push(PlanWarning::AttachmentsDropped {
-                count: attachments.len(),
-            });
-        }
-        Vec::new()
-    };
-
-    Some(StreamMap {
+    StreamMap {
         container,
-        video_index: video.index,
         audio,
         subtitles,
-        attachments,
+        attachments: container == Container::Mkv,
         sidecars,
-    })
+    }
 }
 
 fn sidecar_path(output_stem: &Path, index: u32) -> PathBuf {
@@ -252,7 +217,7 @@ pub fn codec_of_encoder(vcodec: &str) -> String {
 
 /// Eingänge des abschließenden Mux-Aufrufs.
 pub struct MuxInputs<'a> {
-    /// Stream-Spezifikation des Videos, z. B. `0:3` oder `0:v:0`.
+    /// Stream-Spezifikation des Videos, z. B. `0:V:0` ([`main_video_spec`]) oder `0:v:0` (IVF).
     pub video: String,
     /// Index des Eingangs mit dem Original (Audio, Untertitel, Metadaten).
     pub original_input: usize,
@@ -272,13 +237,13 @@ pub fn output_args(map: &StreamMap, mux: &MuxInputs<'_>, output: &Path) -> Vec<S
 
     push(&["-map", &mux.video]);
     for action in &map.audio {
-        push(&["-map", &format!("{orig}:{}", action.index())]);
+        push(&["-map", &format!("{orig}:a:{}", action.index())]);
     }
     for action in &map.subtitles {
-        push(&["-map", &format!("{orig}:{}", action.index())]);
+        push(&["-map", &format!("{orig}:s:{}", action.index())]);
     }
-    for index in &map.attachments {
-        push(&["-map", &format!("{orig}:{index}")]);
+    if map.attachments {
+        push(&["-map", &format!("{orig}:t?")]);
     }
     push(&["-map_metadata", &orig.to_string()]);
     push(&["-map_chapters", &orig.to_string()]);
@@ -318,7 +283,7 @@ pub fn output_args(map: &StreamMap, mux: &MuxInputs<'_>, output: &Path) -> Vec<S
         };
         a.extend([format!("-c:s:{n}"), codec.into()]);
     }
-    if !map.attachments.is_empty() {
+    if map.attachments {
         a.extend(["-c:t".into(), "copy".into()]);
     }
 
@@ -335,7 +300,7 @@ pub fn sidecar_args(sidecars: &[Sidecar]) -> Vec<String> {
     for s in sidecars {
         a.extend([
             "-map".to_string(),
-            format!("0:{}", s.index),
+            format!("0:s:{}", s.index),
             "-c".into(),
             "copy".into(),
             s.path.to_string_lossy().into_owned(),
@@ -347,45 +312,49 @@ pub fn sidecar_args(sidecars: &[Sidecar]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::probe::ProbeStream;
+    use crate::probe_ext::testing::{audio, probe, sub};
+    use vp_common::generated::{AudioConfig, SubtitleConfig};
 
-    fn probe(streams: Vec<ProbeStream>) -> ProbeInfo {
-        ProbeInfo {
-            format_name: "matroska,webm".into(),
-            duration_s: Some(3.0),
-            bit_rate: None,
-            streams,
+    const STEM: &str = "/w/out";
+
+    fn map_of(p: &ProbeInfo, cfg: &EncoderConfig) -> (StreamMap, Vec<PlanWarning>) {
+        let mut w = Vec::new();
+        let m = build_stream_map(p, cfg, Path::new(STEM), &mut w);
+        (m, w)
+    }
+
+    fn with_audio(audio: AudioConfig) -> EncoderConfig {
+        EncoderConfig {
+            audio: Some(audio),
+            ..Default::default()
         }
     }
 
-    fn audio(index: u32, codec: &str, channels: u32) -> ProbeStream {
-        ProbeStream {
-            channels: Some(channels),
-            ..ProbeStream::new(index, StreamKind::Audio, codec)
-        }
-    }
-
-    fn sub(index: u32, codec: &str) -> ProbeStream {
-        ProbeStream::new(index, StreamKind::Subtitle, codec)
-    }
-
-    fn video(index: u32) -> ProbeStream {
-        ProbeStream::new(index, StreamKind::Video, "h264")
+    fn mux_args(map: &StreamMap, codec: &str) -> Vec<String> {
+        output_args(
+            map,
+            &MuxInputs {
+                video: main_video_spec(0),
+                original_input: 0,
+                video_codec_args: &["-c:v".into(), "copy".into()],
+                output_codec: codec,
+                tag: None,
+            },
+            Path::new("/w/out.mp4"),
+        )
     }
 
     #[test]
     fn audio_aac_opus_copied_others_transcoded() {
-        let p = probe(vec![
-            video(0),
-            audio(1, "aac", 2),
-            audio(2, "opus", 2),
-            audio(3, "dts", 6),
-            audio(4, "truehd", 8),
-            audio(5, "pcm_s16le", 2),
-        ]);
-        let mut w = Vec::new();
-        let map =
-            build_stream_map(&p, &EncoderConfig::default(), Path::new("/w/out"), &mut w).unwrap();
+        let mut p = probe();
+        p.audio_streams = vec![
+            audio("aac", 2),
+            audio("opus", 2),
+            audio("dts", 6),
+            audio("truehd", 8),
+            audio("pcm_s16le", 2),
+        ];
+        let (map, w) = map_of(&p, &EncoderConfig::default());
         let kinds: Vec<_> = map
             .audio
             .iter()
@@ -394,7 +363,7 @@ mod tests {
                 AudioAction::Transcode { bitrate_kbps, .. } => format!("aac@{bitrate_kbps}"),
             })
             .collect();
-        assert_eq!(kinds, ["copy", "copy", "aac@480", "aac@640", "aac@160"]);
+        assert_eq!(kinds, ["copy", "copy", "aac@576", "aac@768", "aac@192"]);
         assert_eq!(w.len(), 3);
         assert!(
             w.iter()
@@ -403,49 +372,65 @@ mod tests {
     }
 
     #[test]
-    fn opus_fallback_is_configurable() {
-        let p = probe(vec![video(0), audio(1, "dts", 2)]);
-        let cfg = EncoderConfig {
-            audio_fallback_codec: AudioCodec::Opus,
+    fn audio_copy_list_from_config() {
+        let mut p = probe();
+        p.audio_streams = vec![audio("aac", 2), audio("ac3", 6)];
+        let cfg = with_audio(AudioConfig {
+            copy_codecs: vec!["ac3".parse().unwrap()],
             ..Default::default()
-        };
-        let map = build_stream_map(&p, &cfg, Path::new("/w/out"), &mut Vec::new()).unwrap();
-        let args = output_args(
-            &map,
-            &MuxInputs {
-                video: "0:0".into(),
-                original_input: 0,
-                video_codec_args: &["-c:v".into(), "copy".into()],
-                output_codec: "h264",
-                tag: None,
-            },
-            Path::new("/w/out.mp4"),
-        );
+        });
+        let (map, _) = map_of(&p, &cfg);
+        assert!(matches!(map.audio[0], AudioAction::Transcode { .. }));
+        assert!(matches!(map.audio[1], AudioAction::Copy { .. }));
+    }
+
+    #[test]
+    fn opus_fallback_is_configurable() {
+        let mut p = probe();
+        p.audio_streams = vec![audio("dts", 2)];
+        let cfg = with_audio(AudioConfig {
+            transcode_codec: AudioCodec::Opus,
+            ..Default::default()
+        });
+        let (map, _) = map_of(&p, &cfg);
+        let args = mux_args(&map, "h264");
         assert!(args.windows(2).any(|w| w == ["-c:a:0", "libopus"]));
+        assert!(args.windows(2).any(|w| w == ["-map", "0:a:0"]));
+    }
+
+    #[test]
+    fn video_uses_capital_v_to_skip_cover() {
+        let (map, _) = map_of(&probe(), &EncoderConfig::default());
+        let args = mux_args(&map, "h264");
+        assert_eq!(&args[..2], ["-map", "0:V:0"]);
+        assert_eq!(main_video_spec(1), "1:V:0");
     }
 
     #[test]
     fn text_subtitles_to_mov_text_image_subtitles_warned() {
-        let p = probe(vec![
-            video(0),
-            sub(1, "subrip"),
-            sub(2, "ass"),
-            sub(3, "hdmv_pgs_subtitle"),
-            sub(4, "dvd_subtitle"),
-            sub(5, "eia_608"),
-        ]);
-        let mut w = Vec::new();
-        let map =
-            build_stream_map(&p, &EncoderConfig::default(), Path::new("/w/out"), &mut w).unwrap();
+        let mut p = probe();
+        p.subtitle_streams = vec![
+            sub("subrip", SubtitleKind::Text),
+            sub("ass", SubtitleKind::Text),
+            sub("hdmv_pgs_subtitle", SubtitleKind::Image),
+            sub("dvd_subtitle", SubtitleKind::Image),
+        ];
+        let cfg = EncoderConfig {
+            subtitles: Some(SubtitleConfig {
+                image_subtitles: ImageSubtitlePolicy::Drop,
+            }),
+            ..Default::default()
+        };
+        let (map, w) = map_of(&p, &cfg);
         assert_eq!(
             map.subtitles,
             vec![
                 SubtitleAction::ToMovText {
-                    index: 1,
+                    index: 0,
                     from: "subrip".into()
                 },
                 SubtitleAction::ToMovText {
-                    index: 2,
+                    index: 1,
                     from: "ass".into()
                 },
             ]
@@ -454,80 +439,70 @@ mod tests {
             w,
             vec![
                 PlanWarning::ImageSubtitleDiscarded {
-                    index: 3,
+                    index: 2,
                     codec: "hdmv_pgs_subtitle".into()
                 },
                 PlanWarning::ImageSubtitleDiscarded {
-                    index: 4,
+                    index: 3,
                     codec: "dvd_subtitle".into()
-                },
-                PlanWarning::UnknownSubtitleDiscarded {
-                    index: 5,
-                    codec: "eia_608".into()
                 },
             ]
         );
         assert!(map.sidecars.is_empty());
+        let args = mux_args(&map, "h264");
+        assert!(args.windows(2).any(|w| w == ["-map", "0:s:1"]));
+        assert!(args.windows(2).any(|w| w == ["-c:s:0", "mov_text"]));
+        assert!(!args.windows(2).any(|w| w == ["-map", "0:s:2"]));
     }
 
     #[test]
-    fn image_subtitles_as_sidecar() {
-        let p = probe(vec![video(0), sub(3, "hdmv_pgs_subtitle")]);
-        let cfg = EncoderConfig {
-            image_subtitles: ImageSubtitlePolicy::Sidecar,
-            ..Default::default()
-        };
-        let mut w = Vec::new();
-        let map = build_stream_map(&p, &cfg, Path::new("/w/out"), &mut w).unwrap();
-        assert_eq!(map.sidecars[0].path, PathBuf::from("/w/out.s3.mks"));
+    fn image_subtitles_as_sidecar_by_default() {
+        let mut p = probe();
+        p.subtitle_streams = vec![
+            sub("subrip", SubtitleKind::Text),
+            sub("hdmv_pgs_subtitle", SubtitleKind::Image),
+        ];
+        let (map, w) = map_of(&p, &EncoderConfig::default());
+        assert_eq!(map.sidecars[0].path, PathBuf::from("/w/out.s1.mks"));
         assert!(matches!(w[0], PlanWarning::ImageSubtitleSidecar { .. }));
         assert_eq!(
             sidecar_args(&map.sidecars),
-            ["-map", "0:3", "-c", "copy", "/w/out.s3.mks"]
+            ["-map", "0:s:1", "-c", "copy", "/w/out.s1.mks"]
         );
     }
 
     #[test]
     fn mkv_fallback_only_when_enabled_and_needed() {
-        let lossy = probe(vec![
-            video(0),
-            audio(1, "dts", 6),
-            sub(2, "hdmv_pgs_subtitle"),
-        ]);
-        let clean = probe(vec![video(0), audio(1, "aac", 2), sub(2, "subrip")]);
+        let mut lossy = probe();
+        lossy.audio_streams = vec![audio("dts", 6)];
+        lossy.subtitle_streams = vec![sub("hdmv_pgs_subtitle", SubtitleKind::Image)];
+        let mut clean = probe();
+        clean.audio_streams = vec![audio("aac", 2)];
+        clean.subtitle_streams = vec![sub("subrip", SubtitleKind::Text)];
         let on = EncoderConfig {
             mkv_fallback: true,
             ..Default::default()
         };
-        let stem = Path::new("/w/out");
 
-        let off = build_stream_map(&lossy, &EncoderConfig::default(), stem, &mut Vec::new());
-        assert_eq!(off.unwrap().container, Container::Mp4);
+        let (off, _) = map_of(&lossy, &EncoderConfig::default());
+        assert_eq!(off.container, Container::Mp4);
 
-        let mut w = Vec::new();
-        let map = build_stream_map(&lossy, &on, stem, &mut w).unwrap();
+        let (map, w) = map_of(&lossy, &on);
         assert_eq!(map.container, Container::Mkv);
         assert!(matches!(map.audio[0], AudioAction::Copy { .. }));
-        assert_eq!(map.subtitles, vec![SubtitleAction::Copy { index: 2 }]);
+        assert_eq!(map.subtitles, vec![SubtitleAction::Copy { index: 0 }]);
         assert!(matches!(w[0], PlanWarning::ContainerFallbackMkv { .. }));
 
-        let map = build_stream_map(&clean, &on, stem, &mut Vec::new()).unwrap();
+        let (map, _) = map_of(&clean, &on);
         assert_eq!(map.container, Container::Mp4);
     }
 
     #[test]
     fn hvc1_tag_for_hevc_in_mp4_only() {
-        let p = probe(vec![video(0)]);
-        let mut map = build_stream_map(
-            &p,
-            &EncoderConfig::default(),
-            Path::new("/w/out"),
-            &mut Vec::new(),
-        )
-        .unwrap();
+        let (mut map, _) = map_of(&probe(), &EncoderConfig::default());
         let copy = ["-c:v".to_string(), "copy".to_string()];
         let mux = MuxInputs {
-            video: "0:0".into(),
+            video: main_video_spec(0),
             original_input: 0,
             video_codec_args: &copy,
             output_codec: "hevc",
@@ -543,16 +518,21 @@ mod tests {
     }
 
     #[test]
-    fn attachments_only_kept_in_mkv() {
-        let p = probe(vec![
-            video(0),
-            ProbeStream::new(1, StreamKind::Attachment, "ttf"),
-        ]);
-        let mut w = Vec::new();
-        let map =
-            build_stream_map(&p, &EncoderConfig::default(), Path::new("/w/out"), &mut w).unwrap();
-        assert!(map.attachments.is_empty());
-        assert_eq!(w, vec![PlanWarning::AttachmentsDropped { count: 1 }]);
+    fn mkv_maps_attachments_optionally() {
+        let (mp4, _) = map_of(&probe(), &EncoderConfig::default());
+        assert!(!mp4.attachments);
+        let args = mux_args(&mp4, "h264");
+        assert!(!args.iter().any(|a| a == "0:t?" || a == "-c:t"));
+
+        let cfg = EncoderConfig {
+            container: Container::Mkv,
+            ..Default::default()
+        };
+        let (mkv, _) = map_of(&probe(), &cfg);
+        assert!(mkv.attachments);
+        let args = mux_args(&mkv, "h264");
+        assert!(args.windows(2).any(|w| w == ["-map", "0:t?"]));
+        assert!(args.windows(2).any(|w| w == ["-c:t", "copy"]));
     }
 
     #[test]
