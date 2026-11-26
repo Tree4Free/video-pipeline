@@ -6,6 +6,7 @@ use std::str::FromStr;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
+pub use super::stalled::{StalledVideo, StuckPolicy, count_stalled, is_stalled, stalled};
 use super::query::{Where, fetch_page};
 use super::{DbError, Page, PageRequest, Result, SortDirection};
 
@@ -163,7 +164,7 @@ pub struct NewVideo {
     pub created_at: String,
 }
 
-const COLUMNS: &str = "id, correlation_id, original_name, origin, origin_ref, status, stored_path, \
+pub(crate) const COLUMNS: &str = "id, correlation_id, original_name, origin, origin_ref, status, stored_path, \
     replaced_by, sha256_original, sha256_stored, \
     src_container, src_video_codec, src_audio_codecs, src_size_bytes, src_bitrate, \
     src_width, src_height, src_fps, src_bit_depth, src_hdr, \
@@ -171,7 +172,7 @@ const COLUMNS: &str = "id, correlation_id, original_name, origin, origin_ref, st
     duration_s, encode_profile, encode_settings, encoded_on, encode_seconds, warnings, \
     created_at, updated_at";
 
-fn map_row(r: &Row<'_>) -> rusqlite::Result<Video> {
+pub(crate) fn map_row(r: &Row<'_>) -> rusqlite::Result<Video> {
     Ok(Video {
         id: r.get("id")?,
         correlation_id: r.get("correlation_id")?,

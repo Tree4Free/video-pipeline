@@ -1,0 +1,90 @@
+//! JetStream-Consumer des Catalogs: alle persistenten Events aus `VP_EVENTS`, streng der
+//! Reihenfolge nach (`max_ack_pending: 1`), jeweils in einer Transaktion gespeichert und projiziert.
+
+use std::time::Duration;
+
+use anyhow::Context;
+use async_nats::jetstream::{self, AckKind, consumer::DeliverPolicy};
+use futures::StreamExt;
+use tokio_util::sync::CancellationToken;
+use vp_common::generated::Envelope;
+use vp_common::nats::{ConsumerSpec, consumer_name, get_or_create_consumer};
+
+use super::{Outcome, apply};
+use crate::db::Writer;
+
+pub const STREAM: &str = "VP_EVENTS";
+const NAK_DELAY: Duration = Duration::from_secs(5);
+
+pub fn consumer_spec() -> ConsumerSpec {
+    ConsumerSpec {
+        stream: STREAM.into(),
+        name: consumer_name("catalog", "vp.>"),
+        filter_subject: "vp.>".into(),
+        ack_wait: Duration::from_secs(60),
+        max_deliver: -1,
+        backoff: Vec::new(),
+        max_ack_pending: 1,
+        inactive_threshold: None,
+        deliver_policy: DeliverPolicy::All,
+    }
+}
+
+/// Konsumiert Events, bis `shutdown` ausgelöst wird. Die Streams müssen existieren
+/// (`ensure_streams`, siehe `vp_common::runtime`).
+pub async fn run(
+    js: jetstream::Context,
+    writer: Writer,
+    shutdown: CancellationToken,
+) -> anyhow::Result<()> {
+    let consumer = get_or_create_consumer(&js, &consumer_spec())
+        .await
+        .context("cannot create catalog consumer")?;
+    let mut messages = consumer.messages().await.context("cannot start pulling")?;
+    loop {
+        let msg = tokio::select! {
+            () = shutdown.cancelled() => break,
+            m = messages.next() => match m {
+                Some(Ok(m)) => m,
+                Some(Err(e)) => {
+                    tracing::warn!(error = %e, "catalog consumer error");
+                    continue;
+                }
+                None => break,
+            },
+        };
+        let env: Envelope = match serde_json::from_slice(&msg.payload) {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::error!(subject = %msg.subject, error = %e, "invalid envelope; terminated");
+                let _ = msg.ack_with(AckKind::Term).await;
+                continue;
+            }
+        };
+        let w = writer.clone();
+        let env_for_tx = env.clone();
+        match w
+            .transaction(move |tx| {
+                apply(tx, &env_for_tx).map_err(|e| match e {
+                    super::ProjectionError::Db(d) => d,
+                    other => crate::db::DbError::Task(other.to_string()),
+                })
+            })
+            .await
+        {
+            Ok(outcome) => {
+                if outcome == Outcome::Duplicate {
+                    tracing::debug!(event = %*env.id, "event already stored");
+                }
+                if let Err(e) = msg.ack().await {
+                    tracing::warn!(error = %e, "ack failed");
+                }
+            }
+            Err(e) => {
+                tracing::error!(event = %*env.id, error = %e, "projection failed; will retry");
+                let _ = msg.ack_with(AckKind::Nak(Some(NAK_DELAY))).await;
+            }
+        }
+    }
+    Ok(())
+}
