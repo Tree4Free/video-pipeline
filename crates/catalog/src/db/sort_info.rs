@@ -69,6 +69,17 @@ pub fn set_suggestion(conn: &Connection, video_id: i64, suggested: Option<i64>) 
     Ok(n == 1)
 }
 
+/// Videos, für die dieser Künstler vorgeschlagen ist (aufsteigend).
+pub fn video_ids_suggesting(conn: &Connection, artist_id: i64) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT video_id FROM sort_info WHERE suggested_artist_id = ?1 ORDER BY video_id",
+    )?;
+    let ids = stmt
+        .query_map([artist_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
 pub fn delete(conn: &Connection, video_id: i64) -> Result<bool> {
     Ok(conn.execute("DELETE FROM sort_info WHERE video_id = ?1", [video_id])? == 1)
 }

@@ -1,0 +1,785 @@
+//! Command-Endpunkte (`x-nats-command`): prüfen den Zustand im Catalog, veröffentlichen genau
+//! ein Command und antworten `202 CommandAccepted`. Die Wirkung erscheint später als Event.
+//!
+//! IDs der API sind INTEGER, Events tragen ULIDs: Videos über `videos.correlation_id`,
+//! Papierkorb-Einträge über `trash.trash_ulid`.
+
+use std::collections::BTreeMap;
+use std::str::FromStr;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::routing::post;
+use rusqlite::Connection;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use vp_common::generated::{
+    ArtistImportV1, ArtistImportV1ArtistsItem, ArtistName, ArtistPrerunV1, DuplicateResolution,
+    DuplicateResolveV1, JobCancelV1, JobRetryV1, JobStage, ServiceName, ServicePauseV1,
+    ServicePauseV1Instance, ServiceResumeV1, ServiceResumeV1Instance, SortAssignV1,
+    SortAssignV1Title, TrashPurgeV1, TrashRestoreV1, Ulid, UserName, VideoId,
+};
+use vp_common::nats::EventContext;
+
+use super::AppState;
+use super::commands::{Accepted, CommandAccepted, CommandContext, idempotent, send};
+use super::error::ApiError;
+use crate::db::duplicates::{self, DuplicateStatus};
+use crate::db::rejects::{self, RejectFilter};
+use crate::db::videos::{self, VideoStatus};
+use crate::db::{PageRequest, artists, events, sort_info, trash};
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/services/{instance}/pause", post(pause_service))
+        .route("/services/{instance}/resume", post(resume_service))
+        .route("/videos/{video_id}/jobs/retry", post(retry_video_job))
+        .route("/videos/{video_id}/jobs/cancel", post(cancel_video_job))
+        .route(
+            "/duplicates/{duplicate_id}/resolve",
+            post(resolve_duplicate),
+        )
+        .route("/rejects/{reject_id}/retry", post(retry_reject))
+        .route("/rejects/{reject_id}/trash", post(trash_reject))
+        .route("/unsorted/suggestions/confirm", post(confirm_suggestions))
+        .route("/unsorted/{video_id}/assign", post(assign_unsorted))
+        .route("/artists/prerun", post(start_prerun))
+        .route("/artists/import", post(import_artists))
+        .route("/trash/{trash_id}/restore", post(restore_trash))
+        .route("/trash/{trash_id}/purge", post(purge_trash_entry))
+        .route("/trash/purge", post(purge_trash_all))
+}
+
+// ───────────────────────────── Hilfen ─────────────────────────────
+
+/// Nicht numerische IDs gibt es nicht → `404`.
+fn parse_id(s: &str) -> Result<i64, ApiError> {
+    s.parse().map_err(|_| ApiError::NotFound)
+}
+
+/// Pflicht-Body; ungültiges JSON, fehlende oder unbekannte Felder → `400`.
+fn body<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
+    serde_json::from_slice(b).map_err(|e| ApiError::bad_request(format!("invalid body: {e}")))
+}
+
+/// Optionaler Body: leer = Standardwerte.
+fn opt_body<T: DeserializeOwned + Default>(b: &Bytes) -> Result<T, ApiError> {
+    if b.iter().all(u8::is_ascii_whitespace) {
+        Ok(T::default())
+    } else {
+        body(b)
+    }
+}
+
+fn user(ctx: &CommandContext) -> Result<UserName, ApiError> {
+    UserName::try_from(ctx.requested_by.as_str())
+        .map_err(|e| ApiError::Internal(format!("user name not valid for commands: {e}")))
+}
+
+fn video_id(correlation_id: &str) -> Result<VideoId, ApiError> {
+    Ulid::try_from(correlation_id)
+        .map(VideoId)
+        .map_err(|e| ApiError::Internal(format!("video {correlation_id}: {e}")))
+}
+
+fn artist_name(name: &str) -> Result<ArtistName, ApiError> {
+    ArtistName::try_from(name).map_err(|e| ApiError::bad_request(format!("artist name: {e}")))
+}
+
+fn conflict<T>(msg: impl Into<String>) -> Result<T, ApiError> {
+    Err(ApiError::Conflict(msg.into()))
+}
+
+fn video_ctx(vid: &VideoId) -> EventContext {
+    EventContext::for_video(vid)
+}
+
+/// Stufe, die bei einem Wiederholen ausgelöst wird. `None` = keine Wiederholung möglich.
+/// `last_reject_service` ist der Service des letzten offenen Rejects (nur bei `REJECTED`).
+pub fn stage_for(status: VideoStatus, last_reject_service: Option<&str>) -> Option<JobStage> {
+    use VideoStatus::*;
+    match status {
+        Discovered => Some(JobStage::Ingest),
+        Ingested => Some(JobStage::Probe),
+        Probed | HashQueued => Some(JobStage::Hash),
+        Hashed => Some(JobStage::Match),
+        EncodeQueued | Encoding => Some(JobStage::Encode),
+        Verified => Some(JobStage::Sort),
+        Rejected => last_reject_service.and_then(stage_for_service),
+        // Duplikate werden entschieden, Endzustände nicht wiederholt.
+        Duplicate | Stored | Unorganized | Discarded | Replaced => None,
+    }
+}
+
+/// Stufe, in der ein Service Rejects erzeugt.
+fn stage_for_service(service: &str) -> Option<JobStage> {
+    match service {
+        "analyzer" => Some(JobStage::Probe),
+        "hash-worker" => Some(JobStage::Hash),
+        "matcher" => Some(JobStage::Match),
+        "encoder" => Some(JobStage::Encode),
+        "sorter" => Some(JobStage::Sort),
+        _ => None,
+    }
+}
+
+fn load_video(conn: &Connection, id: i64) -> Result<videos::Video, ApiError> {
+    videos::get(conn, id)?.ok_or(ApiError::NotFound)
+}
+
+// ───────────────────────────── Services ─────────────────────────────
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReasonBody {
+    reason: Option<String>,
+}
+
+/// `<service>@<host>` → Dienst und volle Instanzkennung; sonst `404`.
+fn parse_instance(instance: &str) -> Result<(ServiceName, &str), ApiError> {
+    let (service, host) = instance.split_once('@').ok_or(ApiError::NotFound)?;
+    if host.is_empty()
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(ApiError::NotFound);
+    }
+    let service = ServiceName::from_str(service).map_err(|_| ApiError::NotFound)?;
+    Ok((service, instance))
+}
+
+async fn pause_service(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    Path(instance): Path<String>,
+    b: Bytes,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, &format!("pause:{instance}"), || async {
+        let (service, inst) = parse_instance(&instance)?;
+        let ReasonBody { reason } = opt_body(&b)?;
+        let cmd = ServicePauseV1 {
+            service,
+            instance: Some(ServicePauseV1Instance::try_from(inst).map_err(|_| ApiError::NotFound)?),
+            reason,
+            requested_by: user(&ctx)?,
+        };
+        Ok(send(&state, cmd, EventContext::origin()).await?.into())
+    })
+    .await
+}
+
+async fn resume_service(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    Path(instance): Path<String>,
+    b: Bytes,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, &format!("resume:{instance}"), || async {
+        let (service, inst) = parse_instance(&instance)?;
+        let ReasonBody { reason } = opt_body(&b)?;
+        let cmd = ServiceResumeV1 {
+            service,
+            instance: Some(
+                ServiceResumeV1Instance::try_from(inst).map_err(|_| ApiError::NotFound)?,
+            ),
+            reason,
+            requested_by: user(&ctx)?,
+        };
+        Ok(send(&state, cmd, EventContext::origin()).await?.into())
+    })
+    .await
+}
+
+// ───────────────────────────── Jobs ─────────────────────────────
+
+/// `profile` und `reason` kennt das Command `vp.job.retry` (noch) nicht; sie werden nur
+/// geloggt (Folge-Issue: Schema um optionales Profil und Grund erweitern).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobRetryRequest {
+    profile: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+fn check_reason(reason: &Option<String>) -> Result<(), ApiError> {
+    match reason {
+        Some(r) if r.chars().count() > 500 => Err(ApiError::bad_request("`reason` too long")),
+        _ => Ok(()),
+    }
+}
+
+async fn retry_video_job(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    Path(id): Path<String>,
+    b: Bytes,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, &format!("retry-video:{id}"), || async {
+        let id = parse_id(&id)?;
+        let req: JobRetryRequest = opt_body(&b)?;
+        check_reason(&req.reason)?;
+        let (corr, stage) = state
+            .readers
+            .read(move |conn| {
+                Ok((|| {
+                    let v = load_video(conn, id)?;
+                    let service = if v.status == VideoStatus::Rejected {
+                        latest_open_reject_service(conn, id)?
+                    } else {
+                        None
+                    };
+                    match stage_for(v.status, service.as_deref()) {
+                        Some(stage) => Ok((v.correlation_id, stage)),
+                        None => conflict(format!("video in state {} cannot be retried", v.status)),
+                    }
+                })())
+            })
+            .await??;
+        if req.profile.is_some() || req.reason.is_some() {
+            tracing::info!(video = id, profile = ?req.profile, reason = ?req.reason,
+                "retry options are not part of vp.job.retry yet");
+        }
+        let vid = video_id(&corr)?;
+        let cmd = JobRetryV1 {
+            video_id: vid.clone(),
+            stage,
+            requested_by: user(&ctx)?,
+        };
+        Ok(send(&state, cmd, video_ctx(&vid)).await?.into())
+    })
+    .await
+}
+
+fn latest_open_reject_service(
+    conn: &Connection,
+    video_id: i64,
+) -> Result<Option<String>, ApiError> {
+    let page = rejects::list(
+        conn,
+        &RejectFilter {
+            unresolved_only: true,
+            video_id: Some(video_id),
+            ..Default::default()
+        },
+        PageRequest::new(1, 0),
+    )?;
+    Ok(page.items.into_iter().next().map(|r| r.service))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobCancelRequest {
+    reason: Option<String>,
+}
+
+async fn cancel_video_job(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    Path(id): Path<String>,
+    b: Bytes,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, &format!("cancel-video:{id}"), || async {
+        let id = parse_id(&id)?;
+        let req: JobCancelRequest = opt_body(&b)?;
+        check_reason(&req.reason)?;
+        let corr = state
+            .readers
+            .read(move |conn| {
+                Ok((|| {
+                    let v = load_video(conn, id)?;
+                    match v.status {
+                        VideoStatus::EncodeQueued | VideoStatus::Encoding => Ok(v.correlation_id),
+                        s => conflict(format!("no cancellable job in state {s}")),
+                    }
+                })())
+            })
+            .await??;
+        if let Some(reason) = &req.reason {
+            tracing::info!(video = id, %reason, "cancel reason is not part of vp.job.cancel");
+        }
+        let vid = video_id(&corr)?;
+        let cmd = JobCancelV1 {
+            video_id: vid.clone(),
+            stage: JobStage::Encode,
+            requested_by: user(&ctx)?,
+        };
+        Ok(send(&state, cmd, video_ctx(&vid)).await?.into())
+    })
+    .await
+}
+
+// ───────────────────────────── Duplikate ─────────────────────────────
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DuplicateResolveRequest {
+    action: DuplicateResolution,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn resolve_duplicate(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    Path(id): Path<String>,
+    b: Bytes,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, &format!("resolve-duplicate:{id}"), || async {
+        let id = parse_id(&id)?;
+        let req: DuplicateResolveRequest = body(&b)?;
+        if req.note.as_ref().is_some_and(|n| n.chars().count() > 500) {
+            return Err(ApiError::bad_request("`note` too long"));
+        }
+        let (new, existing) = state
+            .readers
+            .read(move |conn| {
+                Ok((|| {
+                    let d = duplicates::get(conn, id)?.ok_or(ApiError::NotFound)?;
+                    if d.status != DuplicateStatus::Open {
+                        return conflict(format!("duplicate case is {}", d.status));
+                    }
+                    Ok((
+                        load_video(conn, d.video_id)?.correlation_id,
+                        load_video(conn, d.existing_id)?.correlation_id,
+                    ))
+                })())
+            })
+            .await??;
+        let vid = video_id(&new)?;
+        let cmd = DuplicateResolveV1 {
+            video_id: vid.clone(),
+            existing_video_id: video_id(&existing)?,
+            action: req.action,
+            requested_by: user(&ctx)?,
+        };
+        Ok(send(&state, cmd, video_ctx(&vid)).await?.into())
+    })
+    .await
+}
+
+// ───────────────────────────── Rejects ─────────────────────────────
+
+async fn retry_reject(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    Path(id): Path<String>,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, &format!("retry-reject:{id}"), || async {
+        let id = parse_id(&id)?;
+        let (corr, stage) = state
+            .readers
+            .read(move |conn| {
+                Ok((|| {
+                    let r = rejects::get(conn, id)?.ok_or(ApiError::NotFound)?;
+                    if let Some(done) = &r.resolved {
+                        return conflict(format!("reject already handled ({done})"));
+                    }
+                    let Some(video) = r.video_id else {
+                        return conflict("reject has no video to retry");
+                    };
+                    let Some(stage) = stage_for_service(&r.service) else {
+                        return conflict(format!("no retry for service {}", r.service));
+                    };
+                    Ok((load_video(conn, video)?.correlation_id, stage))
+                })())
+            })
+            .await??;
+        let vid = video_id(&corr)?;
+        let cmd = JobRetryV1 {
+            video_id: vid.clone(),
+            stage,
+            requested_by: user(&ctx)?,
+        };
+        Ok(send(&state, cmd, video_ctx(&vid)).await?.into())
+    })
+    .await
+}
+
+/// Das Subject `vp.reject.trash` gibt es noch nicht (#62/#64).
+async fn trash_reject(Path(_): Path<String>) -> Result<Accepted, ApiError> {
+    Err(ApiError::NotImplemented(
+        "subject vp.reject.trash is not available yet (#62)".into(),
+    ))
+}
+
+// ───────────────────────────── Sortierung ─────────────────────────────
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SortAssignRequest {
+    artist_id: Option<i64>,
+    artist_name: Option<String>,
+    title: String,
+}
+
+fn title(t: &str) -> Result<SortAssignV1Title, ApiError> {
+    SortAssignV1Title::try_from(t).map_err(|e| ApiError::bad_request(format!("title: {e}")))
+}
+
+async fn assign_unsorted(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    Path(id): Path<String>,
+    b: Bytes,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, &format!("assign:{id}"), || async {
+        let id = parse_id(&id)?;
+        let req: SortAssignRequest = body(&b)?;
+        let new_title = title(&req.title)?;
+        let who = match (req.artist_id, &req.artist_name) {
+            (Some(_), None) | (None, Some(_)) => (req.artist_id, req.artist_name.clone()),
+            _ => {
+                return Err(ApiError::bad_request(
+                    "exactly one of `artist_id` and `artist_name` is required",
+                ));
+            }
+        };
+        let (corr, name) = state
+            .readers
+            .read(move |conn| {
+                Ok((|| {
+                    let v = load_video(conn, id)?;
+                    let name = match who {
+                        (Some(a), _) => artists::get(conn, a)?.ok_or(ApiError::NotFound)?.name,
+                        (None, Some(n)) => n,
+                        (None, None) => unreachable!("checked above"),
+                    };
+                    if v.status != VideoStatus::Unorganized {
+                        return conflict(format!("video is {}, not UNORGANIZED", v.status));
+                    }
+                    Ok((v.correlation_id, name))
+                })())
+            })
+            .await??;
+        let vid = video_id(&corr)?;
+        let cmd = SortAssignV1 {
+            video_id: vid.clone(),
+            artist: artist_name(&name)?,
+            title: Some(new_title),
+            requested_by: user(&ctx)?,
+        };
+        Ok(send(&state, cmd, video_ctx(&vid)).await?.into())
+    })
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuggestionConfirmRequest {
+    video_ids: Option<Vec<i64>>,
+    artist_id: Option<i64>,
+}
+
+/// Ein `vp.sort.assign` je Video mit Vorschlag; Videos ohne Vorschlag werden übersprungen.
+async fn confirm_suggestions(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    b: Bytes,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, "confirm-suggestions", || async {
+        let req: SuggestionConfirmRequest = body(&b)?;
+        let ids = match (req.video_ids, req.artist_id) {
+            (Some(ids), None) if !ids.is_empty() => Some(ids),
+            (None, Some(_)) => None,
+            _ => {
+                return Err(ApiError::bad_request(
+                    "exactly one of `video_ids` (non-empty) and `artist_id` is required",
+                ));
+            }
+        };
+        let artist = req.artist_id;
+        // (correlation_id, Künstlername, abgeleiteter Titel)
+        let plan = state
+            .readers
+            .read(move |conn| {
+                Ok((|| {
+                    let video_ids = match (ids, artist) {
+                        (Some(ids), _) => ids,
+                        (None, Some(a)) => {
+                            artists::get(conn, a)?.ok_or(ApiError::NotFound)?;
+                            sort_info::video_ids_suggesting(conn, a)?
+                        }
+                        (None, None) => Vec::new(),
+                    };
+                    let mut plan = Vec::new();
+                    for vid in video_ids {
+                        let Some(info) = sort_info::get(conn, vid)? else {
+                            continue;
+                        };
+                        let Some(a) = info.suggested_artist_id else {
+                            continue;
+                        };
+                        let Some(v) = videos::get(conn, vid)? else {
+                            continue;
+                        };
+                        if v.status != VideoStatus::Unorganized {
+                            continue;
+                        }
+                        let name = artists::get(conn, a)?.ok_or(ApiError::NotFound)?.name;
+                        plan.push((v.correlation_id, name, info.title));
+                    }
+                    Ok::<_, ApiError>(plan)
+                })())
+            })
+            .await??;
+        let who = user(&ctx)?;
+        let mut items: Vec<CommandAccepted> = Vec::new();
+        for (corr, name, derived_title) in plan {
+            let vid = video_id(&corr)?;
+            let cmd = SortAssignV1 {
+                video_id: vid.clone(),
+                artist: artist_name(&name)?,
+                title: SortAssignV1Title::try_from(derived_title.as_str()).ok(),
+                requested_by: who.clone(),
+            };
+            items.push(send(&state, cmd, video_ctx(&vid)).await?);
+        }
+        Ok(Accepted(serde_json::json!({ "items": items })))
+    })
+    .await
+}
+
+// ───────────────────────────── Künstler ─────────────────────────────
+
+async fn start_prerun(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, "prerun", || async {
+        if state.readers.read(events::artist_prerun_running).await? {
+            return conflict("an artist prerun is already running");
+        }
+        let cmd = ArtistPrerunV1 {
+            path: None,
+            requested_by: user(&ctx)?,
+        };
+        Ok(send(&state, cmd, EventContext::origin()).await?.into())
+    })
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArtistImportRequest {
+    artists: Vec<ImportCandidate>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportCandidate {
+    name: String,
+    alias_of: Option<i64>,
+}
+
+async fn import_artists(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    b: Bytes,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, "import-artists", || async {
+        let req: ArtistImportRequest = body(&b)?;
+        if req.artists.is_empty() {
+            return Err(ApiError::bad_request("`artists` must not be empty"));
+        }
+        let wanted = req.artists;
+        // Name des Bestandskünstlers je `alias_of`.
+        let targets: BTreeMap<i64, String> = {
+            let ids: Vec<i64> = wanted.iter().filter_map(|c| c.alias_of).collect();
+            state
+                .readers
+                .read(move |conn| {
+                    let mut m = BTreeMap::new();
+                    for id in ids {
+                        if let Some(a) = artists::get(conn, id)? {
+                            m.insert(id, a.name);
+                        }
+                    }
+                    Ok(m)
+                })
+                .await?
+        };
+        // Neue Künstler und Aliasse; Aliasse eines Bestandskünstlers hängen unter dessen Namen.
+        let mut order: Vec<String> = Vec::new();
+        let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for c in wanted {
+            artist_name(&c.name)?;
+            let (key, alias) = match c.alias_of {
+                None => (c.name, None),
+                Some(id) => {
+                    let target = targets
+                        .get(&id)
+                        .ok_or_else(|| ApiError::bad_request(format!("unknown `alias_of` {id}")))?;
+                    (target.clone(), Some(c.name))
+                }
+            };
+            if !aliases.contains_key(&key) {
+                order.push(key.clone());
+            }
+            let list = aliases.entry(key).or_default();
+            if let Some(a) = alias
+                && !list.contains(&a)
+            {
+                list.push(a);
+            }
+        }
+        let mut items = Vec::new();
+        for name in order {
+            let list = aliases.remove(&name).unwrap_or_default();
+            let alias_names = list
+                .iter()
+                .map(|a| artist_name(a))
+                .collect::<Result<Vec<_>, _>>()?;
+            items.push(ArtistImportV1ArtistsItem {
+                name: artist_name(&name)?,
+                aliases: (!alias_names.is_empty()).then_some(alias_names),
+            });
+        }
+        let cmd = ArtistImportV1 {
+            artists: items,
+            requested_by: user(&ctx)?,
+        };
+        Ok(send(&state, cmd, EventContext::origin()).await?.into())
+    })
+    .await
+}
+
+// ───────────────────────────── Papierkorb ─────────────────────────────
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PurgeConfirm {
+    confirm: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PurgeAllConfirm {
+    confirm: bool,
+    expected_count: u64,
+}
+
+/// ULID des Eintrags, wenn er noch im Papierkorb liegt und schon projiziert ist.
+fn trash_ulid(conn: &Connection, id: i64) -> Result<Ulid, ApiError> {
+    let entry = trash::get(conn, id)?.ok_or(ApiError::NotFound)?;
+    if !entry.in_trash() {
+        return conflict("trash entry is already purged or restored");
+    }
+    let ulid = trash::get_ulid(conn, id)?
+        .ok_or_else(|| ApiError::Conflict("trash entry not projected yet".into()))?;
+    Ulid::try_from(ulid.as_str()).map_err(|e| ApiError::Internal(format!("trash {id}: {e}")))
+}
+
+async fn restore_trash(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    Path(id): Path<String>,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, &format!("restore-trash:{id}"), || async {
+        let id = parse_id(&id)?;
+        let ulid = state
+            .readers
+            .read(move |conn| Ok(trash_ulid(conn, id)))
+            .await??;
+        let cmd = TrashRestoreV1 {
+            trash_id: ulid,
+            requested_by: user(&ctx)?,
+        };
+        Ok(send(&state, cmd, EventContext::origin()).await?.into())
+    })
+    .await
+}
+
+async fn purge_trash_entry(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    Path(id): Path<String>,
+    b: Bytes,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, &format!("purge-trash:{id}"), || async {
+        let id = parse_id(&id)?;
+        let req: PurgeConfirm = body(&b)?;
+        if !req.confirm {
+            return Err(ApiError::bad_request("`confirm` must be true"));
+        }
+        let ulid = state
+            .readers
+            .read(move |conn| Ok(trash_ulid(conn, id)))
+            .await??;
+        let cmd = TrashPurgeV1 {
+            all: None,
+            trash_ids: Some(vec![ulid]),
+            requested_by: user(&ctx)?,
+        };
+        Ok(send(&state, cmd, EventContext::origin()).await?.into())
+    })
+    .await
+}
+
+async fn purge_trash_all(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    b: Bytes,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, "purge-trash-all", || async {
+        let req: PurgeAllConfirm = body(&b)?;
+        if !req.confirm {
+            return Err(ApiError::bad_request("`confirm` must be true"));
+        }
+        let (count, _) = state.readers.read(trash::totals).await?;
+        if count != req.expected_count {
+            return conflict(format!(
+                "trash holds {count} entries, expected {}",
+                req.expected_count
+            ));
+        }
+        let cmd = TrashPurgeV1 {
+            all: Some(serde_json::Value::Bool(true)),
+            trash_ids: None,
+            requested_by: user(&ctx)?,
+        };
+        Ok(send(&state, cmd, EventContext::origin()).await?.into())
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_for_status_table() {
+        use VideoStatus::*;
+        let cases = [
+            (Discovered, None, Some(JobStage::Ingest)),
+            (Ingested, None, Some(JobStage::Probe)),
+            (Probed, None, Some(JobStage::Hash)),
+            (HashQueued, None, Some(JobStage::Hash)),
+            (Hashed, None, Some(JobStage::Match)),
+            (EncodeQueued, None, Some(JobStage::Encode)),
+            (Encoding, None, Some(JobStage::Encode)),
+            (Verified, None, Some(JobStage::Sort)),
+            (Rejected, Some("encoder"), Some(JobStage::Encode)),
+            (Rejected, Some("analyzer"), Some(JobStage::Probe)),
+            (Rejected, Some("catalog"), None),
+            (Rejected, None, None),
+            (Duplicate, None, None),
+            (Stored, None, None),
+            (Unorganized, None, None),
+            (Discarded, None, None),
+            (Replaced, None, None),
+        ];
+        for (status, service, want) in cases {
+            assert_eq!(stage_for(status, service), want, "{status} / {service:?}");
+        }
+    }
+
+    #[test]
+    fn opt_body_empty_is_default() {
+        let r: JobCancelRequest = opt_body(&Bytes::new()).unwrap();
+        assert!(r.reason.is_none());
+        assert!(opt_body::<JobCancelRequest>(&Bytes::from_static(b"{\"x\":1}")).is_err());
+    }
+}

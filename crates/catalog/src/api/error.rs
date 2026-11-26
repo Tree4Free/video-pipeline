@@ -15,6 +15,12 @@ pub enum ApiError {
     Unauthorized,
     #[error("not found")]
     NotFound,
+    #[error("conflict: {0}")]
+    Conflict(String),
+    #[error("not implemented: {0}")]
+    NotImplemented(String),
+    #[error("commands unavailable: {0}")]
+    CommandsUnavailable(String),
     #[error("not found: {0}")]
     NotFoundDetail(String),
     #[error("service unavailable, retry in {retry_after_s}s")]
@@ -48,6 +54,15 @@ impl ApiError {
                 StatusCode::NOT_FOUND,
                 "Not Found",
                 "no such resource".into(),
+            ),
+            ApiError::Conflict(m) => (StatusCode::CONFLICT, "Conflict", m.clone()),
+            ApiError::NotImplemented(m) => {
+                (StatusCode::NOT_IMPLEMENTED, "Not Implemented", m.clone())
+            }
+            ApiError::CommandsUnavailable(m) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Service Unavailable",
+                m.clone(),
             ),
             ApiError::NotFoundDetail(m) => (StatusCode::NOT_FOUND, "Not Found", m.clone()),
             ApiError::Unavailable { retry_after_s } => (

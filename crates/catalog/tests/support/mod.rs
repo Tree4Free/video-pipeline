@@ -14,10 +14,13 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
 use vp_catalog::api::auth::{Auth, AuthConfig, Clock};
+use vp_catalog::api::commands::{BoxFuture, CommandPublisher};
 use vp_catalog::api::{self, AppState};
 use vp_catalog::db::videos::StuckPolicy;
 use vp_catalog::db::{self, Writer};
 use vp_catalog::thumbnails::{FrameExtractor, FrameFuture, ThumbnailService};
+use vp_common::generated::Envelope;
+use vp_common::nats::NatsError;
 use vp_common::paths::StorageRoot;
 
 pub const USER: &str = "admin";
@@ -61,25 +64,70 @@ impl FrameExtractor for TimeoutExtractor {
     }
 }
 
+/// Sammelt die veröffentlichten Umschläge `(subject, stream, envelope)`; kann Fehler simulieren.
+pub struct MockPublisher {
+    source: vp_common::nats::Source,
+    pub sent: std::sync::Mutex<Vec<(String, Option<&'static str>, Envelope)>>,
+    pub fail: std::sync::atomic::AtomicBool,
+}
+
+impl CommandPublisher for MockPublisher {
+    fn source(&self) -> &vp_common::nats::Source {
+        &self.source
+    }
+
+    fn publish(
+        &self,
+        subject: String,
+        stream: Option<&'static str>,
+        envelope: Envelope,
+    ) -> BoxFuture<'_, Result<(), NatsError>> {
+        Box::pin(async move {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(NatsError::Publish("mock: down".into()));
+            }
+            self.sent.lock().unwrap().push((subject, stream, envelope));
+            Ok(())
+        })
+    }
+}
+
+impl MockPublisher {
+    pub fn commands(&self) -> Vec<(String, Option<&'static str>, Envelope)> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
 pub struct TestApp {
     pub router: Router,
     pub writer: Writer,
     pub clock: TestClock,
     pub extractor: Arc<MockExtractor>,
+    pub publisher: Arc<MockPublisher>,
     _thumb_dir: tempfile::TempDir,
 }
 
 pub fn test_app() -> TestApp {
-    build_app(None, None, None)
+    build_app(None, None, None, None)
 }
 
 pub fn test_app_with_web(web_dir: Option<std::path::PathBuf>) -> TestApp {
-    build_app(web_dir, None, None)
+    build_app(web_dir, None, None, None)
+}
+
+/// App mit eigenem Command-Publisher (z. B. echtes NATS); `TestApp::publisher` bleibt leer.
+pub fn test_app_with_commands(commands: Arc<dyn CommandPublisher>) -> TestApp {
+    build_app(None, None, None, Some(commands))
 }
 
 /// App mit Medienwurzel `storage_root` für die Vorschaubilder.
 pub fn test_app_with_storage(storage_root: &std::path::Path) -> TestApp {
-    build_app(None, Some(StorageRoot::new(storage_root).unwrap()), None)
+    build_app(
+        None,
+        Some(StorageRoot::new(storage_root).unwrap()),
+        None,
+        None,
+    )
 }
 
 /// Wie [`test_app_with_storage`], aber mit eigenem Extractor (`TestApp::extractor` zählt dann nicht).
@@ -91,6 +139,7 @@ pub fn test_app_with_storage_extractor(
         None,
         Some(StorageRoot::new(storage_root).unwrap()),
         Some(extractor),
+        None,
     )
 }
 
@@ -98,6 +147,7 @@ fn build_app(
     web_dir: Option<std::path::PathBuf>,
     storage_root: Option<StorageRoot>,
     custom: Option<Arc<dyn FrameExtractor>>,
+    commands: Option<Arc<dyn CommandPublisher>>,
 ) -> TestApp {
     let (writer, readers) = db::open_in_memory(2).unwrap();
     // Schwache Parameter, damit die Tests schnell bleiben; der Hash enthält sie selbst.
@@ -126,6 +176,11 @@ fn build_app(
         clock.as_clock(),
     );
     let extractor = Arc::new(MockExtractor::default());
+    let publisher = Arc::new(MockPublisher {
+        source: vp_common::nats::Source::new("catalog", "testhost").unwrap(),
+        sent: Default::default(),
+        fail: Default::default(),
+    });
     let thumb_dir = tempfile::tempdir().unwrap();
     let state = AppState {
         readers: Arc::new(readers),
@@ -137,12 +192,15 @@ fn build_app(
             storage_root,
         )),
         stuck_policy: Arc::new(StuckPolicy::default()),
+        commands: commands.unwrap_or_else(|| publisher.clone()),
+        idempotency: Arc::default(),
     };
     TestApp {
         router: api::router(state, web_dir),
         writer,
         clock,
         extractor,
+        publisher,
         _thumb_dir: thumb_dir,
     }
 }
@@ -311,4 +369,74 @@ pub fn check(api: &OpenApi, operation_id: &str, r: &Resp, status: StatusCode) ->
     let body = r.json();
     api.validate_response(operation_id, status.as_u16(), &body);
     body
+}
+// ───────────────────────────── Command-Validierung ─────────────────────────────
+
+const SCHEMA_BASE: &str = "https://schemas.video-pipeline.invalid/";
+
+fn collect_schemas(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            if p.file_name()
+                .is_some_and(|n| n != "examples" && n != "tests")
+            {
+                collect_schemas(&p, out);
+            }
+        } else if p.to_string_lossy().ends_with(".schema.json") {
+            out.push(p);
+        }
+    }
+}
+
+fn schema_validator(rel: &str) -> jsonschema::Validator {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+    let mut files = Vec::new();
+    collect_schemas(&root, &mut files);
+    let mut registry = jsonschema::Registry::new();
+    for f in files {
+        let r = f
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        registry = registry.add(format!("{SCHEMA_BASE}{r}"), doc).unwrap();
+    }
+    let registry = registry.prepare().unwrap();
+    jsonschema::options()
+        .with_registry(&registry)
+        .build(&serde_json::json!({ "$ref": format!("{SCHEMA_BASE}{rel}") }))
+        .unwrap()
+}
+
+fn assert_schema(v: &jsonschema::Validator, what: &str, value: &Value) {
+    let errors: Vec<String> = v
+        .iter_errors(value)
+        .map(|e| format!("{e} at {}", e.instance_path()))
+        .collect();
+    assert!(errors.is_empty(), "{what}: {errors:#?}\n{value:#}");
+}
+
+/// Umschlag gegen `envelope.schema.json`, `data` gegen das Command-Schema (`commands/<type>.v1`).
+pub fn assert_valid_command(subject: &str, env: &Envelope) {
+    let v = serde_json::to_value(env).unwrap();
+    assert_schema(&schema_validator("envelope.schema.json"), "envelope", &v);
+    let ty = subject.strip_prefix("vp.").unwrap();
+    assert_eq!(v["type"], ty);
+    assert_schema(
+        &schema_validator(&format!("commands/{ty}.v1.schema.json")),
+        "command data",
+        &v["data"],
+    );
+}
+
+/// Nur ein Problem-JSON (für Statuscodes, die die OpenAPI nicht dokumentiert: 501/503).
+pub fn assert_problem(r: &Resp, status: StatusCode) -> Value {
+    assert_eq!(r.status, status, "{}", r.text());
+    assert_eq!(r.header("content-type"), Some("application/problem+json"));
+    let b = r.json();
+    assert_eq!(b["status"], status.as_u16());
+    assert!(b["title"].is_string());
+    b
 }

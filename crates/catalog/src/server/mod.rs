@@ -46,6 +46,7 @@ pub async fn run(
     storage_root: Option<StorageRoot>,
     shutdown: CancellationToken,
     js: Option<async_nats::jetstream::Context>,
+    publisher: Option<vp_common::nats::Publisher>,
 ) -> anyhow::Result<()> {
     if let Some(parent) = config.db.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
@@ -66,6 +67,11 @@ pub async fn run(
         readers: Arc::new(readers),
         auth: Arc::new(auth),
         started_at: Instant::now(),
+        commands: match publisher {
+            Some(p) => Arc::new(api::commands::NatsCommandPublisher::new(p)),
+            None => Arc::new(api::commands::UnavailableCommandPublisher::default()),
+        },
+        idempotency: Arc::default(),
         thumbnails: Arc::new(ThumbnailService::new(
             Arc::new(FfmpegExtractor::default()),
             config.thumb_dir.clone(),

@@ -36,6 +36,7 @@ async fn main() -> anyhow::Result<()> {
         runtime.storage_root.clone(),
         token.clone(),
         Some(runtime.js.clone()),
+        Some(runtime.publisher.clone()),
     )
     .await;
     token.cancel();
