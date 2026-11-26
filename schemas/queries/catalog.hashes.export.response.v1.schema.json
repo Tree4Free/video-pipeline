@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.catalog.hashes.export (Response)",
+  "description": "Eine Seite des Hash-Bestands.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "videos",
+    "next_cursor"
+  ],
+  "properties": {
+    "videos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "video_id",
+          "sha256",
+          "status",
+          "frames",
+          "complete"
+        ],
+        "properties": {
+          "video_id": {
+            "$ref": "../defs/video-id.schema.json"
+          },
+          "sha256": {
+            "$ref": "../defs/sha256.schema.json"
+          },
+          "status": {
+            "type": "string",
+            "minLength": 1
+          },
+          "frames": {
+            "type": "array",
+            "items": {
+              "$ref": "../defs/frame-hash.schema.json"
+            }
+          },
+          "complete": {
+            "type": "boolean",
+            "description": "false = weitere Frames dieses Videos folgen auf der nächsten Seite."
+          }
+        }
+      }
+    },
+    "exceptions": {
+      "type": "array",
+      "description": "Paare, die der Nutzer als „kein Duplikat“ markiert hat; nur auf der ersten Seite.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "a",
+          "b"
+        ],
+        "properties": {
+          "a": {
+            "$ref": "../defs/video-id.schema.json"
+          },
+          "b": {
+            "$ref": "../defs/video-id.schema.json"
+          }
+        }
+      }
+    },
+    "next_cursor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "null = letzte Seite."
+    },
+    "total_videos": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

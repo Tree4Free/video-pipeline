@@ -13,7 +13,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Map, Value};
 
 /// Verzeichnisse unterhalb von `schemas/`, deren `*.schema.json` gebündelt werden.
-const SCHEMA_DIRS: &[&str] = &["defs", "events", "commands", "config"];
+const SCHEMA_DIRS: &[&str] = &["defs", "events", "commands", "queries", "config"];
 
 /// Wandelt `video.probed.v1` / `probe-info` / `duplicate_detected` in PascalCase um.
 pub fn pascal_case(name: &str) -> String {
@@ -43,7 +43,7 @@ pub fn type_name_for(rel: &Path) -> Result<String> {
         "" => pascal_case(stem),
         "defs" => pascal_case(stem),
         // `video.probed.v1` -> `VideoProbedV1`
-        "events" | "commands" => pascal_case(stem),
+        "events" | "commands" | "queries" => pascal_case(stem),
         "config" => format!("{}Config", pascal_case(stem)),
         other => bail!("unbekanntes Schema-Verzeichnis: {other}"),
     })

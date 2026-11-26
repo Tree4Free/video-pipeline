@@ -36,6 +36,10 @@ def payload_schema_files() -> list[Path]:
     return sorted([*SCHEMAS.glob("events/*.schema.json"), *SCHEMAS.glob("commands/*.schema.json")])
 
 
+def query_schema_files() -> list[Path]:
+    return sorted(SCHEMAS.glob("queries/*.schema.json"))
+
+
 def build_registry() -> Registry:
     resources = [
         (p.as_uri(), Resource.from_contents(load(p), default_specification=DRAFT202012))
@@ -47,6 +51,7 @@ def build_registry() -> Registry:
 REGISTRY = build_registry()
 CATALOG = load(SCHEMAS / "catalog.json")
 ENTRIES = CATALOG["entries"]
+QUERIES = CATALOG["queries"]
 
 
 def validator_for(rel: str) -> Draft202012Validator:
@@ -122,6 +127,7 @@ def iter_objects(node, pointer=""):
     "path",
     [
         *payload_schema_files(),
+        *query_schema_files(),
         *SCHEMAS.glob("defs/*.schema.json"),
         SCHEMAS / "envelope.schema.json",
     ],
@@ -195,7 +201,7 @@ def readme_rows() -> dict[str, list[str]]:
 
 
 def test_readme_table_matches_catalog() -> None:
-    rows = readme_rows()
+    rows = {k: v for k, v in readme_rows().items() if len(v) == 5}
     assert set(rows) == {e["subject"] for e in ENTRIES}
     for e in ENTRIES:
         kind, schema, producers, consumers, persistent = rows[e["subject"]]
@@ -356,3 +362,93 @@ def test_reject_reasons_match_design_doc() -> None:
         "SORT_NO_RULE",
         "MANUAL",
     ]
+
+
+# --------------------------------------------------------------------------
+# Queries (Request/Reply)
+# --------------------------------------------------------------------------
+
+
+def test_queries_unique_and_complete() -> None:
+    assert len({q["subject"] for q in QUERIES}) == len(QUERIES)
+    for q in QUERIES:
+        assert q["subject"] == f"vp.{q['name']}"
+        for side in ("request", "response"):
+            assert q[f"{side}_schema"] == f"queries/{q['name']}.{side}.v{q['version']}.schema.json"
+            assert q[f"{side}_example"] == f"examples/queries/{q['name']}.{side}.v{q['version']}.json"
+            assert (SCHEMAS / q[f"{side}_schema"]).is_file()
+            assert (SCHEMAS / q[f"{side}_example"]).is_file()
+        assert q["requesters"] and q["responder"] == "catalog"
+        assert q["subject"] not in {e["subject"] for e in ENTRIES}
+
+
+def test_every_query_file_is_in_catalog() -> None:
+    schemas = {q[f"{s}_schema"] for q in QUERIES for s in ("request", "response")}
+    examples = {q[f"{s}_example"] for q in QUERIES for s in ("request", "response")}
+    assert schemas == {str(p.relative_to(SCHEMAS)) for p in query_schema_files()}
+    assert examples == {str(p.relative_to(SCHEMAS)) for p in SCHEMAS.glob("examples/queries/*.json")}
+
+
+def test_readme_queries_table_matches_catalog() -> None:
+    rows = {k: v for k, v in readme_rows().items() if len(v) == 4}
+    assert set(rows) == {q["subject"] for q in QUERIES}
+    for q in QUERIES:
+        req, resp, requesters, responder = rows[q["subject"]]
+        assert req == f"[`{q['request_schema']}`]({q['request_schema']})"
+        assert resp == f"[`{q['response_schema']}`]({q['response_schema']})"
+        assert requesters == ", ".join(q["requesters"])
+        assert responder == q["responder"]
+
+
+QUERY_SIDES = [(q, s) for q in QUERIES for s in ("request", "response")]
+QUERY_IDS = [f"{q['name']}.{s}" for q, s in QUERY_SIDES]
+
+
+@pytest.mark.parametrize("q,side", QUERY_SIDES, ids=QUERY_IDS)
+def test_query_examples_are_valid(q: dict, side: str) -> None:
+    body = load(SCHEMAS / q[f"{side}_example"])
+    assert errors(validator_for(q[f"{side}_schema"]), body) == []
+
+
+@pytest.mark.parametrize("q,side", QUERY_SIDES, ids=QUERY_IDS)
+def test_query_unknown_property_is_rejected(q: dict, side: str) -> None:
+    body = load(SCHEMAS / q[f"{side}_example"])
+    body["unexpected_field"] = 1
+    assert errors(validator_for(q[f"{side}_schema"]), body)
+
+
+@pytest.mark.parametrize("max_frames,ok", [(0, False), (1, True), (40000, True), (40001, False)])
+def test_hashes_export_max_frames_bounds(max_frames: int, ok: bool) -> None:
+    v = validator_for("queries/catalog.hashes.export.request.v1.schema.json")
+    assert (errors(v, {"max_frames": max_frames}) == []) is ok
+
+
+def test_hashes_export_request_rejects_bad_cursor() -> None:
+    v = validator_for("queries/catalog.hashes.export.request.v1.schema.json")
+    assert errors(v, {"cursor": ""})
+    assert errors(v, {"cursor": "x" * 201})
+    assert errors(v, {"include_inactive": "yes"})
+
+
+def test_hashes_export_response_rejects_invalid_hash_and_id() -> None:
+    q = next(q for q in QUERIES if q["name"] == "catalog.hashes.export")
+    v = validator_for(q["response_schema"])
+    base = load(SCHEMAS / q["response_example"])
+    bad_hash = copy.deepcopy(base)
+    bad_hash["videos"][0]["frames"][0]["pdq_hash"] = "A" * 64
+    assert errors(v, bad_hash)
+    bad_id = copy.deepcopy(base)
+    bad_id["videos"][0]["video_id"] = "not-a-ulid"
+    assert errors(v, bad_id)
+
+
+def test_video_get_request_rejects_non_ulid() -> None:
+    v = validator_for("queries/catalog.video.get.request.v1.schema.json")
+    assert errors(v, {"video_id": "123"})
+    assert errors(v, {})
+
+
+def test_artists_list_request_is_empty_object() -> None:
+    v = validator_for("queries/catalog.artists.list.request.v1.schema.json")
+    assert errors(v, {}) == []
+    assert errors(v, {"filter": "x"})

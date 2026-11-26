@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.catalog.video.get (Response)",
+  "description": "Videozeile des Catalogs (Design-Doc 8.2 videos).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "status",
+    "original_name",
+    "origin",
+    "sha256_original",
+    "source"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "status": {
+      "type": "string",
+      "minLength": 1
+    },
+    "original_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "origin": {
+      "$ref": "../defs/origin.schema.json"
+    },
+    "sha256_original": {
+      "$ref": "../defs/sha256.schema.json"
+    },
+    "sha256_stored": {
+      "$ref": "../defs/sha256.schema.json"
+    },
+    "stored_path": {
+      "$ref": "../defs/logical-path.schema.json"
+    },
+    "duration_s": {
+      "type": "number",
+      "minimum": 0
+    },
+    "source": {
+      "$ref": "#/$defs/media"
+    },
+    "result": {
+      "$ref": "#/$defs/media"
+    },
+    "encode_profile": {
+      "$ref": "../defs/encode-profile.schema.json"
+    }
+  },
+  "$defs": {
+    "media": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Technische Metadaten einer Datei; alle Felder optional, weil das Video evtl. noch nicht geprobt wurde.",
+      "properties": {
+        "container": {
+          "type": "string",
+          "minLength": 1
+        },
+        "video_codec": {
+          "type": "string",
+          "minLength": 1
+        },
+        "audio_codecs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "fps": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "bit_depth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "hdr": {
+          "type": "string",
+          "enum": [
+            "sdr",
+            "hdr10",
+            "hdr10plus",
+            "hlg",
+            "dolby_vision"
+          ]
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bitrate": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Gesamtbitrate in Bit/s."
+        }
+      },
+      "required": [
+        "audio_codecs"
+      ]
+    }
+  }
+}

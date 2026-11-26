@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.catalog.video.get (Request)",
+  "description": "Ein Video nach Video-ID abfragen. Nicht gefunden → Fehler 404 per Header.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    }
+  }
+}

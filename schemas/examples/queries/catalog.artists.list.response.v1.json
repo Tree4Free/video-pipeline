@@ -1,0 +1,21 @@
+{
+  "artists": [
+    {
+      "id": 1,
+      "name": "Lena Muster",
+      "match_key": "lena muster",
+      "aliases": [
+        "L. Muster"
+      ],
+      "source": "import"
+    },
+    {
+      "id": 2,
+      "name": "2Raumwohnung",
+      "match_key": "2raumwohnung",
+      "aliases": [],
+      "source": "separator"
+    }
+  ],
+  "generated_at": "2026-11-26T10:15:00Z"
+}

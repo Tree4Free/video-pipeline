@@ -880,6 +880,27 @@ impl<'de> ::serde::Deserialize<'de> for AudioStreamLanguage {
             })
     }
 }
+///Künstlerliste abfragen. Leeres Objekt; Filter kämen mit einer neuen Version.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogArtistsListRequestV1 {}
+///Aktuelle Künstlerliste (Design-Doc 8.2 artists).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogArtistsListResponseV1 {
+    pub artists: ::std::vec::Vec<CatalogArtistsListResponseV1ArtistsItem>,
+    pub generated_at: ::chrono::DateTime<::chrono::offset::Utc>,
+}
+///`CatalogArtistsListResponseV1ArtistsItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogArtistsListResponseV1ArtistsItem {
+    pub aliases: ::std::vec::Vec<ArtistName>,
+    pub id: ::std::num::NonZeroU64,
+    pub match_key: MatchKey,
+    pub name: ArtistName,
+    pub source: ArtistSource,
+}
 ///Konfiguration des Catalog-Service (Schlüssel `catalog` im KV-Bucket `vp-config`, Design-Doc 4.5). Fehlende Felder nehmen den Default an.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -960,6 +981,578 @@ impl ::std::convert::TryFrom<::std::string::String> for CatalogConfigIntermediat
         value: ::std::string::String,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+///Abfrage des Hash-Bestands für den Matcher-Start (Design-Doc 5.7). Seitenweise; max_frames begrenzt die Antwort unter 4 MB (NATS max_payload).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogHashesExportRequestV1 {
+    ///Opaker Cursor aus next_cursor der vorigen Antwort; fehlt bei der ersten Seite.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cursor: ::std::option::Option<CatalogHashesExportRequestV1Cursor>,
+    ///Auch Videos mit Status rejected/trashed einschließen.
+    #[serde(default)]
+    pub include_inactive: bool,
+    ///Höchstzahl Frames je Antwort (~95 Byte JSON je Frame).
+    #[serde(default = "defaults::default_nzu64::<::std::num::NonZeroU64, 20000>")]
+    pub max_frames: ::std::num::NonZeroU64,
+}
+impl ::std::default::Default for CatalogHashesExportRequestV1 {
+    fn default() -> Self {
+        Self {
+            cursor: Default::default(),
+            include_inactive: Default::default(),
+            max_frames: defaults::default_nzu64::<::std::num::NonZeroU64, 20000>(),
+        }
+    }
+}
+///Opaker Cursor aus next_cursor der vorigen Antwort; fehlt bei der ersten Seite.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct CatalogHashesExportRequestV1Cursor(::std::string::String);
+impl ::std::ops::Deref for CatalogHashesExportRequestV1Cursor {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<CatalogHashesExportRequestV1Cursor> for ::std::string::String {
+    fn from(value: CatalogHashesExportRequestV1Cursor) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for CatalogHashesExportRequestV1Cursor {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for CatalogHashesExportRequestV1Cursor {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 200usize {
+            return Err("longer than 200 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CatalogHashesExportRequestV1Cursor {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CatalogHashesExportRequestV1Cursor {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Eine Seite des Hash-Bestands.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogHashesExportResponseV1 {
+    ///Paare, die der Nutzer als „kein Duplikat“ markiert hat; nur auf der ersten Seite.
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub exceptions: ::std::vec::Vec<CatalogHashesExportResponseV1ExceptionsItem>,
+    ///null = letzte Seite.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub next_cursor: ::std::option::Option<CatalogHashesExportResponseV1NextCursor>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub total_videos: ::std::option::Option<u64>,
+    pub videos: ::std::vec::Vec<CatalogHashesExportResponseV1VideosItem>,
+}
+///`CatalogHashesExportResponseV1ExceptionsItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogHashesExportResponseV1ExceptionsItem {
+    pub a: VideoId,
+    pub b: VideoId,
+}
+///null = letzte Seite.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct CatalogHashesExportResponseV1NextCursor(::std::string::String);
+impl ::std::ops::Deref for CatalogHashesExportResponseV1NextCursor {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<CatalogHashesExportResponseV1NextCursor> for ::std::string::String {
+    fn from(value: CatalogHashesExportResponseV1NextCursor) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for CatalogHashesExportResponseV1NextCursor {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for CatalogHashesExportResponseV1NextCursor {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 200usize {
+            return Err("longer than 200 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CatalogHashesExportResponseV1NextCursor {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CatalogHashesExportResponseV1NextCursor {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`CatalogHashesExportResponseV1VideosItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogHashesExportResponseV1VideosItem {
+    ///false = weitere Frames dieses Videos folgen auf der nächsten Seite.
+    pub complete: bool,
+    pub frames: ::std::vec::Vec<FrameHash>,
+    pub sha256: Sha256,
+    pub status: CatalogHashesExportResponseV1VideosItemStatus,
+    pub video_id: VideoId,
+}
+///`CatalogHashesExportResponseV1VideosItemStatus`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct CatalogHashesExportResponseV1VideosItemStatus(::std::string::String);
+impl ::std::ops::Deref for CatalogHashesExportResponseV1VideosItemStatus {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<CatalogHashesExportResponseV1VideosItemStatus> for ::std::string::String {
+    fn from(value: CatalogHashesExportResponseV1VideosItemStatus) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for CatalogHashesExportResponseV1VideosItemStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for CatalogHashesExportResponseV1VideosItemStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+    for CatalogHashesExportResponseV1VideosItemStatus
+{
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CatalogHashesExportResponseV1VideosItemStatus {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Ein Video nach Video-ID abfragen. Nicht gefunden → Fehler 404 per Header.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogVideoGetRequestV1 {
+    pub video_id: VideoId,
+}
+///Videozeile des Catalogs (Design-Doc 8.2 videos).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogVideoGetResponseV1 {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub duration_s: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub encode_profile: ::std::option::Option<EncodeProfile>,
+    pub origin: Origin,
+    pub original_name: CatalogVideoGetResponseV1OriginalName,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub result: ::std::option::Option<CatalogVideoGetResponseV1Media>,
+    pub sha256_original: Sha256,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub sha256_stored: ::std::option::Option<Sha256>,
+    pub source: CatalogVideoGetResponseV1Media,
+    pub status: CatalogVideoGetResponseV1Status,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub stored_path: ::std::option::Option<LogicalPath>,
+    pub video_id: VideoId,
+}
+///Technische Metadaten einer Datei; alle Felder optional, weil das Video evtl. noch nicht geprobt wurde.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogVideoGetResponseV1Media {
+    pub audio_codecs: ::std::vec::Vec<CatalogVideoGetResponseV1MediaAudioCodecsItem>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub bit_depth: ::std::option::Option<::std::num::NonZeroU64>,
+    ///Gesamtbitrate in Bit/s.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub bitrate: ::std::option::Option<u64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub container: ::std::option::Option<CatalogVideoGetResponseV1MediaContainer>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub fps: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub hdr: ::std::option::Option<CatalogVideoGetResponseV1MediaHdr>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub height: ::std::option::Option<::std::num::NonZeroU64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub size_bytes: ::std::option::Option<u64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub video_codec: ::std::option::Option<CatalogVideoGetResponseV1MediaVideoCodec>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub width: ::std::option::Option<::std::num::NonZeroU64>,
+}
+///`CatalogVideoGetResponseV1MediaAudioCodecsItem`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct CatalogVideoGetResponseV1MediaAudioCodecsItem(::std::string::String);
+impl ::std::ops::Deref for CatalogVideoGetResponseV1MediaAudioCodecsItem {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<CatalogVideoGetResponseV1MediaAudioCodecsItem> for ::std::string::String {
+    fn from(value: CatalogVideoGetResponseV1MediaAudioCodecsItem) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for CatalogVideoGetResponseV1MediaAudioCodecsItem {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for CatalogVideoGetResponseV1MediaAudioCodecsItem {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+    for CatalogVideoGetResponseV1MediaAudioCodecsItem
+{
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CatalogVideoGetResponseV1MediaAudioCodecsItem {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`CatalogVideoGetResponseV1MediaContainer`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct CatalogVideoGetResponseV1MediaContainer(::std::string::String);
+impl ::std::ops::Deref for CatalogVideoGetResponseV1MediaContainer {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<CatalogVideoGetResponseV1MediaContainer> for ::std::string::String {
+    fn from(value: CatalogVideoGetResponseV1MediaContainer) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for CatalogVideoGetResponseV1MediaContainer {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for CatalogVideoGetResponseV1MediaContainer {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CatalogVideoGetResponseV1MediaContainer {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CatalogVideoGetResponseV1MediaContainer {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`CatalogVideoGetResponseV1MediaHdr`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum CatalogVideoGetResponseV1MediaHdr {
+    #[serde(rename = "sdr")]
+    Sdr,
+    #[serde(rename = "hdr10")]
+    Hdr10,
+    #[serde(rename = "hdr10plus")]
+    Hdr10plus,
+    #[serde(rename = "hlg")]
+    Hlg,
+    #[serde(rename = "dolby_vision")]
+    DolbyVision,
+}
+impl ::std::fmt::Display for CatalogVideoGetResponseV1MediaHdr {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Sdr => f.write_str("sdr"),
+            Self::Hdr10 => f.write_str("hdr10"),
+            Self::Hdr10plus => f.write_str("hdr10plus"),
+            Self::Hlg => f.write_str("hlg"),
+            Self::DolbyVision => f.write_str("dolby_vision"),
+        }
+    }
+}
+impl ::std::str::FromStr for CatalogVideoGetResponseV1MediaHdr {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "sdr" => Ok(Self::Sdr),
+            "hdr10" => Ok(Self::Hdr10),
+            "hdr10plus" => Ok(Self::Hdr10plus),
+            "hlg" => Ok(Self::Hlg),
+            "dolby_vision" => Ok(Self::DolbyVision),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for CatalogVideoGetResponseV1MediaHdr {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CatalogVideoGetResponseV1MediaHdr {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`CatalogVideoGetResponseV1MediaVideoCodec`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct CatalogVideoGetResponseV1MediaVideoCodec(::std::string::String);
+impl ::std::ops::Deref for CatalogVideoGetResponseV1MediaVideoCodec {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<CatalogVideoGetResponseV1MediaVideoCodec> for ::std::string::String {
+    fn from(value: CatalogVideoGetResponseV1MediaVideoCodec) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for CatalogVideoGetResponseV1MediaVideoCodec {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for CatalogVideoGetResponseV1MediaVideoCodec {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CatalogVideoGetResponseV1MediaVideoCodec {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CatalogVideoGetResponseV1MediaVideoCodec {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`CatalogVideoGetResponseV1OriginalName`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct CatalogVideoGetResponseV1OriginalName(::std::string::String);
+impl ::std::ops::Deref for CatalogVideoGetResponseV1OriginalName {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<CatalogVideoGetResponseV1OriginalName> for ::std::string::String {
+    fn from(value: CatalogVideoGetResponseV1OriginalName) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for CatalogVideoGetResponseV1OriginalName {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for CatalogVideoGetResponseV1OriginalName {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CatalogVideoGetResponseV1OriginalName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CatalogVideoGetResponseV1OriginalName {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`CatalogVideoGetResponseV1Status`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct CatalogVideoGetResponseV1Status(::std::string::String);
+impl ::std::ops::Deref for CatalogVideoGetResponseV1Status {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<CatalogVideoGetResponseV1Status> for ::std::string::String {
+    fn from(value: CatalogVideoGetResponseV1Status) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for CatalogVideoGetResponseV1Status {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for CatalogVideoGetResponseV1Status {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CatalogVideoGetResponseV1Status {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CatalogVideoGetResponseV1Status {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 ///Konfiguration eines Services wurde im KV-Bucket vp-config geändert (Design-Doc 4.5).

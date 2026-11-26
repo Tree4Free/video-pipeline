@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use vp_common::generated::{
     AnalyzerConfig, CATALOG, CatalogConfig, EncodeProgressV1, EncodeRequestedV1, EncoderConfig,
-    Envelope, HashServiceConfig, LogicalPath, SorterConfig, TrashPurgeV1, VideoProbedV1,
-    catalog_entry, roundtrip_payload,
+    Envelope, HashServiceConfig, LogicalPath, QUERIES, SorterConfig, TrashPurgeV1, VideoProbedV1,
+    catalog_entry, roundtrip_payload, roundtrip_query_body,
 };
-use vp_common::message::{Message, MessageKind};
+use vp_common::message::{Message, MessageKind, Query};
 
 const BASE: &str = "https://schemas.video-pipeline.invalid/";
 
@@ -152,6 +152,59 @@ fn all_catalog_examples_roundtrip() {
         let again = roundtrip_payload(entry.r#type, entry.version, reserialized.clone()).unwrap();
         assert_eq!(reserialized, again, "{name}: Roundtrip nicht stabil");
     }
+}
+
+#[test]
+fn all_query_examples_roundtrip() {
+    let root = schemas_dir();
+    let catalog = read_json(&root.join("catalog.json"));
+    let queries = catalog["queries"].as_array().unwrap();
+    assert_eq!(queries.len(), QUERIES.len());
+    assert_eq!(QUERIES.len(), 3);
+    for (raw, entry) in queries.iter().zip(QUERIES) {
+        assert_eq!(raw["subject"], entry.subject);
+        assert_eq!(raw["name"], entry.name);
+        for (side, schema, example) in [
+            (
+                "request",
+                entry.request_schema,
+                raw["request_example"].as_str().unwrap(),
+            ),
+            (
+                "response",
+                entry.response_schema,
+                raw["response_example"].as_str().unwrap(),
+            ),
+        ] {
+            let what = format!("{} {side}", entry.name);
+            let body = read_json(&root.join(example));
+            assert_valid(&validator(schema), &what, &body);
+            let out = roundtrip_query_body(entry.name, entry.version, side, body.clone())
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_json_matches_with_defaults(&what, &body, &out);
+            assert_valid(
+                &validator(schema),
+                &format!("{what} (reserialisiert)"),
+                &out,
+            );
+        }
+    }
+}
+
+#[test]
+fn query_trait_binds_subject_and_response() {
+    assert_eq!(
+        <vp_common::generated::CatalogVideoGetRequestV1 as Query>::SUBJECT,
+        "vp.catalog.video.get"
+    );
+    fn response_of<Q: Query>() -> &'static str {
+        std::any::type_name::<Q::Response>()
+    }
+    assert!(
+        response_of::<vp_common::generated::CatalogHashesExportRequestV1>()
+            .ends_with("CatalogHashesExportResponseV1")
+    );
+    assert!(roundtrip_query_body("nope", 1, "request", serde_json::json!({})).is_err());
 }
 
 fn config_roundtrip<T>(service: &str)

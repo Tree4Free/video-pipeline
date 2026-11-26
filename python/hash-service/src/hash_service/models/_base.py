@@ -28,3 +28,16 @@ class CatalogEntry:
     persistent: bool
     schema: str
     example: str
+
+
+@dataclass(frozen=True)
+class QueryEntry:
+    """Eine Request/Reply-Abfrage aus `schemas/catalog.json` (Schlüssel `queries`)."""
+
+    subject: str
+    name: str
+    version: int
+    request_schema: str
+    response_schema: str
+    request: type[SchemaModel]
+    response: type[SchemaModel]
