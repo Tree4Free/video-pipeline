@@ -29,6 +29,8 @@ pub struct TrashEntry {
     pub added_at: String,
     pub purged_at: Option<String>,
     pub restored_at: Option<String>,
+    /// ULID des Sorters (`vp.trash.added`); `None`, solange das Event nicht projiziert wurde.
+    pub trash_ulid: Option<String>,
 }
 
 impl TrashEntry {
@@ -38,7 +40,8 @@ impl TrashEntry {
     }
 }
 
-const COLUMNS: &str = "id, video_id, path, kind, size_bytes, added_at, purged_at, restored_at";
+const COLUMNS: &str =
+    "id, video_id, path, kind, size_bytes, added_at, purged_at, restored_at, trash_ulid";
 
 /// Bedingung „liegt noch im Papierkorb“.
 const IN_TRASH: &str = "purged_at IS NULL AND restored_at IS NULL";
@@ -53,6 +56,7 @@ fn map_row(r: &Row<'_>) -> rusqlite::Result<TrashEntry> {
         added_at: r.get(5)?,
         purged_at: r.get(6)?,
         restored_at: r.get(7)?,
+        trash_ulid: r.get(8)?,
     })
 }
 
@@ -82,6 +86,17 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<TrashEntry>> {
         .query_row(
             &format!("SELECT {COLUMNS} FROM trash WHERE id = ?1"),
             [id],
+            map_row,
+        )
+        .optional()?)
+}
+
+/// Sucht einen Eintrag über die ULID des Sorters (`trash_id` der Events und Commands).
+pub fn get_by_ulid(conn: &Connection, ulid: &str) -> Result<Option<TrashEntry>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM trash WHERE trash_ulid = ?1"),
+            [ulid],
             map_row,
         )
         .optional()?)

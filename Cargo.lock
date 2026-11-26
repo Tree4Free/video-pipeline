@@ -3113,6 +3113,7 @@ dependencies = [
  "tracing",
  "ulid",
  "vp-common",
+ "vp-sorter",
 ]
 
 [[package]]
