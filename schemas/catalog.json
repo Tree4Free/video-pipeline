@@ -674,5 +674,48 @@
         "catalog"
       ]
     }
+  ],
+  "queries": [
+    {
+      "subject": "vp.catalog.hashes.export",
+      "name": "catalog.hashes.export",
+      "version": 1,
+      "request_schema": "queries/catalog.hashes.export.request.v1.schema.json",
+      "response_schema": "queries/catalog.hashes.export.response.v1.schema.json",
+      "request_example": "examples/queries/catalog.hashes.export.request.v1.json",
+      "response_example": "examples/queries/catalog.hashes.export.response.v1.json",
+      "requesters": [
+        "matcher"
+      ],
+      "responder": "catalog"
+    },
+    {
+      "subject": "vp.catalog.video.get",
+      "name": "catalog.video.get",
+      "version": 1,
+      "request_schema": "queries/catalog.video.get.request.v1.schema.json",
+      "response_schema": "queries/catalog.video.get.response.v1.schema.json",
+      "request_example": "examples/queries/catalog.video.get.request.v1.json",
+      "response_example": "examples/queries/catalog.video.get.response.v1.json",
+      "requesters": [
+        "analyzer",
+        "encoder",
+        "sorter"
+      ],
+      "responder": "catalog"
+    },
+    {
+      "subject": "vp.catalog.artists.list",
+      "name": "catalog.artists.list",
+      "version": 1,
+      "request_schema": "queries/catalog.artists.list.request.v1.schema.json",
+      "response_schema": "queries/catalog.artists.list.response.v1.schema.json",
+      "request_example": "examples/queries/catalog.artists.list.request.v1.json",
+      "response_example": "examples/queries/catalog.artists.list.response.v1.json",
+      "requesters": [
+        "sorter"
+      ],
+      "responder": "catalog"
+    }
   ]
 }

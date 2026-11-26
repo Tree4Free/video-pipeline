@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.catalog.artists.list (Response)",
+  "description": "Aktuelle Künstlerliste (Design-Doc 8.2 artists).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "artists",
+    "generated_at"
+  ],
+  "properties": {
+    "artists": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "match_key",
+          "aliases",
+          "source"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "name": {
+            "$ref": "../defs/artist-name.schema.json"
+          },
+          "match_key": {
+            "$ref": "../defs/match-key.schema.json"
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "$ref": "../defs/artist-name.schema.json"
+            }
+          },
+          "source": {
+            "$ref": "../defs/artist-source.schema.json"
+          }
+        }
+      }
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

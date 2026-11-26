@@ -10,8 +10,8 @@ Ergänzt werden nur Regeln, die nicht im Katalog stehen:
 - Die Web-UI spricht nie direkt mit NATS; ihre Commands setzt der Catalog ab
   (im Katalog bereits als Erzeuger `catalog` eingetragen).
 - Der Catalog liest den gesamten Stream VP_EVENTS (Event-Log, Design-Doc 8.1).
-- Request/Reply-Abfragen beim Catalog (`vp.catalog.*`, Issue #12) sind noch
-  nicht im Katalog; sie stehen unten in REQUEST_REPLY.
+- Request/Reply-Abfragen beim Catalog (`vp.catalog.*`) stehen im Katalog unter
+  `queries` (Issue #103) und landen hier in REQUEST_REPLY.
 """
 
 from __future__ import annotations
@@ -63,20 +63,17 @@ def _load_catalog() -> tuple[Subject, ...]:
     return tuple(result)
 
 
-# Abfragen beim Catalog per Request/Reply (Issue #12); „Verbraucher“ = Responder.
-# Fragende Services nach Design-Doc 5.7, 7.3, 8.1.
-REQUEST_REPLY: tuple[Subject, ...] = (
-    Subject(
-        "vp.catalog.hashes.export", frozenset({MATCHER}), frozenset({CATALOG}), None
-    ),
-    Subject(
-        "vp.catalog.video.get",
-        frozenset({ANALYZER, ENCODER, SORTER}),
-        frozenset({CATALOG}),
-        None,
-    ),
-    Subject("vp.catalog.artists.list", frozenset({SORTER}), frozenset({CATALOG}), None),
-)
+# Abfragen beim Catalog per Request/Reply (Issue #103, Schlüssel `queries` im Katalog);
+# „Verbraucher“ = Responder, „Erzeuger“ = Fragende.
+def _load_queries() -> tuple[Subject, ...]:
+    queries = json.loads(CATALOG_JSON.read_text(encoding="utf-8"))["queries"]
+    return tuple(
+        Subject(q["subject"], frozenset(q["requesters"]), frozenset({q["responder"]}), None)
+        for q in queries
+    )
+
+
+REQUEST_REPLY: tuple[Subject, ...] = _load_queries()
 
 CATALOG_SUBJECTS: tuple[Subject, ...] = _load_catalog() + REQUEST_REPLY
 

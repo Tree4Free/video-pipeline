@@ -1,0 +1,39 @@
+{
+  "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "status": "stored",
+  "original_name": "Sommerlied.mkv",
+  "origin": "manual",
+  "sha256_original": "9f2c4e1a7b3d5f6081a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708",
+  "sha256_stored": "2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d",
+  "stored_path": "library/L/Lena Muster/Sommerlied.mp4",
+  "duration_s": 215.4,
+  "source": {
+    "container": "matroska,webm",
+    "video_codec": "h264",
+    "audio_codecs": [
+      "aac"
+    ],
+    "width": 1920,
+    "height": 1080,
+    "fps": 29.97,
+    "bit_depth": 8,
+    "hdr": "sdr",
+    "size_bytes": 812345678,
+    "bitrate": 30200000
+  },
+  "result": {
+    "container": "mov,mp4,m4a,3gp,3g2,mj2",
+    "video_codec": "av1",
+    "audio_codecs": [
+      "opus"
+    ],
+    "width": 1920,
+    "height": 1080,
+    "fps": 29.97,
+    "bit_depth": 10,
+    "hdr": "sdr",
+    "size_bytes": 201234567,
+    "bitrate": 7500000
+  },
+  "encode_profile": "av1-svt-essential"
+}

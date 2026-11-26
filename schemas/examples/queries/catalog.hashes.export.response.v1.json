@@ -1,0 +1,46 @@
+{
+  "videos": [
+    {
+      "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+      "sha256": "9f2c4e1a7b3d5f6081a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708",
+      "status": "stored",
+      "frames": [
+        {
+          "frame_number": 0,
+          "timestamp_s": 0.0,
+          "quality": 98,
+          "pdq_hash": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        },
+        {
+          "frame_number": 1,
+          "timestamp_s": 1.0,
+          "quality": 95,
+          "pdq_hash": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+        }
+      ],
+      "complete": true
+    },
+    {
+      "video_id": "01JD80A2B4C6D8E0F1G3H5J7K9",
+      "sha256": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
+      "status": "stored",
+      "frames": [
+        {
+          "frame_number": 0,
+          "timestamp_s": 0.0,
+          "quality": 90,
+          "pdq_hash": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+        }
+      ],
+      "complete": false
+    }
+  ],
+  "exceptions": [
+    {
+      "a": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+      "b": "01JD80A2B4C6D8E0F1G3H5J7K9"
+    }
+  ],
+  "next_cursor": "eyJ2IjoyLCJmIjoxfQ",
+  "total_videos": 1234
+}

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from hash_service.models import CATALOG, PAYLOADS, SUBJECTS, SchemaModel
+from hash_service.models import CATALOG, PAYLOADS, QUERIES, SUBJECTS, SchemaModel
 from hash_service.models import generated as g
 
 SCHEMAS = Path(__file__).resolve().parents[3] / "schemas"
@@ -112,3 +112,36 @@ def test_envelope_rejects_unknown_field():
     example["unexpected"] = True
     with pytest.raises(ValidationError):
         g.Envelope.model_validate(example)
+
+
+@pytest.mark.parametrize("entry", QUERIES.values(), ids=lambda e: e.name)
+@pytest.mark.parametrize("side", ["request", "response"])
+def test_query_example_roundtrip(entry, side):
+    raw = next(
+        q for q in _load(SCHEMAS / "catalog.json")["queries"] if q["subject"] == entry.subject
+    )
+    example = _load(SCHEMAS / raw[f"{side}_example"])
+    model = getattr(entry, side).model_validate(example)
+    _assert_same(entry.name, example, _dump(model))
+
+
+def test_queries_match_catalog_json():
+    raw = _load(SCHEMAS / "catalog.json")["queries"]
+    assert list(QUERIES) == [q["subject"] for q in raw]
+    assert len(QUERIES) == 3
+    for q in raw:
+        entry = QUERIES[q["subject"]]
+        assert (entry.name, entry.version) == (q["name"], q["version"])
+        assert entry.request_schema == q["request_schema"]
+        assert entry.response_schema == q["response_schema"]
+
+
+def test_query_models_reject_invalid():
+    entry = QUERIES["vp.catalog.hashes.export"]
+    for bad in ({"max_frames": 0}, {"max_frames": 40001}, {"unknown": 1}, {"cursor": ""}):
+        with pytest.raises(ValidationError):
+            entry.request.model_validate(bad)
+    with pytest.raises(ValidationError):
+        QUERIES["vp.catalog.artists.list"].request.model_validate({"x": 1})
+    with pytest.raises(ValidationError):
+        QUERIES["vp.catalog.video.get"].request.model_validate({"video_id": "abc"})

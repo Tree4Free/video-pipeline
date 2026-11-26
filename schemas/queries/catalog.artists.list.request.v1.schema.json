@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.catalog.artists.list (Request)",
+  "description": "Künstlerliste abfragen. Leeres Objekt; Filter kämen mit einer neuen Version.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {}
+}

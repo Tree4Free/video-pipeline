@@ -36,3 +36,24 @@ pub trait Message: serde::Serialize + serde::de::DeserializeOwned + Send + Sync 
     const KIND: MessageKind;
     const STREAM: Option<&'static str>;
 }
+
+/// Ein Eintrag der Request/Reply-Abfragen (`schemas/catalog.json`, Schlüssel `queries`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueryEntry {
+    /// NATS-Subject, z. B. `vp.catalog.video.get`.
+    pub subject: &'static str,
+    /// Name der Abfrage, z. B. `catalog.video.get`.
+    pub name: &'static str,
+    pub version: u32,
+    /// Schemapfad des Requests relativ zu `schemas/`.
+    pub request_schema: &'static str,
+    /// Schemapfad der Response relativ zu `schemas/`.
+    pub response_schema: &'static str,
+}
+
+/// Request-Body einer Core-NATS-Abfrage (ohne Umschlag). Fehler kommen über die Header
+/// `Nats-Service-Error` / `Nats-Service-Error-Code`, nicht im Body. Die Implementierung wird generiert.
+pub trait Query: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static {
+    const SUBJECT: &'static str;
+    type Response: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static;
+}

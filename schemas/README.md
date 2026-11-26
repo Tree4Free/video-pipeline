@@ -8,8 +8,10 @@ schemas/
 ├── catalog.json                         maschinenlesbarer Event-Katalog (Subject → Schema → Erzeuger/Verbraucher → Stream)
 ├── events/<type>.v<N>.schema.json       Payload je Event, z. B. video.ingested.v1.schema.json
 ├── commands/<type>.v<N>.schema.json     Payload je Command, z. B. duplicate.resolve.v1.schema.json
+├── queries/<name>.{request,response}.v<N>.schema.json   Request/Reply-Abfragen beim Catalog (kein Umschlag)
 ├── defs/<name>.schema.json              gemeinsame Definitionen (per relativem $ref eingebunden)
 ├── examples/<type>.v<N>.json            mindestens eine vollständige Beispielnachricht (Umschlag + data) je Schema
+├── examples/queries/<name>.{request,response}.v<N>.json   Beispiel je Request und Response (nur Body)
 ├── examples/config/<service>.json       Beispielkonfiguration je Service mit allen Defaults
 ├── tests/                               pytest: Metaschema, $refs, Beispiele, Negativfälle, Abgleich README ↔ catalog.json
 └── config/<service>.schema.json         Konfiguration je Service (KV-Bucket vp-config)
@@ -87,6 +89,21 @@ Der Catalog schreibt zusätzlich alle Subjects aus `VP_EVENTS` ins Event-Log; di
 | `vp.service.resume` | Command | [`commands/service.resume.v1.schema.json`](commands/service.resume.v1.schema.json) | catalog | analyzer, hash-worker, matcher, encoder, sorter | ja (VP_EVENTS) |
 | `vp.config.changed` | Event | [`events/config.changed.v1.schema.json`](events/config.changed.v1.schema.json) | catalog | analyzer, hash-worker, matcher, encoder, sorter, catalog | ja (VP_EVENTS) |
 | `vp.service.heartbeat` | Event | [`events/service.heartbeat.v1.schema.json`](events/service.heartbeat.v1.schema.json) | analyzer, hash-worker, matcher, encoder, sorter, catalog | catalog | nein |
+
+## Abfragen (Request/Reply)
+
+Lesende Abfragen beim Catalog sind **Core-NATS-Request/Reply ohne Umschlag** (kein Event, nicht persistent, nicht im Event-Log).
+Request- und Response-Body sind JSON nach dem jeweiligen Schema in `queries/`; die Version steht im Dateinamen (`.v1`), nicht im Subject.
+**Fehler** stehen nicht im Body, sondern in den NATS-Headern `Nats-Service-Error` (Text) und `Nats-Service-Error-Code`
+(`400` ungültige Anfrage, `404` nicht gefunden, `500` intern), wie bei NATS-Micro. Der Hash-Export ist seitenweise
+(`cursor`/`next_cursor`, `max_frames` ≤ 40000), damit eine Antwort unter dem NATS-`max_payload` von 4 MB bleibt.
+Geprüft von `tests/test_schemas.py` gegen `catalog.json` (Schlüssel `queries`).
+
+| Subject | Request | Response | Anfragende | Antwortender |
+|---|---|---|---|---|
+| `vp.catalog.hashes.export` | [`queries/catalog.hashes.export.request.v1.schema.json`](queries/catalog.hashes.export.request.v1.schema.json) | [`queries/catalog.hashes.export.response.v1.schema.json`](queries/catalog.hashes.export.response.v1.schema.json) | matcher | catalog |
+| `vp.catalog.video.get` | [`queries/catalog.video.get.request.v1.schema.json`](queries/catalog.video.get.request.v1.schema.json) | [`queries/catalog.video.get.response.v1.schema.json`](queries/catalog.video.get.response.v1.schema.json) | analyzer, encoder, sorter | catalog |
+| `vp.catalog.artists.list` | [`queries/catalog.artists.list.request.v1.schema.json`](queries/catalog.artists.list.request.v1.schema.json) | [`queries/catalog.artists.list.response.v1.schema.json`](queries/catalog.artists.list.response.v1.schema.json) | sorter | catalog |
 
 ## Prüfen
 

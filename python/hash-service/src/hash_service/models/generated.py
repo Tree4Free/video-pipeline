@@ -209,6 +209,12 @@ class AudioStream(SchemaModel):
     sample_rate: conint(ge=1) | None = Field(None, description="Hz.")
 
 
+class CatalogArtistsListRequestV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+
+
 class CatalogConfigIntermediateState(StrEnum):
     DISCOVERED = "DISCOVERED"
     INGESTED = "INGESTED"
@@ -218,6 +224,46 @@ class CatalogConfigIntermediateState(StrEnum):
     ENCODE_QUEUED = "ENCODE_QUEUED"
     ENCODING = "ENCODING"
     VERIFIED = "VERIFIED"
+
+
+class CatalogHashesExportRequestV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    cursor: constr(min_length=1, max_length=200) | None = Field(
+        None,
+        description="Opaker Cursor aus next_cursor der vorigen Antwort; fehlt bei der ersten Seite.",
+    )
+    include_inactive: bool | None = Field(
+        False, description="Auch Videos mit Status rejected/trashed einschließen."
+    )
+    max_frames: conint(ge=1, le=40000) | None = Field(
+        20000, description="Höchstzahl Frames je Antwort (~95 Byte JSON je Frame)."
+    )
+
+
+class Hdr(StrEnum):
+    sdr = "sdr"
+    hdr10 = "hdr10"
+    hdr10plus = "hdr10plus"
+    hlg = "hlg"
+    dolby_vision = "dolby_vision"
+
+
+class CatalogVideoGetResponseV1Media(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    audio_codecs: list[constr(min_length=1)]
+    bit_depth: conint(ge=1, le=16) | None = None
+    bitrate: conint(ge=0) | None = Field(None, description="Gesamtbitrate in Bit/s.")
+    container: constr(min_length=1) | None = None
+    fps: PositiveFloat | None = None
+    hdr: Hdr | None = None
+    height: conint(ge=1) | None = None
+    size_bytes: conint(ge=0) | None = None
+    video_codec: constr(min_length=1) | None = None
+    width: conint(ge=1) | None = None
 
 
 class DuplicateResolution(StrEnum):
@@ -549,14 +595,6 @@ class Percent(RootModel[confloat(ge=0.0, le=100.0)]):
     root: confloat(ge=0.0, le=100.0) = Field(
         ..., description="Prozentwert zwischen 0 und 100.", title="Percent"
     )
-
-
-class Hdr(StrEnum):
-    sdr = "sdr"
-    hdr10 = "hdr10"
-    hdr10plus = "hdr10plus"
-    hlg = "hlg"
-    dolby_vision = "dolby_vision"
 
 
 class Result(StrEnum):
@@ -1025,6 +1063,25 @@ class ArtistRenamedV1(SchemaModel):
     old_name: ArtistName
 
 
+class Artist1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    aliases: list[ArtistName]
+    id: conint(ge=1)
+    match_key: MatchKey
+    name: ArtistName
+    source: ArtistSource
+
+
+class CatalogArtistsListResponseV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    artists: list[Artist1]
+    generated_at: AwareDatetime
+
+
 class StuckJobsConfig(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1053,6 +1110,67 @@ class CatalogConfig(SchemaModel):
         title="StuckJobsConfig",
         validate_default=True,
     )
+
+
+class Exception(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    a: VideoId
+    b: VideoId
+
+
+class Video(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    complete: bool = Field(
+        ...,
+        description="false = weitere Frames dieses Videos folgen auf der nächsten Seite.",
+    )
+    frames: list[FrameHash]
+    sha256: Sha256
+    status: constr(min_length=1)
+    video_id: VideoId
+
+
+class CatalogHashesExportResponseV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    exceptions: list[Exception] | None = Field(
+        None,
+        description="Paare, die der Nutzer als „kein Duplikat“ markiert hat; nur auf der ersten Seite.",
+    )
+    next_cursor: constr(min_length=1, max_length=200) | None = Field(
+        ..., description="null = letzte Seite."
+    )
+    total_videos: conint(ge=0) | None = None
+    videos: list[Video]
+
+
+class CatalogVideoGetRequestV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    video_id: VideoId
+
+
+class CatalogVideoGetResponseV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    duration_s: confloat(ge=0.0) | None = None
+    encode_profile: EncodeProfile | None = None
+    origin: Origin
+    original_name: constr(min_length=1)
+    result: CatalogVideoGetResponseV1Media | None = None
+    sha256_original: Sha256
+    sha256_stored: Sha256 | None = None
+    source: CatalogVideoGetResponseV1Media
+    status: constr(min_length=1)
+    stored_path: LogicalPath | None = None
+    video_id: VideoId
 
 
 class ConfigChangedV1(SchemaModel):

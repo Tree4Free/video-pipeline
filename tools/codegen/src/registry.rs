@@ -56,6 +56,41 @@ fn entries(catalog: &Value) -> Result<Vec<Entry<'_>>> {
         .collect()
 }
 
+struct Query<'a> {
+    subject: &'a str,
+    name: &'a str,
+    version: u64,
+    request_schema: &'a str,
+    response_schema: &'a str,
+    request_type: String,
+    response_type: String,
+}
+
+fn queries(catalog: &Value) -> Result<Vec<Query<'_>>> {
+    let list = catalog["queries"]
+        .as_array()
+        .ok_or_else(|| anyhow!("catalog.json: queries fehlt"))?;
+    list.iter()
+        .map(|q| {
+            let s = |k: &str| {
+                q[k].as_str()
+                    .ok_or_else(|| anyhow!("catalog.json: Feld {k} fehlt in {q}"))
+            };
+            let version = q["version"].as_u64().context("catalog.json: version")?;
+            let name = s("name")?;
+            Ok(Query {
+                subject: s("subject")?,
+                name,
+                version,
+                request_schema: s("request_schema")?,
+                response_schema: s("response_schema")?,
+                request_type: payload_type_name(&format!("{name}.request"), version),
+                response_type: payload_type_name(&format!("{name}.response"), version),
+            })
+        })
+        .collect()
+}
+
 fn kind_variant(kind: &str) -> &'static str {
     if kind == "command" {
         "Command"
@@ -72,7 +107,7 @@ pub fn rust(catalog: &Value) -> Result<String> {
     writeln!(o, "use super::types::*;")?;
     writeln!(
         o,
-        "use crate::message::{{CatalogEntry, Message, MessageKind}};\n"
+        "use crate::message::{{CatalogEntry, Message, MessageKind, Query, QueryEntry}};\n"
     )?;
     for e in &entries {
         let stream = e
@@ -88,6 +123,29 @@ pub fn rust(catalog: &Value) -> Result<String> {
             k = kind_variant(e.kind),
         )?;
     }
+    let queries = queries(catalog)?;
+    for q in &queries {
+        writeln!(
+            o,
+            "impl Query for {req} {{\n    const SUBJECT: &'static str = {subj:?};\n    type Response = {resp};\n}}\n",
+            req = q.request_type,
+            resp = q.response_type,
+            subj = q.subject,
+        )?;
+    }
+    writeln!(
+        o,
+        "/// Alle Request/Reply-Abfragen aus `schemas/catalog.json` (Schlüssel `queries`)."
+    )?;
+    writeln!(o, "pub const QUERIES: &[QueryEntry] = &[")?;
+    for q in &queries {
+        writeln!(
+            o,
+            "    QueryEntry {{ subject: {:?}, name: {:?}, version: {}, request_schema: {:?}, response_schema: {:?} }},",
+            q.subject, q.name, q.version, q.request_schema, q.response_schema
+        )?;
+    }
+    writeln!(o, "];\n")?;
     writeln!(
         o,
         "/// Alle Einträge aus `schemas/catalog.json` in Katalogreihenfolge."
@@ -132,7 +190,24 @@ pub fn rust(catalog: &Value) -> Result<String> {
     }
     writeln!(
         o,
-        "        (t, v) => Err(serde::de::Error::custom(format!(\"unbekannter Payload {{t}} v{{v}}\"))),\n    }}\n}}"
+        "        (t, v) => Err(serde::de::Error::custom(format!(\"unbekannter Payload {{t}} v{{v}}\"))),\n    }}\n}}\n"
+    )?;
+    writeln!(
+        o,
+        "/// Wie [`roundtrip_payload`] für Request-/Response-Bodies der Abfragen; `side` ist `request` oder `response`.\npub fn roundtrip_query_body(\n    name: &str,\n    version: u32,\n    side: &str,\n    body: serde_json::Value,\n) -> Result<serde_json::Value, serde_json::Error> {{\n    match (name, version, side) {{"
+    )?;
+    for q in &queries {
+        for (side, ty) in [("request", &q.request_type), ("response", &q.response_type)] {
+            writeln!(
+                o,
+                "        ({:?}, {}, {side:?}) => serde_json::to_value(serde_json::from_value::<{ty}>(body)?),",
+                q.name, q.version
+            )?;
+        }
+    }
+    writeln!(
+        o,
+        "        (n, v, s) => Err(serde::de::Error::custom(format!(\"unbekannte Abfrage {{n}} v{{v}} {{s}}\"))),\n    }}\n}}"
     )?;
     Ok(o)
 }
@@ -149,7 +224,7 @@ pub fn python(catalog: &Value) -> Result<String> {
     writeln!(o, "from hash_service.models import generated as g")?;
     writeln!(
         o,
-        "from hash_service.models._base import CatalogEntry, SchemaModel\n"
+        "from hash_service.models._base import CatalogEntry, QueryEntry, SchemaModel\n"
     )?;
     writeln!(o, "CATALOG: tuple[CatalogEntry, ...] = (")?;
     for e in &entries {
@@ -174,8 +249,24 @@ pub fn python(catalog: &Value) -> Result<String> {
     writeln!(o, "}}\n")?;
     writeln!(
         o,
-        "SUBJECTS: dict[str, CatalogEntry] = {{e.subject: e for e in CATALOG}}"
+        "SUBJECTS: dict[str, CatalogEntry] = {{e.subject: e for e in CATALOG}}\n"
     )?;
+    writeln!(o, "QUERIES: dict[str, QueryEntry] = {{")?;
+    for q in &queries(catalog)? {
+        writeln!(
+            o,
+            "    {:?}: QueryEntry(\n        subject={:?},\n        name={:?},\n        version={},\n        request_schema={:?},\n        response_schema={:?},\n        request=g.{},\n        response=g.{},\n    ),",
+            q.subject,
+            q.subject,
+            q.name,
+            q.version,
+            q.request_schema,
+            q.response_schema,
+            q.request_type,
+            q.response_type
+        )?;
+    }
+    writeln!(o, "}}")?;
     Ok(o.replace("persistent=\"True\"", "persistent=True")
         .replace("persistent=\"False\"", "persistent=False"))
 }

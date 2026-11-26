@@ -2,7 +2,7 @@
 """Subject↔Payload-Zuordnung aus schemas/catalog.json."""
 
 from hash_service.models import generated as g
-from hash_service.models._base import CatalogEntry, SchemaModel
+from hash_service.models._base import CatalogEntry, QueryEntry, SchemaModel
 
 CATALOG: tuple[CatalogEntry, ...] = (
     CatalogEntry(
@@ -440,3 +440,33 @@ PAYLOADS: dict[tuple[str, int], type[SchemaModel]] = {
 }
 
 SUBJECTS: dict[str, CatalogEntry] = {e.subject: e for e in CATALOG}
+
+QUERIES: dict[str, QueryEntry] = {
+    "vp.catalog.hashes.export": QueryEntry(
+        subject="vp.catalog.hashes.export",
+        name="catalog.hashes.export",
+        version=1,
+        request_schema="queries/catalog.hashes.export.request.v1.schema.json",
+        response_schema="queries/catalog.hashes.export.response.v1.schema.json",
+        request=g.CatalogHashesExportRequestV1,
+        response=g.CatalogHashesExportResponseV1,
+    ),
+    "vp.catalog.video.get": QueryEntry(
+        subject="vp.catalog.video.get",
+        name="catalog.video.get",
+        version=1,
+        request_schema="queries/catalog.video.get.request.v1.schema.json",
+        response_schema="queries/catalog.video.get.response.v1.schema.json",
+        request=g.CatalogVideoGetRequestV1,
+        response=g.CatalogVideoGetResponseV1,
+    ),
+    "vp.catalog.artists.list": QueryEntry(
+        subject="vp.catalog.artists.list",
+        name="catalog.artists.list",
+        version=1,
+        request_schema="queries/catalog.artists.list.request.v1.schema.json",
+        response_schema="queries/catalog.artists.list.response.v1.schema.json",
+        request=g.CatalogArtistsListRequestV1,
+        response=g.CatalogArtistsListResponseV1,
+    ),
+}
