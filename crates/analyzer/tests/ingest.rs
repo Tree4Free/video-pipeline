@@ -1,0 +1,559 @@
+//! Ingest-Ablauf ohne NATS: Temp-`/data`, `MemoryEmit`, Mock-`ProbeRunner` (#20).
+
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use vp_analyzer::ingest::{IngestInput, IngestMarker, IngestOutcome, Ingestor, MemoryEmit, Stage};
+use vp_analyzer::rejects::RejectRules;
+use vp_analyzer::watcher::StableFile;
+use vp_common::generated::{Envelope, FileAvailableV1};
+use vp_common::nats::{EventContext, Source, build_envelope};
+use vp_common::paths::StorageRoot;
+use vp_common::probe::{ProbeError, ProbeRunner, Prober, RawProbeOutput};
+
+#[derive(Clone)]
+enum Mode {
+    Duration(f64),
+    NoVideo,
+    Broken,
+    Spawn,
+}
+
+/// Liefert die Modi der Reihe nach; der letzte gilt dauerhaft.
+struct MockRunner(Mutex<VecDeque<Mode>>);
+
+impl MockRunner {
+    fn new(modes: impl IntoIterator<Item = Mode>) -> Self {
+        Self(Mutex::new(modes.into_iter().collect()))
+    }
+}
+
+impl ProbeRunner for MockRunner {
+    async fn run(&self, _path: &Path) -> Result<RawProbeOutput, ProbeError> {
+        let mode = {
+            let mut q = self.0.lock().unwrap();
+            if q.len() > 1 {
+                q.pop_front().unwrap()
+            } else {
+                q.front().cloned().unwrap()
+            }
+        };
+        let ok = |duration: f64, video: bool| {
+            RawProbeOutput {
+            success: true,
+            exit_code: Some(0),
+            stdout: serde_json::json!({
+                "streams": if video {
+                    vec![serde_json::json!({
+                        "codec_type": "video", "codec_name": "h264", "width": 1920,
+                        "height": 1080, "avg_frame_rate": "25/1", "pix_fmt": "yuv420p"
+                    })]
+                } else { vec![] },
+                "format": { "format_name": "matroska,webm", "duration": duration.to_string(), "size": "11" }
+            })
+            .to_string()
+            .into_bytes(),
+            stderr: String::new(),
+        }
+        };
+        match mode {
+            Mode::Duration(d) => Ok(ok(d, true)),
+            Mode::NoVideo => Ok(ok(60.0, false)),
+            Mode::Broken => Ok(RawProbeOutput {
+                success: false,
+                exit_code: Some(1),
+                stdout: vec![],
+                stderr: "moov atom not found".into(),
+            }),
+            Mode::Spawn => Err(ProbeError::Spawn {
+                binary: "ffprobe".into(),
+                source: std::io::Error::other("fehlt"),
+            }),
+        }
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    root: StorageRoot,
+    emit: Arc<MemoryEmit>,
+    ingestor: Ingestor<Arc<MemoryEmit>, MockRunner>,
+}
+
+fn source() -> Source {
+    Source::new("analyzer", "test").unwrap()
+}
+
+fn ingestor(
+    root: &StorageRoot,
+    emit: Arc<MemoryEmit>,
+    modes: impl IntoIterator<Item = Mode>,
+) -> Ingestor<Arc<MemoryEmit>, MockRunner> {
+    Ingestor::new(
+        root.clone(),
+        emit,
+        Prober::new(MockRunner::new(modes)),
+        source(),
+        RejectRules::default(),
+    )
+}
+
+fn fixture(modes: impl IntoIterator<Item = Mode>) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    for d in ["inbox", "work", "rejected"] {
+        fs::create_dir(dir.path().join(d)).unwrap();
+    }
+    let root = StorageRoot::new(dir.path()).unwrap();
+    let emit = Arc::new(MemoryEmit::new());
+    let ingestor = ingestor(&root, emit.clone(), modes);
+    Fixture {
+        dir,
+        root,
+        emit,
+        ingestor,
+    }
+}
+
+const CONTENT: &[u8] = b"hello video";
+
+fn put_inbox(f: &Fixture, name: &str) -> StableFile {
+    let path = f.dir.path().join("inbox").join(name);
+    fs::write(&path, CONTENT).unwrap();
+    StableFile {
+        path,
+        inbox_relpath: name.to_owned(),
+    }
+}
+
+fn types(f: &Fixture) -> Vec<String> {
+    f.emit
+        .sent()
+        .iter()
+        .map(|(_, e)| e.type_.to_string())
+        .collect()
+}
+
+fn work_dirs(f: &Fixture) -> Vec<PathBuf> {
+    let mut v: Vec<_> = fs::read_dir(f.dir.path().join("work"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    v.sort();
+    v
+}
+
+fn sha_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn download_event(f: &Fixture, logical: &str) -> (Envelope, FileAvailableV1) {
+    fs::write(f.dir.path().join(logical), CONTENT).unwrap();
+    let payload: FileAvailableV1 = serde_json::from_value(serde_json::json!({
+        "path": logical, "origin": "download", "origin_ref": "https://example.test/v"
+    }))
+    .unwrap();
+    let env = build_envelope(&payload, &source(), &EventContext::origin()).unwrap();
+    (env, payload)
+}
+
+fn validators() -> (
+    jsonschema::Validator,
+    impl Fn(&str) -> jsonschema::Validator,
+) {
+    const BASE: &str = "https://schemas.video-pipeline.invalid/";
+    let schemas = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+    fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                if p.file_name()
+                    .is_some_and(|n| n != "examples" && n != "tests")
+                {
+                    collect(&p, out);
+                }
+            } else if p.to_string_lossy().ends_with(".schema.json") {
+                out.push(p);
+            }
+        }
+    }
+    let mk = move |rel: &str| {
+        let mut files = Vec::new();
+        collect(&schemas, &mut files);
+        let mut registry = jsonschema::Registry::new();
+        for file in files {
+            let r = file
+                .strip_prefix(&schemas)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let v: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+            registry = registry.add(format!("{BASE}{r}"), v).unwrap();
+        }
+        let registry = registry.prepare().unwrap();
+        jsonschema::options()
+            .with_registry(&registry)
+            .build(&serde_json::json!({ "$ref": format!("{BASE}{rel}") }))
+            .unwrap()
+    };
+    (mk("envelope.schema.json"), mk)
+}
+
+fn done(o: IngestOutcome) -> String {
+    match o {
+        IngestOutcome::Done { video_id } => video_id,
+        other => panic!("Done erwartet, war {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn inbox_file_full_flow() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let file = put_inbox(&f, "Konzerte/a.MKV".rsplit('/').next().unwrap());
+    let id = done(f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap());
+
+    assert_eq!(
+        types(&f),
+        ["video.ingested", "video.probed", "hash.requested"]
+    );
+    let sent = f.emit.sent();
+    let [(_, ing), (_, probed), (_, hash)] = [&sent[0], &sent[1], &sent[2]];
+    for e in [ing, probed, hash] {
+        assert_eq!(e.correlation_id.as_ref().unwrap().as_str(), id);
+    }
+    assert!(ing.causation_id.is_none());
+    assert_eq!(probed.causation_id.as_ref(), Some(&ing.id));
+    assert_eq!(hash.causation_id.as_ref(), Some(&probed.id));
+
+    let moved = f.dir.path().join(format!("work/{id}/original.mkv"));
+    assert_eq!(fs::read(&moved).unwrap(), CONTENT);
+    assert!(!f.dir.path().join("inbox/a.MKV").exists());
+    assert_eq!(ing.data["sha256"], sha_hex(CONTENT));
+    assert_eq!(ing.data["size_bytes"], CONTENT.len());
+    assert_eq!(ing.data["origin"], "manual");
+    assert_eq!(ing.data["original_name"], "a.MKV");
+    assert_eq!(ing.data["inbox_relpath"], "a.MKV");
+    assert_eq!(hash.data["sha256"], sha_hex(CONTENT));
+    assert_eq!(hash.data["path"], format!("work/{id}/original.mkv"));
+    assert_eq!(
+        IngestMarker::load(&work_dirs(&f)[0]).unwrap().stage,
+        Stage::Done
+    );
+}
+
+#[tokio::test]
+async fn paths_are_logical() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let file = put_inbox(&f, "a.mp4");
+    f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap();
+    let root = f.root.root().to_string_lossy().to_string();
+    for (_, e) in f.emit.sent() {
+        let text = serde_json::to_string(&e.data).unwrap();
+        assert!(!text.contains(&root), "{text}");
+        if let Some(p) = e.data.get("path").and_then(Value::as_str) {
+            assert!(!p.starts_with('/') && p.starts_with("work/"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn sha256_matches() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let big: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    let path = f.dir.path().join("inbox/big.mp4");
+    fs::write(&path, &big).unwrap();
+    let file = StableFile {
+        path,
+        inbox_relpath: "big.mp4".into(),
+    };
+    f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap();
+    assert_eq!(f.emit.sent()[0].1.data["sha256"], sha_hex(&big));
+}
+
+#[tokio::test]
+async fn download_file_flow_with_causation() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let (env, payload) = download_event(&f, "inbox/dl.mp4");
+    let id = done(
+        f.ingestor
+            .ingest(IngestInput::Available {
+                envelope: Box::new(env.clone()),
+                payload,
+            })
+            .await
+            .unwrap(),
+    );
+    let sent = f.emit.sent();
+    assert_eq!(sent[0].1.causation_id.as_ref(), Some(&env.id));
+    assert_eq!(sent[0].1.data["origin"], "download");
+    assert_eq!(sent[0].1.data["origin_ref"], "https://example.test/v");
+    assert!(
+        sent[0]
+            .1
+            .data
+            .get("inbox_relpath")
+            .is_none_or(Value::is_null)
+    );
+    assert_eq!(sent[0].1.correlation_id.as_ref().unwrap().as_str(), id);
+    assert_eq!(sent[1].1.causation_id.as_ref(), Some(&sent[0].1.id));
+    assert_eq!(sent[2].1.causation_id.as_ref(), Some(&sent[1].1.id));
+}
+
+#[tokio::test]
+async fn unsupported_extension_rejected_without_ingested() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let file = put_inbox(&f, "notes.txt");
+    let out = f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap();
+    let IngestOutcome::Rejected { video_id, reason } = out else {
+        panic!("{out:?}")
+    };
+    assert_eq!(reason, "UNSUPPORTED_EXTENSION");
+    assert_eq!(types(&f), ["video.rejected"]);
+    let e = &f.emit.sent()[0].1;
+    assert_eq!(e.data["reason"], "UNSUPPORTED_EXTENSION");
+    assert_eq!(e.data["service"], "analyzer");
+    assert_eq!(e.data["path"], format!("rejected/{video_id}/original.txt"));
+    assert_eq!(
+        fs::read(
+            f.dir
+                .path()
+                .join(format!("rejected/{video_id}/original.txt"))
+        )
+        .unwrap(),
+        CONTENT
+    );
+    assert!(!f.dir.path().join("inbox/notes.txt").exists());
+}
+
+async fn rejected_after_ingested(mode: Mode, code: &str) {
+    let f = fixture([mode]);
+    let file = put_inbox(&f, "a.mp4");
+    let out = f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap();
+    let IngestOutcome::Rejected { video_id, reason } = out else {
+        panic!("{out:?}")
+    };
+    assert_eq!(reason, code);
+    assert_eq!(types(&f), ["video.ingested", "video.rejected"]);
+    let sent = f.emit.sent();
+    assert_eq!(sent[1].1.data["reason"], code);
+    assert_eq!(sent[1].1.causation_id.as_ref(), Some(&sent[0].1.id));
+    assert!(
+        f.dir
+            .path()
+            .join(format!("rejected/{video_id}/original.mp4"))
+            .exists()
+    );
+    assert!(
+        !f.dir
+            .path()
+            .join(format!("work/{video_id}/original.mp4"))
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn too_short_rejected_after_ingested() {
+    rejected_after_ingested(Mode::Duration(3.0), "TOO_SHORT").await;
+}
+
+#[tokio::test]
+async fn no_video_stream_rejected() {
+    rejected_after_ingested(Mode::NoVideo, "NO_VIDEO_STREAM").await;
+}
+
+#[tokio::test]
+async fn probe_failed_rejected() {
+    rejected_after_ingested(Mode::Broken, "PROBE_FAILED").await;
+}
+
+#[tokio::test]
+async fn defer_then_success() {
+    let f = fixture([Mode::Spawn, Mode::Duration(60.0)]);
+    let file = put_inbox(&f, "a.mp4");
+    let out = f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap();
+    let IngestOutcome::Deferred { video_id, .. } = out else {
+        panic!("{out:?}")
+    };
+    assert_eq!(types(&f), ["video.ingested"]);
+    assert!(
+        f.dir
+            .path()
+            .join(format!("work/{video_id}/original.mp4"))
+            .exists()
+    );
+    assert_eq!(
+        done(f.ingestor.resume_one(&video_id).await.unwrap()),
+        video_id
+    );
+    assert_eq!(
+        types(&f),
+        ["video.ingested", "video.probed", "hash.requested"]
+    );
+}
+
+#[tokio::test]
+async fn crash_after_move_resumes_once() {
+    let f = fixture([Mode::Duration(60.0)]);
+    // Absturz nach dem Rename: Marker `Created`, Datei liegt schon in work/.
+    let id = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
+    let dir = f.dir.path().join(format!("work/{id}"));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("original.mp4"), CONTENT).unwrap();
+    let marker = serde_json::json!({
+        "video_id": id, "original_name": "a.mp4", "original_ext": "mp4",
+        "inbox_relpath": "a.mp4", "origin": "manual", "origin_ref": null,
+        "source_event_id": null, "source_path": "inbox/a.mp4", "stage": "created",
+        "pending": null, "reject": null, "sha256": null, "size_bytes": null,
+        "duration_s": null, "last_event_id": null
+    });
+    fs::write(dir.join("ingest.json"), marker.to_string()).unwrap();
+
+    let out = f.ingestor.resume_all().await.unwrap();
+    assert_eq!(
+        out,
+        [IngestOutcome::Done {
+            video_id: id.into()
+        }]
+    );
+    assert_eq!(
+        types(&f),
+        ["video.ingested", "video.probed", "hash.requested"]
+    );
+    assert_eq!(work_dirs(&f).len(), 1);
+    // Zweiter Wiederanlauf ändert nichts.
+    assert!(f.ingestor.resume_all().await.unwrap().is_empty());
+    assert_eq!(f.emit.sent().len(), 3);
+}
+
+#[tokio::test]
+async fn crash_with_pending_republishes_same_id() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let file = put_inbox(&f, "a.mp4");
+    f.emit.fail_next(1); // Senden scheitert, `pending` ist bereits gespeichert
+    assert!(f.ingestor.ingest(IngestInput::Inbox(file)).await.is_err());
+    assert!(f.emit.sent().is_empty());
+
+    let dirs = work_dirs(&f);
+    assert_eq!(dirs.len(), 1);
+    let marker = IngestMarker::load(&dirs[0]).unwrap();
+    let pending_id = marker.pending.as_ref().unwrap().envelope.id.clone();
+    assert_eq!(marker.stage, Stage::Moved);
+
+    // „Neustart“: neuer Ingestor über demselben Verzeichnis.
+    let again = ingestor(&f.root, f.emit.clone(), [Mode::Duration(60.0)]);
+    again.resume_all().await.unwrap();
+    let sent = f.emit.sent();
+    assert_eq!(sent[0].1.id, pending_id);
+    assert_eq!(
+        types(&f),
+        ["video.ingested", "video.probed", "hash.requested"]
+    );
+    assert_eq!(work_dirs(&f).len(), 1);
+}
+
+#[tokio::test]
+async fn duplicate_file_available_single_video() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let (env, payload) = download_event(&f, "inbox/dl.mp4");
+    let input = || IngestInput::Available {
+        envelope: Box::new(env.clone()),
+        payload: payload.clone(),
+    };
+    f.ingestor.ingest(input()).await.unwrap();
+    f.ingestor.ingest(input()).await.unwrap();
+    assert_eq!(work_dirs(&f).len(), 1);
+    assert_eq!(f.emit.sent().len(), 3);
+}
+
+#[tokio::test]
+async fn missing_source_is_ignored() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let file = StableFile {
+        path: f.dir.path().join("inbox/gone.mp4"),
+        inbox_relpath: "gone.mp4".into(),
+    };
+    assert_eq!(
+        f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap(),
+        IngestOutcome::Ignored
+    );
+    assert!(f.emit.sent().is_empty() && work_dirs(&f).is_empty());
+}
+
+#[tokio::test]
+async fn events_validate_against_schemas() {
+    let (envelope_v, mk) = validators();
+    for (mode, ext) in [
+        (Mode::Duration(60.0), "a.mp4"),
+        (Mode::Broken, "b.mp4"),
+        (Mode::Duration(60.0), "c.txt"),
+    ] {
+        let f = fixture([mode]);
+        let file = put_inbox(&f, ext);
+        f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap();
+        for (_, e) in f.emit.sent() {
+            let value = serde_json::to_value(&e).unwrap();
+            let errs: Vec<_> = envelope_v
+                .iter_errors(&value)
+                .map(|x| x.to_string())
+                .collect();
+            assert!(errs.is_empty(), "{errs:?}");
+            let dir = if &**e.type_ == "hash.requested" {
+                "commands"
+            } else {
+                "events"
+            };
+            let payload_v = mk(&format!("{dir}/{}.v1.schema.json", &**e.type_));
+            let errs: Vec<_> = payload_v
+                .iter_errors(&value["data"])
+                .map(|x| x.to_string())
+                .collect();
+            assert!(errs.is_empty(), "{}: {errs:?}", &**e.type_);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exdev_is_error_not_copy() {
+    use std::os::unix::fs::MetadataExt;
+    let shm = Path::new("/dev/shm");
+    let f = fixture([Mode::Duration(60.0)]);
+    if !shm.is_dir()
+        || fs::metadata(shm).unwrap().dev() == fs::metadata(f.dir.path()).unwrap().dev()
+    {
+        eprintln!("kein zweites Dateisystem – übersprungen");
+        return;
+    }
+    let other = tempfile::tempdir_in(shm).unwrap();
+    fs::remove_dir(f.dir.path().join("inbox")).unwrap();
+    std::os::unix::fs::symlink(other.path(), f.dir.path().join("inbox")).unwrap();
+    let src = other.path().join("a.mp4");
+    fs::write(&src, CONTENT).unwrap();
+    let file = StableFile {
+        path: f.dir.path().join("inbox/a.mp4"),
+        inbox_relpath: "a.mp4".into(),
+    };
+    let err = f
+        .ingestor
+        .ingest(IngestInput::Inbox(file))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, vp_analyzer::ingest::IngestError::CrossDevice { .. }),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read(&src).unwrap(),
+        CONTENT,
+        "Quelle bleibt unangetastet"
+    );
+    assert!(f.emit.sent().is_empty());
+}

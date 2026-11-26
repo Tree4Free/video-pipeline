@@ -1,0 +1,216 @@
+//! Verdrahtung des Analyzers: Konfiguration, Watcher, `vp.file.available`, Wiederanlauf, Defer-Wiederholung.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use anyhow::Context as _;
+use tokio_util::sync::CancellationToken;
+use vp_common::generated::{AnalyzerConfig, FileAvailableV1};
+use vp_common::nats::{
+    ConsumerSpec, HandlerError, MemoryProcessedStore, get_or_create_consumer, run_consumer_gated,
+};
+use vp_common::probe::{FfprobeRunner, Prober};
+use vp_common::runtime::{HealthHandle, Runtime};
+
+use crate::ingest::{IngestError, IngestInput, IngestOutcome, Ingestor, NatsEmit};
+use crate::rejects::RejectRules;
+use crate::watcher::{self, WatcherConfig};
+
+type LiveIngestor = Ingestor<NatsEmit, FfprobeRunner>;
+
+/// Wartezeiten vor erneuten Probe-Versuchen; danach bleibt es bei der letzten.
+pub const DEFER_BACKOFF: [Duration; 3] = [
+    Duration::from_secs(30),
+    Duration::from_secs(120),
+    Duration::from_secs(600),
+];
+
+fn rules_from(cfg: &AnalyzerConfig) -> RejectRules {
+    let inbox = cfg.inbox.clone().unwrap_or_default();
+    let probe = cfg.probe.clone().unwrap_or_default();
+    RejectRules::new(
+        inbox.extensions.iter().map(|e| e.as_str()),
+        probe.min_duration_s,
+    )
+}
+
+fn watcher_config(root: &std::path::Path, cfg: &AnalyzerConfig) -> WatcherConfig {
+    let inbox = cfg.inbox.clone().unwrap_or_default();
+    let mut w = WatcherConfig::new(root.join("inbox"));
+    w.stability_period = Duration::from_secs(inbox.stability_period_s.get());
+    w.full_scan_interval = Duration::from_secs(inbox.full_scan_interval_s.max(1) as u64);
+    w.cleanup_delay = Duration::from_secs(inbox.cleanup_empty_dirs_after_s);
+    w
+}
+
+/// Zählt anstehende Defers und meldet `degraded`, solange welche anstehen.
+#[derive(Clone)]
+struct DeferTracker {
+    pending: Arc<AtomicUsize>,
+    health: HealthHandle,
+}
+
+impl DeferTracker {
+    fn update(&self, delta: isize, detail: Option<&str>) {
+        let n = if delta >= 0 {
+            self.pending.fetch_add(delta as usize, Ordering::SeqCst) + delta as usize
+        } else {
+            self.pending.fetch_sub(1, Ordering::SeqCst) - 1
+        };
+        self.health.set_degraded((n > 0).then(|| {
+            format!(
+                "{n} Datei(en) warten auf die Probe: {}",
+                detail.unwrap_or("ffprobe nicht verfügbar")
+            )
+        }));
+    }
+}
+
+/// Wertet ein Ergebnis aus; bei `Deferred` läuft die Wiederholung im Hintergrund.
+fn handle_outcome(
+    outcome: IngestOutcome,
+    ingestor: &Arc<LiveIngestor>,
+    tracker: &DeferTracker,
+    shutdown: &CancellationToken,
+) {
+    let IngestOutcome::Deferred { video_id, detail } = outcome else {
+        return;
+    };
+    tracing::warn!(%video_id, %detail, "Probe nicht möglich, Wiederholung folgt");
+    tracker.update(1, Some(&detail));
+    let (ingestor, tracker, shutdown) = (ingestor.clone(), tracker.clone(), shutdown.clone());
+    tokio::spawn(async move {
+        let mut attempt = 0usize;
+        loop {
+            let wait = DEFER_BACKOFF[attempt.min(DEFER_BACKOFF.len() - 1)];
+            attempt += 1;
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = shutdown.cancelled() => return,
+            }
+            match ingestor.resume_one(&video_id).await {
+                Ok(IngestOutcome::Deferred { .. }) => {}
+                Ok(_) => break,
+                Err(e) => tracing::error!(%video_id, error = %e, "Wiederholung fehlgeschlagen"),
+            }
+        }
+        tracker.update(-1, None);
+    });
+}
+
+/// Startet Wiederanlauf, Watcher und Consumer und läuft bis zum Shutdown.
+pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
+    let root = runtime.require_storage_root()?.clone();
+    let cfg_watch = runtime.config_watch::<AnalyzerConfig>().await?;
+    let cfg = cfg_watch.current().value;
+    let shutdown = runtime.shutdown.clone();
+
+    let ingestor = Arc::new(Ingestor::new(
+        root.clone(),
+        NatsEmit(runtime.publisher.clone()),
+        Prober::new(FfprobeRunner::new()),
+        runtime.source.clone(),
+        rules_from(&cfg),
+    ));
+    let tracker = DeferTracker {
+        pending: Arc::default(),
+        health: runtime.health(),
+    };
+
+    // Regeländerungen gelten für neue Dateien; Watcher-Zeiten erst nach Neustart.
+    let mut cfg_rx = cfg_watch.subscribe();
+    let rules_ingestor = ingestor.clone();
+    let rules_shutdown = shutdown.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                changed = cfg_rx.changed() => {
+                    if changed.is_err() { break; }
+                    let value = cfg_rx.borrow_and_update().value.clone();
+                    rules_ingestor.set_rules(rules_from(&value));
+                }
+                () = rules_shutdown.cancelled() => break,
+            }
+        }
+    });
+
+    // 1. Wiederanlauf vor Watcher und Consumer.
+    let resumed = ingestor.resume_all().await.context("Wiederanlauf")?;
+    tracing::info!(count = resumed.len(), "unfertige Ingests fortgesetzt");
+    for outcome in resumed {
+        handle_outcome(outcome, &ingestor, &tracker, &shutdown);
+    }
+
+    // 2. Inbox-Watcher, sequenzielle Übernahme.
+    let mut stable = watcher::spawn(watcher_config(root.root(), &cfg)).context("Inbox-Watcher")?;
+    let mut gate = runtime.pause_gate();
+    let (ing, trk, sd) = (ingestor.clone(), tracker.clone(), shutdown.clone());
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = gate.wait_until_running() => {}
+                () = sd.cancelled() => return,
+            }
+            let file = tokio::select! {
+                f = stable.recv() => match f { Some(f) => f, None => return },
+                () = sd.cancelled() => return,
+            };
+            let name = file.inbox_relpath.clone();
+            match ing.ingest(IngestInput::Inbox(file)).await {
+                Ok(outcome) => handle_outcome(outcome, &ing, &trk, &sd),
+                Err(e) => log_ingest_error(&name, &e, &trk),
+            }
+        }
+    });
+
+    // 3. vp.file.available (Download-Service).
+    let consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("analyzer", "vp.file.available"),
+    )
+    .await?;
+    let (ing, trk, sd) = (ingestor.clone(), tracker.clone(), shutdown.clone());
+    let gate = runtime.pause_gate();
+    let store = MemoryProcessedStore::default();
+    tokio::spawn(async move {
+        let handler = |incoming: vp_common::nats::Incoming<FileAvailableV1>, _d| {
+            let (ing, trk, sd) = (ing.clone(), trk.clone(), sd.clone());
+            async move {
+                let name = incoming.payload.path.to_string();
+                let input = IngestInput::Available {
+                    envelope: Box::new(incoming.envelope),
+                    payload: incoming.payload,
+                };
+                match ing.ingest(input).await {
+                    Ok(outcome) => {
+                        handle_outcome(outcome, &ing, &trk, &sd);
+                        Ok(())
+                    }
+                    Err(e @ (IngestError::Invalid(_) | IngestError::Path(_))) => {
+                        Err(HandlerError::Permanent(format!("{name}: {e}")))
+                    }
+                    Err(e) => {
+                        log_ingest_error(&name, &e, &trk);
+                        Err(HandlerError::Retry(format!("{name}: {e}")))
+                    }
+                }
+            }
+        };
+        if let Err(e) = run_consumer_gated(consumer, &store, handler, sd.clone(), 1, gate).await {
+            tracing::error!(error = %e, "file.available-Consumer beendet");
+        }
+    });
+
+    runtime.run_until_shutdown().await?;
+    Ok(())
+}
+
+fn log_ingest_error(name: &str, e: &IngestError, tracker: &DeferTracker) {
+    tracing::error!(%name, error = %e, "Ingest fehlgeschlagen");
+    if matches!(e, IngestError::CrossDevice { .. }) {
+        tracker.health.set_degraded(Some(format!(
+            "{name}: Quelle liegt auf einem anderen Dateisystem als work/ (kein Kopieren)"
+        )));
+    }
+}

@@ -1,0 +1,591 @@
+//! Ingest-Ablauf (Design-Doc 5.1–5.3, 10): Übernahme, SHA-256, Probe, Rejects, Hash-Auftrag.
+//!
+//! Jeder Schritt ist absturzsicher: Fortschritt steht im Marker ([`marker`]), Events werden
+//! mit vorab gespeichertem Umschlag gesendet und nach einem Neustart mit gleicher Event-ID
+//! wiederholt. Die Kernlogik hängt nur an [`Emit`] und [`ProbeRunner`] und ist ohne NATS testbar.
+
+pub mod marker;
+
+use std::future::Future;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use vp_common::generated::{
+    Envelope, FileAvailableV1, HashRequestedV1, Origin, ServiceName, Ulid, VideoId,
+    VideoIngestedV1, VideoProbedV1, VideoRejectedV1,
+};
+use vp_common::message::Message;
+use vp_common::nats::{EventContext, NatsError, Publisher, Source, build_envelope};
+use vp_common::paths::{PathError, StorageRoot};
+use vp_common::probe::{ProbeInfo, ProbeRunner, Prober};
+
+use crate::rejects::{RejectRules, Verdict, check_extension, evaluate_probe, file_extension};
+use marker::MARKER_FILE;
+pub use marker::{EventKind, IngestMarker, Pending, RejectInfo, Stage};
+
+use crate::watcher::StableFile;
+
+/// Sendet einen fertigen Umschlag (immer mit der bereits vergebenen Event-ID).
+pub trait Emit: Send + Sync {
+    fn emit<M: Message>(
+        &self,
+        envelope: &Envelope,
+    ) -> impl Future<Output = Result<(), NatsError>> + Send;
+}
+
+impl<T: Emit> Emit for Arc<T> {
+    fn emit<M: Message>(
+        &self,
+        envelope: &Envelope,
+    ) -> impl Future<Output = Result<(), NatsError>> + Send {
+        (**self).emit::<M>(envelope)
+    }
+}
+
+/// Produktiv: über JetStream (`Publisher::republish`, gleiche Event-ID = Dedupe).
+pub struct NatsEmit(pub Publisher);
+
+impl Emit for NatsEmit {
+    async fn emit<M: Message>(&self, envelope: &Envelope) -> Result<(), NatsError> {
+        self.0.republish::<M>(envelope).await
+    }
+}
+
+/// Test-Attrappe: sammelt `(subject, Umschlag)`; kann zum Scheitern gebracht werden.
+#[derive(Default)]
+pub struct MemoryEmit {
+    sent: Mutex<Vec<(String, Envelope)>>,
+    fail: Mutex<usize>,
+}
+
+impl MemoryEmit {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Die nächsten `n` Sendeversuche scheitern (simuliert Absturz/Ausfall nach dem Speichern).
+    pub fn fail_next(&self, n: usize) {
+        *self.fail.lock().unwrap() = n;
+    }
+
+    pub fn sent(&self) -> Vec<(String, Envelope)> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
+impl Emit for MemoryEmit {
+    async fn emit<M: Message>(&self, envelope: &Envelope) -> Result<(), NatsError> {
+        let mut fail = self.fail.lock().unwrap();
+        if *fail > 0 {
+            *fail -= 1;
+            return Err(NatsError::Publish("simulierter Ausfall".into()));
+        }
+        drop(fail);
+        self.sent
+            .lock()
+            .unwrap()
+            .push((M::SUBJECT.to_owned(), envelope.clone()));
+        Ok(())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum IngestError {
+    #[error("E/A-Fehler bei {path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error(
+        "{from} und {to} liegen auf verschiedenen Dateisystemen; die Pipeline kopiert und löscht nie"
+    )]
+    CrossDevice { from: PathBuf, to: PathBuf },
+    #[error(transparent)]
+    Path(#[from] PathError),
+    #[error(transparent)]
+    Nats(#[from] NatsError),
+    #[error("ungültige Daten: {0}")]
+    Invalid(String),
+}
+
+fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> IngestError + '_ {
+    move |source| IngestError::Io {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+/// Eingang eines Ingests.
+pub enum IngestInput {
+    /// Stabile Datei aus dem Watcher (Quelle `manual`).
+    Inbox(StableFile),
+    /// `vp.file.available` (z. B. Download-Service).
+    Available {
+        envelope: Box<Envelope>,
+        payload: FileAvailableV1,
+    },
+}
+
+/// Ergebnis eines Ingests.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IngestOutcome {
+    /// `hash.requested` gesendet; Datei liegt unter `work/<id>/`.
+    Done { video_id: String },
+    /// Abgewiesen; Datei liegt unter `rejected/<id>/`.
+    Rejected { video_id: String, reason: String },
+    /// Probe nicht möglich (z. B. ffprobe fehlt); später mit [`Ingestor::resume_one`] wiederholen.
+    Deferred { video_id: String, detail: String },
+    /// Quelle fehlt bzw. ist schon übernommen: nichts zu tun.
+    Ignored,
+}
+
+/// Der Ingest-Ablauf.
+pub struct Ingestor<E: Emit, P: ProbeRunner> {
+    root: StorageRoot,
+    emit: E,
+    prober: Prober<P>,
+    source: Source,
+    rules: RwLock<RejectRules>,
+    /// Ein Ingest nach dem anderen (NAS-I/O, kein Wettlauf Watcher ↔ Consumer).
+    serial: tokio::sync::Mutex<()>,
+}
+
+impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
+    pub fn new(
+        root: StorageRoot,
+        emit: E,
+        prober: Prober<P>,
+        source: Source,
+        rules: RejectRules,
+    ) -> Self {
+        Self {
+            root,
+            emit,
+            prober,
+            source,
+            rules: RwLock::new(rules),
+            serial: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Neue Regeln gelten für alle folgenden Prüfungen.
+    pub fn set_rules(&self, rules: RejectRules) {
+        *self.rules.write().unwrap() = rules;
+    }
+
+    fn rules(&self) -> RejectRules {
+        self.rules.read().unwrap().clone()
+    }
+
+    fn work_dir(&self, id: &str) -> PathBuf {
+        self.root.root().join("work").join(id)
+    }
+
+    /// Übernimmt eine Datei und führt den Ingest bis zum Abschluss (oder Defer) durch.
+    pub async fn ingest(&self, input: IngestInput) -> Result<IngestOutcome, IngestError> {
+        let _serial = self.serial.lock().await;
+        let marker = match input {
+            IngestInput::Inbox(file) => {
+                let logical = self.root.to_logical(&file.path)?;
+                if !file.path.exists() {
+                    return Ok(IngestOutcome::Ignored);
+                }
+                self.new_marker(
+                    logical.to_string(),
+                    Origin::Manual,
+                    None,
+                    Some(file.inbox_relpath),
+                    None,
+                )
+            }
+            IngestInput::Available { envelope, payload } => {
+                if let Some(existing) = self.find_by_source_event(envelope.id.as_str()) {
+                    return self.drive(existing).await;
+                }
+                let phys = self.root.to_physical(payload.path.as_str())?;
+                if !phys.exists() {
+                    return Ok(IngestOutcome::Ignored);
+                }
+                self.new_marker(
+                    payload.path.to_string(),
+                    payload.origin,
+                    payload.origin_ref.map(|r| r.to_string()),
+                    None,
+                    Some(envelope.id.to_string()),
+                )
+            }
+        };
+        let dir = self.work_dir(&marker.video_id);
+        std::fs::create_dir_all(&dir).map_err(io_err(&dir))?;
+        marker.save(&dir).map_err(io_err(&dir))?;
+        self.drive(marker).await
+    }
+
+    fn new_marker(
+        &self,
+        source_path: String,
+        origin: Origin,
+        origin_ref: Option<String>,
+        inbox_relpath: Option<String>,
+        source_event_id: Option<String>,
+    ) -> IngestMarker {
+        let original_name = source_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&source_path)
+            .to_owned();
+        IngestMarker {
+            video_id: ulid::Ulid::generate().to_string(),
+            original_ext: file_extension(Path::new(&original_name)).unwrap_or_default(),
+            original_name,
+            inbox_relpath,
+            origin,
+            origin_ref,
+            source_event_id,
+            source_path,
+            stage: Stage::Created,
+            pending: None,
+            reject: None,
+            sha256: None,
+            size_bytes: None,
+            duration_s: None,
+            last_event_id: None,
+        }
+    }
+
+    fn find_by_source_event(&self, event_id: &str) -> Option<IngestMarker> {
+        let entries = std::fs::read_dir(self.root.root().join("work")).ok()?;
+        entries.flatten().find_map(|e| {
+            IngestMarker::load(&e.path())
+                .ok()
+                .filter(|m| m.source_event_id.as_deref() == Some(event_id))
+        })
+    }
+
+    /// Setzt alle unfertigen Ingests fort (beim Start vor Watcher und Consumer).
+    /// Liefert die Zahl der fortgesetzten Videos; deferte werden mit Ergebnis gemeldet.
+    pub async fn resume_all(&self) -> Result<Vec<IngestOutcome>, IngestError> {
+        let _serial = self.serial.lock().await;
+        let work = self.root.root().join("work");
+        let mut out = Vec::new();
+        let entries = match std::fs::read_dir(&work) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(io_err(&work)(e)),
+        };
+        let mut markers: Vec<IngestMarker> = entries
+            .flatten()
+            .filter(|e| e.path().join(MARKER_FILE).exists())
+            .filter_map(|e| match IngestMarker::load(&e.path()) {
+                Ok(m) => Some(m),
+                Err(err) => {
+                    tracing::error!(dir = %e.path().display(), error = %err, "Marker nicht lesbar");
+                    None
+                }
+            })
+            .filter(|m| !m.stage.is_final())
+            .collect();
+        markers.sort_by(|a, b| a.video_id.cmp(&b.video_id));
+        for m in markers {
+            tracing::info!(video_id = %m.video_id, stage = ?m.stage, "Ingest wird fortgesetzt");
+            out.push(self.drive(m).await?);
+        }
+        Ok(out)
+    }
+
+    /// Setzt einen einzelnen Ingest fort (z. B. nach `Deferred`).
+    pub async fn resume_one(&self, video_id: &str) -> Result<IngestOutcome, IngestError> {
+        let _serial = self.serial.lock().await;
+        let marker = IngestMarker::load(&self.work_dir(video_id))
+            .map_err(io_err(&self.work_dir(video_id)))?;
+        self.drive(marker).await
+    }
+
+    async fn drive(&self, mut m: IngestMarker) -> Result<IngestOutcome, IngestError> {
+        let dir = self.work_dir(&m.video_id);
+        loop {
+            if let Some(p) = m.pending.clone() {
+                self.send(&p).await?;
+                m.stage = p.next_stage;
+                m.pending = None;
+                m.save(&dir).map_err(io_err(&dir))?;
+                continue;
+            }
+            match m.stage {
+                Stage::Created => {
+                    if !self.move_to_work(&mut m)? {
+                        m.stage = Stage::Rejected;
+                        tracing::error!(video_id = %m.video_id, "Quelle und Arbeitsdatei fehlen; Ingest verworfen");
+                    } else {
+                        m.stage = Stage::Moved;
+                    }
+                    m.save(&dir).map_err(io_err(&dir))?;
+                }
+                Stage::Moved => self.after_move(&mut m).await?,
+                Stage::Ingested => {
+                    if let Some(outcome) = self.probe_step(&mut m).await? {
+                        return Ok(outcome);
+                    }
+                }
+                Stage::Probed => {
+                    let payload: HashRequestedV1 = payload(json!({
+                        "video_id": m.video_id,
+                        "path": self.work_logical(&m),
+                        "sha256": m.sha256,
+                        "duration_s": m.duration_s,
+                    }))?;
+                    let ctx = self.context(&m, m.last_event_id.clone())?;
+                    self.queue(
+                        &mut m,
+                        EventKind::HashRequested,
+                        &payload,
+                        &ctx,
+                        Stage::Done,
+                    )?;
+                }
+                Stage::Rejecting => self.reject_step(&mut m)?,
+                Stage::Done => {
+                    return Ok(IngestOutcome::Done {
+                        video_id: m.video_id,
+                    });
+                }
+                Stage::Rejected => {
+                    return Ok(match &m.reject {
+                        Some(r) => IngestOutcome::Rejected {
+                            video_id: m.video_id.clone(),
+                            reason: r.reason.to_string(),
+                        },
+                        None => IngestOutcome::Ignored,
+                    });
+                }
+            }
+        }
+    }
+
+    fn file_name(m: &IngestMarker) -> String {
+        if m.original_ext.is_empty() {
+            "original".to_owned()
+        } else {
+            format!("original.{}", m.original_ext)
+        }
+    }
+
+    fn work_logical(&self, m: &IngestMarker) -> String {
+        format!("work/{}/{}", m.video_id, Self::file_name(m))
+    }
+
+    fn rejected_logical(&self, m: &IngestMarker) -> String {
+        format!("rejected/{}/{}", m.video_id, Self::file_name(m))
+    }
+
+    /// `rename` ohne Kopieren: verschiedene Dateisysteme sind ein Fehler.
+    fn rename(from: &Path, to: &Path) -> Result<(), IngestError> {
+        std::fs::rename(from, to).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::CrossesDevices {
+                IngestError::CrossDevice {
+                    from: from.to_owned(),
+                    to: to.to_owned(),
+                }
+            } else {
+                IngestError::Io {
+                    path: from.to_owned(),
+                    source: e,
+                }
+            }
+        })
+    }
+
+    /// `true`, wenn die Datei jetzt in `work/` liegt.
+    fn move_to_work(&self, m: &mut IngestMarker) -> Result<bool, IngestError> {
+        let src = self.root.to_physical(&m.source_path)?;
+        let dst = self.root.to_physical(&self.work_logical(m))?;
+        if src.exists() {
+            Self::rename(&src, &dst)?;
+            Ok(true)
+        } else {
+            Ok(dst.exists())
+        }
+    }
+
+    async fn after_move(&self, m: &mut IngestMarker) -> Result<(), IngestError> {
+        let dir = self.work_dir(&m.video_id);
+        let rules = self.rules();
+        if let Err(r) = check_extension(Path::new(&m.original_name), &rules) {
+            m.reject = Some(RejectInfo {
+                reason: r.reason,
+                detail: r.detail,
+            });
+            m.stage = Stage::Rejecting;
+            return m.save(&dir).map_err(io_err(&dir));
+        }
+        let file = self.root.to_physical(&self.work_logical(m))?;
+        let (sha, size) = hash_file(file.clone()).await.map_err(io_err(&file))?;
+        m.sha256 = Some(sha);
+        m.size_bytes = Some(size);
+        let payload: VideoIngestedV1 = payload(json!({
+            "video_id": m.video_id,
+            "original_name": m.original_name,
+            "origin": m.origin,
+            "origin_ref": m.origin_ref,
+            "inbox_relpath": m.inbox_relpath,
+            "path": self.work_logical(m),
+            "size_bytes": size,
+            "sha256": m.sha256,
+        }))?;
+        let ctx = self.context(m, m.source_event_id.clone())?;
+        self.queue(m, EventKind::Ingested, &payload, &ctx, Stage::Ingested)
+    }
+
+    /// `Some(outcome)` nur bei Defer.
+    async fn probe_step(&self, m: &mut IngestMarker) -> Result<Option<IngestOutcome>, IngestError> {
+        let dir = self.work_dir(&m.video_id);
+        let file = self.root.to_physical(&self.work_logical(m))?;
+        let result = self.prober.probe(&file).await;
+        match evaluate_probe(result, &self.rules()) {
+            Verdict::Accept(info) => {
+                m.duration_s = Some(info.duration_s);
+                let payload: VideoProbedV1 = payload(json!({
+                    "video_id": m.video_id,
+                    "probe": probe_json(&info)?,
+                }))?;
+                let ctx = self.context(m, m.last_event_id.clone())?;
+                self.queue(m, EventKind::Probed, &payload, &ctx, Stage::Probed)?;
+                Ok(None)
+            }
+            Verdict::Reject(r) => {
+                m.reject = Some(RejectInfo {
+                    reason: r.reason,
+                    detail: r.detail,
+                });
+                m.stage = Stage::Rejecting;
+                m.save(&dir).map_err(io_err(&dir))?;
+                Ok(None)
+            }
+            Verdict::Defer { detail } => Ok(Some(IngestOutcome::Deferred {
+                video_id: m.video_id.clone(),
+                detail,
+            })),
+        }
+    }
+
+    fn reject_step(&self, m: &mut IngestMarker) -> Result<(), IngestError> {
+        let info = m
+            .reject
+            .clone()
+            .ok_or_else(|| IngestError::Invalid("Rejecting ohne Grund".into()))?;
+        let from = self.root.to_physical(&self.work_logical(m))?;
+        let to = self.root.to_physical(&self.rejected_logical(m))?;
+        if from.exists() {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent).map_err(io_err(parent))?;
+            }
+            Self::rename(&from, &to)?;
+        }
+        let payload: VideoRejectedV1 = payload(json!({
+            "video_id": m.video_id,
+            "reason": info.reason,
+            "detail": info.detail,
+            "service": ServiceName::Analyzer,
+            "original_name": m.original_name,
+            "inbox_relpath": m.inbox_relpath,
+            "path": self.rejected_logical(m),
+        }))?;
+        let cause = m
+            .last_event_id
+            .clone()
+            .or_else(|| m.source_event_id.clone());
+        let ctx = self.context(m, cause)?;
+        self.queue(m, EventKind::Rejected, &payload, &ctx, Stage::Rejected)
+    }
+
+    fn context(
+        &self,
+        m: &IngestMarker,
+        cause: Option<String>,
+    ) -> Result<EventContext, IngestError> {
+        let id = video_id(&m.video_id)?;
+        let mut ctx = EventContext::for_video(&id);
+        ctx.causation_id = cause
+            .map(|c| Ulid::try_from(c.as_str()))
+            .transpose()
+            .map_err(|e| IngestError::Invalid(e.to_string()))?;
+        Ok(ctx)
+    }
+
+    /// Baut den Umschlag und speichert ihn im Marker (noch nicht gesendet).
+    fn queue<M: Message>(
+        &self,
+        m: &mut IngestMarker,
+        kind: EventKind,
+        payload: &M,
+        ctx: &EventContext,
+        next_stage: Stage,
+    ) -> Result<(), IngestError> {
+        let envelope = build_envelope(payload, &self.source, ctx)?;
+        m.last_event_id = Some(envelope.id.to_string());
+        m.pending = Some(Pending {
+            kind,
+            envelope,
+            next_stage,
+        });
+        let dir = self.work_dir(&m.video_id);
+        m.save(&dir).map_err(io_err(&dir))
+    }
+
+    async fn send(&self, p: &Pending) -> Result<(), IngestError> {
+        let e = &p.envelope;
+        match p.kind {
+            EventKind::Ingested => self.emit.emit::<VideoIngestedV1>(e).await?,
+            EventKind::Probed => self.emit.emit::<VideoProbedV1>(e).await?,
+            EventKind::HashRequested => self.emit.emit::<HashRequestedV1>(e).await?,
+            EventKind::Rejected => self.emit.emit::<VideoRejectedV1>(e).await?,
+        }
+        Ok(())
+    }
+}
+
+fn payload<M: Message>(value: serde_json::Value) -> Result<M, IngestError> {
+    serde_json::from_value(value).map_err(|e| IngestError::Invalid(format!("{}: {e}", M::TYPE)))
+}
+
+fn video_id(id: &str) -> Result<VideoId, IngestError> {
+    Ulid::try_from(id)
+        .map(VideoId)
+        .map_err(|e| IngestError::Invalid(e.to_string()))
+}
+
+fn probe_json(info: &ProbeInfo) -> Result<serde_json::Value, IngestError> {
+    serde_json::to_value(info).map_err(|e| IngestError::Invalid(e.to_string()))
+}
+
+/// SHA-256 (hex) und Größe, streamend mit 1-MiB-Puffer, abseits des Async-Executors.
+async fn hash_file(path: PathBuf) -> std::io::Result<(String, u64)> {
+    tokio::task::spawn_blocking(move || {
+        let mut f = std::fs::File::open(&path)?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut size = 0u64;
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            size += n as u64;
+        }
+        let hex: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        Ok((hex, size))
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+/// Für Aufrufer, die einen geteilten Ingestor halten.
+pub type SharedIngestor<E, P> = Arc<Ingestor<E, P>>;
