@@ -6,6 +6,7 @@
 //! - [`decode`]: Umschlag + Payload prüfen, vorherige Schema-Version hochziehen
 //! - [`consumer`]: Consumer-Namenskonvention und Verarbeitungsschleife mit Ack/Nak/Backoff
 //! - [`processed`]: Schutz vor doppelter Verarbeitung (erste Verteidigungslinie)
+//! - [`query`]: typisierter Request/Reply-Client für Catalog-Abfragen (mit Attrappe für Tests)
 
 pub mod connect;
 pub mod consumer;
@@ -13,6 +14,7 @@ pub mod decode;
 pub mod envelope;
 pub mod processed;
 pub mod publish;
+pub mod query;
 pub mod streams;
 
 pub use connect::{NatsConfig, connect, wait_connected};
@@ -24,6 +26,10 @@ pub use decode::{DecodeError, Incoming, Upgrade, decode, decode_with_previous};
 pub use envelope::{EventContext, Source, build_envelope};
 pub use processed::{MemoryProcessedStore, ProcessedStore};
 pub use publish::Publisher;
+pub use query::{
+    DEFAULT_QUERY_TIMEOUT, ERROR_CODE_HEADER, ERROR_HEADER, MockQueryClient, NatsQueryClient,
+    QueryClient, QueryError, decode_reply,
+};
 pub use streams::{StreamSetup, ensure_streams, stream_configs, stream_for_subject};
 
 /// Fehler der NATS-Schicht.

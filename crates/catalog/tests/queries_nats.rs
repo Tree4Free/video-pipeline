@@ -145,3 +145,30 @@ async fn queue_group_single_answer() {
     assert!(second.is_err(), "exactly one responder must answer");
     token.cancel();
 }
+
+#[tokio::test]
+async fn query_client_video_get_ok_and_not_found() {
+    use vp_common::generated::CatalogVideoGetRequestV1;
+    use vp_common::nats::query::{NatsQueryClient, QueryClient};
+
+    let Some(server) = NatsServer::start() else {
+        return;
+    };
+    let c = client(&server).await;
+    let (_d, readers) = seed();
+    let token = CancellationToken::new();
+    start(&c, &readers, &token);
+    // Der Responder abonniert asynchron: warten, bis jemand antwortet.
+    let _ = request(&c, "vp.catalog.video.get", json!({ "video_id": VID })).await;
+
+    let qc = NatsQueryClient::new(c.clone(), Duration::from_secs(5));
+    let req: CatalogVideoGetRequestV1 = serde_json::from_value(json!({ "video_id": VID })).unwrap();
+    let v = qc.request(&req).await.unwrap();
+    assert_eq!(v.video_id.to_string(), VID);
+
+    let missing: CatalogVideoGetRequestV1 =
+        serde_json::from_value(json!({ "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T9Z" })).unwrap();
+    let e = qc.request(&missing).await.unwrap_err();
+    assert!(e.is_not_found(), "{e}");
+    token.cancel();
+}
