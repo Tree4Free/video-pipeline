@@ -283,7 +283,7 @@ async fn retry_unknown_body_field_is_400_problem() {
             Some(json!({"x": 1})),
         )
         .await;
-    assert_problem(&r, StatusCode::BAD_REQUEST);
+    check(&f.api, "retryVideoJob", &r, StatusCode::BAD_REQUEST);
     f.none_sent();
 }
 
@@ -463,7 +463,7 @@ async fn reject_trash_501() {
     let f = fx().await;
     let id = reject(&f, true, "analyzer").await;
     let r = f.post(&format!("/api/v1/rejects/{id}/trash"), None).await;
-    assert_problem(&r, StatusCode::NOT_IMPLEMENTED);
+    check(&f.api, "trashReject", &r, StatusCode::NOT_IMPLEMENTED);
     f.none_sent();
 }
 
@@ -882,7 +882,12 @@ async fn publish_failure_503() {
         .fail
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let r = f.post("/api/v1/artists/prerun", None).await;
-    assert_problem(&r, StatusCode::SERVICE_UNAVAILABLE);
+    check(
+        &f.api,
+        "startArtistPrerun",
+        &r,
+        StatusCode::SERVICE_UNAVAILABLE,
+    );
     // Ein gescheitertes Veröffentlichen wird nicht per Idempotency-Key festgeschrieben.
     f.app
         .publisher

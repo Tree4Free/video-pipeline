@@ -235,10 +235,14 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /services/{instance}/resume:
     post:
       tags: [services]
@@ -255,10 +259,14 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   # ───────────────────────────── Videos ─────────────────────────────
   /videos:
@@ -490,12 +498,16 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /videos/{video_id}/jobs/cancel:
     post:
       tags: [videos]
@@ -518,12 +530,16 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   # ───────────────────────────── Event-Log ─────────────────────────────
   /events:
@@ -708,6 +724,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   # ───────────────────────────── Rejects ─────────────────────────────
   /rejects:
@@ -784,12 +802,16 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /rejects/{reject_id}/trash:
     post:
       tags: [rejects]
@@ -810,12 +832,22 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '501':
+          description: Subject `vp.reject.trash` ist noch nicht verfügbar (#62)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   # ───────────────────────────── Unsortiert ─────────────────────────────
   /unsorted:
@@ -911,6 +943,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /unsorted/{video_id}/assign:
     post:
       tags: [unsorted]
@@ -944,6 +978,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   # ───────────────────────────── Künstler ─────────────────────────────
   /artists:
@@ -1232,10 +1268,14 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /artists/import:
     post:
       tags: [artists]
@@ -1261,6 +1301,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   # ───────────────────────────── Papierkorb ─────────────────────────────
   /trash:
@@ -1328,12 +1370,16 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /trash/{trash_id}/purge:
     post:
       tags: [trash]
@@ -1364,6 +1410,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /trash/purge:
     post:
       tags: [trash]
@@ -1393,6 +1441,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   # ───────────────────────────── Einstellungen ─────────────────────────────
   /settings:

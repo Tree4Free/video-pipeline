@@ -209,6 +209,8 @@ pub async fn send<M: Message>(
 
 /// Führt `f` höchstens einmal je `Idempotency-Key` aus; Wiederholungen bekommen die
 /// gespeicherte Antwort. Ohne Schlüssel läuft `f` immer. Fehler werden nicht gemerkt.
+/// Zwei *gleichzeitige* Requests mit demselben Schlüssel können beide durchlaufen (kein Lock
+/// zwischen `lookup` und `store`); vertretbar, weil die Handler idempotent sind.
 pub async fn idempotent<F, Fut>(
     state: &AppState,
     ctx: &CommandContext,

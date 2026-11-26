@@ -1708,8 +1708,10 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["CommandAccepted"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     resumeService: {
@@ -1728,8 +1730,10 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["CommandAccepted"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listVideos: {
@@ -1886,9 +1890,11 @@ export interface operations {
         };
         responses: {
             202: components["responses"]["CommandAccepted"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     cancelVideoJob: {
@@ -1910,9 +1916,11 @@ export interface operations {
         };
         responses: {
             202: components["responses"]["CommandAccepted"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     searchEvents: {
@@ -2052,6 +2060,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listRejects: {
@@ -2122,9 +2131,11 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["CommandAccepted"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     trashReject: {
@@ -2142,9 +2153,20 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["CommandAccepted"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            /** @description Subject `vp.reject.trash` ist noch nicht verfügbar (#62) */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listUnsorted: {
@@ -2227,6 +2249,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     assignUnsorted: {
@@ -2252,6 +2275,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listArtists: {
@@ -2519,8 +2543,10 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["CommandAccepted"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     importArtists: {
@@ -2542,6 +2568,7 @@ export interface operations {
             202: components["responses"]["CommandAccepted"];
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listTrash: {
@@ -2607,9 +2634,11 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["CommandAccepted"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     purgeTrashEntry: {
@@ -2635,6 +2664,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     purgeTrashAll: {
@@ -2657,6 +2687,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listSettings: {
