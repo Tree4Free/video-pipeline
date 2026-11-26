@@ -5,5 +5,6 @@
 pub mod api;
 pub mod db;
 pub mod projection;
+pub mod queries;
 pub mod server;
 pub mod thumbnails;

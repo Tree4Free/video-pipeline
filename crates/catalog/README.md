@@ -47,3 +47,18 @@ Passwort-Hash erzeugen: `printf '%s\n' 'mein Passwort' | vp-catalog hash-passwor
 - Login-Rate-Limit: 5 Fehlversuche je Client-IP in 60 s, danach `429` mit `Retry-After`.
 - Die UI wird ohne Anmeldung ausgeliefert (die Login-Seite ist Teil der SPA); unbekannte Nicht-`/api`-Pfade liefern `index.html` (SPA-Fallback). Fehlt `web/dist`, antwortet der Server für die UI mit `503`, die API läuft trotzdem.
 - Neue Bereiche: `fn routes() -> Router<AppState>` im eigenen Modul und in `api::router` einhängen. Contract-Tests nutzen `tests/support` (`OpenApi::validate_response`).
+
+## NATS-Abfragen
+
+Der Catalog beantwortet drei Core-NATS-Requests (Request/Reply ohne Umschlag, Schemas in `schemas/queries/`) über Queue-Group `catalog`, jeweils auf einer eigenen Leseverbindung (der Writer wird nicht blockiert):
+
+| Subject | Zweck |
+|---|---|
+| `vp.catalog.hashes.export` | Frame-Hashes aller aktiven Videos, seitenweise |
+| `vp.catalog.video.get` | Videozeile zu einer Video-ULID |
+| `vp.catalog.artists.list` | Künstlerliste mit Aliassen |
+
+- **Paging** (`hashes.export`): Keyset über `(video_id, frame_number)`; `next_cursor` ist opak, `null` = letzte Seite. Eine Seite enthält höchstens `max_frames` Frames (Default 20000, max. 40000). Ein Video kann über Seiten geteilt sein (`complete: false`). `exceptions` und `total_videos` kommen nur auf der ersten Seite. Ohne `include_inactive` fehlen Videos mit Status `REPLACED`, `DISCARDED` und `REJECTED`. Jede Antwort bleibt unter `MAX_REPLY_BYTES` (3,5 MB); sonst wird die Seite halbiert.
+- **Konsistenz:** jede Seite ist eine eigene Lesetransaktion; Änderungen nach dem Export meldet `vp.video.hashed`.
+- **Fehler:** Header `Nats-Service-Error` (Text) und `Nats-Service-Error-Code` (`400` ungültige Anfrage/Cursor, `404` unbekanntes Video, `500` intern), Body leer.
+- Fachlogik als reine Funktionen auf `&Connection` in `vp_catalog::queries` (`hashes_export`, `video_get`, `artists_list`, `dispatch`).
