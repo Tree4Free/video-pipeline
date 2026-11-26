@@ -1,0 +1,647 @@
+//! Job-Ablauf eines einzelnen `vp.encode.requested` **ohne NATS** (Design-Doc 6.1, 6.6).
+//!
+//! [`run_job`] plant, kodiert, verifiziert und legt das Ergebnis atomar unter
+//! `staging/<video_id>/` ab. Alle Ergebnis-Events gehen über den [`JobEmitter`];
+//! die NATS-Anbindung (Work-Queue, ack/nak, Heartbeat, Commands) folgt in #107.
+//!
+//! Zusagen:
+//! - Das Original wird nie verändert.
+//! - Ein laufender Job liest die Konfiguration nie erneut ([`JobEnv::config`] ist ein Snapshot).
+//! - Im Staging ist nie ein halbes Ergebnis unter dem Endnamen sichtbar (`.part` + `rename`).
+//! - Infrastrukturfehler ([`JobError`]) erzeugen **keine** Events; #107 bestätigt die Nachricht dann nicht.
+
+use std::fs::{self, File};
+use std::future::Future;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256 as Hasher};
+use tokio::sync::mpsc;
+
+use vp_common::generated::{
+    EncodeCompletedV1, EncodeFailedV1, EncodeProgressV1, EncodeRequestedV1, EncodeStartedV1,
+    LogicalPath, Sha256, VerifyCompletedV1, VerifyFailedV1, VideoId, VideoRejectedV1,
+};
+use vp_common::paths::{PathError, StorageRoot};
+use vp_common::probe::{ProbeInfo, ProbeRunner, Prober};
+
+use crate::capabilities::Capabilities;
+use crate::config::{Backend, EncoderConfig, EncoderConfigExt};
+use crate::plan::{EncodePlan, PlanIo, PlanMode, plan};
+use crate::runner::{CancelToken, PlanProgress, ProcessRunner, RunError, execute_plan};
+use crate::verify::{
+    DecodeRunner, SizeDecision, Verifier, VerifyCheck, VerifyError, VerifyExpectation, VerifyInput,
+    VerifyReport,
+};
+
+/// Mindestabstand zwischen zwei Fortschrittsmeldungen.
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(2);
+/// Oder: so viele Prozentpunkte Änderung.
+const PROGRESS_STEP_PERCENT: f64 = 1.0;
+/// Untergrenze der Zeitgrenze für den Dekodier-Durchlauf.
+const MIN_DECODE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Zeitgrenze = Vielfaches der Videodauer (mindestens [`MIN_DECODE_TIMEOUT`]).
+const DECODE_TIMEOUT_FACTOR: f64 = 3.0;
+const COPY_BUF: usize = 1024 * 1024;
+
+/// Eingabe eines Jobs.
+#[derive(Debug, Clone)]
+pub struct JobInput {
+    pub request: EncodeRequestedV1,
+    /// 1-basiert; in #107 der Zustellzähler von JetStream.
+    pub attempt: u32,
+}
+
+/// Versionen der Werkzeuge (für `EncodeSettings.tool_version`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolVersions {
+    pub ffmpeg: Option<String>,
+    pub svtav1: Option<String>,
+}
+
+impl ToolVersions {
+    pub fn from_capabilities(caps: &Capabilities) -> Self {
+        Self {
+            ffmpeg: caps.ffmpeg_version.clone(),
+            svtav1: caps.svtav1_version.clone(),
+        }
+    }
+}
+
+/// Umgebung eines Jobs.
+#[derive(Debug, Clone)]
+pub struct JobEnv {
+    /// Snapshot beim Jobstart. Der Job liest ihn nie erneut.
+    pub config: Arc<EncoderConfig>,
+    pub tool_versions: ToolVersions,
+    pub storage: StorageRoot,
+    /// Lokales Arbeitsverzeichnis (SSD, **nicht** unter `storage`).
+    pub workdir_root: PathBuf,
+}
+
+/// Austauschbare Werkzeuge. `make_decoder` erhält die Zeitgrenze für den
+/// Dekodier-Durchlauf (z. B. `|t| FfmpegDecodeRunner::new(ffmpeg).with_timeout(Some(t))`).
+pub struct JobDeps<R, P, F> {
+    pub runner: R,
+    pub prober: Prober<P>,
+    pub make_decoder: F,
+}
+
+/// Ein Ergebnis-Event des Jobs. Ausschließlich generierte Typen.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JobEvent {
+    Started(EncodeStartedV1),
+    Progress(EncodeProgressV1),
+    EncodeCompleted(EncodeCompletedV1),
+    EncodeFailed(EncodeFailedV1),
+    VerifyCompleted(Box<VerifyCompletedV1>),
+    VerifyFailed(VerifyFailedV1),
+    Rejected(VideoRejectedV1),
+}
+
+/// Fehler beim Veröffentlichen eines Events.
+#[derive(Debug, thiserror::Error)]
+#[error("event konnte nicht veröffentlicht werden: {0}")]
+pub struct EmitError(pub String);
+
+/// Senke der Job-Events (in #107: NATS-`Publisher`).
+pub trait JobEmitter: Sync {
+    fn emit(&self, ev: JobEvent) -> impl Future<Output = Result<(), EmitError>> + Send;
+}
+
+/// Ausgang eines Jobs, der nicht an der Infrastruktur scheiterte.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JobOutcome {
+    Completed {
+        staging_path: LogicalPath,
+    },
+    /// Versuch gescheitert; `will_retry` sagt, ob ein weiterer Versuch folgt.
+    Failed {
+        will_retry: bool,
+    },
+    /// Endgültig abgewiesen (`vp.video.rejected` wurde emittiert).
+    Rejected,
+    Cancelled,
+}
+
+/// Infrastrukturfehler: #107 bestätigt die Nachricht nicht (Neuzustellung).
+#[derive(Debug, thiserror::Error)]
+pub enum JobError {
+    #[error("Speicher nicht verfügbar: {0}")]
+    StorageUnavailable(String),
+    #[error(transparent)]
+    Emit(#[from] EmitError),
+    #[error("Ein-/Ausgabefehler: {0}")]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Verify(#[from] VerifyError),
+    #[error("Event ungültig: {0}")]
+    Event(String),
+}
+
+/// Prüft, dass die Wurzel erreichbar ist und `staging/` beschreibbar.
+pub fn check_storage(storage: &StorageRoot) -> Result<(), JobError> {
+    let unavailable = |e: std::io::Error| JobError::StorageUnavailable(e.to_string());
+    if !storage.root().is_dir() {
+        return Err(JobError::StorageUnavailable(format!(
+            "{} ist kein Verzeichnis",
+            storage.root().display()
+        )));
+    }
+    let staging = storage.root().join("staging");
+    fs::create_dir_all(&staging).map_err(unavailable)?;
+    // Unbenannte Temp-Datei: beschreibbar? Wird vom System entfernt, nichts bleibt liegen.
+    tempfile::tempfile_in(&staging).map_err(unavailable)?;
+    Ok(())
+}
+
+/// Kopiert `src` nach `dir/<name>` über `<name>.part` und atomares `rename`.
+/// Gibt den SHA-256 (hex) zurück. Ein vorhandenes Ziel wird ersetzt.
+fn stage_file(src: &Path, dir: &Path, name: &std::ffi::OsStr) -> Result<String, std::io::Error> {
+    fs::create_dir_all(dir)?;
+    let dest = dir.join(name);
+    let mut part_name = name.to_os_string();
+    part_name.push(".part");
+    let part = dir.join(part_name);
+
+    let copy = || -> Result<String, std::io::Error> {
+        let mut input = File::open(src)?;
+        let mut out = File::create(&part)?;
+        let mut hasher = Hasher::new();
+        let mut buf = vec![0u8; COPY_BUF];
+        loop {
+            let n = input.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            out.write_all(&buf[..n])?;
+        }
+        out.sync_all()?;
+        drop(out);
+        fs::rename(&part, &dest)?;
+        File::open(dir)?.sync_all()?;
+        Ok(hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect())
+    };
+    copy().inspect_err(|_| {
+        // Eigene Temp-Datei aufräumen; der Endname wurde nie angelegt.
+        let _ = fs::remove_file(&part);
+    })
+}
+
+/// Legt `src` unter `staging/<video_id>/<Dateiname>` ab (siehe [`stage_file`]).
+pub fn publish_to_staging(
+    src: &Path,
+    storage: &StorageRoot,
+    video_id: &VideoId,
+) -> Result<(LogicalPath, Sha256), JobError> {
+    let name = src.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Quelle ohne Dateinamen")
+    })?;
+    let dir = storage.root().join("staging").join(video_id.to_string());
+    let hex = stage_file(src, &dir, name)?;
+    let logical = storage
+        .to_logical(&dir.join(name))
+        .map_err(|e: PathError| JobError::Event(e.to_string()))?;
+    let sha = Sha256::try_from(hex.as_str()).map_err(|e| JobError::Event(e.to_string()))?;
+    Ok((logical, sha))
+}
+
+fn build<T: DeserializeOwned>(v: Value) -> Result<T, JobError> {
+    serde_json::from_value(v).map_err(|e| JobError::Event(e.to_string()))
+}
+
+fn io_err(msg: impl Into<String>) -> JobError {
+    JobError::Io(std::io::Error::other(msg.into()))
+}
+
+struct Job<'a, E> {
+    input: &'a JobInput,
+    config: Arc<EncoderConfig>,
+    emitter: &'a E,
+}
+
+impl<E: JobEmitter> Job<'_, E> {
+    fn req(&self) -> &EncodeRequestedV1 {
+        &self.input.request
+    }
+
+    fn attempt(&self) -> u64 {
+        u64::from(self.input.attempt.max(1))
+    }
+
+    fn will_retry(&self) -> bool {
+        self.attempt() <= self.config.max_retries
+    }
+
+    fn profile(&self) -> Value {
+        json!(self.req().profile)
+    }
+
+    async fn emit(&self, ev: JobEvent) -> Result<(), JobError> {
+        self.emitter.emit(ev).await.map_err(JobError::from)
+    }
+
+    async fn reject(&self, reason: &str, detail: &str) -> Result<(), JobError> {
+        let req = self.req();
+        let ev = build(json!({
+            "video_id": req.video_id,
+            "path": req.path,
+            "original_name": req.original_name,
+            "inbox_relpath": req.inbox_relpath,
+            "reason": reason,
+            "service": "encoder",
+            "detail": detail,
+        }))?;
+        self.emit(JobEvent::Rejected(ev)).await
+    }
+
+    /// Encoding-Fehler. `permanent` unterdrückt Wiederholungen (z. B. unbekanntes Profil).
+    async fn fail_encode(
+        &self,
+        error: &str,
+        detail: String,
+        permanent: bool,
+    ) -> Result<JobOutcome, JobError> {
+        let will_retry = !permanent && self.will_retry();
+        let ev = build(json!({
+            "video_id": self.req().video_id,
+            "profile": self.profile(),
+            "attempt": self.attempt(),
+            "error": error,
+            "detail": detail,
+            "will_retry": will_retry,
+        }))?;
+        self.emit(JobEvent::EncodeFailed(ev)).await?;
+        if will_retry {
+            return Ok(JobOutcome::Failed { will_retry });
+        }
+        self.reject("ENCODE_FAILED", &detail).await?;
+        Ok(JobOutcome::Rejected)
+    }
+
+    async fn fail_verify(
+        &self,
+        checks: &[VerifyCheck],
+        detail: String,
+    ) -> Result<JobOutcome, JobError> {
+        let will_retry = self.will_retry();
+        let ev = build(json!({
+            "video_id": self.req().video_id,
+            "profile": self.profile(),
+            "attempt": self.attempt(),
+            "failed_checks": checks,
+            "detail": detail,
+            "will_retry": will_retry,
+        }))?;
+        self.emit(JobEvent::VerifyFailed(ev)).await?;
+        if will_retry {
+            return Ok(JobOutcome::Failed { will_retry });
+        }
+        self.reject("VERIFY_FAILED", &detail).await?;
+        Ok(JobOutcome::Rejected)
+    }
+
+    /// Führt `plan` aus und meldet gedrosselten Fortschritt.
+    async fn execute<R: ProcessRunner>(
+        &self,
+        runner: &R,
+        plan: &EncodePlan,
+        cancel: &CancelToken,
+    ) -> Result<Result<(), RunError>, JobError> {
+        let (tx, mut rx) = mpsc::unbounded_channel::<PlanProgress>();
+        let exec = async {
+            let mut cb = move |p: PlanProgress| {
+                let _ = tx.send(p);
+            };
+            execute_plan(runner, plan, &mut cb, cancel).await
+        };
+        let drain = async {
+            let mut last_at: Option<Instant> = None;
+            let mut last_pct = f64::NEG_INFINITY;
+            while let Some(p) = rx.recv().await {
+                let Some(overall) = p.overall else { continue };
+                let pct = (overall * 100.0).clamp(0.0, 100.0);
+                let due = last_at.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL)
+                    || pct - last_pct >= PROGRESS_STEP_PERCENT;
+                if !due {
+                    continue;
+                }
+                last_at = Some(Instant::now());
+                last_pct = pct;
+                let ev = build(json!({
+                    "video_id": self.req().video_id,
+                    "profile": self.profile(),
+                    "attempt": self.attempt(),
+                    "percent": pct,
+                    "fps": p.step.fps,
+                    "encoded_s": p.step.out_time_s,
+                }))?;
+                self.emit(JobEvent::Progress(ev)).await?;
+            }
+            Ok::<(), JobError>(())
+        };
+        let (res, drained) = tokio::join!(exec, drain);
+        drained?;
+        Ok(res)
+    }
+}
+
+/// `EncodeSettings` (Event-Schema) aus dem Plan.
+fn settings_json(plan: &EncodePlan, backend: &Backend, versions: &ToolVersions) -> Value {
+    let (tool, version) = match plan.backend {
+        "svtav1-essential" => ("svtav1-essential", &versions.svtav1),
+        "xav" => ("xav", &versions.ffmpeg),
+        _ => ("ffmpeg", &versions.ffmpeg),
+    };
+    let mut params = Map::new();
+    if plan.mode == PlanMode::Encode {
+        let raw = match backend {
+            Backend::SvtAv1Essential(p) => serde_json::to_value(p),
+            Backend::Xav(p) => serde_json::to_value(p),
+            Backend::Ffmpeg(p) => serde_json::to_value(p),
+            Backend::Remux => Ok(Value::Null),
+        };
+        if let Ok(Value::Object(map)) = raw {
+            for (k, v) in map {
+                if k != "tool" && matches!(v, Value::Bool(_) | Value::Number(_) | Value::String(_))
+                {
+                    params.insert(k, v);
+                }
+            }
+        }
+    }
+    json!({
+        "tool": tool,
+        "tool_version": version.clone().unwrap_or_else(|| "unknown".into()),
+        "args": plan.command_lines(),
+        "params": params,
+    })
+}
+
+fn warnings_json(plan: &EncodePlan, kept_original_larger: bool) -> Vec<Value> {
+    let mut out: Vec<Value> = plan
+        .warnings
+        .iter()
+        .map(|w| {
+            let code = serde_json::to_value(w)
+                .ok()
+                .and_then(|v| v.get("code").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_else(|| "WARNING".into());
+            json!({ "code": code, "message": w.to_string() })
+        })
+        .collect();
+    if kept_original_larger {
+        out.push(json!({
+            "code": "KEPT_ORIGINAL_LARGER",
+            "message": "Encoding war größer als das Original, nur umgepackt",
+        }));
+    }
+    out
+}
+
+fn decode_timeout(source: &ProbeInfo) -> Duration {
+    Duration::from_secs_f64((source.duration_s * DECODE_TIMEOUT_FACTOR).max(0.0))
+        .max(MIN_DECODE_TIMEOUT)
+}
+
+fn prepare_workdir(dir: &Path) -> std::io::Result<()> {
+    // Nur das lokale Arbeitsverzeichnis des Jobs (SSD), nie etwas unter `/data`.
+    match fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    fs::create_dir_all(dir)
+}
+
+/// Führt einen Job (einen Versuch) vollständig aus.
+///
+/// Ablauf nach Design-Doc 6.1: Speicher prüfen → Arbeitsverzeichnis → Plan →
+/// `Started` → Encoding → `EncodeCompleted` → Verifikation → Staging →
+/// `VerifyCompleted`. Fehlgeschlagene Versuche melden `EncodeFailed`/`VerifyFailed`
+/// mit `will_retry = attempt <= max_retries`; der letzte zusätzlich `Rejected`.
+pub async fn run_job<R, D, P, F, E>(
+    input: JobInput,
+    env: &JobEnv,
+    deps: &JobDeps<R, P, F>,
+    emitter: &E,
+    cancel: &CancelToken,
+) -> Result<JobOutcome, JobError>
+where
+    R: ProcessRunner,
+    D: DecodeRunner,
+    P: ProbeRunner + Clone,
+    F: Fn(Duration) -> D + Sync,
+    E: JobEmitter,
+{
+    check_storage(&env.storage)?;
+
+    let job = Job {
+        input: &input,
+        config: Arc::clone(&env.config),
+        emitter,
+    };
+    let config = Arc::clone(&job.config);
+    let req = job.req();
+
+    let workdir = env.workdir_root.join(req.video_id.to_string());
+    prepare_workdir(&workdir)?;
+
+    let original = match env.storage.resolve_existing(&req.path) {
+        Ok(p) => p,
+        Err(e) => {
+            return job
+                .fail_encode("original_unavailable", e.to_string(), true)
+                .await;
+        }
+    };
+    let original_bytes = match fs::metadata(&original) {
+        Ok(m) => m.len(),
+        Err(e) => {
+            return job
+                .fail_encode("original_unavailable", e.to_string(), true)
+                .await;
+        }
+    };
+
+    let source = match &req.source_probe {
+        Some(p) => build::<ProbeInfo>(
+            serde_json::to_value(p).map_err(|e| JobError::Event(e.to_string()))?,
+        )?,
+        None => match deps.prober.probe(&original).await {
+            Ok(p) => p,
+            Err(e) => return job.fail_encode("probe_failed", e.to_string(), true).await,
+        },
+    };
+    if source.duration_s <= 0.0 {
+        return job
+            .fail_encode("unknown_duration", "Quelldauer unbekannt".into(), true)
+            .await;
+    }
+
+    let Some(profile) = config
+        .profiles
+        .iter()
+        .find(|(name, _)| name.as_str() == req.profile.as_str())
+        .map(|(_, p)| p)
+    else {
+        return job
+            .fail_encode(
+                "unknown_profile",
+                format!("Profil `{}`", *req.profile),
+                true,
+            )
+            .await;
+    };
+    let backend = match Backend::from_profile(profile) {
+        Ok(b) => b,
+        Err(e) => {
+            return job
+                .fail_encode("invalid_profile", e.to_string(), true)
+                .await;
+        }
+    };
+    let io = PlanIo {
+        input: original.clone(),
+        workdir: workdir.clone(),
+    };
+    let mut encode_plan = match plan(&backend, &source, &config, &io) {
+        Ok(p) => p,
+        Err(e) => return job.fail_encode("plan_failed", e.to_string(), true).await,
+    };
+
+    job.emit(JobEvent::Started(build(json!({
+        "video_id": req.video_id,
+        "profile": job.profile(),
+        "attempt": job.attempt(),
+        "path": req.path,
+    }))?))
+    .await?;
+
+    let verifier = Verifier::new(
+        (deps.make_decoder)(decode_timeout(&source)),
+        deps.prober.clone(),
+        config.verify_settings(),
+        config.keep_original_if_larger,
+    );
+
+    let started = Instant::now();
+    let mut kept_original_larger = false;
+    let mut used_backend = backend;
+    let verified = loop {
+        match job.execute(&deps.runner, &encode_plan, cancel).await? {
+            Ok(()) => {}
+            Err(RunError::Cancelled) => return Ok(JobOutcome::Cancelled),
+            Err(e) => return job.fail_encode("encode_failed", e.detail(), false).await,
+        }
+        let size_bytes = fs::metadata(&encode_plan.output)?.len();
+        let encode_seconds = started.elapsed().as_secs_f64();
+        let remux_only = encode_plan.mode == PlanMode::Remux;
+        job.emit(JobEvent::EncodeCompleted(build(json!({
+            "video_id": req.video_id,
+            "profile": job.profile(),
+            "attempt": job.attempt(),
+            "encode_seconds": encode_seconds,
+            "size_bytes": size_bytes,
+            "remux_only": remux_only,
+            "settings": settings_json(&encode_plan, &used_backend, &env.tool_versions),
+        }))?))
+        .await?;
+
+        if cancel.is_cancelled() {
+            return Ok(JobOutcome::Cancelled);
+        }
+        let Some(expect) =
+            VerifyExpectation::from_plan(&encode_plan, &source, &config.verify_settings())
+        else {
+            return job
+                .fail_encode("unknown_duration", "Quelldauer unbekannt".into(), true)
+                .await;
+        };
+        let report = verifier
+            .verify(VerifyInput {
+                original: &original,
+                original_bytes,
+                result: &encode_plan.output,
+                mode: encode_plan.mode,
+                expect: &expect,
+            })
+            .await?;
+        match report {
+            VerifyReport::Failed {
+                failed_checks,
+                detail,
+            } => return job.fail_verify(&failed_checks, detail).await,
+            VerifyReport::Passed { size, result, .. } => {
+                if size == SizeDecision::RemuxOriginal && encode_plan.mode == PlanMode::Encode {
+                    // Ergebnis verwerfen, Original nur umpacken und erneut verifizieren.
+                    let _ = fs::remove_file(&encode_plan.output);
+                    used_backend = Backend::Remux;
+                    kept_original_larger = true;
+                    encode_plan = match plan(&Backend::Remux, &source, &config, &io) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return job.fail_encode("plan_failed", e.to_string(), true).await;
+                        }
+                    };
+                    continue;
+                }
+                break (result, encode_seconds);
+            }
+        }
+    };
+    let (result_probe, encode_seconds) = verified;
+
+    if cancel.is_cancelled() {
+        return Ok(JobOutcome::Cancelled);
+    }
+
+    // Staging: Sidecars zuerst, das Ergebnis zuletzt (der Sorter schaut auf `out.*`).
+    let staging_dir = env
+        .storage
+        .root()
+        .join("staging")
+        .join(req.video_id.to_string());
+    for sidecar in &encode_plan.sidecars {
+        let name = sidecar
+            .file_name()
+            .ok_or_else(|| io_err("Sidecar ohne Dateinamen"))?;
+        stage_file(sidecar, &staging_dir, name)?;
+    }
+    let (staging_path, sha256) =
+        publish_to_staging(&encode_plan.output, &env.storage, &req.video_id)?;
+
+    job.emit(JobEvent::VerifyCompleted(Box::new(build(json!({
+        "video_id": req.video_id,
+        "profile": job.profile(),
+        "path": staging_path,
+        "sha256": sha256,
+        "result": result_probe,
+        "settings": settings_json(&encode_plan, &used_backend, &env.tool_versions),
+        "encode_seconds": encode_seconds,
+        "remux_only": encode_plan.mode == PlanMode::Remux,
+        "warnings": warnings_json(&encode_plan, kept_original_larger),
+        "original_name": req.original_name,
+        "inbox_relpath": req.inbox_relpath,
+        "original_path": req.path,
+        "replaces_video_id": req.replaces_video_id,
+    }))?)))
+    .await?;
+
+    if let Err(e) = fs::remove_dir_all(&workdir) {
+        tracing::warn!(%e, dir = %workdir.display(), "Arbeitsverzeichnis nicht entfernt");
+    }
+    Ok(JobOutcome::Completed { staging_path })
+}
+
+#[cfg(test)]
+mod tests;

@@ -16,9 +16,11 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+jsonschema = { workspace = true }
 async-nats = { workspace = true }
 futures = { workspace = true }
 tokio = { workspace = true }
