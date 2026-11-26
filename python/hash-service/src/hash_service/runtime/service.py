@@ -1,0 +1,131 @@
+"""Gemeinsame Laufzeit für `hash-worker` und `matcher`: Verbindung, Heartbeat, Pause, Shutdown."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+import signal
+import socket
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Literal
+
+from nats.aio.client import Client
+from nats.js.client import JetStreamContext
+
+from hash_service.runtime.connect import NatsSettings, connect
+from hash_service.runtime.envelope import Source
+from hash_service.runtime.heartbeat import (
+    heartbeat_interval_from_env,
+    heartbeat_loop,
+    send_heartbeat,
+)
+from hash_service.runtime.logging import init_logging
+from hash_service.runtime.paths import StorageRoot
+from hash_service.runtime.pause import run_pause_control
+from hash_service.runtime.publish import Publisher
+from hash_service.runtime.state import ServiceState
+from hash_service.runtime.streams import ensure_streams
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_CONNECT_TIMEOUT_S = 30.0
+HashServiceName = Literal["hash-worker", "matcher"]
+
+
+@dataclass
+class ServiceRuntime:
+    service: HashServiceName
+    version: str
+    nc: Client
+    js: JetStreamContext
+    publisher: Publisher
+    source: Source
+    storage_root: StorageRoot | None
+    state: ServiceState
+    stop: asyncio.Event
+    started_at: datetime
+    interval_s: float
+    tasks: list[asyncio.Task[None]] = field(default_factory=list)
+
+    @classmethod
+    async def start(
+        cls,
+        service: HashServiceName,
+        *,
+        version: str,
+        heartbeat_interval_s: float | None = None,
+        env: Mapping[str, str] | None = None,
+        install_signal_handlers: bool = True,
+    ) -> ServiceRuntime:
+        env = os.environ if env is None else env
+        init_logging(service)
+        settings = NatsSettings.from_env(service, env)
+        timeout = float(env.get("VP_NATS_CONNECT_TIMEOUT_S") or DEFAULT_CONNECT_TIMEOUT_S)
+        # Der Client versucht den ersten Verbindungsaufbau endlos; für den Start begrenzen.
+        nc = await asyncio.wait_for(connect(settings), timeout)
+        try:
+            js = nc.jetstream()
+            await ensure_streams(js)
+            root = env.get("VP_STORAGE_ROOT")
+            host = env.get("VP_INSTANCE") or env.get("HOSTNAME") or socket.gethostname()
+            source = Source(service, host)
+            rt = cls(
+                service=service,
+                version=version,
+                nc=nc,
+                js=js,
+                publisher=Publisher(nc, source),
+                source=source,
+                storage_root=StorageRoot(root) if root else None,
+                state=ServiceState(),
+                stop=asyncio.Event(),
+                started_at=datetime.now(UTC),
+                interval_s=heartbeat_interval_s or heartbeat_interval_from_env(env),
+            )
+            if install_signal_handlers:
+                loop = asyncio.get_running_loop()
+                for sig in (signal.SIGTERM, signal.SIGINT):
+                    loop.add_signal_handler(sig, rt.stop.set)
+            rt.tasks = [
+                asyncio.create_task(
+                    heartbeat_loop(
+                        rt.publisher,
+                        service,
+                        version,
+                        rt.started_at,
+                        rt.interval_s,
+                        rt.state,
+                        rt.stop,
+                    ),
+                    name="heartbeat",
+                ),
+                asyncio.create_task(
+                    run_pause_control(js, rt.state, service, str(source), rt.stop), name="pause"
+                ),
+            ]
+        except BaseException:
+            await nc.close()
+            raise
+        logger.info("service started", extra={"instance": str(source), "version": version})
+        return rt
+
+    async def run_until_stopped(self) -> None:
+        """Wartet auf `stop`, sendet den letzten Heartbeat (`stopping`) und schließt sauber."""
+        await self.stop.wait()
+        logger.info("stopping")
+        self.state.set_stopping()
+        results = await asyncio.gather(*self.tasks, return_exceptions=True)
+        for r in results:
+            if isinstance(r, Exception):
+                logger.error("background task failed", extra={"error": str(r)})
+        await send_heartbeat(
+            self.publisher, self.service, self.version, self.started_at, self.interval_s, self.state
+        )
+        with contextlib.suppress(Exception):
+            # `drain()` hängt mit offenen Pull-Subscriptions; der Heartbeat ist bereits geflusht.
+            await self.nc.close()
+        logger.info("stopped")

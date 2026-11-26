@@ -20,6 +20,7 @@ from nats.js.client import JetStreamContext
 from hash_service.models import Envelope, SchemaModel
 from hash_service.runtime.decode import DecodeError, Incoming, decode
 from hash_service.runtime.processed import ProcessedStore
+from hash_service.runtime.state import ServiceState
 from hash_service.runtime.streams import STREAMS
 
 logger = logging.getLogger(__name__)
@@ -187,6 +188,48 @@ async def run_consumer[M: SchemaModel](
             continue
         for msg in msgs:
             await _process(msg, model_cls, handler, store, ack_wait, max_deliver, backoff)
+
+
+async def run_consumer_gated[M: SchemaModel](
+    sub: JetStreamContext.PullSubscription,
+    model_cls: type[M],
+    handler: Callable[[Incoming[M], Delivery], Awaitable[None]],
+    store: ProcessedStore,
+    stop: asyncio.Event,
+    state: ServiceState,
+    *,
+    ack_wait: float = DEFAULT_ACK_WAIT,
+    max_deliver: int = DEFAULT_MAX_DELIVER,
+    backoff: tuple[float, ...] = DEFAULT_BACKOFF,
+    fetch_timeout: float = 1.0,
+) -> None:
+    """Wie `run_consumer`, holt aber während der Pause nichts Neues.
+
+    Ein laufender Job läuft zu Ende (es wird immer nur eine Nachricht geholt). Nach `resume`
+    geht es weiter; nach `stop` endet die Schleife.
+    """
+    stop_wait = asyncio.ensure_future(stop.wait())
+    try:
+        while not stop.is_set():
+            if not state.running_event.is_set():
+                running = asyncio.ensure_future(state.running_event.wait())
+                try:
+                    await asyncio.wait({running, stop_wait}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    running.cancel()
+                continue
+            try:
+                msgs = await sub.fetch(1, timeout=fetch_timeout)
+            except (TimeoutError, NatsTimeout):
+                continue
+            except Exception as e:  # noqa: BLE001
+                logger.warning("fetch failed", extra={"error": str(e)})
+                await asyncio.sleep(min(fetch_timeout, 1.0))
+                continue
+            for msg in msgs:
+                await _process(msg, model_cls, handler, store, ack_wait, max_deliver, backoff)
+    finally:
+        stop_wait.cancel()
 
 
 async def _process[M: SchemaModel](

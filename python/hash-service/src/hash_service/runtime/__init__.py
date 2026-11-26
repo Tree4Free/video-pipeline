@@ -11,6 +11,7 @@ from hash_service.runtime.consumer import (
     ensure_consumer,
     instance_consumer_name,
     run_consumer,
+    run_consumer_gated,
 )
 from hash_service.runtime.decode import (
     DecodeError,
@@ -28,9 +29,14 @@ from hash_service.runtime.envelope import (
     entry_for,
     envelope_to_json,
 )
+from hash_service.runtime.heartbeat import build_heartbeat, heartbeat_loop
+from hash_service.runtime.logging import init_logging
 from hash_service.runtime.paths import PathError, StorageRoot, is_nfc, nfc, validate_logical
+from hash_service.runtime.pause import command_applies, run_pause_control
 from hash_service.runtime.processed import MemoryProcessedStore, ProcessedStore
 from hash_service.runtime.publish import PayloadTooLarge, Publisher
+from hash_service.runtime.service import ServiceRuntime
+from hash_service.runtime.state import ServiceState
 from hash_service.runtime.streams import STREAMS, ensure_streams
 from hash_service.runtime.ulid import new_ulid
 
@@ -54,11 +60,15 @@ __all__ = [
     "ProcessedStore",
     "Publisher",
     "Retry",
+    "ServiceRuntime",
+    "ServiceState",
     "Source",
     "StorageRoot",
     "UnsupportedVersion",
     "WrongType",
     "build_envelope",
+    "build_heartbeat",
+    "command_applies",
     "connect",
     "consumer_name",
     "decode",
@@ -66,11 +76,15 @@ __all__ = [
     "ensure_streams",
     "entry_for",
     "envelope_to_json",
+    "heartbeat_loop",
+    "init_logging",
     "instance_consumer_name",
     "is_nfc",
     "new_ulid",
     "nfc",
     "parse_config",
     "run_consumer",
+    "run_consumer_gated",
+    "run_pause_control",
     "validate_logical",
 ]
