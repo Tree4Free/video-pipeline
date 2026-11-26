@@ -98,7 +98,7 @@ pub enum JobEvent {
     Progress(EncodeProgressV1),
     EncodeCompleted(EncodeCompletedV1),
     EncodeFailed(EncodeFailedV1),
-    VerifyCompleted(VerifyCompletedV1),
+    VerifyCompleted(Box<VerifyCompletedV1>),
     VerifyFailed(VerifyFailedV1),
     Rejected(VideoRejectedV1),
 }
@@ -620,7 +620,7 @@ where
     let (staging_path, sha256) =
         publish_to_staging(&encode_plan.output, &env.storage, &req.video_id)?;
 
-    job.emit(JobEvent::VerifyCompleted(build(json!({
+    job.emit(JobEvent::VerifyCompleted(Box::new(build(json!({
         "video_id": req.video_id,
         "profile": job.profile(),
         "path": staging_path,
@@ -634,7 +634,7 @@ where
         "inbox_relpath": req.inbox_relpath,
         "original_path": req.path,
         "replaces_video_id": req.replaces_video_id,
-    }))?))
+    }))?)))
     .await?;
 
     if let Err(e) = fs::remove_dir_all(&workdir) {

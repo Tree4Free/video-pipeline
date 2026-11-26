@@ -553,14 +553,7 @@ async fn config_replacement_during_job_does_not_change_settings() {
         panic!("kein EncodeCompleted")
     };
     assert_eq!(done.settings.tool.to_string(), "ffmpeg");
-    assert_eq!(
-        done.settings
-            .params
-            .get("crf")
-            .map(|v| format!("{v:?}"))
-            .is_some(),
-        true
-    );
+    assert!(done.settings.params.contains_key("crf"));
 }
 
 #[tokio::test]
