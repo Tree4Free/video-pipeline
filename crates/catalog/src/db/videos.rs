@@ -6,8 +6,8 @@ use std::str::FromStr;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
-pub use super::stalled::{StalledVideo, StuckPolicy, count_stalled, is_stalled, stalled};
 use super::query::{Where, fetch_page};
+pub use super::stalled::{StalledVideo, StuckPolicy, count_stalled, is_stalled, stalled};
 use super::{DbError, Page, PageRequest, Result, SortDirection};
 
 /// Status eines Videos (Design-Doc 10).

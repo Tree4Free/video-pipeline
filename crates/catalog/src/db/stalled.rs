@@ -80,9 +80,7 @@ impl StuckPolicy {
 
 impl Default for StuckPolicy {
     fn default() -> Self {
-        Self::from_config(&CatalogConfig {
-            stuck_jobs: None,
-        })
+        Self::from_config(&CatalogConfig { stuck_jobs: None })
     }
 }
 
@@ -103,7 +101,9 @@ fn condition(now: DateTime<Utc>, policy: &StuckPolicy) -> Option<(String, Vec<Va
         let cutoff = now - Duration::seconds(i64::try_from(timeout).unwrap_or(i64::MAX / 4));
         parts.push(format!("(status = ? AND {LAST_EVENT} < ?)"));
         params.push(Value::Text(status.as_str().into()));
-        params.push(Value::Text(cutoff.to_rfc3339_opts(SecondsFormat::Millis, true)));
+        params.push(Value::Text(
+            cutoff.to_rfc3339_opts(SecondsFormat::Millis, true),
+        ));
     }
     (!parts.is_empty()).then(|| (format!("({})", parts.join(" OR ")), params))
 }

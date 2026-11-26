@@ -38,12 +38,16 @@ pub fn hash_password_from_stdin() -> anyhow::Result<()> {
 
 /// Öffnet die Datenbank und bedient HTTP, bis `shutdown` ausgelöst wird (Signale behandelt
 /// die gemeinsame Laufzeit).
-pub async fn run(config: ServerConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
+pub async fn run(
+    config: ServerConfig,
+    shutdown: CancellationToken,
+    js: Option<async_nats::jetstream::Context>,
+) -> anyhow::Result<()> {
     if let Some(parent) = config.db.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
-    let (_writer, readers) = db::open(&config.db, db::DEFAULT_READERS)
+    let (writer, readers) = db::open(&config.db, db::DEFAULT_READERS)
         .with_context(|| format!("cannot open {}", config.db.display()))?;
     let auth = Auth::new(
         AuthConfig {
@@ -62,6 +66,15 @@ pub async fn run(config: ServerConfig, shutdown: CancellationToken) -> anyhow::R
     if !config.web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %config.web_dir.display(), "web UI not found; serving API only");
     }
+    // Event-Konsum und Projektion (ohne NATS bleibt die HTTP-API nutzbar).
+    let consumer = js.map(|js| {
+        let (w, t) = (writer.clone(), shutdown.clone());
+        tokio::spawn(async move {
+            if let Err(e) = crate::projection::consumer::run(js, w, t).await {
+                tracing::error!(error = %e, "event consumer stopped");
+            }
+        })
+    });
     let app = api::router(state, Some(config.web_dir.clone()));
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
@@ -71,7 +84,29 @@ pub async fn run(config: ServerConfig, shutdown: CancellationToken) -> anyhow::R
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async move { shutdown.cancelled().await })
+    .with_graceful_shutdown({
+        let shutdown = shutdown.clone();
+        async move { shutdown.cancelled().await }
+    })
     .await?;
+    if let Some(c) = consumer {
+        shutdown.cancel();
+        let _ = c.await;
+    }
+    Ok(())
+}
+
+/// `vp-catalog rebuild`: Fachtabellen aus `events` neu aufbauen.
+pub fn rebuild_from_cli(db_path: &std::path::Path) -> anyhow::Result<()> {
+    let (writer, _readers) =
+        db::open(db_path, 1).with_context(|| format!("cannot open {}", db_path.display()))?;
+    let stats = writer.call_blocking(|conn| {
+        crate::projection::rebuild::rebuild(conn).map_err(|e| db::DbError::Task(e.to_string()))
+    })?;
+    println!(
+        "rebuilt from {} events ({} skipped)",
+        stats.events, stats.skipped
+    );
+    writer.shutdown();
     Ok(())
 }

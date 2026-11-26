@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use vp_common::generated::{
-    Envelope, EncodeCompletedV1, ProbeInfo, SortCompletedV1, VerifyCompletedV1, VideoHashedV1,
+    EncodeCompletedV1, Envelope, ProbeInfo, SortCompletedV1, VerifyCompletedV1, VideoHashedV1,
     VideoIngestedV1, VideoProbedV1, VideoRejectedV1,
 };
 
@@ -64,7 +64,12 @@ impl Ctx<'_> {
             .and_then(|w| serde_json::from_str(w).ok())
             .unwrap_or_default();
         list.push(warning);
-        videos::set_warnings(self.tx, video_id, Some(&Value::Array(list).to_string()), &self.at)?;
+        videos::set_warnings(
+            self.tx,
+            video_id,
+            Some(&Value::Array(list).to_string()),
+            &self.at,
+        )?;
         Ok(())
     }
 
@@ -203,7 +208,7 @@ fn encode_completed(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
     };
     let encode = EncodeInfo {
         encode_profile: Some(p.profile.to_string()),
-        encode_settings: Some(serde_json::to_string(&p.settings)?),
+        encode_settings: Some(serde_json::to_value(&p.settings)?.to_string()),
         encoded_on: host_of(c.env),
         encode_seconds: Some(p.encode_seconds),
     };
@@ -217,20 +222,17 @@ fn verify_completed(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
     };
     let encode = EncodeInfo {
         encode_profile: Some(p.profile.to_string()),
-        encode_settings: Some(serde_json::to_string(&p.settings)?),
+        encode_settings: Some(serde_json::to_value(&p.settings)?.to_string()),
         encoded_on: v.encode.encoded_on.clone(),
         encode_seconds: Some(p.encode_seconds),
     };
     videos::set_encode_result(c.tx, v.id, &media(&p.result), &encode, &c.at)?;
-    videos::set_stored(
-        c.tx,
-        v.id,
-        v.stored_path.as_deref(),
-        Some(&p.sha256),
-        &c.at,
-    )?;
+    videos::set_stored(c.tx, v.id, v.stored_path.as_deref(), Some(&p.sha256), &c.at)?;
     for w in &p.warnings {
-        c.push_warning(v.id, json!({"code": w.code.to_string(), "message": w.message.to_string()}))?;
+        c.push_warning(
+            v.id,
+            json!({"code": w.code.to_string(), "message": w.message.to_string()}),
+        )?;
     }
     Ok(true)
 }

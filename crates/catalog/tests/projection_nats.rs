@@ -1,0 +1,112 @@
+//! Consumer gegen einen echten `nats-server` (Hilfsmodul aus `vp-common`, Issue #9/#11).
+
+#[path = "../../common/tests/support/nats_server.rs"]
+mod nats_server;
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use async_nats::jetstream;
+use nats_server::NatsServer;
+use tokio_util::sync::CancellationToken;
+use vp_catalog::db::{self, Writer, videos};
+use vp_catalog::projection::consumer;
+use vp_common::generated::{HashRequestedV1, VideoIngestedV1, VideoProbedV1};
+use vp_common::nats::{
+    EventContext, NatsConfig, Publisher, Source, StreamSetup, connect, ensure_streams,
+    wait_connected,
+};
+
+const VID: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
+
+fn data<T: serde::de::DeserializeOwned>(ty: &str) -> T {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../schemas/examples")
+        .join(format!("{ty}.v1.json"));
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+    serde_json::from_value(v["data"].clone()).unwrap()
+}
+
+async fn eventually(what: &str, mut cond: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(15);
+    while !cond() {
+        assert!(Instant::now() < end, "timeout: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn count_events(readers: &db::Readers) -> i64 {
+    readers
+        .read_blocking(|c| Ok(c.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?))
+        .unwrap()
+}
+
+fn status(readers: &db::Readers) -> Option<videos::VideoStatus> {
+    readers
+        .read_blocking(|c| Ok(videos::get_by_correlation(c, VID)?.map(|v| v.status)))
+        .unwrap()
+}
+
+fn start(
+    js: &jetstream::Context,
+    writer: &Writer,
+) -> (
+    CancellationToken,
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+) {
+    let token = CancellationToken::new();
+    let h = tokio::spawn(consumer::run(js.clone(), writer.clone(), token.clone()));
+    (token, h)
+}
+
+#[tokio::test]
+async fn consumer_projects_published_events() {
+    let Some(server) = NatsServer::start() else {
+        return;
+    };
+    let client = connect(&NatsConfig::new(server.url(), "test"))
+        .await
+        .unwrap();
+    wait_connected(&client, Duration::from_secs(10))
+        .await
+        .unwrap();
+    let js = jetstream::new(client.clone());
+    ensure_streams(&js, StreamSetup::CreateOrUpdate)
+        .await
+        .unwrap();
+    let publisher = Publisher::new(client, Source::new("analyzer", "test").unwrap());
+
+    let dir = tempfile::tempdir().unwrap();
+    let (writer, readers) = db::open(dir.path().join("catalog.db"), 1).unwrap();
+    let ingested: VideoIngestedV1 = data("video.ingested");
+    let ctx = EventContext::for_video(&ingested.video_id);
+
+    publisher.publish(&ingested, &ctx).await.unwrap();
+    publisher
+        .publish(&data::<VideoProbedV1>("video.probed"), &ctx)
+        .await
+        .unwrap();
+
+    let (token, handle) = start(&js, &writer);
+    eventually("video PROBED", || {
+        status(&readers) == Some(videos::VideoStatus::Probed)
+    })
+    .await;
+    assert_eq!(count_events(&readers), 2);
+
+    // Neustart: nichts wird doppelt verarbeitet, neue Events kommen an.
+    token.cancel();
+    handle.await.unwrap().unwrap();
+    publisher
+        .publish(&data::<HashRequestedV1>("hash.requested"), &ctx)
+        .await
+        .unwrap();
+    let (token, handle) = start(&js, &writer);
+    eventually("video HASH_QUEUED", || {
+        status(&readers) == Some(videos::VideoStatus::HashQueued)
+    })
+    .await;
+    assert_eq!(count_events(&readers), 3);
+    token.cancel();
+    handle.await.unwrap().unwrap();
+}

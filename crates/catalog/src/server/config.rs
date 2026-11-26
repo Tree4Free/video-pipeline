@@ -23,6 +23,8 @@ pub enum Command {
     /// Liest ein Passwort von stdin und gibt den argon2-PHC-String aus
     /// (für `VP_CATALOG_PASSWORD_HASH`).
     HashPassword,
+    /// Baut `videos`, `vpdq_frames`, `rejects` usw. aus der Tabelle `events` neu auf.
+    Rebuild,
 }
 
 #[derive(Debug, Clone, Args)]

@@ -1,0 +1,544 @@
+//! Projektion: Event-Typ → Zustand in `videos`, `vpdq_frames`, `rejects` (Issue #11).
+
+use chrono::{DateTime, Duration, Utc};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use vp_catalog::db::videos::{self, StuckPolicy, VideoStatus as S};
+use vp_catalog::db::{PageRequest, frames, migrations, rejects};
+use vp_catalog::projection::rebuild::rebuild;
+use vp_catalog::projection::{Outcome, apply, project};
+use vp_common::generated::{CatalogConfig, Envelope};
+
+const VID: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
+const OLD: &str = "01J9QH2B4C6D8E0F1G3H5J7K9M";
+
+struct Fx {
+    conn: Connection,
+    n: u64,
+}
+
+fn example(ty: &str) -> Value {
+    let p = format!(
+        "{}/../../schemas/examples/{ty}.v1.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+impl Fx {
+    fn new() -> Self {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        migrations::migrate(&mut conn).unwrap();
+        Self { conn, n: 0 }
+    }
+
+    /// Umschlag aus dem Beispiel des Typs; `f` passt `data` an.
+    fn env(&mut self, ty: &str, f: impl FnOnce(&mut Value)) -> Envelope {
+        self.n += 1;
+        let mut e = example(ty);
+        f(&mut e["data"]);
+        e["id"] = json!(format!("01JE{:022}", self.n));
+        e["time"] = json!(
+            (DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap()
+                + Duration::seconds(self.n as i64))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        );
+        serde_json::from_value(e).unwrap()
+    }
+
+    fn send(&mut self, ty: &str, f: impl FnOnce(&mut Value)) -> Outcome {
+        let e = self.env(ty, f);
+        apply(&self.conn, &e).unwrap()
+    }
+
+    fn put(&mut self, ty: &str) {
+        self.send(ty, |_| {});
+    }
+
+    fn status(&self, id: &str) -> S {
+        videos::get_by_correlation(&self.conn, id)
+            .unwrap()
+            .unwrap()
+            .status
+    }
+
+    fn video(&self, id: &str) -> videos::Video {
+        videos::get_by_correlation(&self.conn, id).unwrap().unwrap()
+    }
+
+    fn events(&self) -> i64 {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn up_to_hashed(&mut self) {
+        for t in [
+            "video.ingested",
+            "video.probed",
+            "hash.requested",
+            "video.hashed",
+        ] {
+            self.put(t);
+        }
+    }
+
+    fn up_to_encoding(&mut self) {
+        self.up_to_hashed();
+        for t in ["encode.requested", "encode.started"] {
+            self.put(t);
+        }
+    }
+
+    fn up_to_verified(&mut self) {
+        self.up_to_encoding();
+        for t in ["encode.completed", "verify.completed"] {
+            self.put(t);
+        }
+    }
+
+    fn old_stored(&mut self) {
+        self.send("video.ingested", |d| d["video_id"] = json!(OLD));
+        self.conn
+            .execute("UPDATE videos SET status = 'STORED', stored_path = 'library/old.mp4' WHERE correlation_id = ?1", [OLD])
+            .unwrap();
+    }
+
+    /// Alle Fachtabellen als Text, sortiert (Vergleich vor/nach Neuaufbau).
+    fn dump(&self) -> Vec<Vec<String>> {
+        ["videos", "vpdq_frames", "rejects"]
+            .iter()
+            .map(|t| {
+                let mut stmt = self
+                    .conn
+                    .prepare(&format!("SELECT * FROM {t} ORDER BY 1, 2"))
+                    .unwrap();
+                let cols = stmt.column_count();
+                stmt.query_map([], |r| {
+                    Ok((0..cols)
+                        .map(|i| match r.get_ref(i).unwrap() {
+                            rusqlite::types::ValueRef::Text(t) => {
+                                String::from_utf8_lossy(t).into_owned()
+                            }
+                            other => format!("{other:?}"),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("|"))
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn projects_video_ingested() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    let v = fx.video(VID);
+    assert_eq!(v.status, S::Ingested);
+    assert_eq!(v.original_name, "Lena Muster - Sommerlied.mkv");
+    assert_eq!(v.origin, "manual");
+    assert_eq!(v.sha256_original.len(), 64);
+    assert_eq!(fx.events(), 1);
+}
+
+#[test]
+fn projects_video_probed() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.put("video.probed");
+    let v = fx.video(VID);
+    assert_eq!(v.status, S::Probed);
+    assert_eq!(v.source.video_codec.as_deref(), Some("h264"));
+    assert_eq!(v.source.height, Some(1080));
+    assert_eq!(v.src_hdr.as_deref(), Some("sdr"));
+    assert!(v.source.audio_codecs.as_deref().unwrap().contains("ac3"));
+    assert!(v.duration_s.unwrap() > 900.0);
+}
+
+#[test]
+fn projects_hash_requested() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.put("video.probed");
+    fx.put("hash.requested");
+    assert_eq!(fx.status(VID), S::HashQueued);
+}
+
+#[test]
+fn projects_video_hashed() {
+    let mut fx = Fx::new();
+    fx.up_to_hashed();
+    assert_eq!(fx.status(VID), S::Hashed);
+    let id = fx.video(VID).id;
+    assert_eq!(frames::count_for_video(&fx.conn, id).unwrap(), 3);
+}
+
+#[test]
+fn chunked_hashes_complete_on_last_chunk() {
+    let mut fx = Fx::new();
+    for t in ["video.ingested", "video.probed", "hash.requested"] {
+        fx.put(t);
+    }
+    let id = fx.video(VID).id;
+    let frame = |n: i64| {
+        json!({"frame_number": n, "timestamp_s": n as f64, "quality": 90,
+        "pdq_hash": "0f".repeat(32)})
+    };
+    fx.send("video.hashed", |d| {
+        d["frames"] = json!([frame(0), frame(1)]);
+        d["chunk"] = json!({"index": 0, "count": 2});
+    });
+    assert_eq!(fx.status(VID), S::HashQueued);
+    assert_eq!(frames::count_for_video(&fx.conn, id).unwrap(), 2);
+    fx.send("video.hashed", |d| {
+        d["frames"] = json!([frame(2)]);
+        d["chunk"] = json!({"index": 1, "count": 2});
+    });
+    assert_eq!(fx.status(VID), S::Hashed);
+    assert_eq!(frames::count_for_video(&fx.conn, id).unwrap(), 3);
+}
+
+#[test]
+fn projects_video_duplicate_detected() {
+    let mut fx = Fx::new();
+    fx.up_to_hashed();
+    fx.put("video.duplicate_detected");
+    assert_eq!(fx.status(VID), S::Duplicate);
+}
+
+#[test]
+fn projects_duplicate_resolve_all_actions() {
+    for (action, expected) in [
+        ("discard", S::Discarded),
+        ("replace", S::Duplicate),
+        ("not_duplicate", S::Duplicate),
+        ("defer", S::Duplicate),
+    ] {
+        let mut fx = Fx::new();
+        fx.up_to_hashed();
+        fx.put("video.duplicate_detected");
+        fx.send("duplicate.resolve", |d| d["action"] = json!(action));
+        assert_eq!(fx.status(VID), expected, "{action}");
+    }
+}
+
+#[test]
+fn projects_encode_requested_started_completed() {
+    let mut fx = Fx::new();
+    fx.up_to_hashed();
+    fx.put("encode.requested");
+    assert_eq!(fx.status(VID), S::EncodeQueued);
+    fx.put("encode.started");
+    assert_eq!(fx.status(VID), S::Encoding);
+    fx.put("encode.completed");
+    let v = fx.video(VID);
+    assert_eq!(v.status, S::Encoding);
+    assert_eq!(
+        v.encode.encode_profile.as_deref(),
+        Some("av1-svt-essential")
+    );
+    assert_eq!(v.encode.encode_seconds, Some(731.4));
+    assert_eq!(v.encode.encoded_on.as_deref(), Some("macmini"));
+    assert!(
+        v.encode
+            .encode_settings
+            .unwrap()
+            .contains("svtav1-essential")
+    );
+}
+
+#[test]
+fn projects_encode_failed() {
+    let mut fx = Fx::new();
+    fx.up_to_encoding();
+    fx.put("encode.failed");
+    assert_eq!(fx.status(VID), S::Encoding);
+}
+
+#[test]
+fn projects_verify_completed() {
+    let mut fx = Fx::new();
+    fx.up_to_verified();
+    let v = fx.video(VID);
+    assert_eq!(v.status, S::Verified);
+    assert_eq!(v.result.video_codec.as_deref(), Some("av1"));
+    assert_eq!(v.sha256_stored.as_deref().map(str::len), Some(64));
+    assert!(v.stored_path.is_none());
+}
+
+#[test]
+fn projects_verify_failed() {
+    let mut fx = Fx::new();
+    fx.up_to_encoding();
+    fx.put("verify.failed");
+    assert_eq!(fx.status(VID), S::Encoding);
+}
+
+#[test]
+fn projects_sort_completed_without_replacement() {
+    let mut fx = Fx::new();
+    fx.up_to_verified();
+    fx.send("sort.completed", |d| {
+        d.as_object_mut().unwrap().remove("replaced_video_id");
+    });
+    let v = fx.video(VID);
+    assert_eq!(v.status, S::Stored);
+    assert_eq!(
+        v.stored_path.as_deref(),
+        Some("library/jkl/Lena Muster/Sommerlied.mp4")
+    );
+}
+
+#[test]
+fn projects_sort_completed_with_replacement() {
+    let mut fx = Fx::new();
+    fx.old_stored();
+    fx.up_to_verified();
+    fx.put("sort.completed");
+    let new = fx.video(VID);
+    let old = fx.video(OLD);
+    assert_eq!(new.status, S::Stored);
+    assert_eq!(old.status, S::Replaced);
+    assert_eq!(old.replaced_by, Some(new.id));
+}
+
+#[test]
+fn projects_sort_unorganized() {
+    let mut fx = Fx::new();
+    fx.up_to_verified();
+    fx.put("sort.unorganized");
+    assert_eq!(fx.status(VID), S::Unorganized);
+    fx.send("sort.completed", |d| {
+        d.as_object_mut().unwrap().remove("replaced_video_id");
+    });
+    assert_eq!(fx.status(VID), S::Stored);
+}
+
+#[test]
+fn projects_video_rejected_with_video() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.put("video.rejected");
+    assert_eq!(fx.status(VID), S::Rejected);
+    let list = rejects::list(&fx.conn, &Default::default(), PageRequest::default()).unwrap();
+    assert_eq!(list.total, 1);
+    assert_eq!(list.items[0].reason_code, "NO_VIDEO_STREAM");
+    assert_eq!(list.items[0].video_id, Some(fx.video(VID).id));
+}
+
+#[test]
+fn projects_video_rejected_without_video() {
+    let mut fx = Fx::new();
+    fx.put("video.rejected");
+    let list = rejects::list(&fx.conn, &Default::default(), PageRequest::default()).unwrap();
+    assert_eq!(list.total, 1);
+    assert_eq!(list.items[0].video_id, None);
+    assert!(videos::get_by_correlation(&fx.conn, VID).unwrap().is_none());
+}
+
+#[test]
+fn full_lifecycle_to_stored() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.put("video.probed");
+    fx.put("hash.requested");
+    fx.put("video.hashed");
+    fx.put("encode.requested"); // video.unique-Pfad: kein Duplikat
+    fx.put("encode.started");
+    fx.put("encode.completed");
+    fx.put("verify.completed");
+    fx.send("sort.completed", |d| {
+        d.as_object_mut().unwrap().remove("replaced_video_id");
+    });
+    let v = fx.video(VID);
+    assert_eq!(v.status, S::Stored);
+    assert!(v.stored_path.is_some() && v.sha256_stored.is_some());
+    assert!(
+        v.source.width.is_some() && v.result.width.is_some() && v.encode.encode_profile.is_some()
+    );
+}
+
+#[test]
+fn duplicate_replace_path() {
+    let mut fx = Fx::new();
+    fx.old_stored();
+    fx.up_to_hashed();
+    fx.put("video.duplicate_detected");
+    fx.put("duplicate.resolve"); // replace
+    fx.put("encode.requested");
+    assert_eq!(fx.status(VID), S::EncodeQueued);
+    fx.put("encode.started");
+    fx.put("encode.completed");
+    fx.put("verify.completed");
+    fx.put("sort.completed");
+    assert_eq!(fx.status(VID), S::Stored);
+    assert_eq!(fx.status(OLD), S::Replaced);
+}
+
+#[test]
+fn duplicate_discard_path() {
+    let mut fx = Fx::new();
+    fx.up_to_hashed();
+    fx.put("video.duplicate_detected");
+    fx.send("duplicate.resolve", |d| d["action"] = json!("discard"));
+    assert_eq!(fx.status(VID), S::Discarded);
+}
+
+#[test]
+fn duplicate_not_duplicate_path() {
+    let mut fx = Fx::new();
+    fx.up_to_hashed();
+    fx.put("video.duplicate_detected");
+    fx.send("duplicate.resolve", |d| {
+        d["action"] = json!("not_duplicate")
+    });
+    fx.put("encode.requested");
+    assert_eq!(fx.status(VID), S::EncodeQueued);
+}
+
+#[test]
+fn invalid_transition_keeps_status_and_warns() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.put("video.probed");
+    fx.put("verify.completed");
+    let v = fx.video(VID);
+    assert_eq!(v.status, S::Probed);
+    let w: Value = serde_json::from_str(v.warnings.as_deref().unwrap()).unwrap();
+    assert_eq!(w[0]["kind"], "invalid_transition");
+    assert_eq!(w[0]["from"], "PROBED");
+    assert_eq!(w[0]["to"], "VERIFIED");
+    assert_eq!(fx.events(), 3);
+}
+
+#[test]
+fn duplicate_delivery_is_noop() {
+    let mut fx = Fx::new();
+    let e = fx.env("video.ingested", |_| {});
+    assert_eq!(apply(&fx.conn, &e).unwrap(), Outcome::Stored);
+    let before = fx.dump();
+    assert_eq!(apply(&fx.conn, &e).unwrap(), Outcome::Duplicate);
+    assert_eq!(fx.dump(), before);
+    assert_eq!(fx.events(), 1);
+}
+
+#[test]
+fn unknown_type_is_stored_only() {
+    let mut fx = Fx::new();
+    let mut e = example("video.ingested");
+    e["id"] = json!("01JE00000000000000000000ZZ");
+    e["type"] = json!("something.new");
+    let env: Envelope = serde_json::from_value(e).unwrap();
+    assert_eq!(apply(&fx.conn, &env).unwrap(), Outcome::Stored);
+    assert_eq!(fx.events(), 1);
+    assert!(videos::get_by_correlation(&fx.conn, VID).unwrap().is_none());
+    let _ = &mut fx;
+}
+
+#[test]
+fn invalid_payload_is_stored_only() {
+    let mut fx = Fx::new();
+    fx.send("video.ingested", |d| d["sha256"] = json!("nothex"));
+    assert_eq!(fx.events(), 1);
+    assert!(videos::get_by_correlation(&fx.conn, VID).unwrap().is_none());
+}
+
+#[test]
+fn rebuild_reproduces_tables() {
+    let mut fx = Fx::new();
+    fx.send("video.ingested", |d| d["video_id"] = json!(OLD));
+    fx.up_to_hashed();
+    fx.put("video.duplicate_detected");
+    fx.put("duplicate.resolve");
+    fx.put("encode.requested");
+    fx.put("encode.started");
+    fx.put("encode.completed");
+    fx.put("verify.completed");
+    fx.put("video.rejected"); // nach VERIFIED möglich -> REJECTED
+    fx.put("hash.requested");
+    let before = fx.dump();
+    assert!(before.iter().all(|t| !t.is_empty()));
+    let stats = rebuild(&mut fx.conn).unwrap();
+    assert_eq!(stats.events as i64, fx.events());
+    let after = fx.dump();
+    for (b, a) in before.iter().zip(&after) {
+        for (b, a) in b.iter().zip(a) {
+            let (b, a): (Vec<_>, Vec<_>) = (b.split('|').collect(), a.split('|').collect());
+            for (i, (x, y)) in b.iter().zip(&a).enumerate() {
+                assert_eq!(x, y, "column {i}");
+            }
+        }
+    }
+    for (b, a) in before.iter().zip(&after) {
+        assert_eq!(b.len(), a.len());
+    }
+    assert_eq!(after, before);
+    // erneuter Lauf ändert nichts
+    rebuild(&mut fx.conn).unwrap();
+    assert_eq!(fx.dump(), before);
+}
+
+#[test]
+fn project_does_not_store() {
+    let mut fx = Fx::new();
+    let e = fx.env("video.ingested", |_| {});
+    project(&fx.conn, &e).unwrap();
+    assert_eq!(fx.events(), 0);
+    assert_eq!(fx.status(VID), S::Ingested);
+}
+
+fn stalled_fixture(status: S, last_event: &str) -> (Fx, videos::Video) {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.conn
+        .execute("UPDATE events SET time = ?1", [last_event])
+        .unwrap();
+    fx.conn
+        .execute("UPDATE videos SET status = ?1", [status.as_str()])
+        .unwrap();
+    let v = fx.video(VID);
+    (fx, v)
+}
+
+#[test]
+fn stalled_query() {
+    let now: DateTime<Utc> = "2026-11-25T12:00:00Z".parse().unwrap();
+    let policy = StuckPolicy::default();
+    let ago =
+        |s: i64| (now - Duration::seconds(s)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let check = |status: S, age: i64, policy: &StuckPolicy| {
+        let (fx, v) = stalled_fixture(status, &ago(age));
+        let a = videos::is_stalled(&fx.conn, &v, now, policy).unwrap();
+        let n = videos::count_stalled(&fx.conn, now, policy).unwrap();
+        let page = videos::stalled(&fx.conn, now, policy, PageRequest::default()).unwrap();
+        assert_eq!(a, n == 1);
+        assert_eq!(page.items.len() as u64, n);
+        a
+    };
+    assert!(check(S::Probed, 3601, &policy));
+    assert!(!check(S::Probed, 3599, &policy));
+    assert!(!check(S::Encoding, 86_000, &policy));
+    assert!(check(S::Encoding, 86_401, &policy));
+    assert!(!check(S::EncodeQueued, 10_000_000, &policy));
+    assert!(!check(S::Duplicate, 10_000_000, &policy));
+    assert!(!check(S::Unorganized, 10_000_000, &policy));
+    assert!(!check(S::Stored, 10_000_000, &policy));
+    // Policy aus Konfiguration
+    let cfg: CatalogConfig = serde_json::from_value(json!({
+        "stuck_jobs": {"default_timeout_s": 60, "ignored_states": ["PROBED"],
+                       "state_timeouts_s": {"HASHED": 10}}
+    }))
+    .unwrap();
+    let custom = StuckPolicy::from_config(&cfg);
+    assert!(!check(S::Probed, 10_000, &custom));
+    assert!(check(S::Hashed, 11, &custom));
+    assert!(check(S::HashQueued, 61, &custom));
+    assert!(!check(S::HashQueued, 59, &custom));
+    // Frisches Event in einem Zwischenzustand
+    assert!(!check(S::Verified, 1, &policy));
+}

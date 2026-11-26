@@ -41,7 +41,11 @@ pub const TABLE: &[(&str, &[VideoStatus], VideoStatus)] = &[
         ],
         S::EncodeQueued,
     ),
-    ("encode.started", &[S::EncodeQueued, S::Encoding], S::Encoding),
+    (
+        "encode.started",
+        &[S::EncodeQueued, S::Encoding],
+        S::Encoding,
+    ),
     ("verify.completed", &[S::Encoding], S::Verified),
     ("sort.completed", &[S::Verified, S::Unorganized], S::Stored),
     ("sort.unorganized", &[S::Verified], S::Unorganized),
@@ -137,10 +141,18 @@ mod tests {
         for (ty, from, to) in path {
             assert_eq!(t(ty, from), Transition::To(to), "{ty} from {from:?}");
         }
-        let discard = transition("duplicate.resolve", &json!({"action": "discard"}), Some(S::Duplicate));
+        let discard = transition(
+            "duplicate.resolve",
+            &json!({"action": "discard"}),
+            Some(S::Duplicate),
+        );
         assert_eq!(discard, Transition::To(S::Discarded));
         for action in ["replace", "not_duplicate", "defer"] {
-            let r = transition("duplicate.resolve", &json!({ "action": action }), Some(S::Duplicate));
+            let r = transition(
+                "duplicate.resolve",
+                &json!({ "action": action }),
+                Some(S::Duplicate),
+            );
             assert_eq!(r, Transition::Keep, "{action}");
         }
         assert_eq!(t("encode.failed", Some(S::Encoding)), Transition::Keep);
@@ -155,15 +167,24 @@ mod tests {
                 to: S::Verified
             }
         );
-        assert!(matches!(t("video.probed", None), Transition::Invalid { .. }));
+        assert!(matches!(
+            t("video.probed", None),
+            Transition::Invalid { .. }
+        ));
     }
 
     #[test]
     fn rejected_not_from_terminal_states() {
         for s in [S::Stored, S::Replaced, S::Discarded] {
-            assert!(matches!(t("video.rejected", Some(s)), Transition::Invalid { .. }));
+            assert!(matches!(
+                t("video.rejected", Some(s)),
+                Transition::Invalid { .. }
+            ));
         }
-        assert_eq!(t("video.rejected", Some(S::Probed)), Transition::To(S::Rejected));
+        assert_eq!(
+            t("video.rejected", Some(S::Probed)),
+            Transition::To(S::Rejected)
+        );
         assert_eq!(t("video.rejected", None), Transition::Keep);
     }
 
@@ -179,7 +200,10 @@ mod tests {
     fn chunked_hash_only_last_chunk_transitions() {
         let first = json!({"chunk": {"index": 0, "count": 2}});
         let last = json!({"chunk": {"index": 1, "count": 2}});
-        assert_eq!(transition("video.hashed", &first, Some(S::HashQueued)), Transition::Keep);
+        assert_eq!(
+            transition("video.hashed", &first, Some(S::HashQueued)),
+            Transition::Keep
+        );
         assert_eq!(
             transition("video.hashed", &last, Some(S::HashQueued)),
             Transition::To(S::Hashed)

@@ -11,8 +11,10 @@ use vp_common::runtime::{Runtime, ServiceInfo};
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    if let Some(Command::HashPassword) = cli.command {
-        return server::hash_password_from_stdin();
+    match cli.command {
+        Some(Command::HashPassword) => return server::hash_password_from_stdin(),
+        Some(Command::Rebuild) => return server::rebuild_from_cli(&cli.server.db),
+        None => {}
     }
     vp_common::telemetry::init("catalog")?;
     let config = cli
@@ -29,7 +31,7 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     // HTTP-Server und Laufzeit enden gemeinsam: Signal -> Token -> beide.
     let token = runtime.shutdown.clone();
-    let served = server::run(config, token.clone()).await;
+    let served = server::run(config, token.clone(), Some(runtime.js.clone())).await;
     token.cancel();
     runtime.run_until_shutdown().await?;
     served
