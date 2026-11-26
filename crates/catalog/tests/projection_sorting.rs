@@ -1,0 +1,363 @@
+//! Projektion: Sortierung, Künstler und Papierkorb (Issue #92).
+
+use chrono::{DateTime, Duration, Utc};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use vp_catalog::db::videos::{self, VideoStatus as S};
+use vp_catalog::db::{artists, migrations, sort_info, trash};
+use vp_catalog::projection::rebuild::rebuild;
+use vp_catalog::projection::{Outcome, apply};
+use vp_common::generated::Envelope;
+
+const VID: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
+const TRASH: &str = "01JD80A2B4C6D8E0F1G3H5J7K9";
+
+struct Fx {
+    conn: Connection,
+    n: u64,
+}
+
+fn example(ty: &str) -> Value {
+    let p = format!(
+        "{}/../../schemas/examples/{ty}.v1.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+impl Fx {
+    fn new() -> Self {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        migrations::migrate(&mut conn).unwrap();
+        Self { conn, n: 0 }
+    }
+
+    /// Umschlag mit frischer Event-ID und aufsteigender Zeit; `f` passt `data` an.
+    fn env(&mut self, ty: &str, f: impl FnOnce(&mut Value)) -> Envelope {
+        self.n += 1;
+        let mut e = example(ty);
+        f(&mut e["data"]);
+        e["id"] = json!(format!("01JE{:022}", self.n));
+        e["time"] = json!(
+            (DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap()
+                + Duration::seconds(self.n as i64))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        );
+        serde_json::from_value(e).unwrap()
+    }
+
+    fn send(&mut self, ty: &str, f: impl FnOnce(&mut Value)) -> Outcome {
+        let e = self.env(ty, f);
+        apply(&self.conn, &e).unwrap()
+    }
+
+    fn put(&mut self, ty: &str) {
+        self.send(ty, |_| {});
+    }
+
+    fn up_to_verified(&mut self) {
+        for t in [
+            "video.ingested",
+            "video.probed",
+            "hash.requested",
+            "video.hashed",
+            "encode.requested",
+            "encode.started",
+            "encode.completed",
+            "verify.completed",
+        ] {
+            self.put(t);
+        }
+    }
+
+    fn video_pk(&self) -> i64 {
+        videos::get_by_correlation(&self.conn, VID)
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    fn artist(&self, name: &str) -> Option<artists::Artist> {
+        artists::get_by_name(&self.conn, name).unwrap()
+    }
+
+    fn add_artist(&mut self, name: &str) {
+        let key = name.to_lowercase();
+        self.send("artist.added", |d| {
+            d["name"] = json!(name);
+            d["match_key"] = json!(key);
+        });
+    }
+
+    fn dump(&self) -> Vec<Vec<String>> {
+        ["artists", "artist_aliases", "sort_info", "trash"]
+            .iter()
+            .map(|t| {
+                let mut stmt = self
+                    .conn
+                    .prepare(&format!("SELECT * FROM {t} ORDER BY 1, 2"))
+                    .unwrap();
+                let cols = stmt.column_count();
+                stmt.query_map([], |r| {
+                    Ok((0..cols)
+                        .map(|i| format!("{:?}", r.get_ref(i).unwrap()))
+                        .collect::<Vec<_>>()
+                        .join("|"))
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+            })
+            .collect()
+    }
+
+    fn warnings(&self) -> String {
+        videos::get_by_correlation(&self.conn, VID)
+            .unwrap()
+            .unwrap()
+            .warnings
+            .unwrap_or_default()
+    }
+}
+
+#[test]
+fn artist_added_with_aliases() {
+    let mut fx = Fx::new();
+    fx.send("artist.added", |d| {
+        d["aliases"] = json!(["L. Muster", "Léna"])
+    });
+    let a = fx.artist("Lena Muster").unwrap();
+    assert_eq!(a.match_key, "lena muster");
+    assert_eq!(a.source, "separator");
+    assert_eq!(
+        artists::aliases(&fx.conn, a.id).unwrap(),
+        ["l. muster", "lena"]
+    );
+}
+
+#[test]
+fn artist_added_is_idempotent_and_conflict_is_warning() {
+    let mut fx = Fx::new();
+    fx.put("artist.added");
+    let before = fx.dump();
+    assert_eq!(fx.send("artist.added", |_| {}), Outcome::Stored);
+    assert_eq!(fx.dump(), before, "same content, new event id");
+    // gleicher match_key, anderer Name: Warnung, Event bleibt gespeichert
+    assert_eq!(
+        fx.send("artist.added", |d| d["name"] = json!("LENA MUSTER")),
+        Outcome::Stored
+    );
+    assert_eq!(fx.dump(), before);
+    assert_eq!(artists::list(&fx.conn).unwrap().len(), 1);
+}
+
+#[test]
+fn artist_renamed_keeps_old_key_as_alias() {
+    let mut fx = Fx::new();
+    fx.put("artist.added");
+    fx.send("artist.renamed", |d| {
+        d["match_key"] = json!("lena muster x")
+    });
+    assert!(fx.artist("Lena Muster").is_none());
+    let a = fx.artist("Léna Muster").unwrap();
+    assert_eq!(a.match_key, "lena muster x");
+    assert_eq!(artists::aliases(&fx.conn, a.id).unwrap(), ["lena muster"]);
+    let before = fx.dump();
+    fx.send("artist.renamed", |d| {
+        d["match_key"] = json!("lena muster x")
+    });
+    assert_eq!(fx.dump(), before, "already renamed");
+    fx.send("artist.renamed", |d| d["old_name"] = json!("Unbekannt"));
+    assert_eq!(fx.dump(), before, "unknown artist");
+}
+
+#[test]
+fn artist_merged_moves_aliases_and_sort_info() {
+    let mut fx = Fx::new();
+    fx.up_to_verified();
+    fx.add_artist("Lena Muster");
+    fx.add_artist("L. Muster");
+    let (target, src) = (
+        fx.artist("Lena Muster").unwrap(),
+        fx.artist("L. Muster").unwrap(),
+    );
+    artists::add_alias(&fx.conn, "src-alias", src.id).unwrap();
+    fx.send("sort.completed", |d| {
+        d["artist"] = json!("L. Muster");
+        d.as_object_mut().unwrap().remove("replaced_video_id");
+    });
+    sort_info::set_suggestion(&fx.conn, fx.video_pk(), Some(src.id)).unwrap();
+
+    fx.put("artist.merged");
+    assert!(fx.artist("L. Muster").is_none(), "source deleted");
+    assert_eq!(
+        artists::aliases(&fx.conn, target.id).unwrap(),
+        ["l. muster", "src-alias"]
+    );
+    let si = sort_info::get(&fx.conn, fx.video_pk()).unwrap().unwrap();
+    assert_eq!(si.artist_id, Some(target.id));
+    assert_eq!(si.suggested_artist_id, Some(target.id));
+    let before = fx.dump();
+    fx.put("artist.merged"); // Quelle schon weg: No-op
+    assert_eq!(fx.dump(), before);
+}
+
+#[test]
+fn artist_merged_unknown_target_is_ignored() {
+    let mut fx = Fx::new();
+    fx.add_artist("L. Muster");
+    let before = fx.dump();
+    fx.put("artist.merged");
+    assert_eq!(fx.dump(), before);
+}
+
+#[test]
+fn sort_completed_fills_sort_info() {
+    let mut fx = Fx::new();
+    fx.up_to_verified();
+    fx.put("artist.added");
+    fx.send("sort.completed", |d| {
+        d.as_object_mut().unwrap().remove("replaced_video_id");
+    });
+    let si = sort_info::get(&fx.conn, fx.video_pk()).unwrap().unwrap();
+    assert_eq!(si.artist_id, Some(fx.artist("Lena Muster").unwrap().id));
+    assert_eq!(si.title, "Sommerlied");
+    assert_eq!(si.rule, "separator");
+    assert_eq!(si.suggested_artist_id, None);
+}
+
+#[test]
+fn sort_completed_unknown_artist_warns_once() {
+    let mut fx = Fx::new();
+    fx.up_to_verified();
+    let strip = |d: &mut Value| {
+        d.as_object_mut().unwrap().remove("replaced_video_id");
+    };
+    fx.send("sort.completed", strip);
+    let si = sort_info::get(&fx.conn, fx.video_pk()).unwrap().unwrap();
+    assert_eq!(si.artist_id, None);
+    assert!(fx.warnings().contains("unknown_artist"));
+    let before = fx.dump();
+    // Zweite Zustellung (STORED → STORED ist für #11 ein ungültiger Übergang, daher nur
+    // die sort_info-Warnung zählen): sie wird nicht doppelt angelegt.
+    fx.send("sort.completed", strip);
+    assert_eq!(fx.dump(), before);
+    assert_eq!(fx.warnings().matches("unknown_artist").count(), 1);
+}
+
+#[test]
+fn sort_unorganized_and_suggested() {
+    let mut fx = Fx::new();
+    fx.up_to_verified();
+    fx.put("artist.added");
+    fx.put("sort.suggested"); // ohne sort_info: nichts angelegt
+    assert!(sort_info::get(&fx.conn, fx.video_pk()).unwrap().is_none());
+    fx.put("sort.unorganized");
+    assert_eq!(
+        videos::get_by_correlation(&fx.conn, VID)
+            .unwrap()
+            .unwrap()
+            .status,
+        S::Unorganized
+    );
+    let si = sort_info::get(&fx.conn, fx.video_pk()).unwrap().unwrap();
+    assert_eq!((si.artist_id, si.rule.as_str()), (None, "unorganized"));
+    fx.put("sort.suggested");
+    let si = sort_info::get(&fx.conn, fx.video_pk()).unwrap().unwrap();
+    assert_eq!(
+        si.suggested_artist_id,
+        Some(fx.artist("Lena Muster").unwrap().id)
+    );
+    // unbekannter Künstler im Vorschlag: unverändert
+    let before = fx.dump();
+    fx.send("sort.suggested", |d| d["artist"] = json!("Niemand"));
+    assert_eq!(fx.dump(), before);
+}
+
+#[test]
+fn trash_lifecycle_by_ulid() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.put("trash.restored"); // vor trash.added: nur Warnung
+    assert!(trash::get_by_ulid(&fx.conn, TRASH).unwrap().is_none());
+    fx.put("trash.added");
+    let e = trash::get_by_ulid(&fx.conn, TRASH).unwrap().unwrap();
+    assert_eq!(e.video_id, Some(fx.video_pk()));
+    assert_eq!(e.kind, "original");
+    assert_eq!(e.size_bytes, 1_843_200_000);
+    assert_eq!(e.path, "trash/01JD7W3K5Q8Z9X2M4N6P8R0T1V/original.mkv");
+    assert!(e.in_trash());
+    let before = fx.dump();
+    fx.put("trash.added"); // gleicher Inhalt, neue Event-ID
+    assert_eq!(fx.dump(), before);
+
+    fx.put("trash.restored");
+    let e = trash::get_by_ulid(&fx.conn, TRASH).unwrap().unwrap();
+    assert!(e.restored_at.is_some() && !e.in_trash());
+    let before = fx.dump();
+    fx.put("trash.purged"); // schon wiederhergestellt: bleibt
+    assert_eq!(fx.dump(), before);
+}
+
+#[test]
+fn trash_purged() {
+    let mut fx = Fx::new();
+    fx.put("trash.added"); // Video unbekannt: Eintrag ohne Video
+    assert_eq!(
+        trash::get_by_ulid(&fx.conn, TRASH)
+            .unwrap()
+            .unwrap()
+            .video_id,
+        None
+    );
+    fx.put("trash.purged");
+    assert!(
+        trash::get_by_ulid(&fx.conn, TRASH)
+            .unwrap()
+            .unwrap()
+            .purged_at
+            .is_some()
+    );
+}
+
+#[test]
+fn duplicate_delivery_changes_nothing() {
+    let mut fx = Fx::new();
+    fx.up_to_verified();
+    let e = fx.env("artist.added", |_| {});
+    assert_eq!(apply(&fx.conn, &e).unwrap(), Outcome::Stored);
+    let before = fx.dump();
+    assert_eq!(apply(&fx.conn, &e).unwrap(), Outcome::Duplicate);
+    assert_eq!(fx.dump(), before);
+}
+
+#[test]
+fn rebuild_reproduces_sorting_tables() {
+    let mut fx = Fx::new();
+    fx.up_to_verified();
+    fx.send("artist.added", |d| d["aliases"] = json!(["Muster, L."]));
+    fx.add_artist("L. Muster");
+    fx.add_artist("Other");
+    fx.send("sort.completed", |d| {
+        d.as_object_mut().unwrap().remove("replaced_video_id");
+    });
+    fx.put("sort.suggested");
+    fx.put("artist.renamed");
+    fx.put("artist.merged");
+    fx.put("trash.added");
+    fx.put("trash.restored");
+    fx.send("trash.added", |d| {
+        d["trash_id"] = json!("01JD80A2B4C6D8E0F1G3H5J7KA");
+        d["path"] = json!("trash/x/y.mkv");
+    });
+    fx.send("trash.purged", |d| {
+        d["trash_id"] = json!("01JD80A2B4C6D8E0F1G3H5J7KA")
+    });
+    let before = fx.dump();
+    assert!(before.iter().all(|t| !t.is_empty()), "{before:?}");
+    rebuild(&mut fx.conn).unwrap();
+    assert_eq!(fx.dump(), before);
+    rebuild(&mut fx.conn).unwrap();
+    assert_eq!(fx.dump(), before);
+}

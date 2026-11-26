@@ -35,7 +35,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn parse<T: DeserializeOwned>(&self) -> Option<T> {
+    pub fn parse<T: DeserializeOwned>(&self) -> Option<T> {
         match serde_json::from_value(self.data.clone()) {
             Ok(t) => Some(t),
             Err(e) => {
@@ -46,7 +46,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn require_video(&self) -> Option<&Video> {
+    pub fn require_video(&self) -> Option<&Video> {
         if self.video.is_none() {
             tracing::warn!(event = %*self.env.id, r#type = %*self.env.type_,
                 "unknown video; event stored only");
@@ -55,6 +55,21 @@ impl Ctx<'_> {
     }
 
     fn push_warning(&self, video_id: i64, warning: Value) -> Result<(), ProjectionError> {
+        self.push_warning_inner(video_id, warning, false)
+    }
+
+    /// Wie `push_warning`, aber ein inhaltsgleicher Eintrag wird nicht doppelt angelegt
+    /// (Idempotenz bei gleichem Inhalt unter neuer Event-ID).
+    pub fn push_warning_once(&self, video_id: i64, warning: Value) -> Result<(), ProjectionError> {
+        self.push_warning_inner(video_id, warning, true)
+    }
+
+    fn push_warning_inner(
+        &self,
+        video_id: i64,
+        warning: Value,
+        dedupe: bool,
+    ) -> Result<(), ProjectionError> {
         let Some(v) = videos::get(self.tx, video_id)? else {
             return Ok(());
         };
@@ -63,6 +78,9 @@ impl Ctx<'_> {
             .as_deref()
             .and_then(|w| serde_json::from_str(w).ok())
             .unwrap_or_default();
+        if dedupe && list.contains(&warning) {
+            return Ok(());
+        }
         list.push(warning);
         videos::set_warnings(
             self.tx,

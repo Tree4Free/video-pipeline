@@ -1,15 +1,18 @@
 //! Projektion des Event-Logs auf die Fachtabellen (Design-Doc 8, 10).
 //!
 //! [`apply`] speichert ein Event unverändert in `events` und projiziert es in derselben
-//! Transaktion auf `videos`, `vpdq_frames` und `rejects`. Die Duplikat- und Sortier-Tabellen
-//! folgen in `duplicates` bzw. `sorting` (eigene Issues).
+//! Transaktion auf `videos`, `vpdq_frames` und `rejects`. Die Duplikat-Tabellen folgen in
+//! `duplicates` (eigenes Issue); `sorting`, `artists` und `trash` füllen `sort_info`, `artists`,
+//! `artist_aliases` und `trash`.
 
+mod artists;
 pub mod consumer;
 mod duplicates;
 mod handlers;
 pub mod rebuild;
 mod sorting;
 pub mod state;
+mod trash;
 
 use rusqlite::Connection;
 use serde_json::Value;
@@ -118,7 +121,7 @@ pub fn project(tx: &Connection, env: &Envelope) -> Result<(), ProjectionError> {
         videos::set_status(tx, v.id, status, &ctx.at)?;
     }
     duplicates::project(tx, env)?;
-    sorting::project(tx, env)?;
+    sorting::project(&ctx)?;
     Ok(())
 }
 
