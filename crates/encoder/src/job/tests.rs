@@ -1,0 +1,783 @@
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256 as Hasher};
+
+use vp_common::generated::EncodeRequestedV1;
+use vp_common::probe::{ProbeError, ProbeRunner, RawProbeOutput, parse_probe_json};
+
+use super::*;
+use crate::plan::Step;
+use crate::progress::StepProgress;
+use crate::verify::DecodeOutput;
+
+const H264_JSON: &str = include_str!("../../../common/tests/fixtures/probe/h264_mp4.json");
+const VIDEO_ID: &str = "01HZX3K4M5N6P7Q8R9S0T1V2W3";
+const PROFILE: &str = "hevc-x265";
+
+// ---------------------------------------------------------------- Attrappen
+
+/// Was ein Schritt tut: schreibt die Ausgabedatei (`codec` im Kopf, auf `size` aufgefüllt).
+#[derive(Clone)]
+enum Act {
+    Write { codec: &'static str, size: usize },
+    Fail,
+    Cancel,
+}
+
+struct FakeRunner {
+    acts: Mutex<VecDeque<Act>>,
+    calls: Mutex<u32>,
+}
+
+impl FakeRunner {
+    fn new(acts: impl IntoIterator<Item = Act>) -> Self {
+        Self {
+            acts: Mutex::new(acts.into_iter().collect()),
+            calls: Mutex::new(0),
+        }
+    }
+    fn calls(&self) -> u32 {
+        *self.calls.lock().unwrap()
+    }
+}
+
+fn ok_hevc() -> Act {
+    Act::Write {
+        codec: "hevc",
+        size: 100,
+    }
+}
+
+impl ProcessRunner for FakeRunner {
+    async fn run_step<'a>(
+        &'a self,
+        step: &'a Step,
+        on_progress: &'a mut (dyn FnMut(StepProgress) + Send),
+        cancel: &'a CancelToken,
+    ) -> Result<(), RunError> {
+        *self.calls.lock().unwrap() += 1;
+        let act = self
+            .acts
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(ok_hevc);
+        match act {
+            Act::Fail => Err(RunError::Failed {
+                step: step.label.clone(),
+                failures: vec![crate::runner::ProcessFailure {
+                    tool: crate::plan::Tool::Ffmpeg,
+                    exit_code: Some(1),
+                    stderr_tail: "boom".into(),
+                }],
+            }),
+            Act::Cancel => {
+                cancel.cancel();
+                Err(RunError::Cancelled)
+            }
+            Act::Write { codec, size } => {
+                on_progress(StepProgress {
+                    fraction: Some(0.5),
+                    ..Default::default()
+                });
+                let out = step.pipeline.last().unwrap().args.last().unwrap();
+                let mut data = codec.as_bytes().to_vec();
+                data.resize(size.max(data.len()), b'x');
+                std::fs::write(out, data)?;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// `ffprobe`-Attrappe: der Codec steht am Anfang der Datei (siehe [`Act::Write`]).
+#[derive(Clone)]
+struct FakeProbe;
+
+impl ProbeRunner for FakeProbe {
+    async fn run(&self, path: &Path) -> Result<RawProbeOutput, ProbeError> {
+        let head = std::fs::read(path).unwrap_or_default();
+        let codec = if head.starts_with(b"hevc") {
+            "hevc"
+        } else {
+            "h264"
+        };
+        Ok(RawProbeOutput {
+            success: true,
+            exit_code: Some(0),
+            stdout: H264_JSON
+                .replace(
+                    "\"codec_name\": \"h264\"",
+                    &format!("\"codec_name\": \"{codec}\""),
+                )
+                .into_bytes(),
+            stderr: String::new(),
+        })
+    }
+}
+
+struct FakeDecode {
+    fail: AtomicBool,
+    timeouts: Mutex<Vec<Duration>>,
+}
+
+impl DecodeRunner for &FakeDecode {
+    async fn decode(&self, _path: &Path) -> Result<DecodeOutput, VerifyError> {
+        let ok = !self.fail.load(Ordering::SeqCst);
+        Ok(DecodeOutput {
+            exit_code: Some(i32::from(!ok)),
+            success: ok,
+            stderr: if ok { String::new() } else { "corrupt".into() },
+        })
+    }
+    async fn vmaf(
+        &self,
+        _o: &Path,
+        _r: &Path,
+        _s: f64,
+        _l: f64,
+    ) -> Result<DecodeOutput, VerifyError> {
+        Ok(DecodeOutput::default())
+    }
+}
+
+#[derive(Default)]
+struct Collect(Mutex<Vec<JobEvent>>);
+
+impl JobEmitter for Collect {
+    async fn emit(&self, ev: JobEvent) -> Result<(), EmitError> {
+        self.0.lock().unwrap().push(ev);
+        Ok(())
+    }
+}
+
+impl Collect {
+    fn kinds(&self) -> Vec<&'static str> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| match e {
+                JobEvent::Started(_) => "started",
+                JobEvent::Progress(_) => "progress",
+                JobEvent::EncodeCompleted(_) => "encode_completed",
+                JobEvent::EncodeFailed(_) => "encode_failed",
+                JobEvent::VerifyCompleted(_) => "verify_completed",
+                JobEvent::VerifyFailed(_) => "verify_failed",
+                JobEvent::Rejected(_) => "rejected",
+            })
+            .collect()
+    }
+    fn events(&self) -> Vec<JobEvent> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+// ----------------------------------------------------------------- Aufbau
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    storage_dir: PathBuf,
+    env: JobEnv,
+    original: PathBuf,
+    original_hash: String,
+    decode: FakeDecode,
+}
+
+fn hash_file(p: &Path) -> String {
+    format!(
+        "{:x?}",
+        Hasher::digest(std::fs::read(p).unwrap()).as_slice()
+    )
+}
+
+fn fixture(config: EncoderConfig) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let storage_dir = dir.path().join("data");
+    let original = storage_dir.join("work").join(VIDEO_ID).join("original.mp4");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::write(&original, vec![b'o'; 1000]).unwrap();
+    let env = JobEnv {
+        config: Arc::new(config),
+        tool_versions: ToolVersions {
+            ffmpeg: Some("7.1".into()),
+            svtav1: None,
+        },
+        storage: StorageRoot::new(&storage_dir).unwrap(),
+        workdir_root: dir.path().join("ssd"),
+    };
+    Fixture {
+        original_hash: hash_file(&original),
+        _dir: dir,
+        storage_dir,
+        env,
+        original,
+        decode: FakeDecode {
+            fail: AtomicBool::new(false),
+            timeouts: Mutex::new(Vec::new()),
+        },
+    }
+}
+
+fn request(profile: &str) -> EncodeRequestedV1 {
+    let source = parse_probe_json(H264_JSON.as_bytes()).unwrap();
+    serde_json::from_value(json!({
+        "video_id": VIDEO_ID,
+        "path": format!("work/{VIDEO_ID}/original.mp4"),
+        "original_name": "Sommerlied.mp4",
+        "inbox_relpath": "Konzerte/2024/Sommerlied.mp4",
+        "profile": profile,
+        "replaces_video_id": "01HZX3K4M5N6P7Q8R9S0T1V2W4",
+        "source_probe": source,
+    }))
+    .unwrap()
+}
+
+async fn run(
+    fx: &Fixture,
+    profile: &str,
+    attempt: u32,
+    runner: &FakeRunner,
+    emitter: &Collect,
+    cancel: &CancelToken,
+) -> Result<JobOutcome, JobError> {
+    // Die Attrappe leiht sich `fx.decode`; Runner wird per Referenz übergeben.
+    struct ByRef<'a>(&'a FakeRunner);
+    impl ProcessRunner for ByRef<'_> {
+        fn run_step<'a>(
+            &'a self,
+            step: &'a Step,
+            on_progress: &'a mut (dyn FnMut(StepProgress) + Send),
+            cancel: &'a CancelToken,
+        ) -> impl Future<Output = Result<(), RunError>> + Send + 'a {
+            self.0.run_step(step, on_progress, cancel)
+        }
+    }
+    let deps = JobDeps {
+        runner: ByRef(runner),
+        prober: Prober::new(FakeProbe),
+        make_decoder: |t: Duration| {
+            fx.decode.timeouts.lock().unwrap().push(t);
+            &fx.decode
+        },
+    };
+    run_job(
+        JobInput {
+            request: request(profile),
+            attempt,
+        },
+        &fx.env,
+        &deps,
+        emitter,
+        cancel,
+    )
+    .await
+}
+
+fn config() -> EncoderConfig {
+    EncoderConfig::default()
+}
+
+// ------------------------------------------------------------ Schemaprüfung
+
+fn validator(rel: &str) -> jsonschema::Validator {
+    const BASE: &str = "https://schemas.video-pipeline.invalid/";
+    fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                if p.file_name()
+                    .is_some_and(|n| n != "examples" && n != "tests")
+                {
+                    collect(&p, out);
+                }
+            } else if p.to_string_lossy().ends_with(".schema.json") {
+                out.push(p);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+    let mut files = Vec::new();
+    collect(&root, &mut files);
+    let mut registry = jsonschema::Registry::new();
+    for f in files {
+        let rel_path = f
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        registry = registry.add(format!("{BASE}{rel_path}"), doc).unwrap();
+    }
+    let registry = registry.prepare().unwrap();
+    jsonschema::options()
+        .with_registry(&registry)
+        .build(&json!({ "$ref": format!("{BASE}{rel}") }))
+        .unwrap()
+}
+
+pub(crate) fn assert_schema_valid(ev: &JobEvent) {
+    let (name, value) = match ev {
+        JobEvent::Started(e) => ("encode.started", serde_json::to_value(e)),
+        JobEvent::Progress(e) => ("encode.progress", serde_json::to_value(e)),
+        JobEvent::EncodeCompleted(e) => ("encode.completed", serde_json::to_value(e)),
+        JobEvent::EncodeFailed(e) => ("encode.failed", serde_json::to_value(e)),
+        JobEvent::VerifyCompleted(e) => ("verify.completed", serde_json::to_value(e)),
+        JobEvent::VerifyFailed(e) => ("verify.failed", serde_json::to_value(e)),
+        JobEvent::Rejected(e) => ("video.rejected", serde_json::to_value(e)),
+    };
+    let value = value.unwrap();
+    let v = validator(&format!("events/{name}.v1.schema.json"));
+    let errors: Vec<String> = v
+        .iter_errors(&value)
+        .map(|e| format!("{e} at {}", e.instance_path()))
+        .collect();
+    assert!(errors.is_empty(), "{name}: {errors:#?}\n{value:#}");
+}
+
+fn staging_files(fx: &Fixture) -> Vec<String> {
+    let dir = fx.storage_dir.join("staging").join(VIDEO_ID);
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn assert_original_untouched(fx: &Fixture) {
+    assert_eq!(std::fs::metadata(&fx.original).unwrap().len(), 1000);
+    assert_eq!(hash_file(&fx.original), fx.original_hash);
+}
+
+// ------------------------------------------------------------------- Tests
+
+#[tokio::test]
+async fn happy_path_stages_result_and_emits_events_in_order() {
+    let fx = fixture(config());
+    let runner = FakeRunner::new([ok_hevc()]);
+    let emitter = Collect::default();
+    let out = run(&fx, PROFILE, 1, &runner, &emitter, &CancelToken::new())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        out,
+        JobOutcome::Completed {
+            staging_path: format!("staging/{VIDEO_ID}/out.mp4").parse().unwrap()
+        }
+    );
+    assert_eq!(
+        emitter.kinds(),
+        [
+            "started",
+            "progress",
+            "encode_completed",
+            "verify_completed"
+        ]
+    );
+    assert_eq!(staging_files(&fx), ["out.mp4"], "kein .part übrig");
+    for ev in emitter.events() {
+        assert_schema_valid(&ev);
+    }
+    let JobEvent::VerifyCompleted(done) = emitter.events().pop().unwrap() else {
+        unreachable!()
+    };
+    let staged = fx
+        .storage_dir
+        .join("staging")
+        .join(VIDEO_ID)
+        .join("out.mp4");
+    let digest: String = Hasher::digest(std::fs::read(&staged).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(done.sha256.as_str(), digest);
+    assert!(!done.remux_only);
+    assert_eq!(done.settings.tool_version.as_str(), "7.1");
+    assert!(!done.settings.args.is_empty());
+    assert!(
+        !fx.env.workdir_root.join(VIDEO_ID).exists(),
+        "Arbeitsverzeichnis entfernt"
+    );
+    assert_original_untouched(&fx);
+    // Zeitgrenze: Vielfaches der Dauer (2 s · 3 < 60 s) → Sockel.
+    assert_eq!(
+        *fx.decode.timeouts.lock().unwrap(),
+        [Duration::from_secs(60)]
+    );
+}
+
+#[tokio::test]
+async fn metadata_is_passed_through_unchanged() {
+    let fx = fixture(config());
+    let emitter = Collect::default();
+    run(
+        &fx,
+        PROFILE,
+        1,
+        &FakeRunner::new([ok_hevc()]),
+        &emitter,
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    let JobEvent::VerifyCompleted(done) = emitter.events().pop().unwrap() else {
+        panic!("kein VerifyCompleted")
+    };
+    assert_eq!(done.original_name.as_str(), "Sommerlied.mp4");
+    assert_eq!(
+        done.inbox_relpath.as_deref().map(String::as_str),
+        Some("Konzerte/2024/Sommerlied.mp4")
+    );
+    assert_eq!(
+        done.original_path.as_str(),
+        format!("work/{VIDEO_ID}/original.mp4")
+    );
+    assert_eq!(
+        done.replaces_video_id.map(|v| v.to_string()).as_deref(),
+        Some("01HZX3K4M5N6P7Q8R9S0T1V2W4")
+    );
+}
+
+#[tokio::test]
+async fn cancel_leaves_no_result_and_retry_discards_old_workdir() {
+    let fx = fixture(config());
+    let emitter = Collect::default();
+    let cancel = CancelToken::new();
+    // Abbruch nach halbem Ergebnis: Altlast im Arbeitsverzeichnis.
+    let stale = fx.env.workdir_root.join(VIDEO_ID).join("out.mp4");
+    let out = run(
+        &fx,
+        PROFILE,
+        1,
+        &FakeRunner::new([Act::Cancel]),
+        &emitter,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, JobOutcome::Cancelled);
+    assert_eq!(emitter.kinds(), ["started"]);
+    assert!(staging_files(&fx).is_empty());
+    std::fs::write(&stale, b"stale").unwrap();
+
+    let emitter = Collect::default();
+    let out = run(
+        &fx,
+        PROFILE,
+        2,
+        &FakeRunner::new([ok_hevc()]),
+        &emitter,
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(out, JobOutcome::Completed { .. }));
+    assert_eq!(emitter.kinds().last(), Some(&"verify_completed"));
+    assert_eq!(staging_files(&fx), ["out.mp4"]);
+    assert_original_untouched(&fx);
+}
+
+#[tokio::test]
+async fn unavailable_storage_emits_nothing() {
+    let fx = fixture(config());
+    std::fs::remove_dir_all(&fx.storage_dir).unwrap();
+    let emitter = Collect::default();
+    let runner = FakeRunner::new([]);
+    let err = run(&fx, PROFILE, 1, &runner, &emitter, &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, JobError::StorageUnavailable(_)), "{err}");
+    assert!(emitter.kinds().is_empty());
+    assert_eq!(runner.calls(), 0);
+}
+
+#[tokio::test]
+async fn config_replacement_during_job_does_not_change_settings() {
+    let fx = fixture(config());
+    let shared = Mutex::new(Arc::clone(&fx.env.config));
+
+    struct Swap<'a> {
+        inner: FakeRunner,
+        shared: &'a Mutex<Arc<EncoderConfig>>,
+    }
+    impl ProcessRunner for Swap<'_> {
+        async fn run_step<'a>(
+            &'a self,
+            step: &'a Step,
+            on_progress: &'a mut (dyn FnMut(StepProgress) + Send),
+            cancel: &'a CancelToken,
+        ) -> Result<(), RunError> {
+            // Während des Jobs wird die Konfiguration ausgetauscht.
+            let mut new = EncoderConfig::default();
+            new.profiles.clear();
+            new.max_retries = 99;
+            *self.shared.lock().unwrap() = Arc::new(new);
+            self.inner.run_step(step, on_progress, cancel).await
+        }
+    }
+    let deps = JobDeps {
+        runner: Swap {
+            inner: FakeRunner::new([ok_hevc()]),
+            shared: &shared,
+        },
+        prober: Prober::new(FakeProbe),
+        make_decoder: |_| &fx.decode,
+    };
+    let emitter = Collect::default();
+    let out = run_job(
+        JobInput {
+            request: request(PROFILE),
+            attempt: 1,
+        },
+        &fx.env,
+        &deps,
+        &emitter,
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(out, JobOutcome::Completed { .. }));
+    assert!(
+        shared.lock().unwrap().profiles.is_empty(),
+        "Austausch hat stattgefunden"
+    );
+    let JobEvent::EncodeCompleted(done) = emitter.events().remove(2) else {
+        panic!("kein EncodeCompleted")
+    };
+    assert_eq!(done.settings.tool.to_string(), "ffmpeg");
+    assert_eq!(
+        done.settings
+            .params
+            .get("crf")
+            .map(|v| format!("{v:?}"))
+            .is_some(),
+        true
+    );
+}
+
+#[tokio::test]
+async fn encode_failure_retries_then_rejects() {
+    let mut cfg = config();
+    cfg.max_retries = 2;
+    let fx = fixture(cfg);
+
+    for (attempt, retry) in [(1, true), (2, true)] {
+        let emitter = Collect::default();
+        let out = run(
+            &fx,
+            PROFILE,
+            attempt,
+            &FakeRunner::new([Act::Fail]),
+            &emitter,
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out, JobOutcome::Failed { will_retry: retry });
+        assert_eq!(emitter.kinds(), ["started", "encode_failed"]);
+        let JobEvent::EncodeFailed(f) = emitter.events().remove(1) else {
+            unreachable!()
+        };
+        assert!(f.will_retry);
+        assert!(f.detail.unwrap().contains("boom"));
+    }
+
+    let emitter = Collect::default();
+    let out = run(
+        &fx,
+        PROFILE,
+        3,
+        &FakeRunner::new([Act::Fail]),
+        &emitter,
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, JobOutcome::Rejected);
+    assert_eq!(emitter.kinds(), ["started", "encode_failed", "rejected"]);
+    for ev in emitter.events() {
+        assert_schema_valid(&ev);
+    }
+    let JobEvent::Rejected(r) = emitter.events().pop().unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(r.reason.to_string(), "ENCODE_FAILED");
+    assert_eq!(r.service.to_string(), "encoder");
+    assert_eq!(r.path.as_str(), format!("work/{VIDEO_ID}/original.mp4"));
+    assert_eq!(r.original_name.as_str(), "Sommerlied.mp4");
+    assert_eq!(
+        r.inbox_relpath.as_deref().map(String::as_str),
+        Some("Konzerte/2024/Sommerlied.mp4")
+    );
+    assert!(staging_files(&fx).is_empty());
+    assert_original_untouched(&fx);
+}
+
+#[tokio::test]
+async fn verify_failure_retries_then_rejects() {
+    let mut cfg = config();
+    cfg.max_retries = 1;
+    let fx = fixture(cfg);
+    fx.decode.fail.store(true, Ordering::SeqCst);
+
+    let emitter = Collect::default();
+    let out = run(
+        &fx,
+        PROFILE,
+        1,
+        &FakeRunner::new([ok_hevc()]),
+        &emitter,
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, JobOutcome::Failed { will_retry: true });
+    assert_eq!(
+        emitter.kinds(),
+        ["started", "progress", "encode_completed", "verify_failed"]
+    );
+
+    let emitter = Collect::default();
+    let out = run(
+        &fx,
+        PROFILE,
+        2,
+        &FakeRunner::new([ok_hevc()]),
+        &emitter,
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, JobOutcome::Rejected);
+    assert_eq!(
+        emitter.kinds(),
+        [
+            "started",
+            "progress",
+            "encode_completed",
+            "verify_failed",
+            "rejected"
+        ]
+    );
+    for ev in emitter.events() {
+        assert_schema_valid(&ev);
+    }
+    let JobEvent::Rejected(r) = emitter.events().pop().unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(r.reason.to_string(), "VERIFY_FAILED");
+    assert!(
+        staging_files(&fx).is_empty(),
+        "fehlgeschlagenes Ergebnis nicht im Staging"
+    );
+    assert_original_untouched(&fx);
+}
+
+#[tokio::test]
+async fn unknown_profile_rejects_immediately() {
+    let fx = fixture(config());
+    let emitter = Collect::default();
+    let runner = FakeRunner::new([]);
+    let out = run(
+        &fx,
+        "gibt-es-nicht",
+        1,
+        &runner,
+        &emitter,
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, JobOutcome::Rejected);
+    assert_eq!(emitter.kinds(), ["encode_failed", "rejected"]);
+    let JobEvent::EncodeFailed(f) = emitter.events().remove(0) else {
+        unreachable!()
+    };
+    assert!(!f.will_retry);
+    assert_eq!(runner.calls(), 0);
+    for ev in emitter.events() {
+        assert_schema_valid(&ev);
+    }
+}
+
+#[tokio::test]
+async fn larger_result_is_replaced_by_remux() {
+    let fx = fixture(config());
+    // Encoding größer als das Original (1000 Byte) → zweiter Plan im Remux-Modus.
+    let runner = FakeRunner::new([
+        Act::Write {
+            codec: "hevc",
+            size: 5000,
+        },
+        Act::Write {
+            codec: "h264",
+            size: 900,
+        },
+    ]);
+    let emitter = Collect::default();
+    let out = run(&fx, PROFILE, 1, &runner, &emitter, &CancelToken::new())
+        .await
+        .unwrap();
+    assert!(matches!(out, JobOutcome::Completed { .. }), "{out:?}");
+    assert_eq!(runner.calls(), 2);
+    let events = emitter.events();
+    let completed: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            JobEvent::EncodeCompleted(c) => Some(c.remux_only),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completed, [false, true]);
+    let JobEvent::VerifyCompleted(done) = events.last().unwrap().clone() else {
+        panic!("kein VerifyCompleted")
+    };
+    assert!(done.remux_only);
+    assert!(
+        done.warnings
+            .iter()
+            .any(|w| w.code.as_str() == "KEPT_ORIGINAL_LARGER")
+    );
+    for ev in &events {
+        assert_schema_valid(ev);
+    }
+    assert_eq!(staging_files(&fx), ["out.mp4"]);
+    assert_original_untouched(&fx);
+}
+
+// ------------------------------------------------------- publish_to_staging
+
+#[test]
+fn publish_replaces_existing_target() {
+    let fx = fixture(config());
+    let id: VideoId = VIDEO_ID.parse().unwrap();
+    let dir = fx.storage_dir.join("staging").join(VIDEO_ID);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("out.mp4"), b"alt").unwrap();
+    let src = fx._dir.path().join("out.mp4");
+    std::fs::write(&src, b"neu").unwrap();
+
+    let (logical, sha) = publish_to_staging(&src, &fx.env.storage, &id).unwrap();
+    assert_eq!(logical.as_str(), format!("staging/{VIDEO_ID}/out.mp4"));
+    assert_eq!(std::fs::read(dir.join("out.mp4")).unwrap(), b"neu");
+    assert_eq!(sha.as_str().len(), 64);
+    assert_eq!(staging_files(&fx), ["out.mp4"]);
+}
+
+#[test]
+fn publish_failure_leaves_no_part_and_no_target() {
+    let fx = fixture(config());
+    let id: VideoId = VIDEO_ID.parse().unwrap();
+    let missing = fx._dir.path().join("gibt-es-nicht.mp4");
+    let err = publish_to_staging(&missing, &fx.env.storage, &id).unwrap_err();
+    assert!(matches!(err, JobError::Io(_)), "{err}");
+    assert!(staging_files(&fx).is_empty());
+}

@@ -7,11 +7,13 @@
 //! - [`mapping`] – MP4-Regeln (6.5)
 //! - [`runner`] – Ausführung mit Pipes, Fortschritt, Abbruch
 //! - [`verify`] – Verifikation der Ergebnisdatei (6.6)
+//! - [`job`] – Job-Ablauf ohne NATS: Planen → Encoding → Verifikation → `staging/`
 //! - [`capabilities`] – Welche Werkzeuge/Encoder gibt es auf dieser Maschine?
 
 pub mod backend;
 pub mod capabilities;
 pub mod config;
+pub mod job;
 pub mod mapping;
 pub mod plan;
 pub mod probe_ext;
