@@ -1,0 +1,353 @@
+//! Integrationstests der Service-Laufzeit gegen einen echten `nats-server` (Issue #84).
+
+#[path = "support/nats_server.rs"]
+mod nats_server;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use futures::StreamExt;
+use nats_server::NatsServer;
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+use ulid::Ulid;
+use vp_common::generated::{HashRequestedV1, ServiceName, ServicePauseV1, ServiceResumeV1};
+use vp_common::message::Message;
+use vp_common::nats::{
+    ConsumerSpec, EventContext, HandlerError, MemoryProcessedStore, NatsConfig, Source,
+    StreamSetup, get_or_create_consumer, run_consumer_gated,
+};
+use vp_common::runtime::{Runtime, RuntimeArgs, ServiceInfo};
+
+const BASE: &str = "https://schemas.video-pipeline.invalid/";
+
+macro_rules! server {
+    () => {
+        match NatsServer::start() {
+            Some(s) => s,
+            None => return,
+        }
+    };
+}
+
+fn schemas() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas")
+}
+
+fn read_json(rel: &str) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(schemas().join(rel)).unwrap()).unwrap()
+}
+
+/// Validatoren für Umschlag und Heartbeat-Payload.
+struct Validators {
+    envelope: jsonschema::Validator,
+    heartbeat: jsonschema::Validator,
+}
+
+fn validators() -> Validators {
+    let mut registry = jsonschema::Registry::new();
+    for rel in [
+        "envelope.schema.json",
+        "defs/ulid.schema.json",
+        "defs/service-name.schema.json",
+        "defs/encode-profile.schema.json",
+    ] {
+        registry = registry
+            .add(format!("{BASE}{rel}"), read_json(rel))
+            .unwrap();
+    }
+    let registry = registry.prepare().unwrap();
+    let mut hb = read_json("events/service.heartbeat.v1.schema.json");
+    hb["$id"] = format!("{BASE}events/service.heartbeat.v1.schema.json").into();
+    Validators {
+        envelope: jsonschema::options()
+            .with_registry(&registry)
+            .build(&json!({ "$ref": format!("{BASE}envelope.schema.json") }))
+            .unwrap(),
+        heartbeat: jsonschema::options()
+            .with_registry(&registry)
+            .build(&hb)
+            .unwrap(),
+    }
+}
+
+fn assert_valid(v: &jsonschema::Validator, value: &Value) {
+    let errors: Vec<String> = v.iter_errors(value).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{errors:#?}\n{value:#}");
+}
+
+fn info() -> ServiceInfo {
+    ServiceInfo {
+        service: ServiceName::Encoder,
+        version: "0.0.0-test",
+        stream_setup: StreamSetup::CreateOnly,
+    }
+}
+
+fn args() -> RuntimeArgs {
+    RuntimeArgs {
+        storage_root: None,
+        heartbeat_interval_s: 1,
+    }
+}
+
+async fn start(server: &NatsServer, host: &str) -> Runtime {
+    Runtime::start_with(
+        info(),
+        args(),
+        NatsConfig::new(server.url(), "test"),
+        Source::new("encoder", host).unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
+/// Abonnement auf alle Heartbeats; Roundtrip zum Server stellt sicher, dass es aktiv ist.
+async fn heartbeats(server: &NatsServer) -> (async_nats::Client, async_nats::Subscriber) {
+    let client = async_nats::connect(server.url()).await.unwrap();
+    let sub = client.subscribe("vp.service.heartbeat").await.unwrap();
+    async_nats::jetstream::new(client.clone())
+        .query_account()
+        .await
+        .unwrap();
+    (client, sub)
+}
+
+/// Nächster Heartbeat (Umschlag validiert), dessen `data` das Prädikat erfüllt.
+async fn next_heartbeat(
+    sub: &mut async_nats::Subscriber,
+    timeout: Duration,
+    mut pred: impl FnMut(&Value) -> bool,
+) -> Value {
+    let v = validators();
+    tokio::time::timeout(timeout, async {
+        loop {
+            let msg = sub.next().await.expect("subscription ended");
+            let env: Value = serde_json::from_slice(&msg.payload).unwrap();
+            assert_valid(&v.envelope, &env);
+            assert_valid(&v.heartbeat, &env["data"]);
+            if pred(&env["data"]) {
+                return env["data"].clone();
+            }
+        }
+    })
+    .await
+    .expect("erwarteter Heartbeat blieb aus")
+}
+
+fn pause_cmd(service: &str, instance: Option<&str>) -> ServicePauseV1 {
+    let mut v = json!({ "service": service, "requested_by": "tester", "reason": "test" });
+    if let Some(i) = instance {
+        v["instance"] = i.into();
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+fn resume_cmd(service: &str, instance: Option<&str>) -> ServiceResumeV1 {
+    let mut v = json!({ "service": service, "requested_by": "tester" });
+    if let Some(i) = instance {
+        v["instance"] = i.into();
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+async fn eventually(what: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !cond() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Zeitüberschreitung: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test]
+async fn heartbeat_sent_after_start() {
+    let server = server!();
+    let (_c, mut sub) = heartbeats(&server).await;
+    let rt = start(&server, "macmini").await;
+    // Intervall 1 s: innerhalb von 2 Intervallen muss ein Heartbeat da sein.
+    let hb = next_heartbeat(&mut sub, Duration::from_secs(2), |_| true).await;
+    assert_eq!(hb["service"], "encoder");
+    assert_eq!(hb["instance"], "encoder@macmini");
+    assert_eq!(hb["host"], "macmini");
+    assert_eq!(hb["version"], "0.0.0-test");
+    assert_eq!(hb["interval_s"], 1.0);
+    rt.shutdown.cancel();
+    rt.run_until_shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pause_and_resume_change_status() {
+    let server = server!();
+    let (_c, mut sub) = heartbeats(&server).await;
+    let rt = start(&server, "macmini").await;
+    let gate = rt.pause_gate();
+    next_heartbeat(&mut sub, Duration::from_secs(3), |d| {
+        d["status"] == "running"
+    })
+    .await;
+
+    // Andere Instanz, anderer Service: keine Wirkung.
+    let ctx = EventContext::origin();
+    rt.publisher
+        .publish(&pause_cmd("encoder", Some("encoder@other")), &ctx)
+        .await
+        .unwrap();
+    rt.publisher
+        .publish(&pause_cmd("sorter", None), &ctx)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!gate.is_paused());
+
+    // Ohne Instanz: gilt für alle Instanzen des Services.
+    rt.publisher
+        .publish(&pause_cmd("encoder", None), &ctx)
+        .await
+        .unwrap();
+    next_heartbeat(&mut sub, Duration::from_secs(3), |d| {
+        d["status"] == "paused"
+    })
+    .await;
+    assert!(gate.is_paused());
+
+    rt.publisher
+        .publish(&resume_cmd("encoder", Some("encoder@macmini")), &ctx)
+        .await
+        .unwrap();
+    next_heartbeat(&mut sub, Duration::from_secs(3), |d| {
+        d["status"] == "running"
+    })
+    .await;
+    assert!(!gate.is_paused());
+    rt.shutdown.cancel();
+    rt.run_until_shutdown().await.unwrap();
+}
+
+fn hash_job() -> HashRequestedV1 {
+    let example = read_json("examples/hash.requested.v1.json");
+    let mut data = example["data"].clone();
+    data["video_id"] = Ulid::generate().to_string().into();
+    serde_json::from_value(data).unwrap()
+}
+
+#[tokio::test]
+async fn gated_consumer_stops_and_resumes() {
+    let server = server!();
+    let rt = start(&server, "macmini").await;
+    let gate = rt.pause_gate();
+    let spec = ConsumerSpec {
+        ack_wait: Duration::from_secs(5),
+        backoff: vec![],
+        ..ConsumerSpec::work_queue("encoder-test", HashRequestedV1::SUBJECT)
+    };
+    let consumer = get_or_create_consumer(&rt.js, &spec).await.unwrap();
+
+    let started = Arc::new(AtomicUsize::new(0));
+    let finished = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(Notify::new());
+    let stop = CancellationToken::new();
+    let task = {
+        let (started, finished, release, stop) = (
+            started.clone(),
+            finished.clone(),
+            release.clone(),
+            stop.clone(),
+        );
+        tokio::spawn(async move {
+            let store = MemoryProcessedStore::new(100);
+            run_consumer_gated::<HashRequestedV1, _, _, _>(
+                consumer,
+                &store,
+                move |_msg, _d| {
+                    let (started, finished, release) =
+                        (started.clone(), finished.clone(), release.clone());
+                    async move {
+                        started.fetch_add(1, Ordering::SeqCst);
+                        release.notified().await;
+                        finished.fetch_add(1, Ordering::SeqCst);
+                        Ok::<(), HandlerError>(())
+                    }
+                },
+                stop,
+                1,
+                gate,
+            )
+            .await
+            .unwrap();
+        })
+    };
+
+    let ctx = EventContext::origin();
+    rt.publisher.publish(&hash_job(), &ctx).await.unwrap();
+    eventually("erster Handler gestartet", || {
+        started.load(Ordering::SeqCst) == 1
+    })
+    .await;
+
+    // Pause, während der Handler läuft: er wird zu Ende geführt.
+    let gate = rt.pause_gate();
+    rt.publisher
+        .publish(&pause_cmd("encoder", None), &ctx)
+        .await
+        .unwrap();
+    eventually("pausiert", || gate.is_paused()).await;
+    release.notify_one();
+    eventually("erster Handler beendet", || {
+        finished.load(Ordering::SeqCst) == 1
+    })
+    .await;
+
+    // Während der Pause wird nichts Neues begonnen.
+    rt.publisher.publish(&hash_job(), &ctx).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+
+    // Nach Resume geht es weiter.
+    rt.publisher
+        .publish(&resume_cmd("encoder", None), &ctx)
+        .await
+        .unwrap();
+    eventually("zweiter Handler gestartet", || {
+        started.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    release.notify_one();
+    eventually("zweiter Handler beendet", || {
+        finished.load(Ordering::SeqCst) == 2
+    })
+    .await;
+
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
+    rt.shutdown.cancel();
+    rt.run_until_shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_sends_stopping() {
+    let server = server!();
+    let (_c, mut sub) = heartbeats(&server).await;
+    let rt = start(&server, "macmini").await;
+    next_heartbeat(&mut sub, Duration::from_secs(3), |d| {
+        d["status"] == "running"
+    })
+    .await;
+    rt.shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(10), rt.run_until_shutdown())
+        .await
+        .expect("run_until_shutdown kehrt zurück")
+        .unwrap();
+    next_heartbeat(&mut sub, Duration::from_secs(2), |d| {
+        d["status"] == "stopping"
+    })
+    .await;
+}

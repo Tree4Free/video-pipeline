@@ -14,6 +14,8 @@ pub struct Cli {
     pub command: Option<Command>,
     #[command(flatten)]
     pub server: ServerArgs,
+    #[command(flatten)]
+    pub runtime: vp_common::runtime::RuntimeArgs,
 }
 
 #[derive(Debug, Subcommand)]

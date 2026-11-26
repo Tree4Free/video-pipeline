@@ -1,0 +1,345 @@
+//! Gemeinsame Laufzeit aller Rust-Services (Design-Doc 4.4, 9).
+//!
+//! Startablauf von [`Runtime::start`]:
+//!
+//! 1. NATS-Verbindung aus `VP_NATS_*` ([`NatsConfig::from_env`]), Instanzname
+//!    `<service>@<host>` aus `VP_INSTANCE`/`HOSTNAME` ([`Source::from_env`])
+//! 2. JetStream-Streams sicherstellen ([`ensure_streams`])
+//! 3. `storage_root` prüfen (`VP_STORAGE_ROOT`, optional)
+//! 4. Signalbehandlung: SIGTERM/SIGINT lösen `shutdown` aus
+//! 5. Heartbeat-Task (Status `starting`, nach erfolgreichem Start `running`) und die
+//!    Consumer für `vp.service.pause`/`vp.service.resume` (siehe [`crate::pause`])
+//!
+//! [`Runtime::run_until_shutdown`] wartet auf das Ende, sendet einen letzten Heartbeat mit
+//! `stopping` und leert die Verbindung.
+//!
+//! | Variable | Bedeutung | Default |
+//! |---|---|---|
+//! | `VP_NATS_URL` | NATS-Server | `nats://127.0.0.1:4222` |
+//! | `VP_NATS_USER`, `VP_NATS_PASSWORD` | Zugangsdaten (nur zusammen) | – |
+//! | `VP_NATS_CA_FILE` | CA-Zertifikat für `tls://` | – |
+//! | `VP_STORAGE_ROOT` | Wurzel der Medienablage | – |
+//! | `VP_INSTANCE` | Host-Teil des Instanznamens | `HOSTNAME`, `/etc/hostname` |
+//! | `VP_HEARTBEAT_INTERVAL_S` | Heartbeat-Abstand in Sekunden | `10` |
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_nats::jetstream;
+use chrono::Utc;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use crate::config::{ConfigError, ConfigWatch, ServiceConfig};
+use crate::generated::{ServiceHeartbeatV1Capabilities, ServiceName};
+use crate::heartbeat::{ServiceState, build_heartbeat};
+use crate::nats::{
+    ConsumerSpec, EventContext, MemoryProcessedStore, NatsConfig, NatsError, Publisher, Source,
+    StreamSetup, connect, ensure_streams, get_or_create_consumer, run_consumer, wait_connected,
+};
+use crate::paths::{PathError, StorageRoot};
+use crate::pause::{PauseGate, Target};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Gemeinsame Kommandozeilen-/Env-Optionen; per `#[command(flatten)]` in die CLI des Services.
+/// Die NATS-Verbindung kommt aus [`NatsConfig::from_env`], die Instanz aus [`Source::from_env`].
+#[derive(Debug, Clone, clap::Args)]
+pub struct RuntimeArgs {
+    /// Wurzel der Medienablage (`storage_root`).
+    #[arg(long, env = "VP_STORAGE_ROOT")]
+    pub storage_root: Option<PathBuf>,
+    /// Abstand der Heartbeats in Sekunden.
+    #[arg(long, env = "VP_HEARTBEAT_INTERVAL_S", default_value_t = 10)]
+    pub heartbeat_interval_s: u64,
+}
+
+/// Statische Angaben des Services.
+#[derive(Debug, Clone)]
+pub struct ServiceInfo {
+    pub service: ServiceName,
+    pub version: &'static str,
+    pub stream_setup: StreamSetup,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeError {
+    #[error(transparent)]
+    Nats(#[from] NatsError),
+    #[error(transparent)]
+    Path(#[from] PathError),
+    #[error(transparent)]
+    ConfigWatch(#[from] ConfigError),
+    #[error("{0}")]
+    Config(String),
+}
+
+/// Zugriff auf den Gesundheitszustand (`degraded` mit Grund).
+#[derive(Clone)]
+pub struct HealthHandle {
+    state: Arc<ServiceState>,
+}
+
+impl HealthHandle {
+    /// `Some(grund)` setzt `degraded`, `None` hebt es auf.
+    pub fn set_degraded(&self, reason: Option<String>) {
+        self.state.set_degraded(reason);
+    }
+}
+
+/// Zählt einen laufenden Job in `load.active_jobs`; `Drop` zählt zurück.
+#[must_use = "der Guard zählt den Job nur, solange er lebt"]
+pub struct ActiveJobGuard {
+    state: Arc<ServiceState>,
+}
+
+impl ActiveJobGuard {
+    pub(crate) fn new(state: Arc<ServiceState>) -> Self {
+        state.job_started();
+        Self { state }
+    }
+}
+
+impl Drop for ActiveJobGuard {
+    fn drop(&mut self) {
+        self.state.job_finished();
+    }
+}
+
+/// Laufende Instanz eines Services.
+pub struct Runtime {
+    pub client: async_nats::Client,
+    pub js: jetstream::Context,
+    pub publisher: Publisher,
+    pub source: Source,
+    pub storage_root: Option<StorageRoot>,
+    /// Wird bei SIGTERM/SIGINT ausgelöst; Services beenden daran ihre Schleifen.
+    pub shutdown: CancellationToken,
+    state: Arc<ServiceState>,
+    heartbeat_task: JoinHandle<()>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl Runtime {
+    /// Startet mit NATS-Konfiguration und Instanzname aus der Umgebung.
+    pub async fn start(info: ServiceInfo, args: RuntimeArgs) -> Result<Self, RuntimeError> {
+        let service = info.service.to_string();
+        let source = Source::from_env(&service)?;
+        let nats_cfg = NatsConfig::from_env(&service)?;
+        Self::start_with(info, args, nats_cfg, source).await
+    }
+
+    /// Wie [`Runtime::start`] mit expliziter Konfiguration (Tests, eingebettete Nutzung).
+    pub async fn start_with(
+        info: ServiceInfo,
+        args: RuntimeArgs,
+        nats_cfg: NatsConfig,
+        source: Source,
+    ) -> Result<Self, RuntimeError> {
+        let service = info.service.to_string();
+        let client = connect(&nats_cfg).await?;
+        wait_connected(&client, CONNECT_TIMEOUT).await?;
+        let js = jetstream::new(client.clone());
+        ensure_streams(&js, info.stream_setup).await?;
+        let storage_root = args.storage_root.map(StorageRoot::new).transpose()?;
+        let publisher = Publisher::new(client.clone(), source.clone());
+
+        let shutdown = CancellationToken::new();
+        let state = Arc::new(ServiceState::default());
+        let instance: Arc<str> = source.as_str().into();
+        let mut tasks = vec![spawn_signal_handler(shutdown.clone())];
+
+        let target = Target {
+            service: info.service,
+            instance: instance.clone(),
+            state: state.clone(),
+        };
+        for subject in ["vp.service.pause", "vp.service.resume"] {
+            let spec = ConsumerSpec::broadcast(&service, &instance, subject);
+            let consumer = get_or_create_consumer(&js, &spec).await?;
+            tasks.push(spawn_command_consumer(
+                consumer,
+                subject,
+                target.clone(),
+                shutdown.clone(),
+            ));
+        }
+
+        let interval = Duration::from_secs(args.heartbeat_interval_s.max(1));
+        let heartbeat_task = tokio::spawn(heartbeat_loop(
+            info,
+            publisher.clone(),
+            instance.clone(),
+            interval,
+            state.clone(),
+            shutdown.clone(),
+        ));
+        state.set_running();
+        tracing::info!(instance = %instance, "service runtime started");
+
+        Ok(Self {
+            client,
+            js,
+            publisher,
+            source,
+            storage_root,
+            shutdown,
+            state,
+            heartbeat_task,
+            tasks,
+        })
+    }
+
+    /// Instanzname `<service>@<host>`.
+    pub fn instance(&self) -> &str {
+        self.source.as_str()
+    }
+
+    pub fn require_storage_root(&self) -> Result<&StorageRoot, RuntimeError> {
+        self.storage_root
+            .as_ref()
+            .ok_or_else(|| RuntimeError::Config("VP_STORAGE_ROOT ist nicht gesetzt".into()))
+    }
+
+    pub async fn config_watch<C: ServiceConfig>(&self) -> Result<ConfigWatch<C>, RuntimeError> {
+        Ok(ConfigWatch::start(self.js.clone()).await?)
+    }
+
+    pub fn pause_gate(&self) -> PauseGate {
+        PauseGate::new(self.state.subscribe_paused())
+    }
+
+    pub fn health(&self) -> HealthHandle {
+        HealthHandle {
+            state: self.state.clone(),
+        }
+    }
+
+    pub fn set_capabilities(&self, caps: ServiceHeartbeatV1Capabilities) {
+        self.state.set_capabilities(caps);
+    }
+
+    pub fn job_guard(&self) -> ActiveJobGuard {
+        ActiveJobGuard::new(self.state.clone())
+    }
+
+    /// Wartet auf `shutdown`, sendet den letzten Heartbeat (`stopping`) und leert die Verbindung.
+    pub async fn run_until_shutdown(self) -> Result<(), RuntimeError> {
+        self.shutdown.cancelled().await;
+        tracing::info!("shutting down");
+        self.state.set_stopping();
+        join_or_abort(self.heartbeat_task).await;
+        for task in self.tasks {
+            join_or_abort(task).await;
+        }
+        self.client
+            .flush()
+            .await
+            .map_err(|e| NatsError::Publish(e.to_string()))?;
+        Ok(())
+    }
+}
+
+async fn join_or_abort(mut task: JoinHandle<()>) {
+    if tokio::time::timeout(TASK_JOIN_TIMEOUT, &mut task)
+        .await
+        .is_err()
+    {
+        task.abort();
+    }
+}
+
+fn spawn_signal_handler(shutdown: CancellationToken) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        wait_for_signal().await;
+        shutdown.cancel();
+    })
+}
+
+#[cfg(unix)]
+async fn wait_for_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+    tokio::select! {
+        _ = term.recv() => {},
+        _ = tokio::signal::ctrl_c() => {},
+    }
+}
+
+#[cfg(not(unix))]
+async fn wait_for_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+fn spawn_command_consumer(
+    consumer: async_nats::jetstream::consumer::PullConsumer,
+    subject: &'static str,
+    target: Target,
+    shutdown: CancellationToken,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let store = MemoryProcessedStore::new(1000);
+        let res = if subject == "vp.service.pause" {
+            run_consumer(
+                consumer,
+                &store,
+                |msg, _| {
+                    let t = target.clone();
+                    async move { t.on_pause(msg).await }
+                },
+                shutdown,
+            )
+            .await
+        } else {
+            run_consumer(
+                consumer,
+                &store,
+                |msg, _| {
+                    let t = target.clone();
+                    async move { t.on_resume(msg).await }
+                },
+                shutdown,
+            )
+            .await
+        };
+        if let Err(e) = res {
+            tracing::error!(subject, error = %e, "command consumer ended");
+        }
+    })
+}
+
+async fn heartbeat_loop(
+    info: ServiceInfo,
+    publisher: Publisher,
+    instance: Arc<str>,
+    interval: Duration,
+    state: Arc<ServiceState>,
+    shutdown: CancellationToken,
+) {
+    let host = instance
+        .split_once('@')
+        .map_or(&*instance, |(_, h)| h)
+        .to_string();
+    let started_at = Utc::now();
+    let ctx = EventContext::origin().with_subject(format!("service/{instance}"));
+    let send = || async {
+        let hb = build_heartbeat(&info, &instance, &host, started_at, interval, &state);
+        if let Err(e) = publisher.publish(&hb, &ctx).await {
+            tracing::warn!(error = %e, "heartbeat not sent");
+        }
+    };
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => break,
+            _ = ticker.tick() => send().await,
+            _ = state.wake.notified() => send().await,
+        }
+    }
+    state.set_stopping();
+    send().await;
+}

@@ -18,7 +18,7 @@ pub mod streams;
 pub use connect::{NatsConfig, connect, wait_connected};
 pub use consumer::{
     ConsumerSpec, Delivery, HandlerError, consumer_name, get_or_create_consumer,
-    instance_consumer_name, run_consumer, run_consumer_with,
+    instance_consumer_name, run_consumer, run_consumer_gated, run_consumer_with,
 };
 pub use decode::{DecodeError, Incoming, Upgrade, decode, decode_with_previous};
 pub use envelope::{EventContext, Source, build_envelope};

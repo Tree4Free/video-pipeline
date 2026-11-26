@@ -22,6 +22,7 @@ use super::processed::ProcessedStore;
 use super::streams::stream_for_subject;
 use super::{NatsError, js_err};
 use crate::message::Message;
+use crate::pause::PauseGate;
 
 pub const DEFAULT_ACK_WAIT: Duration = Duration::from_secs(30);
 pub const DEFAULT_MAX_DELIVER: i64 = 10;
@@ -257,6 +258,58 @@ where
         })
         .await;
     Ok(())
+}
+
+/// Wie [`run_consumer_with`], aber mit Pause: Solange `gate` pausiert, werden keine neuen
+/// Nachrichten verarbeitet. Beim Pausieren laufen begonnene Handler zu Ende, der Nachrichtenstrom
+/// wird geschlossen (vorab geholte, noch nicht begonnene Nachrichten – höchstens `max_concurrent`
+/// – werden nach `ack_wait` erneut zugestellt); nach dem Fortsetzen wird er neu geöffnet.
+pub async fn run_consumer_gated<M, H, Fut, S>(
+    consumer: PullConsumer,
+    store: &S,
+    handler: H,
+    shutdown: CancellationToken,
+    max_concurrent: usize,
+    mut gate: PauseGate,
+) -> Result<(), NatsError>
+where
+    M: Message,
+    H: Fn(Incoming<M>, Delivery) -> Fut,
+    Fut: Future<Output = Result<(), HandlerError>>,
+    S: ProcessedStore,
+{
+    loop {
+        tokio::select! {
+            _ = gate.wait_until_running() => {}
+            _ = shutdown.cancelled() => return Ok(()),
+        }
+        if shutdown.is_cancelled() {
+            return Ok(());
+        }
+        let stop = shutdown.child_token();
+        let mut watcher_gate = gate.clone();
+        let watcher_stop = stop.clone();
+        let watcher = async move {
+            tokio::select! {
+                _ = watcher_gate.wait_until_paused() => watcher_stop.cancel(),
+                _ = watcher_stop.cancelled() => {}
+            }
+        };
+        let (res, ()) = tokio::join!(
+            run_consumer_with(
+                consumer.clone(),
+                store,
+                &handler,
+                stop.clone(),
+                max_concurrent
+            ),
+            watcher
+        );
+        res?;
+        if shutdown.is_cancelled() {
+            return Ok(());
+        }
+    }
 }
 
 struct Params {

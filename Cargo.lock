@@ -3069,6 +3069,10 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "vp-analyzer"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "async-nats",
+ "clap",
+ "futures",
  "notify",
  "serde",
  "serde_json",
@@ -3107,7 +3111,6 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
- "tracing-subscriber",
  "ulid",
  "vp-common",
 ]
@@ -3131,6 +3134,7 @@ version = "0.1.0"
 dependencies = [
  "async-nats",
  "chrono",
+ "clap",
  "futures",
  "jsonschema 0.63.1",
  "regress",
@@ -3150,6 +3154,10 @@ dependencies = [
 name = "vp-encoder"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "async-nats",
+ "clap",
+ "futures",
  "serde",
  "serde_json",
  "tempfile",
@@ -3163,9 +3171,15 @@ dependencies = [
 name = "vp-sorter"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "async-nats",
+ "clap",
+ "futures",
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
  "unicode-normalization",
  "vp-common",
 ]
