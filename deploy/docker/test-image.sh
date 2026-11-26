@@ -5,7 +5,7 @@
 #
 # <service>: analyzer | encoder | sorter | catalog | hash-service
 #
-# Geprüft wird: Start des Stubs, feste UID/GID, Größe der Rust-Images ohne FFmpeg,
+# Geprüft wird: Start des Binaries (`--version`), feste UID/GID, Größe der Rust-Images ohne FFmpeg,
 # vorhandene Werkzeuge (ffmpeg/ffprobe/SvtAv1EncApp) samt kurzem Test-Encode,
 # importierbare Hash-Bibliotheken und VAAPI-Unterstützung von FFmpeg.
 set -euo pipefail
@@ -60,7 +60,9 @@ fi
 
 case "$service" in
   analyzer | encoder | sorter)
-    check_output "Stub startet" "vp-${service}" run "$image"
+    # Der Service braucht NATS und endet sonst nach dem Verbindungs-Timeout; `--version`
+    # prüft, dass das Binary im Image startet (der echte Start ist in den Smoke-Tests, #84).
+    check_output "Binary startet" "vp-${service} " run "$image" --version
     ;;
   catalog)
     # Ohne VP_CATALOG_PASSWORD_HASH muss der Server bewusst abbrechen.

@@ -14,6 +14,7 @@ use crate::api::auth::{Auth, AuthConfig};
 use crate::api::{self, AppState};
 use crate::db;
 use config::ServerConfig;
+use tokio_util::sync::CancellationToken;
 
 /// Erzeugt einen argon2id-PHC-String aus dem Passwort (ohne Zeilenende).
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
@@ -35,8 +36,9 @@ pub fn hash_password_from_stdin() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Öffnet die Datenbank und bedient HTTP bis SIGTERM/SIGINT.
-pub async fn run(config: ServerConfig) -> anyhow::Result<()> {
+/// Öffnet die Datenbank und bedient HTTP, bis `shutdown` ausgelöst wird (Signale behandelt
+/// die gemeinsame Laufzeit).
+pub async fn run(config: ServerConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
     if let Some(parent) = config.db.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
@@ -69,17 +71,7 @@ pub async fn run(config: ServerConfig) -> anyhow::Result<()> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move { shutdown.cancelled().await })
     .await?;
     Ok(())
-}
-
-async fn shutdown_signal() {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
-    tokio::select! {
-        _ = term.recv() => {},
-        _ = tokio::signal::ctrl_c() => {},
-    }
-    tracing::info!("shutting down");
 }

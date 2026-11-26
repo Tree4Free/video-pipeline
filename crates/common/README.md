@@ -1,3 +1,30 @@
 # vp-common
 
 Gemeinsame Bausteine aller Rust-Services (Design-Doc 3.4): Event-Umschlag, NATS/JetStream-Anbindung, Config-Watch auf `vp-config`, Heartbeat, Pfad-Mapping (`storage_root`), Logging.
+
+## Service-Laufzeit (`runtime`, `heartbeat`, `pause`)
+
+Alle Rust-Services starten über `Runtime::start(ServiceInfo, RuntimeArgs)` und enden mit
+`run_until_shutdown()`. Ablauf: NATS verbinden → Streams sicherstellen (`CreateOnly`, Catalog:
+`CreateOrUpdate`) → `storage_root` prüfen → SIGTERM/SIGINT auf `shutdown` abbilden →
+Heartbeat und Pause/Resume-Consumer starten. Beim Beenden geht ein letzter Heartbeat mit
+`stopping` raus, danach wird die Verbindung geleert.
+
+| Variable | Bedeutung | Default |
+|---|---|---|
+| `VP_NATS_URL` | NATS-Server | `nats://127.0.0.1:4222` |
+| `VP_NATS_USER`, `VP_NATS_PASSWORD` | Zugangsdaten (nur zusammen) | – |
+| `VP_NATS_CA_FILE` | CA-Zertifikat für `tls://` | – |
+| `VP_STORAGE_ROOT` | Wurzel der Medienablage | – |
+| `VP_INSTANCE` | Host-Teil des Instanznamens `<service>@<host>` | `HOSTNAME`, `/etc/hostname` |
+| `VP_HEARTBEAT_INTERVAL_S` | Heartbeat-Abstand | `10` |
+
+**Heartbeat:** Status-Priorität `stopping` > `starting` > `paused` > `degraded` > `running`.
+`status_detail` nur bei `degraded` (`Runtime::health().set_degraded(Some(grund))`),
+`load.active_jobs` zählt `Runtime::job_guard()`.
+
+**Pause/Resume:** `vp.service.pause`/`vp.service.resume` gelten für die Instanz, wenn `service`
+passt und `instance` fehlt oder `<service>@<host>` entspricht. Das Command setzt den Status und
+löst sofort einen Heartbeat aus. Consumer, die `run_consumer_gated` mit `Runtime::pause_gate()`
+nutzen, beginnen während der Pause keine neuen Nachrichten; laufende Handler werden beendet.
+**Die Pause gilt nur zur Laufzeit** – nach einem Neustart läuft die Instanz wieder.
