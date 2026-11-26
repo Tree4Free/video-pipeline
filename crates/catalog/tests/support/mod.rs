@@ -16,9 +16,12 @@ use tower::ServiceExt;
 use vp_catalog::api::auth::{Auth, AuthConfig, Clock};
 use vp_catalog::api::commands::{BoxFuture, CommandPublisher};
 use vp_catalog::api::{self, AppState};
+use vp_catalog::db::videos::StuckPolicy;
 use vp_catalog::db::{self, Writer};
+use vp_catalog::thumbnails::{FrameExtractor, FrameFuture, ThumbnailService};
 use vp_common::generated::Envelope;
 use vp_common::nats::NatsError;
+use vp_common::paths::StorageRoot;
 
 pub const USER: &str = "admin";
 pub const PASSWORD: &str = "correct horse";
@@ -36,6 +39,28 @@ impl TestClock {
     fn as_clock(&self) -> Clock {
         let secs = Arc::clone(&self.0);
         Arc::new(move || UNIX_EPOCH + Duration::from_secs(secs.load(Ordering::SeqCst)))
+    }
+}
+
+/// Ersatz für ffmpeg: liefert ein Mini-JPEG und zählt die Aufrufe.
+#[derive(Default)]
+pub struct MockExtractor {
+    pub calls: std::sync::atomic::AtomicUsize,
+}
+
+impl FrameExtractor for MockExtractor {
+    fn extract<'a>(&'a self, _: &'a std::path::Path, _: f64, _: u32) -> FrameFuture<'a> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(vec![0xFF, 0xD8, 0xFF, 0xD9]) })
+    }
+}
+
+/// Simuliert eine ffmpeg-Zeitüberschreitung.
+pub struct TimeoutExtractor;
+
+impl FrameExtractor for TimeoutExtractor {
+    fn extract<'a>(&'a self, _: &'a std::path::Path, _: f64, _: u32) -> FrameFuture<'a> {
+        Box::pin(async { Err(vp_catalog::thumbnails::ThumbError::Timeout) })
     }
 }
 
@@ -77,24 +102,51 @@ pub struct TestApp {
     pub router: Router,
     pub writer: Writer,
     pub clock: TestClock,
+    pub extractor: Arc<MockExtractor>,
     pub publisher: Arc<MockPublisher>,
+    _thumb_dir: tempfile::TempDir,
 }
 
 pub fn test_app() -> TestApp {
-    test_app_with_web(None)
+    build_app(None, None, None, None)
 }
 
 pub fn test_app_with_web(web_dir: Option<std::path::PathBuf>) -> TestApp {
-    build_app(web_dir, None)
+    build_app(web_dir, None, None, None)
 }
 
 /// App mit eigenem Command-Publisher (z. B. echtes NATS); `TestApp::publisher` bleibt leer.
 pub fn test_app_with_commands(commands: Arc<dyn CommandPublisher>) -> TestApp {
-    build_app(None, Some(commands))
+    build_app(None, None, None, Some(commands))
+}
+
+/// App mit Medienwurzel `storage_root` für die Vorschaubilder.
+pub fn test_app_with_storage(storage_root: &std::path::Path) -> TestApp {
+    build_app(
+        None,
+        Some(StorageRoot::new(storage_root).unwrap()),
+        None,
+        None,
+    )
+}
+
+/// Wie [`test_app_with_storage`], aber mit eigenem Extractor (`TestApp::extractor` zählt dann nicht).
+pub fn test_app_with_storage_extractor(
+    storage_root: &std::path::Path,
+    extractor: Arc<dyn FrameExtractor>,
+) -> TestApp {
+    build_app(
+        None,
+        Some(StorageRoot::new(storage_root).unwrap()),
+        Some(extractor),
+        None,
+    )
 }
 
 fn build_app(
     web_dir: Option<std::path::PathBuf>,
+    storage_root: Option<StorageRoot>,
+    custom: Option<Arc<dyn FrameExtractor>>,
     commands: Option<Arc<dyn CommandPublisher>>,
 ) -> TestApp {
     let (writer, readers) = db::open_in_memory(2).unwrap();
@@ -123,15 +175,23 @@ fn build_app(
         },
         clock.as_clock(),
     );
+    let extractor = Arc::new(MockExtractor::default());
     let publisher = Arc::new(MockPublisher {
         source: vp_common::nats::Source::new("catalog", "testhost").unwrap(),
         sent: Default::default(),
         fail: Default::default(),
     });
+    let thumb_dir = tempfile::tempdir().unwrap();
     let state = AppState {
         readers: Arc::new(readers),
         auth: Arc::new(auth),
         started_at: std::time::Instant::now(),
+        thumbnails: Arc::new(ThumbnailService::new(
+            custom.unwrap_or_else(|| extractor.clone()),
+            thumb_dir.path().to_owned(),
+            storage_root,
+        )),
+        stuck_policy: Arc::new(StuckPolicy::default()),
         commands: commands.unwrap_or_else(|| publisher.clone()),
         idempotency: Arc::default(),
     };
@@ -139,7 +199,9 @@ fn build_app(
         router: api::router(state, web_dir),
         writer,
         clock,
+        extractor,
         publisher,
+        _thumb_dir: thumb_dir,
     }
 }
 
@@ -308,7 +370,6 @@ pub fn check(api: &OpenApi, operation_id: &str, r: &Resp, status: StatusCode) ->
     api.validate_response(operation_id, status.as_u16(), &body);
     body
 }
-
 // ───────────────────────────── Command-Validierung ─────────────────────────────
 
 const SCHEMA_BASE: &str = "https://schemas.video-pipeline.invalid/";

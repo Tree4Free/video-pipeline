@@ -13,8 +13,11 @@ use argon2::password_hash::{PasswordHasher, SaltString};
 use crate::api::auth::{Auth, AuthConfig};
 use crate::api::{self, AppState};
 use crate::db;
+use crate::db::videos::StuckPolicy;
+use crate::thumbnails::{FfmpegExtractor, ThumbnailService};
 use config::ServerConfig;
 use tokio_util::sync::CancellationToken;
+use vp_common::paths::StorageRoot;
 
 /// Erzeugt einen argon2id-PHC-String aus dem Passwort (ohne Zeilenende).
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
@@ -40,6 +43,7 @@ pub fn hash_password_from_stdin() -> anyhow::Result<()> {
 /// die gemeinsame Laufzeit).
 pub async fn run(
     config: ServerConfig,
+    storage_root: Option<StorageRoot>,
     shutdown: CancellationToken,
     js: Option<async_nats::jetstream::Context>,
     publisher: Option<vp_common::nats::Publisher>,
@@ -68,6 +72,12 @@ pub async fn run(
             None => Arc::new(api::commands::UnavailableCommandPublisher::default()),
         },
         idempotency: Arc::default(),
+        thumbnails: Arc::new(ThumbnailService::new(
+            Arc::new(FfmpegExtractor::default()),
+            config.thumb_dir.clone(),
+            storage_root,
+        )),
+        stuck_policy: Arc::new(StuckPolicy::default()),
     };
     if !config.web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %config.web_dir.display(), "web UI not found; serving API only");

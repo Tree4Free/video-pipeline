@@ -94,7 +94,7 @@ const LAST_EVENT: &str = "COALESCE((SELECT MAX(e.time) FROM events e \
      WHERE e.correlation_id = videos.correlation_id), updated_at)";
 
 /// `WHERE`-Teil mit Parametern; `None`, wenn kein Zustand überwacht wird.
-fn condition(now: DateTime<Utc>, policy: &StuckPolicy) -> Option<(String, Vec<Value>)> {
+pub(crate) fn condition(now: DateTime<Utc>, policy: &StuckPolicy) -> Option<(String, Vec<Value>)> {
     let mut parts = Vec::new();
     let mut params = Vec::new();
     for (status, timeout) in policy.watched() {

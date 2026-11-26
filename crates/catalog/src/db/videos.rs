@@ -441,6 +441,14 @@ impl VideoSort {
     }
 }
 
+/// Hängend-Filter der Videosuche.
+#[derive(Debug, Clone)]
+pub struct StalledFilter {
+    pub want: bool,
+    pub now: chrono::DateTime<chrono::Utc>,
+    pub policy: StuckPolicy,
+}
+
 /// Filter für die Videosuche (Design-Doc 9, Bereich „Videos“).
 #[derive(Debug, Clone, Default)]
 pub struct VideoFilter {
@@ -461,6 +469,15 @@ pub struct VideoFilter {
     /// Exklusive Obergrenze für `created_at`.
     pub created_to: Option<String>,
     pub min_height: Option<i64>,
+    pub max_height: Option<i64>,
+    pub min_duration_s: Option<f64>,
+    pub max_duration_s: Option<f64>,
+    /// `true`: Quelle ist HDR, `false`: SDR bzw. unbekannt.
+    pub hdr: Option<bool>,
+    /// `true`: mindestens eine Warnung, `false`: keine.
+    pub has_warnings: Option<bool>,
+    /// Hängend (`true`) bzw. nicht hängend (`false`) zum Zeitpunkt `now` nach `policy`.
+    pub stalled: Option<StalledFilter>,
     pub sort: VideoSort,
     pub direction: SortDirection,
 }
@@ -511,8 +528,58 @@ impl VideoFilter {
         if let Some(h) = self.min_height {
             w.raw("COALESCE(height, src_height) >= ?", [Value::Integer(h)]);
         }
+        if let Some(h) = self.max_height {
+            w.raw("COALESCE(height, src_height) <= ?", [Value::Integer(h)]);
+        }
+        if let Some(d) = self.min_duration_s {
+            w.raw("duration_s >= ?", [Value::Real(d)]);
+        }
+        if let Some(d) = self.max_duration_s {
+            w.raw("duration_s <= ?", [Value::Real(d)]);
+        }
+        match self.hdr {
+            Some(true) => w.raw(
+                "(src_hdr IS NOT NULL AND src_hdr <> 'sdr')",
+                std::iter::empty::<Value>(),
+            ),
+            Some(false) => w.raw(
+                "(src_hdr IS NULL OR src_hdr = 'sdr')",
+                std::iter::empty::<Value>(),
+            ),
+            None => {}
+        }
+        match self.has_warnings {
+            Some(true) => w.raw(
+                "(warnings IS NOT NULL AND warnings <> '[]')",
+                std::iter::empty::<Value>(),
+            ),
+            Some(false) => w.raw(
+                "(warnings IS NULL OR warnings = '[]')",
+                std::iter::empty::<Value>(),
+            ),
+            None => {}
+        }
+        if let Some(f) = &self.stalled {
+            match (super::stalled::condition(f.now, &f.policy), f.want) {
+                (Some((cond, params)), true) => w.raw(&cond, params),
+                (Some((cond, params)), false) => w.raw(&format!("NOT {cond}"), params),
+                (None, true) => w.raw("0 = 1", std::iter::empty::<Value>()),
+                (None, false) => {}
+            }
+        }
         w
     }
+}
+
+/// Das Video, das `id` ersetzt hat (`replaced_by = id`), falls es eines gibt.
+pub fn replaced_by_target(conn: &Connection, id: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM videos WHERE replaced_by = ?1 ORDER BY id LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// Seitenweise Videosuche.
@@ -789,5 +856,88 @@ pub(crate) mod tests {
         assert_eq!(p.total, 3);
         assert_eq!(p.items.len(), 1);
         assert_eq!(p.items[0].id, b);
+    }
+    /// Drei Videos: a (720p, 30 s, SDR, ohne Warnung), b (2160p, 120 s, HDR10, Warnung),
+    /// c (ohne Probe).
+    fn probed_trio(conn: &Connection) -> (i64, i64, i64) {
+        let (a, b, c) = (add(conn, "a"), add(conn, "b"), add(conn, "c"));
+        let m = |h| MediaInfo {
+            height: Some(h),
+            ..Default::default()
+        };
+        set_source_info(conn, a, &m(720), Some("sdr"), Some(30.0), "t").unwrap();
+        set_source_info(conn, b, &m(2160), Some("HDR10"), Some(120.0), "t").unwrap();
+        set_warnings(conn, b, Some(r#"[{"code":"x","message":"y"}]"#), "t").unwrap();
+        set_warnings(conn, a, Some("[]"), "t").unwrap();
+        (a, b, c)
+    }
+
+    fn ids_of(conn: &Connection, f: &VideoFilter) -> Vec<i64> {
+        let mut f = f.clone();
+        f.direction = SortDirection::Asc;
+        list(conn, &f, PageRequest::default())
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|v| v.id)
+            .collect()
+    }
+
+    #[test]
+    fn filter_max_height() {
+        let conn = testutil::conn();
+        let (a, _, _) = probed_trio(&conn);
+        let f = VideoFilter {
+            max_height: Some(1080),
+            ..Default::default()
+        };
+        assert_eq!(ids_of(&conn, &f), [a]);
+    }
+
+    #[test]
+    fn filter_duration_range() {
+        let conn = testutil::conn();
+        let (a, b, _) = probed_trio(&conn);
+        let f = |min, max| VideoFilter {
+            min_duration_s: min,
+            max_duration_s: max,
+            ..Default::default()
+        };
+        assert_eq!(ids_of(&conn, &f(Some(60.0), None)), [b]);
+        assert_eq!(ids_of(&conn, &f(None, Some(60.0))), [a]);
+        assert_eq!(ids_of(&conn, &f(Some(30.0), Some(120.0))), [a, b]);
+    }
+
+    #[test]
+    fn filter_hdr_true_false() {
+        let conn = testutil::conn();
+        let (a, b, c) = probed_trio(&conn);
+        let f = |hdr| VideoFilter {
+            hdr,
+            ..Default::default()
+        };
+        assert_eq!(ids_of(&conn, &f(Some(true))), [b]);
+        assert_eq!(ids_of(&conn, &f(Some(false))), [a, c]);
+    }
+
+    #[test]
+    fn filter_has_warnings() {
+        let conn = testutil::conn();
+        let (a, b, c) = probed_trio(&conn);
+        let f = |w| VideoFilter {
+            has_warnings: w,
+            ..Default::default()
+        };
+        assert_eq!(ids_of(&conn, &f(Some(true))), [b]);
+        assert_eq!(ids_of(&conn, &f(Some(false))), [a, c]);
+    }
+
+    #[test]
+    fn replaced_by_target_finds_predecessor() {
+        let conn = testutil::conn();
+        let (a, b) = (add(&conn, "old"), add(&conn, "new"));
+        assert_eq!(replaced_by_target(&conn, b).unwrap(), None);
+        set_replaced_by(&conn, a, Some(b), "t").unwrap();
+        assert_eq!(replaced_by_target(&conn, b).unwrap(), Some(a));
     }
 }

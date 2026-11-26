@@ -42,6 +42,9 @@ pub struct ServerArgs {
     /// Verzeichnis der gebauten Web-UI.
     #[arg(long, env = "VP_CATALOG_WEB_DIR", default_value = "web/dist")]
     pub web_dir: PathBuf,
+    /// Verzeichnis für den Vorschaubild-Cache (Vorgabe: `thumbs` neben der Datenbank).
+    #[arg(long, env = "VP_CATALOG_THUMB_DIR")]
+    pub thumb_dir: Option<PathBuf>,
     /// Benutzername des einzigen Benutzers.
     #[arg(long = "user", env = "VP_CATALOG_USER", default_value = "admin")]
     pub user: String,
@@ -69,6 +72,7 @@ pub struct ServerConfig {
     pub bind: SocketAddr,
     pub db: PathBuf,
     pub web_dir: PathBuf,
+    pub thumb_dir: PathBuf,
     pub user: String,
     pub password_hash: String,
     pub session_ttl: Duration,
@@ -86,9 +90,16 @@ impl ServerArgs {
         if self.session_ttl_hours == 0 {
             return Err(ConfigError::InvalidTtl);
         }
+        let thumb_dir = self.thumb_dir.unwrap_or_else(|| {
+            self.db
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("thumbs")
+        });
         Ok(ServerConfig {
             bind: self.bind,
             db: self.db,
+            thumb_dir,
             web_dir: self.web_dir,
             user: self.user,
             password_hash: hash,
@@ -133,5 +144,6 @@ mod tests {
         assert_eq!(c.bind.to_string(), "127.0.0.1:8080");
         assert_eq!(c.session_ttl, Duration::from_secs(12 * 3600));
         assert_eq!(c.user, "admin");
+        assert_eq!(c.thumb_dir, std::path::Path::new("/data/catalog/thumbs"));
     }
 }

@@ -33,6 +33,7 @@ async fn main() -> anyhow::Result<()> {
     let token = runtime.shutdown.clone();
     let served = server::run(
         config,
+        runtime.storage_root.clone(),
         token.clone(),
         Some(runtime.js.clone()),
         Some(runtime.publisher.clone()),
