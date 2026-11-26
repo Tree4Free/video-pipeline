@@ -192,6 +192,7 @@ fn build_app(
             storage_root,
         )),
         stuck_policy: Arc::new(StuckPolicy::default()),
+        progress: Arc::new(vp_catalog::progress::NoProgress),
         commands: commands.unwrap_or_else(|| publisher.clone()),
         idempotency: Arc::default(),
     };

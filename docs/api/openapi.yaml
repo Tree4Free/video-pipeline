@@ -169,6 +169,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Dashboard'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -668,6 +670,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DuplicatePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /duplicates/{duplicate_id}:
@@ -686,6 +690,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DuplicateDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -764,6 +770,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RejectPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /rejects/{reject_id}:
@@ -782,6 +790,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Reject'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -2433,7 +2443,6 @@ components:
                 enum: [new, existing, equal]
     DuplicateSummary:
       type: object
-      additionalProperties: false
       required: [id, status, match_type, new_video, existing_video, detected_at]
       properties:
         id:
@@ -2465,6 +2474,8 @@ components:
           type: [string, 'null']
           format: date-time
     DuplicateDetail:
+      # `unevaluatedProperties` statt `additionalProperties`, weil die Felder per `allOf` zusammengesetzt sind
+      unevaluatedProperties: false
       allOf:
         - $ref: '#/components/schemas/DuplicateSummary'
         - type: object

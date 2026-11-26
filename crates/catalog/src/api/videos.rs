@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::AppState;
 use super::error::ApiError;
-use super::model::{envelope, normalize_rfc3339};
+use super::model::{envelope, normalize_rfc3339, video_summary};
 use super::paging::{ApiPage, PageParams, api_page};
 use super::query::QueryParams;
 use crate::db::events::{self, EventFilter};
@@ -142,7 +142,7 @@ struct Row {
     stalled: bool,
 }
 
-fn artist_ref(
+pub(super) fn artist_ref(
     conn: &Connection,
     cache: &mut HashMap<i64, Option<(i64, String)>>,
     id: Option<i64>,
@@ -161,27 +161,14 @@ fn artist_json(a: &Option<(i64, String)>) -> Value {
         .map_or(Value::Null, |(id, name)| json!({ "id": id, "name": name }))
 }
 
-/// `VideoSummary` (OpenAPI). Ergebnisfelder haben Vorrang vor den Quellfeldern.
+/// `VideoSummary` (OpenAPI).
 fn summary(row: &Row) -> Value {
-    let v = &row.video;
-    json!({
-        "id": v.id,
-        "correlation_id": v.correlation_id,
-        "original_name": v.original_name,
-        "status": v.status.as_str(),
-        "stalled": row.stalled,
-        "stored_path": v.stored_path,
-        "artist": artist_json(&row.artist),
-        "title": row.sort.as_ref().map(|s| s.title.clone()),
-        "duration_s": v.duration_s,
-        "width": v.result.width.or(v.source.width),
-        "height": v.result.height.or(v.source.height),
-        "video_codec": v.result.video_codec.clone().or_else(|| v.source.video_codec.clone()),
-        "size_bytes": v.result.size_bytes,
-        "src_size_bytes": v.source.size_bytes,
-        "created_at": v.created_at,
-        "updated_at": v.updated_at,
-    })
+    video_summary(
+        &row.video,
+        Some(row.stalled),
+        row.sort.as_ref().map(|s| s.title.as_str()),
+        row.artist.as_ref(),
+    )
 }
 
 async fn list(
@@ -234,7 +221,7 @@ fn audio_list(raw: Option<&str>) -> Vec<String> {
 }
 
 /// API-`ProbeInfo` aus Medienfeldern.
-fn probe_info(m: &MediaInfo, hdr: Option<&str>, duration_s: Option<f64>) -> Value {
+pub(super) fn probe_info(m: &MediaInfo, hdr: Option<&str>, duration_s: Option<f64>) -> Value {
     json!({
         "container": m.container,
         "video_codec": m.video_codec,
@@ -330,7 +317,7 @@ fn load_detail(
     let open_reject_id = rejects::list(
         conn,
         &rejects::RejectFilter {
-            unresolved_only: true,
+            resolved: rejects::ResolvedFilter::Open,
             video_id: Some(id),
             ..Default::default()
         },

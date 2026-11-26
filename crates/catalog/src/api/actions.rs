@@ -260,7 +260,7 @@ fn latest_open_reject_service(
     let page = rejects::list(
         conn,
         &RejectFilter {
-            unresolved_only: true,
+            resolved: rejects::ResolvedFilter::Open,
             video_id: Some(video_id),
             ..Default::default()
         },

@@ -225,6 +225,22 @@ pub fn list(
     fetch_page(conn, "duplicates", COLUMNS, &w, "id ASC", page, map_row)
 }
 
+/// Zeitpunkt der Erkennung: `video.duplicate_detected` zum Vorgang der neuen Datei,
+/// sonst deren `created_at`. `None`, wenn das Video fehlt.
+pub fn detected_at(conn: &Connection, dup: &Duplicate) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT COALESCE(
+                 (SELECT MIN(e.time) FROM events e
+                  WHERE e.type = 'video.duplicate_detected' AND e.correlation_id = v.correlation_id),
+                 v.created_at)
+             FROM videos v WHERE v.id = ?1",
+            [dup.video_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// Ordnet ein Paar kanonisch (kleinere ID zuerst), damit (a, b) und (b, a) gleich sind.
 fn ordered(a: i64, b: i64) -> (i64, i64) {
     if a <= b { (a, b) } else { (b, a) }

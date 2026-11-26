@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod db;
+pub mod progress;
 pub mod projection;
 pub mod queries;
 pub mod server;

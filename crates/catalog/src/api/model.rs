@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 
 use super::error::ApiError;
 use crate::db::events::EventRecord;
+use crate::db::videos::Video;
 
 /// `EventEnvelope` (Design-Doc 4.2) aus einer Event-Zeile. Optionale Felder
 /// (`subject`, `correlation_id`, `causation_id`) entfallen, wenn sie `NULL` sind.
@@ -28,6 +29,37 @@ pub fn envelope(rec: EventRecord) -> Result<Value, ApiError> {
     }
     m.insert("data".into(), data);
     Ok(Value::Object(m))
+}
+
+/// `VideoSummary` (OpenAPI). Ergebnisfelder haben Vorrang vor den Quellfeldern.
+/// `stalled` entfällt, wenn es `None` ist.
+pub fn video_summary(
+    v: &Video,
+    stalled: Option<bool>,
+    title: Option<&str>,
+    artist: Option<&(i64, String)>,
+) -> Value {
+    let mut m = json!({
+        "id": v.id,
+        "correlation_id": v.correlation_id,
+        "original_name": v.original_name,
+        "status": v.status.as_str(),
+        "stored_path": v.stored_path,
+        "artist": artist.map_or(Value::Null, |(id, name)| json!({ "id": id, "name": name })),
+        "title": title,
+        "duration_s": v.duration_s,
+        "width": v.result.width.or(v.source.width),
+        "height": v.result.height.or(v.source.height),
+        "video_codec": v.result.video_codec.clone().or_else(|| v.source.video_codec.clone()),
+        "size_bytes": v.result.size_bytes,
+        "src_size_bytes": v.source.size_bytes,
+        "created_at": v.created_at,
+        "updated_at": v.updated_at,
+    });
+    if let (Some(s), Some(obj)) = (stalled, m.as_object_mut()) {
+        obj.insert("stalled".into(), json!(s));
+    }
+    m
 }
 
 /// Wandelt einen RFC-3339-Zeitstempel in das gespeicherte Format (UTC, Millisekunden).
