@@ -52,6 +52,15 @@ impl FrameExtractor for MockExtractor {
     }
 }
 
+/// Simuliert eine ffmpeg-Zeitüberschreitung.
+pub struct TimeoutExtractor;
+
+impl FrameExtractor for TimeoutExtractor {
+    fn extract<'a>(&'a self, _: &'a std::path::Path, _: f64, _: u32) -> FrameFuture<'a> {
+        Box::pin(async { Err(vp_catalog::thumbnails::ThumbError::Timeout) })
+    }
+}
+
 pub struct TestApp {
     pub router: Router,
     pub writer: Writer,
@@ -61,19 +70,35 @@ pub struct TestApp {
 }
 
 pub fn test_app() -> TestApp {
-    build_app(None, None)
+    build_app(None, None, None)
 }
 
 pub fn test_app_with_web(web_dir: Option<std::path::PathBuf>) -> TestApp {
-    build_app(web_dir, None)
+    build_app(web_dir, None, None)
 }
 
 /// App mit Medienwurzel `storage_root` für die Vorschaubilder.
 pub fn test_app_with_storage(storage_root: &std::path::Path) -> TestApp {
-    build_app(None, Some(StorageRoot::new(storage_root).unwrap()))
+    build_app(None, Some(StorageRoot::new(storage_root).unwrap()), None)
 }
 
-fn build_app(web_dir: Option<std::path::PathBuf>, storage_root: Option<StorageRoot>) -> TestApp {
+/// Wie [`test_app_with_storage`], aber mit eigenem Extractor (`TestApp::extractor` zählt dann nicht).
+pub fn test_app_with_storage_extractor(
+    storage_root: &std::path::Path,
+    extractor: Arc<dyn FrameExtractor>,
+) -> TestApp {
+    build_app(
+        None,
+        Some(StorageRoot::new(storage_root).unwrap()),
+        Some(extractor),
+    )
+}
+
+fn build_app(
+    web_dir: Option<std::path::PathBuf>,
+    storage_root: Option<StorageRoot>,
+    custom: Option<Arc<dyn FrameExtractor>>,
+) -> TestApp {
     let (writer, readers) = db::open_in_memory(2).unwrap();
     // Schwache Parameter, damit die Tests schnell bleiben; der Hash enthält sie selbst.
     let salt = SaltString::encode_b64(b"0123456789abcdef").unwrap();
@@ -107,7 +132,7 @@ fn build_app(web_dir: Option<std::path::PathBuf>, storage_root: Option<StorageRo
         auth: Arc::new(auth),
         started_at: std::time::Instant::now(),
         thumbnails: Arc::new(ThumbnailService::new(
-            extractor.clone(),
+            custom.unwrap_or_else(|| extractor.clone()),
             thumb_dir.path().to_owned(),
             storage_root,
         )),

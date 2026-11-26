@@ -1,5 +1,7 @@
 mod support;
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use serde_json::Value;
 use support::*;
@@ -517,17 +519,31 @@ async fn get_unknown_or_invalid_video() {
         let r = get(&app.router, uri, Some(&c)).await;
         check(&api, op, &r, StatusCode::NOT_FOUND);
     }
-    for uri in [
-        "/api/v1/videos/0",
-        "/api/v1/videos/x",
-        "/api/v1/videos/-1/events",
+    for (op, uri) in [
+        ("getVideo", "/api/v1/videos/0"),
+        ("getVideo", "/api/v1/videos/x"),
+        ("getVideoTimeline", "/api/v1/videos/-1/events"),
+        ("getVideoThumbnail", "/api/v1/videos/0/thumbnail"),
     ] {
-        assert_eq!(
-            get(&app.router, uri, Some(&c)).await.status,
-            StatusCode::BAD_REQUEST,
-            "{uri}"
-        );
+        let r = get(&app.router, uri, Some(&c)).await;
+        check(&api, op, &r, StatusCode::BAD_REQUEST);
     }
+}
+
+#[tokio::test]
+async fn thumbnail_timeout_is_503_with_retry_after() {
+    let root = media_root();
+    let app = test_app_with_storage_extractor(root.path(), Arc::new(TimeoutExtractor));
+    let (app, c) = seed(app).await;
+    let api = OpenApi::load();
+    let r = get(&app.router, "/api/v1/videos/1/thumbnail", Some(&c)).await;
+    assert_eq!(r.header("retry-after"), Some("30"));
+    check(
+        &api,
+        "getVideoThumbnail",
+        &r,
+        StatusCode::SERVICE_UNAVAILABLE,
+    );
 }
 
 #[tokio::test]
@@ -550,10 +566,8 @@ async fn timeline_ascending_only_own_events() {
     let r = get(&app.router, "/api/v1/videos/1/events?limit=2", Some(&c)).await;
     let p = check(&api, "getVideoTimeline", &r, StatusCode::OK);
     assert!(p["next_cursor"].is_string());
-    // OpenAPI dokumentiert für diese Operation kein 400: nur Status und Problem-Form prüfen.
     let r = get(&app.router, "/api/v1/videos/1/events?limit=0", Some(&c)).await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert_eq!(r.header("content-type"), Some("application/problem+json"));
+    check(&api, "getVideoTimeline", &r, StatusCode::BAD_REQUEST);
 }
 
 fn media_root() -> tempfile::TempDir {
@@ -603,9 +617,9 @@ async fn thumbnail_cached() {
 
 #[tokio::test]
 async fn thumbnail_bad_params_400() {
-    // OpenAPI dokumentiert hier kein 400: nur Status und Problem-Form prüfen.
     let root = media_root();
     let (app, c) = seeded_media(root.path()).await;
+    let api = OpenApi::load();
     for q in ["width=100", "width=x", "t=-1", "t=abc"] {
         let r = get(
             &app.router,
@@ -613,8 +627,7 @@ async fn thumbnail_bad_params_400() {
             Some(&c),
         )
         .await;
-        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{q}");
-        assert_eq!(r.header("content-type"), Some("application/problem+json"));
+        check(&api, "getVideoThumbnail", &r, StatusCode::BAD_REQUEST);
     }
     assert_eq!(
         app.extractor
