@@ -16,6 +16,7 @@ pub mod frames;
 pub mod migrations;
 pub mod rejects;
 pub mod sort_info;
+pub mod stalled;
 pub mod trash;
 pub mod videos;
 
