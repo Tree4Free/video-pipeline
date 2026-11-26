@@ -266,7 +266,8 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
     }
 
     /// Setzt alle unfertigen Ingests fort (beim Start vor Watcher und Consumer).
-    /// Liefert die Zahl der fortgesetzten Videos; deferte werden mit Ergebnis gemeldet.
+    /// Fehler einzelner Videos (z. B. EXDEV, kaputter Marker) werden geloggt und übersprungen,
+    /// ein NATS-Ausfall bricht ab.
     pub async fn resume_all(&self) -> Result<Vec<IngestOutcome>, IngestError> {
         let _serial = self.serial.lock().await;
         let work = self.root.root().join("work");
@@ -291,7 +292,15 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
         markers.sort_by(|a, b| a.video_id.cmp(&b.video_id));
         for m in markers {
             tracing::info!(video_id = %m.video_id, stage = ?m.stage, "Ingest wird fortgesetzt");
-            out.push(self.drive(m).await?);
+            let video_id = m.video_id.clone();
+            match self.drive(m).await {
+                Ok(outcome) => out.push(outcome),
+                // NATS-Ausfall: Start abbrechen; alles andere betrifft nur dieses Video.
+                Err(e @ IngestError::Nats(_)) => return Err(e),
+                Err(e) => {
+                    tracing::error!(%video_id, error = %e, "Wiederanlauf dieses Videos fehlgeschlagen, wird übersprungen");
+                }
+            }
         }
         Ok(out)
     }

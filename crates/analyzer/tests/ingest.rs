@@ -557,3 +557,24 @@ async fn exdev_is_error_not_copy() {
     );
     assert!(f.emit.sent().is_empty());
 }
+
+#[tokio::test]
+async fn resume_all_skips_broken_marker() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let bad = f.dir.path().join("work/01JD7W3K5Q8Z9X2M4N6P8R0T1W");
+    fs::create_dir_all(&bad).unwrap();
+    // Stufe `moved`, aber die Datei fehlt: Hashing schlägt mit E/A-Fehler fehl.
+    let marker = serde_json::json!({
+        "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1W", "original_name": "x.mp4", "original_ext": "mp4",
+        "inbox_relpath": null, "origin": "manual", "origin_ref": null, "source_event_id": null,
+        "source_path": "inbox/x.mp4", "stage": "moved", "pending": null, "reject": null,
+        "sha256": null, "size_bytes": null, "duration_s": null, "last_event_id": null
+    });
+    fs::write(bad.join("ingest.json"), marker.to_string()).unwrap();
+    let file = put_inbox(&f, "ok.mp4");
+    let good = f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap();
+    assert!(matches!(good, IngestOutcome::Done { .. }));
+    let again = ingestor(&f.root, f.emit.clone(), [Mode::Duration(60.0)]);
+    let out = again.resume_all().await.unwrap();
+    assert!(out.is_empty());
+}
