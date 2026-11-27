@@ -14,6 +14,8 @@ use crate::api::auth::{Auth, AuthConfig};
 use crate::api::{self, AppState};
 use crate::db;
 use crate::db::videos::StuckPolicy;
+use crate::live::progress::LiveProgress;
+use crate::live::services::ServiceRegistry;
 use crate::thumbnails::{FfmpegExtractor, ThumbnailService};
 use config::ServerConfig;
 use tokio_util::sync::CancellationToken;
@@ -65,6 +67,12 @@ pub async fn run(
         Arc::new(SystemTime::now),
     );
     let readers = Arc::new(readers);
+    let clock = crate::live::system_clock();
+    let services = Arc::new(ServiceRegistry::new(
+        clock.clone(),
+        config.service_offline_factor,
+    ));
+    let progress = Arc::new(LiveProgress::new(readers.clone(), clock));
     let state = AppState {
         readers: readers.clone(),
         auth: Arc::new(auth),
@@ -80,7 +88,8 @@ pub async fn run(
             storage_root,
         )),
         stuck_policy: Arc::new(StuckPolicy::default()),
-        progress: Arc::new(crate::progress::NoProgress),
+        progress: progress.clone(),
+        services: services.clone(),
     };
     if !config.web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %config.web_dir.display(), "web UI not found; serving API only");
@@ -91,6 +100,15 @@ pub async fn run(
         tokio::spawn(async move {
             if let Err(e) = crate::projection::consumer::run(js, w, t).await {
                 tracing::error!(error = %e, "event consumer stopped");
+            }
+        })
+    });
+    // Live-Daten (Heartbeats, Fortschritt); ohne NATS bleiben die Listen leer.
+    let live = nats.clone().map(|client| {
+        let (s, p, t) = (services, progress, shutdown.clone());
+        tokio::spawn(async move {
+            if let Err(e) = crate::live::subscriber::run(client, s, p, t).await {
+                tracing::error!(error = %e, "live subscriber stopped");
             }
         })
     });
@@ -120,6 +138,9 @@ pub async fn run(
     shutdown.cancel();
     if let Some(c) = consumer {
         let _ = c.await;
+    }
+    if let Some(l) = live {
+        let _ = l.await;
     }
     if let Some(r) = responder {
         let _ = r.await;
