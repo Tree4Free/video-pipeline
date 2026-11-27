@@ -891,6 +891,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UnsortedPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /unsorted/suggestions:
@@ -1027,6 +1029,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ArtistPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
     post:
@@ -1082,6 +1086,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Artist'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -1348,6 +1354,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TrashPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /trash/summary:
@@ -2767,6 +2775,15 @@ components:
         files_scanned:
           type: integer
           minimum: 0
+        unorganized_forecast:
+          description: Dateien, die nach Import aller Kandidaten in `_Unsortiert` landen würden
+          type: integer
+          minimum: 0
+        unorganized_examples:
+          type: array
+          maxItems: 20
+          items:
+            type: string
         candidates:
           type: array
           items:

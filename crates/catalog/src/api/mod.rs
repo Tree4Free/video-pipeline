@@ -4,6 +4,7 @@
 //! geschützten Teil eingehängt; Anmeldung und `401` übernimmt die Middleware.
 
 pub mod actions;
+pub mod artists;
 pub mod auth;
 pub mod commands;
 pub mod dashboard;
@@ -17,6 +18,8 @@ pub mod query;
 pub mod rejects;
 pub mod services;
 pub mod static_files;
+pub mod trash;
+pub mod unsorted;
 pub mod videos;
 
 use std::path::PathBuf;
@@ -60,6 +63,9 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .merge(duplicates::routes())
         .merge(rejects::routes())
         .merge(services::routes())
+        .merge(unsorted::routes())
+        .merge(artists::routes())
+        .merge(trash::routes())
         .layer(from_fn_with_state(state.clone(), auth::require_session));
 
     let v1 = Router::new()

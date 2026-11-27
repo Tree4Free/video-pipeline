@@ -83,6 +83,34 @@ pub fn artist_prerun_running(conn: &Connection) -> Result<bool> {
     })
 }
 
+/// Das neueste Event dieses Typs (nach Zeit, dann ID).
+pub fn last_of_type(conn: &Connection, ty: &str) -> Result<Option<EventRecord>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM events WHERE type = ?1 ORDER BY time DESC, id DESC LIMIT 1"
+            ),
+            [ty],
+            map_row,
+        )
+        .optional()?)
+}
+
+/// `inbox_relpath` aus `video.ingested` der Korrelation (nicht in `videos` gespeichert).
+pub fn ingested_inbox_relpath(conn: &Connection, correlation_id: &str) -> Result<Option<String>> {
+    let data: Option<String> = conn
+        .query_row(
+            "SELECT data FROM events WHERE correlation_id = ?1 AND type = 'video.ingested'
+             ORDER BY time, id LIMIT 1",
+            [correlation_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(data
+        .and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
+        .and_then(|d| d.get("inbox_relpath")?.as_str().map(str::to_owned)))
+}
+
 pub fn exists(conn: &Connection, id: &str) -> Result<bool> {
     Ok(conn
         .query_row("SELECT 1 FROM events WHERE id = ?1", [id], |_| Ok(()))
@@ -242,6 +270,30 @@ pub(crate) mod tests {
         assert!(!exists(&conn, "01B").unwrap());
         assert_eq!(get(&conn, "01A").unwrap(), Some(e));
         assert_eq!(get(&conn, "nope").unwrap(), None);
+    }
+
+    #[test]
+    fn last_of_type_and_inbox_relpath() {
+        let conn = testutil::conn();
+        assert!(last_of_type(&conn, "video.ingested").unwrap().is_none());
+        let mut a = sample_event("01A", "c1");
+        a.r#type = "video.ingested".into();
+        a.data = r#"{"inbox_relpath":"x/y.mkv"}"#.into();
+        let mut b = sample_event("01B", "c2");
+        b.r#type = "video.ingested".into();
+        b.time = "2026-11-23T19:45:00.000Z".into();
+        insert(&conn, &a).unwrap();
+        insert(&conn, &b).unwrap();
+        assert_eq!(
+            last_of_type(&conn, "video.ingested").unwrap().unwrap().id,
+            "01B"
+        );
+        assert_eq!(
+            ingested_inbox_relpath(&conn, "c1").unwrap().as_deref(),
+            Some("x/y.mkv")
+        );
+        assert_eq!(ingested_inbox_relpath(&conn, "c2").unwrap(), None);
+        assert_eq!(ingested_inbox_relpath(&conn, "zz").unwrap(), None);
     }
 
     fn seed(conn: &Connection) {

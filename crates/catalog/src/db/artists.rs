@@ -3,6 +3,8 @@
 //! Die Normalisierung zu `match_key` / `alias_key` (klein, ohne Akzente, NFC) ist Sache des
 //! Aufrufers; diese Schicht speichert und vergleicht die Schlüssel nur.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::Result;
@@ -97,6 +99,29 @@ pub fn list(conn: &Connection) -> Result<Vec<Artist>> {
         .query_map([], map_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// Anzahl der Videos je Künstler (nur Zuordnungen in `sort_info`; Künstler ohne Video fehlen).
+pub fn video_counts(conn: &Connection) -> Result<HashMap<i64, u64>> {
+    let mut stmt = conn.prepare(
+        "SELECT artist_id, COUNT(*) FROM sort_info WHERE artist_id IS NOT NULL GROUP BY artist_id",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u64))
+        })?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    Ok(rows)
+}
+
+/// Anzahl der Videos eines Künstlers.
+pub fn video_count(conn: &Connection, artist_id: i64) -> Result<u64> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sort_info WHERE artist_id = ?1",
+        [artist_id],
+        |r| r.get(0),
+    )?;
+    Ok(n as u64)
 }
 
 /// Benennt einen Künstler um. Liefert `false`, wenn er nicht existiert.
@@ -231,6 +256,30 @@ pub(crate) mod tests {
         assert!(remove_alias(&conn, "alf").unwrap());
         assert!(!remove_alias(&conn, "alf").unwrap());
         assert!(add_alias(&conn, "x", 999).is_err(), "foreign key");
+    }
+
+    #[test]
+    fn video_counts_group_by_artist() {
+        let conn = testutil::conn();
+        let a = insert(&conn, &new_artist("Alpha")).unwrap();
+        insert(&conn, &new_artist("Beta")).unwrap();
+        for (i, artist) in [Some(a), Some(a), None].into_iter().enumerate() {
+            let v = add(&conn, &format!("v{i}"));
+            sort_info::upsert(
+                &conn,
+                &SortInfo {
+                    video_id: v,
+                    artist_id: artist,
+                    title: "t".into(),
+                    rule: "manual".into(),
+                    suggested_artist_id: None,
+                },
+            )
+            .unwrap();
+        }
+        let counts = video_counts(&conn).unwrap();
+        assert_eq!(counts.len(), 1);
+        assert_eq!(counts[&a], 2);
     }
 
     #[test]

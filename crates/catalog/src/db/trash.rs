@@ -156,11 +156,73 @@ pub fn totals(conn: &Connection) -> Result<(u64, u64)> {
 pub struct TrashFilter {
     /// Nur Einträge, die noch im Papierkorb liegen.
     pub in_trash_only: bool,
-    pub kind: Option<String>,
+    /// Nur diese Arten (leer: alle).
+    pub kind: Vec<String>,
     pub video_id: Option<i64>,
+    pub order: TrashOrder,
 }
 
-/// Seitenweise Liste, neueste zuerst.
+/// Sortierung der Liste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrashOrder {
+    AddedAsc,
+    /// Neueste zuerst.
+    #[default]
+    AddedDesc,
+    SizeAsc,
+    SizeDesc,
+}
+
+impl TrashOrder {
+    fn sql(self) -> &'static str {
+        match self {
+            TrashOrder::AddedAsc => "added_at ASC, id ASC",
+            TrashOrder::AddedDesc => "added_at DESC, id DESC",
+            TrashOrder::SizeAsc => "size_bytes ASC, id ASC",
+            TrashOrder::SizeDesc => "size_bytes DESC, id DESC",
+        }
+    }
+}
+
+/// Zusammenfassung des Papierkorbs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TrashSummary {
+    pub count: u64,
+    pub total_size_bytes: u64,
+    pub oldest_added_at: Option<String>,
+    /// `(kind, count, size_bytes)`, nach Art sortiert.
+    pub by_kind: Vec<(String, u64, u64)>,
+}
+
+/// Anzahl, Größe und ältester Eintrag der Dateien, die noch im Papierkorb liegen.
+pub fn summary(conn: &Connection) -> Result<TrashSummary> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT kind, COUNT(*), COALESCE(SUM(size_bytes), 0), MIN(added_at)
+           FROM trash WHERE {IN_TRASH} GROUP BY kind ORDER BY kind"
+    ))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out = TrashSummary::default();
+    for (kind, n, size, oldest) in rows {
+        out.count += n as u64;
+        out.total_size_bytes += size as u64;
+        if out.oldest_added_at.as_ref().is_none_or(|o| oldest < *o) {
+            out.oldest_added_at = Some(oldest);
+        }
+        out.by_kind.push((kind, n as u64, size as u64));
+    }
+    Ok(out)
+}
+
+/// Seitenweise Liste (Standard: neueste zuerst).
 pub fn list(
     conn: &Connection,
     filter: &TrashFilter,
@@ -170,9 +232,13 @@ pub fn list(
     if filter.in_trash_only {
         w.raw(IN_TRASH, []);
     }
-    if let Some(k) = &filter.kind {
-        w.eq("kind", k.clone());
-    }
+    w.any_of(
+        "kind",
+        filter
+            .kind
+            .iter()
+            .map(|k| rusqlite::types::Value::Text(k.clone())),
+    );
     if let Some(v) = filter.video_id {
         w.eq("video_id", v);
     }
@@ -181,7 +247,7 @@ pub fn list(
         "trash",
         COLUMNS,
         &w,
-        "added_at DESC, id DESC",
+        filter.order.sql(),
         page,
         map_row,
     )
@@ -254,10 +320,35 @@ mod tests {
         );
         assert_eq!(
             ids(TrashFilter {
-                kind: Some("reject".into()),
+                kind: vec!["reject".into()],
                 ..Default::default()
             }),
             [t2]
+        );
+        assert_eq!(
+            ids(TrashFilter {
+                kind: vec!["reject".into(), "replaced".into()],
+                order: TrashOrder::SizeAsc,
+                ..Default::default()
+            }),
+            [t3, t4, t2]
+        );
+        let sm = summary(&conn).unwrap();
+        assert_eq!(
+            (sm.count, sm.total_size_bytes),
+            (2, 125),
+            "t4 (25) and t1 (100)"
+        );
+        assert_eq!(
+            sm.by_kind,
+            [
+                ("original".to_owned(), 1, 100),
+                ("replaced".to_owned(), 1, 25)
+            ]
+        );
+        assert_eq!(
+            sm.oldest_added_at.as_deref(),
+            Some("2026-01-01T00:00:00.000Z")
         );
         assert_eq!(
             ids(TrashFilter {
