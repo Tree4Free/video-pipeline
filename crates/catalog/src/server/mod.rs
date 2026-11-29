@@ -59,6 +59,10 @@ pub async fn run(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
+    if let Some(b) = &config.backup {
+        std::fs::create_dir_all(&b.dir)
+            .with_context(|| format!("cannot create {}", b.dir.display()))?;
+    }
     let (writer, readers) = db::open(&config.db, db::DEFAULT_READERS)
         .with_context(|| format!("cannot open {}", config.db.display()))?;
     let auth = Auth::new(
@@ -85,6 +89,7 @@ pub async fn run(
             shutdown.clone(),
         );
     }
+    let js_for_backup = js.clone();
     let events = crate::live::events::EventBus::default();
     let state = AppState {
         readers: readers.clone(),
@@ -150,6 +155,19 @@ pub async fn run(
             }
         })
     });
+    // Daily backup of catalog.db and the config bucket (only if a directory is configured).
+    let backup = match &config.backup {
+        Some(b) => Some(crate::backup::spawn(
+            b.clone(),
+            config.db.clone(),
+            js_for_backup,
+            shutdown.clone(),
+        )),
+        None => {
+            tracing::info!("backup disabled (VP_CATALOG_BACKUP_DIR not set)");
+            None
+        }
+    };
     let app = api::router(state, Some(config.web_dir.clone()));
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
@@ -173,6 +191,9 @@ pub async fn run(
     }
     if let Some(r) = responder {
         let _ = r.await;
+    }
+    if let Some(b) = backup {
+        let _ = b.await;
     }
     Ok(())
 }
@@ -204,5 +225,13 @@ pub fn rebuild_from_cli(
         stats.events, stats.skipped
     );
     writer.shutdown();
+    Ok(())
+}
+
+/// `vp-catalog backup --out <dir>`: one-off online backup, prints the file name.
+pub fn backup_from_cli(db_path: &std::path::Path, out: &std::path::Path) -> anyhow::Result<()> {
+    let path = crate::backup::backup_db(db_path, out, chrono::Utc::now())
+        .with_context(|| format!("backup of {} failed", db_path.display()))?;
+    println!("{}", path.display());
     Ok(())
 }
