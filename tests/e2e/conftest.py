@@ -18,7 +18,7 @@ import shutil
 import socket
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +27,7 @@ import pytest
 
 from api import Api
 from media import ffmpeg_usable
+from scenarios import Batch, submit_batch
 
 E2E_DIR = Path(__file__).resolve().parent
 REPO_ROOT = E2E_DIR.parents[1]
@@ -173,3 +174,29 @@ def api(stack: Stack) -> Iterator[Api]:
     client.login()
     yield client
     client.close()
+
+
+@pytest.fixture(scope="session")
+def batch(api: Api, data_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> Batch:
+    """All scenario inputs are in the inbox; the originals of the duplicate cases are stored."""
+    return submit_batch(api, data_dir, tmp_path_factory.mktemp("vp-media"))
+
+
+@pytest.fixture
+def restore_settings(api: Api) -> Iterator[Callable[[str, dict], None]]:
+    """Remembers the first value of every key changed through ``put`` and restores it."""
+    original: dict[str, dict] = {}
+
+    def put(key: str, value: dict) -> None:
+        if key not in original:
+            original[key] = api.get_setting(key)[0]["value"]
+        api.put_setting(key, value, comment="e2e")
+
+    yield put
+    for key, value in original.items():
+        api.put_setting(key, value, comment="e2e restore")
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """The coverage check evaluates the other scenarios, so it runs last."""
+    items.sort(key=lambda i: i.path.name == "test_coverage.py")

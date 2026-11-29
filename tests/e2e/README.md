@@ -2,7 +2,28 @@
 
 Starten den Dev-Stack (`deploy/dev/compose.yml`, Profil `pipeline`), legen ein erzeugtes Testvideo in die Inbox und prüfen Ergebnis und Event-Zeitleiste über die Catalog-API (Design-Doc 15).
 
-Szenarien: `test_stored.py` – eindeutiges Video → `STORED` (Datei in `library/`, Inbox leer, Zeitleiste vollständig). Weitere Pfade der Zustandsmaschine und der CI-Job: Issue #173.
+## Szenarien
+
+Die Fixture `batch` (`scenarios.py`) legt alle unabhängigen Eingaben gleichzeitig in die Inbox; sobald die Originale `STORED` sind, folgen Neukodierung und Ausschnitt. Jedes Szenario hat eigene Seeds und Künstler (Präfix `E2E <Szenario>`); die Tests warten nur auf ihren Endzustand.
+
+| Datei | Pfad der Zustandsmaschine |
+|---|---|
+| `test_stored.py` | eindeutiges Video → `STORED` |
+| `test_naming.py` | drei Namensschemata (`Künstler - Titel`, `Künstler Titel`, nur Titel → `UNORGANIZED`) |
+| `test_unorganized.py` | `UNORGANIZED` → zugeordnet → `STORED` |
+| `test_duplicate.py` | `DUPLICATE` → übernehmen (`REPLACED`, alte Datei im Papierkorb) / verwerfen (`DISCARDED`) / kein Duplikat |
+| `test_partial.py` | Ausschnitt → `partial` → verwerfen |
+| `test_rejects.py` | `UNSUPPORTED_EXTENSION`, `PROBE_FAILED` (+ Reject in den Papierkorb), `TOO_SHORT` |
+| `test_reject_retry.py` | `TOO_SHORT` → Einstellung `probe.min_duration_s` senken → Retry → `STORED`; Einstellung wird danach wiederhergestellt |
+| `test_coverage.py` | läuft zuletzt; leitet aus den Zeitleisten die Statusübergänge ab und vergleicht sie mit `TRANSITIONS` (Design-Doc 10) |
+
+### KNOWN_GAPS
+
+Übergänge, die der Dev-Stack ohne Änderung an den Services nicht auslösen kann, stehen mit Begründung in `KNOWN_GAPS` (`test_coverage.py`): Reject in der Hash-, Encode-, Verify- und Sort-Stufe (es gibt keine Testhaken, die diese Fehler erzwingen).
+
+### Laufzeit und CI
+
+Ziel: Testlauf unter 15 Minuten (ohne Image-Build). `.github/workflows/e2e.yml` läuft bei Push auf `main`, bei Tags `v*` und manuell (`workflow_dispatch`), bewusst **nicht** bei Pull Requests. Bei Fehlern werden `tests/e2e/.logs/` als Artefakt hochgeladen. Die Laufzeit des gesamten Stack-Laufs ist noch nicht gemessen (kein Docker-Daemon in der Entwicklungsumgebung).
 
 ## Voraussetzungen
 
@@ -32,7 +53,8 @@ Der Stack muss frisch sein (der Test legt den Künstler „Künstler A“ an). `
 ## Ohne Docker prüfbar
 
 - `test_config_seed.py`: die Seed-Dateien in `deploy/dev/config/` entsprechen `schemas/config/*.schema.json`
-- `test_media.py`: Testvideo-Erzeugung (braucht nur ffmpeg)
+- `test_media.py`: Testvideo-Erzeugung und Varianten (braucht nur ffmpeg)
+- `test_coverage.py::test_derive_path_without_stack`: Ableitung der Statuspfade
 
 ## Fehlersuche und Aufräumen
 
@@ -42,6 +64,6 @@ Der Stack muss frisch sein (der Test legt den Künstler „Künstler A“ an). `
 
 ## Bausteine für weitere Szenarien
 
-Fixtures `stack`, `api`, `data_dir`; Helfer `media.make_video(path, seconds=, size=, seed=)`, `inbox.drop(src, data_dir, name)`, `Api.wait_for_status(name, {"STORED"}, timeout)`, `Api.timeline(video_id)`.
+Fixtures `stack`, `api`, `data_dir`, `batch`, `restore_settings`; Helfer `media.make_video(path, seconds=, size=, seed=)`, `inbox.drop(src, data_dir, name)`, `Api.wait_for_status(name, {"STORED"}, timeout)`, `Api.timeline(video_id)`, `Api.wait_for(...)`, `duplicates_for`/`resolve_duplicate`, `rejects_for`/`retry_reject`/`trash_reject`, `assign_unsorted`, `trash`, `get_setting`/`put_setting`; Medien `reencode`, `trim`, `corrupt`, `with_extension`.
 
 Das Profil `test-fast` (libsvtav1, Preset 12) kommt aus `deploy/dev/config/encoder.json`; Analyzer-Werte (kurze Stabilitätszeit, Mindestdauer 2 s) aus `analyzer.json`.
