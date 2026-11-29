@@ -114,6 +114,16 @@ pub struct ResolutionInfo {
     pub encode: Box<Envelope>,
 }
 
+/// Wiederholung eines abgewiesenen Encodes (`vp.job.retry`, `stage: encode`, #127): Command und
+/// fertig gebauter `encode.requested`-Umschlag (Event-ID bleibt bei Wiederholungen gleich).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetryPlan {
+    /// Event-ID des Commands.
+    pub command_id: String,
+    pub profile: String,
+    pub encode: Box<Envelope>,
+}
+
 /// Beschlossene Abweisung.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RejectInfo {
@@ -148,6 +158,9 @@ pub struct IngestMarker {
     /// Auflösung eines Duplikats (ab Stufe `Resolving`).
     #[serde(default)]
     pub resolution: Option<ResolutionInfo>,
+    /// Wiederholungen abgewiesener Encodes, je Command höchstens eine.
+    #[serde(default)]
+    pub retries: Vec<RetryPlan>,
     pub size_bytes: Option<u64>,
     pub duration_s: Option<f64>,
     /// ID des zuletzt gebauten Events (Verursacher des nächsten).
@@ -201,6 +214,7 @@ mod tests {
             probe: None,
             decision: None,
             resolution: None,
+            retries: Vec::new(),
             size_bytes: None,
             duration_s: None,
             last_event_id: None,
@@ -229,13 +243,19 @@ mod tests {
         obj.remove("probe");
         obj.remove("decision");
         obj.remove("resolution");
+        obj.remove("retries");
         std::fs::write(
             dir.path().join(MARKER_FILE),
             serde_json::to_vec(&v).unwrap(),
         )
         .unwrap();
         let m = IngestMarker::load(dir.path()).unwrap();
-        assert!(m.probe.is_none() && m.decision.is_none() && m.resolution.is_none());
+        assert!(
+            m.probe.is_none()
+                && m.decision.is_none()
+                && m.resolution.is_none()
+                && m.retries.is_empty()
+        );
     }
 
     #[test]
