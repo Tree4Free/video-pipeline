@@ -227,7 +227,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.sort.assign` | Command | UI | Sorter |
 | `vp.artist.prerun` / `vp.artist.import` | Command | UI | Sorter |
 | `vp.artist.prerun_completed` | Event | Sorter | Catalog, UI |
-| `vp.trash.added` / `.restored` / `.purged` | Event | Sorter, Catalog | Catalog, UI |
+| `vp.trash.added` / `.restored` / `.purged` | Event | Sorter, Catalog | Catalog, UI; `.added` zusätzlich Matcher (entfernt Hashes verworfener Duplikate, #136) |
 | `vp.trash.purge` / `vp.trash.restore` | Command | UI | Sorter |
 | `vp.reject.trash` | Command | UI → Catalog | Sorter |
 | `vp.duplicate.resolve` | Command | UI → Catalog | Catalog, Analyzer, Sorter, Matcher (Ausnahmeliste) |
@@ -790,6 +790,7 @@ DISCOVERED → INGESTED → PROBED → HASH_QUEUED → HASHED ─┬─→ ENCOD
 
 - Der Catalog leitet den Status ausschließlich aus Events ab.
 - **Hängende Jobs:** Steht ein Video länger als eine einstellbare Zeit ohne Event in einem Zwischenzustand, markiert die UI es; ein Klick löst `vp.job.retry` aus.
+- **Abgewiesene Encodes wiederholen:** `vp.job.retry` mit `stage: encode` für ein `REJECTED`-Video (Reject des Encoders) beantwortet der Analyzer: Er sendet `vp.encode.requested.<profil>` neu (optional mit `profile` aus dem Command), der Catalog setzt das Video auf `ENCODE_QUEUED` und die offenen Rejects auf `RETRIED`. Der Encoder bleibt zustandslos; laufende Jobs bricht er wie bisher ab (Neuzustellung).
 - **Neustart:** Services setzen über ihre dauerhaften JetStream-Consumer dort fort, wo sie aufgehört haben. Jeder Schritt ist idempotent; Arbeitsdateien werden bei Wiederholung verworfen und neu erzeugt.
 
 ## 11. Deployment

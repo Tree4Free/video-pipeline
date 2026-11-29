@@ -155,7 +155,8 @@ pub(crate) fn apply_cancel(running: &RunningJobs, cmd: &JobCancelV1) -> bool {
 
 /// `vp.job.retry`: läuft der Job hier, wird er abgebrochen und neu zugestellt (neuer Versuch).
 /// Ein bereits abgewiesener Job liegt nicht mehr in der Work-Queue. `profile`/`reason` werden
-/// hier ignoriert; die Auswertung des Profils folgt in #127.
+/// hier ignoriert: abgewiesene Encodes stößt der Analyzer neu an und wertet dabei das Profil
+/// aus (#127).
 pub(crate) fn apply_retry(running: &RunningJobs, cmd: &JobRetryV1) -> bool {
     matches!(cmd.stage, JobStage::Encode | JobStage::Verify)
         && running.cancel(&cmd.video_id.to_string(), CancelReason::Shutdown)

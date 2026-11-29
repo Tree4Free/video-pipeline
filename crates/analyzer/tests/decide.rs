@@ -5,11 +5,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use vp_analyzer::decide::{DecideConfig, DecideError, DecideOutcome, Decider, ResolveOutcome};
+use vp_analyzer::decide::{
+    DecideConfig, DecideError, DecideOutcome, Decider, ResolveOutcome, RetryOutcome,
+};
 use vp_analyzer::ingest::MemoryEmit;
 use vp_analyzer::ingest::marker::{Decision, IngestMarker, Stage};
 use vp_common::generated::{
-    CatalogVideoGetRequestV1, CatalogVideoGetResponseV1, DuplicateResolveV1, Envelope,
+    CatalogVideoGetRequestV1, CatalogVideoGetResponseV1, DuplicateResolveV1, Envelope, JobRetryV1,
     MatchCompletedV1,
 };
 use vp_common::message::Message;
@@ -145,6 +147,7 @@ fn cfg() -> DecideConfig {
         ]))
         .unwrap(),
         default_profile: "standard".into(),
+        profiles: vec!["standard".into(), "uhd".into(), "archive".into()],
         ..Default::default()
     }
 }
@@ -764,4 +767,144 @@ async fn marker_without_probe_probes_duplicates_file() {
         matches!(out, Ok(ResolveOutcome::Requeued { .. })),
         "{out:?}"
     );
+}
+
+// ---------------------------------------------------------------- job.retry (#127)
+
+fn rejected_response(status: &str) -> CatalogVideoGetResponseV1 {
+    let mut v = serde_json::to_value(existing_response()).unwrap();
+    v["video_id"] = json!(NEW_ID);
+    v["status"] = json!(status);
+    serde_json::from_value(v).unwrap()
+}
+
+fn retry_cmd(stage: &str, profile: Option<&str>) -> (Envelope, JobRetryV1) {
+    let mut v = json!({ "video_id": NEW_ID, "stage": stage, "requested_by": "tester" });
+    if let Some(p) = profile {
+        v["profile"] = json!(p);
+    }
+    let cmd: JobRetryV1 = serde_json::from_value(v).unwrap();
+    let env = build_envelope(&cmd, &source(), &EventContext::for_video(&cmd.video_id)).unwrap();
+    (env, cmd)
+}
+
+fn rejected_fixture(status: &str) -> Fixture {
+    let q =
+        MockQueryClient::new().with_response::<CatalogVideoGetRequestV1>(rejected_response(status));
+    fixture(q)
+}
+
+#[tokio::test]
+async fn retry_of_rejected_encode_requests_encoding_again() {
+    let f = rejected_fixture("REJECTED");
+    let (env, cmd) = retry_cmd("encode", None);
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert_eq!(
+        out,
+        RetryOutcome::Requeued {
+            video_id: NEW_ID.into(),
+            profile: "standard".into()
+        }
+    );
+    assert_eq!(subjects(&f), ["vp.encode.requested.standard"]);
+    let enc = data_of(&f, "vp.encode.requested.standard");
+    assert_valid("commands", "encode.requested", &enc);
+    assert_eq!(enc["path"], format!("work/{NEW_ID}/original.mkv"));
+    assert_eq!(enc["inbox_relpath"], "Konzerte/new.mkv");
+    let (_, sent) = f.emit.sent().remove(0);
+    assert_eq!(sent.causation_id.as_ref(), Some(&env.id));
+}
+
+#[tokio::test]
+async fn retry_with_profile_uses_that_profile() {
+    let f = rejected_fixture("REJECTED");
+    let (env, cmd) = retry_cmd("encode", Some("archive"));
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Requeued { ref profile, .. } if profile == "archive"));
+    assert_eq!(subjects(&f), ["vp.encode.requested.archive"]);
+    assert_eq!(
+        data_of(&f, "vp.encode.requested.archive")["profile"],
+        "archive"
+    );
+}
+
+#[tokio::test]
+async fn retry_with_unknown_profile_is_permanent_and_sends_nothing() {
+    let f = rejected_fixture("REJECTED");
+    let (env, cmd) = retry_cmd("encode", Some("nope"));
+    let err = f
+        .decider
+        .on_job_retry(&env, &cmd, &cfg())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DecideError::Permanent(_)));
+    assert!(f.emit.sent().is_empty());
+}
+
+#[tokio::test]
+async fn retry_of_non_rejected_video_is_not_applicable() {
+    for status in ["ENCODING", "ENCODE_QUEUED", "STORED"] {
+        let f = rejected_fixture(status);
+        let (env, cmd) = retry_cmd("encode", None);
+        let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+        assert_eq!(
+            out,
+            RetryOutcome::NotApplicable {
+                video_id: NEW_ID.into()
+            }
+        );
+        assert!(f.emit.sent().is_empty(), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn retry_of_other_stage_is_not_mine() {
+    let f = rejected_fixture("REJECTED");
+    let (env, cmd) = retry_cmd("hash", None);
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert_eq!(out, RetryOutcome::NotMine);
+    assert!(f.emit.sent().is_empty());
+    assert_eq!(f.queries.calls("vp.catalog.video.get"), 0);
+}
+
+#[tokio::test]
+async fn retry_with_unreachable_catalog_retries() {
+    let f = fixture(MockQueryClient::new()); // no responder
+    let (env, cmd) = retry_cmd("encode", None);
+    let err = f
+        .decider
+        .on_job_retry(&env, &cmd, &cfg())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DecideError::Retry(_)));
+    assert!(f.emit.sent().is_empty());
+}
+
+#[tokio::test]
+async fn retry_without_original_is_permanent() {
+    let f = rejected_fixture("REJECTED");
+    fs::remove_file(f.dir.path().join(format!("work/{NEW_ID}/original.mkv"))).unwrap();
+    let (env, cmd) = retry_cmd("encode", None);
+    let err = f
+        .decider
+        .on_job_retry(&env, &cmd, &cfg())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DecideError::Permanent(_)));
+    assert!(f.emit.sent().is_empty());
+}
+
+#[tokio::test]
+async fn retry_twice_with_same_command_sends_same_event_id() {
+    let f = rejected_fixture("REJECTED");
+    let (env, cmd) = retry_cmd("encode", None);
+    f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    // Redelivery: the stored plan is re-sent without asking the catalog again.
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Requeued { .. }));
+    let sent = f.emit.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].1.id, sent[1].1.id);
+    assert_eq!(marker_in(&f, "work").retries.len(), 1);
+    assert_eq!(f.queries.calls("vp.catalog.video.get"), 1);
 }

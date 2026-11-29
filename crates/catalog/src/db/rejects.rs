@@ -117,6 +117,19 @@ pub fn set_resolved(conn: &Connection, id: i64, resolution: RejectResolution) ->
     Ok(n == 1)
 }
 
+/// Markiert alle noch offenen Rejects eines Videos als erledigt; bereits erledigte bleiben
+/// unverändert (idempotent). Liefert die Anzahl der geänderten Zeilen.
+pub fn resolve_open_for_video(
+    conn: &Connection,
+    video_id: i64,
+    resolution: RejectResolution,
+) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE rejects SET resolved = ?2 WHERE video_id = ?1 AND resolved IS NULL",
+        params![video_id, resolution.as_str()],
+    )?)
+}
+
 /// Filter auf den Bearbeitungsstand eines Rejects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ResolvedFilter {

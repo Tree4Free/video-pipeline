@@ -10,7 +10,7 @@ use vp_common::generated::{
 
 use super::ProjectionError;
 use crate::db::frames::{self, PDQ_HASH_LEN, VpdqFrame};
-use crate::db::rejects::{self, NewReject};
+use crate::db::rejects::{self, NewReject, RejectResolution};
 use crate::db::videos::{self, EncodeInfo, MediaInfo, NewVideo, Video, VideoStatus};
 
 pub(super) struct Ctx<'a> {
@@ -155,6 +155,7 @@ pub(super) fn dispatch(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
         "verify.completed" => verify_completed(c),
         "sort.completed" => sort_completed(c),
         "video.rejected" => rejected(c),
+        "encode.requested" => encode_requested(c),
         _ => Ok(true),
     }
 }
@@ -309,5 +310,17 @@ fn rejected(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
             created_at: c.at.clone(),
         },
     )?;
+    Ok(true)
+}
+
+/// `encode.requested` auf ein abgewiesenes Video (Wiederholung, #127): offene Rejects sind
+/// damit erledigt. Gilt nur beim Übergang aus `REJECTED`; bei erneuter Zustellung ist der Status
+/// schon weiter und nichts ändert sich.
+fn encode_requested(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
+    if let Some(v) = c.video
+        && v.status == VideoStatus::Rejected
+    {
+        rejects::resolve_open_for_video(c.tx, v.id, RejectResolution::Retried)?;
+    }
     Ok(true)
 }

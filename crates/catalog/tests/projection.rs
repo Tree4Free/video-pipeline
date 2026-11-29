@@ -343,6 +343,42 @@ fn projects_video_rejected_without_video() {
 }
 
 #[test]
+fn encode_requested_after_reject_queues_and_marks_reject_retried() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.send("video.rejected", |d| {
+        d["service"] = json!("encoder");
+        d["reason"] = json!("ENCODE_FAILED");
+    });
+    assert_eq!(fx.status(VID), S::Rejected);
+    let open = |fx: &Fx, f: rejects::ResolvedFilter| {
+        let filter = rejects::RejectFilter {
+            resolved: f,
+            ..Default::default()
+        };
+        rejects::list(&fx.conn, &filter, PageRequest::default())
+            .unwrap()
+            .total
+    };
+    assert_eq!(open(&fx, rejects::ResolvedFilter::Open), 1);
+
+    let retry = fx.env("encode.requested", |_| {});
+    apply(&fx.conn, &retry, &Naming::default()).unwrap();
+    assert_eq!(fx.status(VID), S::EncodeQueued);
+    assert_eq!(open(&fx, rejects::ResolvedFilter::Open), 0);
+    assert_eq!(open(&fx, rejects::ResolvedFilter::Retried), 1);
+
+    // Double delivery and a later request change nothing.
+    assert!(matches!(
+        apply(&fx.conn, &retry, &Naming::default()).unwrap(),
+        Outcome::Duplicate
+    ));
+    fx.put("encode.requested");
+    assert_eq!(fx.status(VID), S::EncodeQueued);
+    assert_eq!(open(&fx, rejects::ResolvedFilter::Retried), 1);
+}
+
+#[test]
 fn full_lifecycle_to_stored() {
     let mut fx = Fx::new();
     fx.put("video.ingested");
