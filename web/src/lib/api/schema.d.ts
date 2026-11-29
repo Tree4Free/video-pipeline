@@ -242,6 +242,8 @@ export interface paths {
          * Hängenden oder fehlgeschlagenen Job erneut auslösen
          * @description Wiederholt die Stufe, in der das Video steht bzw. gescheitert ist (Design-Doc 10,
          *     „Hängende Jobs“). `409`, wenn das Video in einem Endzustand ohne Wiederholung steht.
+         *     `400` bei ungültigem `profile`, `profile` außerhalb der Stage `encode` oder zu langem `reason`.
+         *     `profile` und `reason` gehen unverändert ins Command `vp.job.retry`.
          */
         post: operations["retryVideoJob"];
         delete?: never;
@@ -1189,7 +1191,7 @@ export interface components {
             updated_at: string;
         };
         JobRetryRequest: {
-            /** @description Optional anderes Encoder-Profil für die Wiederholung */
+            /** @description Optional anderes Encoder-Profil für die Wiederholung; nur bei Stage `encode` (sonst `400`). Entspricht `schemas/defs/encode-profile`. */
             profile?: string;
             reason?: string;
         };
