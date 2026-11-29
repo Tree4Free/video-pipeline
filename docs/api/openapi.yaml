@@ -875,13 +875,13 @@ paths:
       summary: In den Papierkorb
       description: |
         Verschiebt die Datei aus `rejected/<id>/` nach `trash/<id>/` (Art `reject`,
-        Design-Doc 7.4); der Reject wird als `DELETED` markiert. Endgültig gelöscht wird
-        nur über den Papierkorb. `409`, wenn bereits bearbeitet.
+        Design-Doc 7.4); der Reject wird als `DELETED` markiert und bei `vp.trash.restored`
+        wieder geöffnet. Endgültig gelöscht wird nur über den Papierkorb. `409`, wenn bereits
+        bearbeitet oder ohne Video (nie ingestierte Dateien bleiben unter `rejected/`).
       x-ui-area: Rejects
       x-nats-command:
         subject: vp.reject.trash
         schema: schemas/commands/reject.trash.v1.schema.json
-      x-nats-pending: '#149'
       parameters:
         - $ref: '#/components/parameters/RejectId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -896,12 +896,6 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
-        '501':
-          description: Subject `vp.reject.trash` ist noch nicht verfügbar (#149)
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 

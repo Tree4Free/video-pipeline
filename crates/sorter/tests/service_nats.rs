@@ -11,7 +11,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use serde_json::{Value, json};
 use vp_common::generated::{
-    CatalogArtistsListResponseV1, DuplicateResolveV1, TrashPurgeV1, TrashRestoreV1,
+    CatalogArtistsListResponseV1, DuplicateResolveV1, RejectTrashV1, TrashPurgeV1, TrashRestoreV1,
     VerifyCompletedV1,
 };
 use vp_common::nats::{EventContext, Publisher, Source, StreamSetup, ensure_streams};
@@ -328,6 +328,70 @@ async fn trash_discard_restore_and_purge_over_nats() {
     assert_eq!(purged["data"]["trash_id"], added["data"]["trash_id"]);
     stop(child);
     assert!(!dir.path().join(format!("trash/{id}")).exists());
+}
+
+/// Reject in den Papierkorb (#149) und zurück. Verifizierbar erst mit `nats-server` (am 1.12.).
+#[tokio::test]
+async fn reject_trash_and_restore_over_nats() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let id = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
+    let dir = tempfile::tempdir().unwrap();
+    let rel = format!("rejected/{id}/original.mkv");
+    let file = dir.path().join(&rel);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "bad").unwrap();
+
+    let client = async_nats::connect(server.url()).await.unwrap();
+    let js = async_nats::jetstream::new(client.clone());
+    ensure_streams(&js, StreamSetup::CreateOrUpdate)
+        .await
+        .unwrap();
+    let mut list = client.subscribe("vp.catalog.artists.list").await.unwrap();
+    let responder = client.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = list.next().await {
+            let resp: CatalogArtistsListResponseV1 = serde_json::from_value(json!({
+                "artists": [], "generated_at": "2026-12-01T10:00:00Z"
+            }))
+            .unwrap();
+            if let Some(reply) = msg.reply {
+                responder
+                    .publish(reply, serde_json::to_vec(&resp).unwrap().into())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    let mut sub = client.subscribe("vp.>").await.unwrap();
+    client.flush().await.unwrap();
+
+    let child = spawn(&server.url(), dir.path());
+    let publisher = Publisher::new(client.clone(), Source::new("catalog", "e2e").unwrap());
+    let ctx = EventContext::default();
+    let trash: RejectTrashV1 = serde_json::from_value(json!({
+        "path": rel, "requested_by": "tester", "video_id": id
+    }))
+    .unwrap();
+    publisher.publish(&trash, &ctx).await.unwrap();
+    let added = next_event(&mut sub, "trash.added").await;
+    assert_eq!(added["data"]["kind"], "reject");
+    assert_eq!(added["data"]["original_path"], rel.as_str());
+    let trash_id = added["data"]["trash_id"].as_str().unwrap().to_owned();
+    assert!(!file.exists());
+    assert!(
+        dir.path()
+            .join(format!("trash/{id}/reject/original.mkv"))
+            .is_file()
+    );
+
+    let restore: TrashRestoreV1 =
+        serde_json::from_value(json!({ "requested_by": "tester", "trash_id": trash_id })).unwrap();
+    publisher.publish(&restore, &ctx).await.unwrap();
+    next_event(&mut sub, "trash.restored").await;
+    stop(child);
+    assert!(file.is_file(), "reject did not return to rejected/");
 }
 
 #[tokio::test]

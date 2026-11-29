@@ -28,9 +28,9 @@ const MAX_DETAIL_CHARS: usize = 2000;
 /// Maximal gelesene stderr-Bytes eines Laufs.
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 /// Länge eines VMAF-Ausschnitts in Sekunden.
-const VMAF_SAMPLE_LEN_S: f64 = 10.0;
+pub(crate) const VMAF_SAMPLE_LEN_S: f64 = 10.0;
 /// Lage der VMAF-Ausschnitte relativ zur Dauer.
-const VMAF_SAMPLE_POSITIONS: [f64; 3] = [0.25, 0.5, 0.75];
+pub(crate) const VMAF_SAMPLE_POSITIONS: [f64; 3] = [0.25, 0.5, 0.75];
 
 /// Fehlgeschlagene Prüfung. Serialisiert wie das Enum in
 /// `schemas/events/verify.failed.v1.schema.json` (`failed_checks`).

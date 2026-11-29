@@ -1,0 +1,65 @@
+# Matrix für `vp-encoder bench` (Design-Doc 6.3, 6.7).
+# Jede [[variant]] nimmt ein Profil aus der Encoder-Konfiguration (--config, sonst
+# Schema-Defaults) und überschreibt Felder mit `set`. Erlaubt sind die Felder des
+# Profils laut schemas/config/encoder.schema.json; alles andere bricht mit Fehler ab.
+
+# parallel_jobs, die für jede Variante gemessen werden (Variante kann überschreiben).
+parallel_jobs = [1, 2, 3, 4]
+
+# Angenommener Erstbestand für die Hochrechnung in Tagen (Design-Doc 6.7).
+[library]
+videos = 10000
+avg_duration_s = 900
+
+# --- SVT-AV1-Essential: Speed-Stufen (Standard: slow) -------------------------------
+[[variant]]
+name = "essential-slower"
+profile = "av1-svt-essential"
+set = { speed = "slower" }
+
+[[variant]]
+name = "essential-slow"
+profile = "av1-svt-essential"
+set = { speed = "slow" }
+
+[[variant]]
+name = "essential-medium"
+profile = "av1-svt-essential"
+set = { speed = "medium" }
+
+[[variant]]
+name = "essential-fast"
+profile = "av1-svt-essential"
+set = { speed = "fast" }
+
+[[variant]]
+name = "essential-faster"
+profile = "av1-svt-essential"
+set = { speed = "faster" }
+
+# --- xav parallelisiert selbst: nur 1 Job ---------------------------------------------
+# Nur aktivieren, wenn `xav` installiert ist (ohne xav schlägt jedes Video fehl).
+# [[variant]]
+# name = "xav-auto"
+# profile = "av1-xav"
+# parallel_jobs = [1]
+
+# --- SVT-AV1 aus FFmpeg (libsvtav1) ---------------------------------------------------
+[[variant]]
+name = "mainline-p6"
+profile = "av1-svt-mainline"
+
+[[variant]]
+name = "mainline-p8"
+profile = "av1-svt-mainline"
+set = { preset = 8 }
+
+# --- H.265 ------------------------------------------------------------------------------
+[[variant]]
+name = "hevc-x265-medium"
+profile = "hevc-x265"
+
+[[variant]]
+name = "hevc-videotoolbox"
+profile = "hevc-videotoolbox"
+parallel_jobs = [1, 2]

@@ -130,6 +130,35 @@ pub fn resolve_open_for_video(
     )?)
 }
 
+/// Markiert die noch offenen Rejects eines Videos mit genau diesem Pfad als erledigt.
+/// Idempotent; liefert die Anzahl der geänderten Zeilen.
+pub fn resolve_open_by_path(
+    conn: &Connection,
+    video_id: i64,
+    file_path: &str,
+    resolution: RejectResolution,
+) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE rejects SET resolved = ?3
+         WHERE video_id = ?1 AND file_path = ?2 AND resolved IS NULL",
+        params![video_id, file_path, resolution.as_str()],
+    )?)
+}
+
+/// Öffnet die als `DELETED` markierten Rejects eines Videos wieder (Wiederherstellen aus dem
+/// Papierkorb) und setzt `file_path` auf den tatsächlichen Ort. Liefert die Anzahl der Zeilen.
+pub fn reopen_deleted_for_video(
+    conn: &Connection,
+    video_id: i64,
+    file_path: &str,
+) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE rejects SET resolved = NULL, file_path = ?2
+         WHERE video_id = ?1 AND resolved = 'DELETED'",
+        params![video_id, file_path],
+    )?)
+}
+
 /// Filter auf den Bearbeitungsstand eines Rejects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ResolvedFilter {
