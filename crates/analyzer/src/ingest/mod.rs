@@ -34,6 +34,13 @@ pub trait Emit: Send + Sync {
         &self,
         envelope: &Envelope,
     ) -> impl Future<Output = Result<(), NatsError>> + Send;
+
+    /// Wie [`Emit::emit`] mit Subject-Suffix, z. B. `encode.requested.<profil>`.
+    fn emit_to<M: Message>(
+        &self,
+        suffix: &str,
+        envelope: &Envelope,
+    ) -> impl Future<Output = Result<(), NatsError>> + Send;
 }
 
 impl<T: Emit> Emit for Arc<T> {
@@ -43,6 +50,14 @@ impl<T: Emit> Emit for Arc<T> {
     ) -> impl Future<Output = Result<(), NatsError>> + Send {
         (**self).emit::<M>(envelope)
     }
+
+    fn emit_to<M: Message>(
+        &self,
+        suffix: &str,
+        envelope: &Envelope,
+    ) -> impl Future<Output = Result<(), NatsError>> + Send {
+        (**self).emit_to::<M>(suffix, envelope)
+    }
 }
 
 /// Produktiv: über JetStream (`Publisher::republish`, gleiche Event-ID = Dedupe).
@@ -51,6 +66,14 @@ pub struct NatsEmit(pub Publisher);
 impl Emit for NatsEmit {
     async fn emit<M: Message>(&self, envelope: &Envelope) -> Result<(), NatsError> {
         self.0.republish::<M>(envelope).await
+    }
+
+    async fn emit_to<M: Message>(
+        &self,
+        suffix: &str,
+        envelope: &Envelope,
+    ) -> Result<(), NatsError> {
+        self.0.republish_to::<M>(suffix, envelope).await
     }
 }
 
@@ -76,19 +99,30 @@ impl MemoryEmit {
     }
 }
 
-impl Emit for MemoryEmit {
-    async fn emit<M: Message>(&self, envelope: &Envelope) -> Result<(), NatsError> {
+impl MemoryEmit {
+    fn record(&self, subject: String, envelope: &Envelope) -> Result<(), NatsError> {
         let mut fail = self.fail.lock().unwrap();
         if *fail > 0 {
             *fail -= 1;
             return Err(NatsError::Publish("simulierter Ausfall".into()));
         }
         drop(fail);
-        self.sent
-            .lock()
-            .unwrap()
-            .push((M::SUBJECT.to_owned(), envelope.clone()));
+        self.sent.lock().unwrap().push((subject, envelope.clone()));
         Ok(())
+    }
+}
+
+impl Emit for MemoryEmit {
+    async fn emit<M: Message>(&self, envelope: &Envelope) -> Result<(), NatsError> {
+        self.record(M::SUBJECT.to_owned(), envelope)
+    }
+
+    async fn emit_to<M: Message>(
+        &self,
+        suffix: &str,
+        envelope: &Envelope,
+    ) -> Result<(), NatsError> {
+        self.record(format!("{}.{suffix}", M::SUBJECT), envelope)
     }
 }
 
@@ -250,6 +284,8 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
             pending: None,
             reject: None,
             sha256: None,
+            probe: None,
+            decision: None,
             size_bytes: None,
             duration_s: None,
             last_event_id: None,
@@ -356,7 +392,11 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
                     )?;
                 }
                 Stage::Rejecting => self.reject_step(&mut m)?,
-                Stage::Done => {
+                Stage::Done
+                | Stage::Deciding
+                | Stage::EncodeRequested
+                | Stage::DuplicateMoving
+                | Stage::DuplicateDetected => {
                     return Ok(IngestOutcome::Done {
                         video_id: m.video_id,
                     });
@@ -375,11 +415,7 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
     }
 
     fn file_name(m: &IngestMarker) -> String {
-        if m.original_ext.is_empty() {
-            "original".to_owned()
-        } else {
-            format!("original.{}", m.original_ext)
-        }
+        m.file_name()
     }
 
     fn work_logical(&self, m: &IngestMarker) -> String {
@@ -456,6 +492,7 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
         match evaluate_probe(result, &self.rules()) {
             Verdict::Accept(info) => {
                 m.duration_s = Some(info.duration_s);
+                m.probe = Some(info.clone());
                 let payload: VideoProbedV1 = payload(json!({
                     "video_id": m.video_id,
                     "probe": probe_json(&info)?,
