@@ -31,6 +31,8 @@ pub enum ApiError {
     Unavailable { retry_after_s: u64 },
     #[error("too many requests, retry in {retry_after_s}s")]
     TooManyRequests { retry_after_s: u64 },
+    #[error("gateway timeout: {0}")]
+    GatewayTimeout(String),
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -85,6 +87,9 @@ impl ApiError {
                 "Too Many Requests",
                 format!("too many failed login attempts, retry in {retry_after_s} s"),
             ),
+            ApiError::GatewayTimeout(m) => {
+                (StatusCode::GATEWAY_TIMEOUT, "Gateway Timeout", m.clone())
+            }
             // Interne Details gehören ins Log, nicht in die Antwort.
             ApiError::Internal(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,

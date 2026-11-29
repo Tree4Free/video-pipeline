@@ -344,7 +344,16 @@ export interface paths {
          *     Konfiguration. `sample_interval_s` und `frame_dedupe_distance` sind nicht änderbar
          *     (neues Hashing nötig, Design-Doc 5.4). Ohne `duplicate_ids` gelten alle offenen Paare,
          *     begrenzt auf 100 Videos (`truncated`).
-         *     `501`, bis die Umsetzung (#166) vorliegt; `504` bei Matcher-Zeitüberschreitung.
+         *
+         *     Jedes Paar trägt `change`: `unchanged` (gleicher Typ, Prozentwerte bis 0,05 Punkte
+         *     Abweichung), `changed`, `dropped` (nicht mehr Kandidat) oder `added` (neu, ohne
+         *     `duplicate_id`; bereits entschiedene Fälle erscheinen nicht als `added`). Ohne offene
+         *     Paare ist die Antwort leer; `thresholds` zeigt dann die Überschreibungen über den
+         *     Standardwerten.
+         *
+         *     Statuscodes: `400` (ungültiger Body oder Matcher lehnt die Schwellwerte ab), `401`,
+         *     `404` (unbekannte `duplicate_ids`), `503` (Matcher nicht erreichbar oder noch im
+         *     Aufbau, mit `Retry-After`), `504` (Matcher antwortet nicht rechtzeitig).
          */
         post: operations["recheckDuplicates"];
         delete?: never;
@@ -2156,7 +2165,6 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
-            501: components["responses"]["NotImplemented"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };

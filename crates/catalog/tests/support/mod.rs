@@ -127,21 +127,26 @@ pub struct TestApp {
 }
 
 pub fn test_app() -> TestApp {
-    build_app(None, None, None, None, None)
+    build_app(None, None, None, None, None, None)
 }
 
 /// App with custom WebSocket timing and an event bus of `bus_capacity` messages.
 pub fn test_app_with_ws(ws: api::ws::WsConfig, bus_capacity: usize) -> TestApp {
-    build_app(None, None, None, None, Some((ws, bus_capacity)))
+    build_app(None, None, None, None, Some((ws, bus_capacity)), None)
 }
 
 pub fn test_app_with_web(web_dir: Option<std::path::PathBuf>) -> TestApp {
-    build_app(web_dir, None, None, None, None)
+    build_app(web_dir, None, None, None, None, None)
 }
 
 /// App mit eigenem Command-Publisher (z. B. echtes NATS); `TestApp::publisher` bleibt leer.
 pub fn test_app_with_commands(commands: Arc<dyn CommandPublisher>) -> TestApp {
-    build_app(None, None, None, Some(commands), None)
+    build_app(None, None, None, Some(commands), None, None)
+}
+
+/// App mit eigenem Client für die Matcher-Query „Erneut prüfen“ (z. B. `QueryRecheck<MockQueryClient>`).
+pub fn test_app_with_recheck(recheck: Arc<dyn api::recheck::RecheckClient>) -> TestApp {
+    build_app(None, None, None, None, None, Some(recheck))
 }
 
 /// App mit Medienwurzel `storage_root` für die Vorschaubilder.
@@ -149,6 +154,7 @@ pub fn test_app_with_storage(storage_root: &std::path::Path) -> TestApp {
     build_app(
         None,
         Some(StorageRoot::new(storage_root).unwrap()),
+        None,
         None,
         None,
         None,
@@ -166,6 +172,7 @@ pub fn test_app_with_storage_extractor(
         Some(extractor),
         None,
         None,
+        None,
     )
 }
 
@@ -175,6 +182,7 @@ fn build_app(
     custom: Option<Arc<dyn FrameExtractor>>,
     commands: Option<Arc<dyn CommandPublisher>>,
     ws: Option<(api::ws::WsConfig, usize)>,
+    recheck: Option<Arc<dyn api::recheck::RecheckClient>>,
 ) -> TestApp {
     let (ws, bus_capacity) = ws.unwrap_or_default_ws();
     let (writer, readers) = db::open_in_memory(2).unwrap();
@@ -236,6 +244,7 @@ fn build_app(
             storage_root,
         )),
         stuck_policy: Arc::new(StuckPolicy::default()),
+        recheck: recheck.unwrap_or_else(|| Arc::new(api::recheck::NoNats)),
         progress: progress.clone(),
         services: services.clone(),
         commands: commands.unwrap_or_else(|| publisher.clone()),
