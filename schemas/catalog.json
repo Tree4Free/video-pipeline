@@ -303,6 +303,22 @@
       ]
     },
     {
+      "subject": "vp.library.moved",
+      "type": "library.moved",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/library.moved.v1.schema.json",
+      "example": "examples/library.moved.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "sorter"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
       "subject": "vp.sort.unorganized",
       "type": "sort.unorganized",
       "version": 1,

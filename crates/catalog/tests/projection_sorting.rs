@@ -408,3 +408,127 @@ fn rebuild_reproduces_sorting_tables() {
     rebuild(&mut fx.conn, &Naming::default()).unwrap();
     assert_eq!(fx.dump(), before);
 }
+
+const MOVED_TO: &str = "library/jkl/Lena Muster-Berger/Sommerlied.mp4";
+
+fn stored_path(fx: &Fx) -> Option<String> {
+    videos::get_by_correlation(&fx.conn, VID)
+        .unwrap()
+        .unwrap()
+        .stored_path
+}
+
+fn stored_fixture() -> Fx {
+    let mut fx = Fx::new();
+    fx.up_to_verified();
+    fx.put("artist.added");
+    fx.send("sort.completed", |d| {
+        d.as_object_mut().unwrap().remove("replaced_video_id");
+    });
+    fx.send("artist.added", |d| {
+        d["name"] = json!("Lena Muster-Berger");
+        d["match_key"] = json!("lena muster-berger");
+    });
+    fx
+}
+
+#[test]
+fn library_moved_updates_path_and_sort_info() {
+    let mut fx = stored_fixture();
+    assert_eq!(
+        stored_path(&fx).as_deref(),
+        Some("library/jkl/Lena Muster/Sommerlied.mp4")
+    );
+    fx.put("library.moved");
+    assert_eq!(stored_path(&fx).as_deref(), Some(MOVED_TO));
+    let v = videos::get_by_correlation(&fx.conn, VID).unwrap().unwrap();
+    assert_eq!(v.status, S::Stored);
+    let si = sort_info::get(&fx.conn, v.id).unwrap().unwrap();
+    assert_eq!(
+        si.artist_id,
+        Some(fx.artist("Lena Muster-Berger").unwrap().id)
+    );
+    assert_eq!(si.title, "Sommerlied");
+    assert_eq!(si.rule, "separator");
+    assert!(!fx.warnings().contains("path_mismatch"));
+}
+
+#[test]
+fn library_moved_duplicate_delivery_changes_nothing() {
+    let mut fx = stored_fixture();
+    let e = fx.env("library.moved", |_| {});
+    assert_eq!(
+        apply(&fx.conn, &e, &Naming::default()).unwrap(),
+        Outcome::Stored
+    );
+    let before = (fx.dump(), stored_path(&fx), fx.warnings());
+    // Same event id.
+    assert_eq!(
+        apply(&fx.conn, &e, &Naming::default()).unwrap(),
+        Outcome::Duplicate
+    );
+    // Same content under a new event id.
+    fx.put("library.moved");
+    assert_eq!((fx.dump(), stored_path(&fx), fx.warnings()), before);
+}
+
+#[test]
+fn library_moved_unknown_video_is_stored_only() {
+    let mut fx = Fx::new();
+    let out = fx.send("library.moved", |_| {});
+    assert_eq!(out, Outcome::Stored);
+    assert!(videos::get_by_correlation(&fx.conn, VID).unwrap().is_none());
+}
+
+#[test]
+fn library_moved_with_other_from_warns_and_sets_to() {
+    let mut fx = stored_fixture();
+    fx.send("library.moved", |d| {
+        d["from"] = json!("library/jkl/Somebody/Else.mp4")
+    });
+    assert_eq!(stored_path(&fx).as_deref(), Some(MOVED_TO));
+    assert!(fx.warnings().contains("path_mismatch"));
+}
+
+#[test]
+fn library_moved_unknown_artist_keeps_artist_id() {
+    let mut fx = stored_fixture();
+    let before = sort_info::get(&fx.conn, fx.video_pk()).unwrap().unwrap();
+    fx.send("library.moved", |d| d["artist"] = json!("Nobody Known"));
+    let si = sort_info::get(&fx.conn, fx.video_pk()).unwrap().unwrap();
+    assert_eq!(si.artist_id, before.artist_id);
+    assert_eq!(stored_path(&fx).as_deref(), Some(MOVED_TO));
+    assert!(fx.warnings().contains("unknown_artist"));
+}
+
+#[test]
+fn library_moved_to_path_in_use_warns_instead_of_failing() {
+    let mut fx = stored_fixture();
+    let other = videos::insert(
+        &fx.conn,
+        &videos::NewVideo {
+            correlation_id: "01JD7W3K5Q8Z9X2M4N6P8R0T2W".into(),
+            original_name: "other.mp4".into(),
+            origin: "manual".into(),
+            origin_ref: None,
+            status: S::Stored,
+            sha256_original: "0".repeat(64),
+            created_at: "2026-11-23T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    videos::set_stored(
+        &fx.conn,
+        other,
+        Some(MOVED_TO),
+        None,
+        "2026-11-23T00:00:00Z",
+    )
+    .unwrap();
+    fx.put("library.moved");
+    assert_eq!(
+        stored_path(&fx).as_deref(),
+        Some("library/jkl/Lena Muster/Sommerlied.mp4")
+    );
+    assert!(fx.warnings().contains("path_conflict"));
+}

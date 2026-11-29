@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.library.moved",
+  "description": "Der Sorter hat eine Datei in der Bibliothek verschoben (Design-Doc 7.3). Der Catalog zieht damit videos.stored_path und sort_info nach.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "from",
+    "to",
+    "reason"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "from": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Bisheriger Pfad."
+    },
+    "to": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Neuer Pfad."
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "artist_renamed",
+        "artist_merged",
+        "sort_assign"
+      ],
+      "description": "Auslöser der Verschiebung."
+    },
+    "artist": {
+      "$ref": "../defs/artist-name.schema.json",
+      "description": "Künstler nach der Verschiebung (falls geändert)."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Titel (ohne Endung) nach der Verschiebung (falls geändert)."
+    }
+  }
+}

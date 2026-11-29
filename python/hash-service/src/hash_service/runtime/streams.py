@@ -33,6 +33,7 @@ STREAMS: dict[str, StreamConfig] = {
             "vp.verify.>",
             "vp.sort.>",
             "vp.artist.>",
+            "vp.library.>",
             "vp.trash.>",
             "vp.duplicate.>",
             "vp.job.>",
