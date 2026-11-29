@@ -55,6 +55,7 @@ pub fn stream_configs() -> Vec<Config> {
                 "vp.sort.>",
                 "vp.artist.>",
                 "vp.library.>",
+                "vp.reject.>",
                 "vp.trash.>",
                 "vp.duplicate.>",
                 "vp.job.>",
