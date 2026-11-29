@@ -2,7 +2,7 @@
 //!
 //! Siehe docs/design-doc.md und crates/encoder/README.md.
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use vp_common::generated::ServiceName;
 use vp_common::nats::StreamSetup;
 use vp_common::runtime::{Runtime, RuntimeArgs, ServiceInfo};
@@ -16,12 +16,24 @@ struct Cli {
     /// Pfade der externen Werkzeuge (hostabhängig, nicht Teil der Konfiguration).
     #[command(flatten)]
     tools: ToolPaths,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Benchmark: Profile, Speed-Stufen und `parallel_jobs` an einem Videoset messen.
+    /// Braucht weder NATS noch `/data`.
+    Bench(vp_encoder::bench::BenchArgs),
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     vp_common::telemetry::init("encoder")?;
+    if let Some(Command::Bench(args)) = cli.command {
+        return vp_encoder::bench::run_cli(args, cli.tools).await;
+    }
     tracing::info!(tools = ?cli.tools, "Werkzeugpfade");
     let runtime = Runtime::start(
         ServiceInfo {

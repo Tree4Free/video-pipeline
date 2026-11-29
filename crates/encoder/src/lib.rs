@@ -9,9 +9,11 @@
 //! - [`verify`] – Verifikation der Ergebnisdatei (6.6)
 //! - [`job`] – Job-Ablauf ohne NATS: Planen → Encoding → Verifikation → `staging/`
 //! - [`service`] – NATS-Anbindung: Work-Queue je Profil, Speicher-Check, Heartbeat, Commands
+//! - [`bench`] – `vp-encoder bench`: Benchmark für Profile, Speed-Stufen und `parallel_jobs`
 //! - [`capabilities`] – Welche Werkzeuge/Encoder gibt es auf dieser Maschine?
 
 pub mod backend;
+pub mod bench;
 pub mod capabilities;
 pub mod config;
 pub mod job;
