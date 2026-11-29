@@ -221,6 +221,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.encode.started` / `.progress` / `.completed` / `.failed` | Event | Encoder | Catalog, UI |
 | `vp.verify.completed` / `.failed` | Event | Encoder | Catalog, Sorter |
 | `vp.sort.completed` / `.unorganized` / `.failed` | Event | Sorter | Catalog; Matcher (ersetzte Videos aus dem Index entfernen) |
+| `vp.library.moved` | Event | Sorter | Catalog (`videos.stored_path` und `sort_info` nachziehen) |
 | `vp.sort.suggested` | Event | Sorter | Catalog, UI |
 | `vp.artist.added` / `.renamed` / `.merged` | Event | Sorter, Catalog | Sorter, Catalog |
 | `vp.sort.assign` | Command | UI | Sorter |
@@ -589,7 +590,7 @@ Die Ordner für Gruppen und Künstler legt der Sorter bei Bedarf an; die Künstl
 - Sie startet leer und wird vor dem Erstbestand über den Vorlauf (7.2) befüllt.
 - **Nachsortieren:** Kommt ein neuer Künstler dazu (`vp.artist.added`), prüft der Sorter alle Videos in `_Unsortiert` erneut. Passende Videos werden **nicht automatisch verschoben**, sondern in der UI als Vorschlag angezeigt („3 Videos passen zu Lena Muster“) und mit einem Klick bestätigt.
 - In der UI kann jedes Video in `_Unsortiert` manuell einem Künstler zugeordnet und der Titel korrigiert werden. Ist der Künstler neu, wird er dabei angelegt.
-- Umbenennungen und Zusammenführungen von Künstlern verschieben die betroffenen Ordner; jede Verschiebung erzeugt ein Event.
+- Umbenennungen und Zusammenführungen von Künstlern verschieben die betroffenen Ordner; jede Verschiebung einer Datei meldet der Sorter als `vp.library.moved` (`video_id`, `from`, `to`, `reason`, optional `artist`/`title`); der Catalog zieht damit `stored_path` und `sort_info` nach. `moves` in `vp.artist.renamed`/`vp.artist.merged` bleibt leer, wenn der Catalog das Event veröffentlicht.
 
 ```yaml
 sorter:

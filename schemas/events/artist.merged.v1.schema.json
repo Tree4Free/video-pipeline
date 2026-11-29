@@ -25,7 +25,7 @@
       "items": {
         "$ref": "../defs/path-move.schema.json"
       },
-      "description": "Ordner-Verschiebungen in der Bibliothek, die dabei ausgeführt wurden."
+      "description": "Ordner-Verschiebungen in der Bibliothek. Leer, wenn der Catalog das Event veröffentlicht (UI); die Verschiebungen meldet der Sorter einzeln als vp.library.moved."
     }
   }
 }

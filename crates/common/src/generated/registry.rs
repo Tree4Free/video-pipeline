@@ -146,6 +146,14 @@ impl Message for SortCompletedV1 {
     const STREAM: Option<&'static str> = Some("VP_EVENTS");
 }
 
+impl Message for LibraryMovedV1 {
+    const TYPE: &'static str = "library.moved";
+    const VERSION: u32 = 1;
+    const SUBJECT: &'static str = "vp.library.moved";
+    const KIND: MessageKind = MessageKind::Event;
+    const STREAM: Option<&'static str> = Some("VP_EVENTS");
+}
+
 impl Message for SortUnorganizedV1 {
     const TYPE: &'static str = "sort.unorganized";
     const VERSION: u32 = 1;
@@ -537,6 +545,16 @@ pub const CATALOG: &[CatalogEntry] = &[
         example: "examples/sort.completed.v1.json",
     },
     CatalogEntry {
+        subject: "vp.library.moved",
+        r#type: "library.moved",
+        version: 1,
+        kind: MessageKind::Event,
+        stream: Some("VP_EVENTS"),
+        persistent: true,
+        schema: "events/library.moved.v1.schema.json",
+        example: "examples/library.moved.v1.json",
+    },
+    CatalogEntry {
         subject: "vp.sort.unorganized",
         r#type: "sort.unorganized",
         version: 1,
@@ -811,6 +829,9 @@ pub fn roundtrip_payload(
         }
         ("sort.completed", 1) => {
             serde_json::to_value(serde_json::from_value::<SortCompletedV1>(data)?)
+        }
+        ("library.moved", 1) => {
+            serde_json::to_value(serde_json::from_value::<LibraryMovedV1>(data)?)
         }
         ("sort.unorganized", 1) => {
             serde_json::to_value(serde_json::from_value::<SortUnorganizedV1>(data)?)

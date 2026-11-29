@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from nats.js.client import JetStreamContext
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from hash_service.models import HashServiceConfig
 
@@ -21,47 +21,64 @@ class ConfigError(Exception):
     pass
 
 
-def parse_config(raw: bytes | None) -> HashServiceConfig:
+def parse_config[M: BaseModel](raw: bytes | None, model: type[M] = HashServiceConfig) -> M:  # type: ignore[assignment]
     """`None` → Schema-Defaults; ungültig → `ConfigError`. Teilwerte erben die Defaults."""
     if raw is None:
-        return HashServiceConfig()
+        return model()
     try:
-        return HashServiceConfig.model_validate(json.loads(raw))
+        return model.model_validate(json.loads(raw))
     except (ValueError, ValidationError) as e:
         raise ConfigError(str(e)) from e
 
 
 @dataclass(frozen=True)
-class ConfigSnapshot:
-    value: HashServiceConfig
+class ConfigSnapshot[M: BaseModel]:
+    value: M
     revision: int | None  # None = Defaults
 
 
-class ConfigWatch:
+class ConfigWatch[M: BaseModel]:
+    """Watches one key of `vp-config`; `key`/`model` default to the `hash-service` config."""
+
     KEY = "hash-service"
     BUCKET = "vp-config"
 
-    def __init__(self, js: JetStreamContext, retry_interval: float) -> None:
+    def __init__(
+        self,
+        js: JetStreamContext,
+        retry_interval: float,
+        key: str = KEY,
+        model: type[M] = HashServiceConfig,  # type: ignore[assignment]
+    ) -> None:
         self._js = js
         self._retry = retry_interval
-        self._snapshot = ConfigSnapshot(HashServiceConfig(), None)
-        self._subscribers: list[asyncio.Queue[ConfigSnapshot]] = []
+        self.key = key
+        self._model = model
+        self._snapshot: ConfigSnapshot[M] = ConfigSnapshot(model(), None)
+        self._subscribers: list[asyncio.Queue[ConfigSnapshot[M]]] = []
         self._task: asyncio.Task[None] | None = None
 
     @classmethod
-    async def start(cls, js: JetStreamContext, *, retry_interval: float = 30.0) -> ConfigWatch:
-        watch = cls(js, retry_interval)
+    async def start(
+        cls,
+        js: JetStreamContext,
+        *,
+        retry_interval: float = 30.0,
+        key: str = KEY,
+        model: type[M] = HashServiceConfig,  # type: ignore[assignment]
+    ) -> ConfigWatch[M]:
+        watch = cls(js, retry_interval, key, model)
         watch._task = asyncio.create_task(watch._run())
         # Anfangszustand kurz abwarten, damit `current()` nach `start` meist schon stimmt.
         await asyncio.sleep(0)
         return watch
 
-    def current(self) -> ConfigSnapshot:
+    def current(self) -> ConfigSnapshot[M]:
         """Jobs merken sich den Snapshot beim Start (Design-Doc 4.5)."""
         return self._snapshot
 
-    async def subscribe(self) -> AsyncIterator[ConfigSnapshot]:
-        queue: asyncio.Queue[ConfigSnapshot] = asyncio.Queue()
+    async def subscribe(self) -> AsyncIterator[ConfigSnapshot[M]]:
+        queue: asyncio.Queue[ConfigSnapshot[M]] = asyncio.Queue()
         self._subscribers.append(queue)
         try:
             while True:
@@ -75,32 +92,32 @@ class ConfigWatch:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
 
-    def _set(self, snap: ConfigSnapshot) -> None:
+    def _set(self, snap: ConfigSnapshot[M]) -> None:
         self._snapshot = snap
         for q in self._subscribers:
             q.put_nowait(snap)
 
     def _apply(self, raw: bytes | None, revision: int | None, deleted: bool) -> None:
         if deleted or raw is None:
-            logger.warning("config key removed, using defaults", extra={"key": self.KEY})
+            logger.warning("config key removed, using defaults", extra={"key": self.key})
             self._set(ConfigSnapshot(HashServiceConfig(), None))
             return
         try:
-            value = parse_config(raw)
+            value = parse_config(raw, self._model)
         except ConfigError as e:
             logger.error(
                 "invalid config rejected, keeping previous",
-                extra={"key": self.KEY, "revision": revision, "error": str(e)},
+                extra={"key": self.key, "revision": revision, "error": str(e)},
             )
             return
-        logger.info("config updated", extra={"key": self.KEY, "revision": revision})
+        logger.info("config updated", extra={"key": self.key, "revision": revision})
         self._set(ConfigSnapshot(value, revision))
 
     async def _run(self) -> None:
         while True:
             try:
                 kv = await self._js.key_value(self.BUCKET)
-                watcher = await kv.watch(self.KEY, include_history=False, ignore_deletes=False)
+                watcher = await kv.watch(self.key, include_history=False, ignore_deletes=False)
                 async for entry in watcher:
                     if entry is None:  # Ende des Initialzustands
                         continue

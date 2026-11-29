@@ -361,7 +361,7 @@ impl ::std::default::Default for ArtistMatchConfig {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ArtistMergedV1 {
-    ///Ordner-Verschiebungen in der Bibliothek, die dabei ausgeführt wurden.
+    ///Ordner-Verschiebungen in der Bibliothek. Leer, wenn der Catalog das Event veröffentlicht (UI); die Verschiebungen meldet der Sorter einzeln als vp.library.moved.
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub moves: ::std::vec::Vec<PathMove>,
     pub source_names: ::std::vec::Vec<ArtistName>,
@@ -566,7 +566,7 @@ pub struct ArtistPrerunV1 {
 pub struct ArtistRenamedV1 {
     ///Neuer Match-Key.
     pub match_key: MatchKey,
-    ///Ordner-Verschiebungen in der Bibliothek, die dabei ausgeführt wurden.
+    ///Ordner-Verschiebungen in der Bibliothek. Leer, wenn der Catalog das Event veröffentlicht (UI); die Verschiebungen meldet der Sorter einzeln als vp.library.moved.
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub moves: ::std::vec::Vec<PathMove>,
     pub new_name: ArtistName,
@@ -3680,6 +3680,131 @@ impl ::std::convert::TryFrom<::std::string::String> for JobStage {
         value: ::std::string::String,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+///Der Sorter hat eine Datei in der Bibliothek verschoben (Design-Doc 7.3). Der Catalog zieht damit videos.stored_path und sort_info nach.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryMovedV1 {
+    ///Künstler nach der Verschiebung (falls geändert).
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub artist: ::std::option::Option<ArtistName>,
+    ///Bisheriger Pfad.
+    pub from: LogicalPath,
+    ///Auslöser der Verschiebung.
+    pub reason: LibraryMovedV1Reason,
+    ///Titel (ohne Endung) nach der Verschiebung (falls geändert).
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub title: ::std::option::Option<LibraryMovedV1Title>,
+    ///Neuer Pfad.
+    pub to: LogicalPath,
+    pub video_id: VideoId,
+}
+///Auslöser der Verschiebung.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum LibraryMovedV1Reason {
+    #[serde(rename = "artist_renamed")]
+    ArtistRenamed,
+    #[serde(rename = "artist_merged")]
+    ArtistMerged,
+    #[serde(rename = "sort_assign")]
+    SortAssign,
+}
+impl ::std::fmt::Display for LibraryMovedV1Reason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ArtistRenamed => f.write_str("artist_renamed"),
+            Self::ArtistMerged => f.write_str("artist_merged"),
+            Self::SortAssign => f.write_str("sort_assign"),
+        }
+    }
+}
+impl ::std::str::FromStr for LibraryMovedV1Reason {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "artist_renamed" => Ok(Self::ArtistRenamed),
+            "artist_merged" => Ok(Self::ArtistMerged),
+            "sort_assign" => Ok(Self::SortAssign),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for LibraryMovedV1Reason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LibraryMovedV1Reason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Titel (ohne Endung) nach der Verschiebung (falls geändert).
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct LibraryMovedV1Title(::std::string::String);
+impl ::std::ops::Deref for LibraryMovedV1Title {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<LibraryMovedV1Title> for ::std::string::String {
+    fn from(value: LibraryMovedV1Title) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for LibraryMovedV1Title {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for LibraryMovedV1Title {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 1024usize {
+            return Err("longer than 1024 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LibraryMovedV1Title {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for LibraryMovedV1Title {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 ///Pfad relativ zu storage_root (Design-Doc 3.3), mit '/' als Trenner, z. B. 'work/01JD7W…/original.mkv'. Nie absolut, keine Laufwerksbuchstaben, keine '..'-Segmente, keine leeren Segmente.

@@ -5,11 +5,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use vp_analyzer::decide::{DecideConfig, DecideError, DecideOutcome, Decider};
+use vp_analyzer::decide::{DecideConfig, DecideError, DecideOutcome, Decider, ResolveOutcome};
 use vp_analyzer::ingest::MemoryEmit;
 use vp_analyzer::ingest::marker::{Decision, IngestMarker, Stage};
 use vp_common::generated::{
-    CatalogVideoGetRequestV1, CatalogVideoGetResponseV1, Envelope, MatchCompletedV1,
+    CatalogVideoGetRequestV1, CatalogVideoGetResponseV1, DuplicateResolveV1, Envelope,
+    MatchCompletedV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{EventContext, MockQueryClient, QueryError, Source, build_envelope};
@@ -517,4 +518,250 @@ async fn marker_without_probe_probes_again() {
 #[test]
 fn match_event_payload_type_is_wired() {
     assert_eq!(MatchCompletedV1::SUBJECT, "vp.match.completed");
+}
+
+// ───────────── vp.duplicate.resolve (#123) ─────────────
+
+fn resolve_cmd(action: &str, existing: &str) -> (Envelope, DuplicateResolveV1) {
+    let cmd: DuplicateResolveV1 = serde_json::from_value(json!({
+        "video_id": NEW_ID, "existing_video_id": existing, "action": action,
+        "requested_by": "tester"
+    }))
+    .unwrap();
+    let env = build_envelope(&cmd, &source(), &EventContext::for_video(&cmd.video_id)).unwrap();
+    (env, cmd)
+}
+
+/// Fixture im Zustand „Duplikat erkannt“ (Datei unter `duplicates/<id>/`, ein Event gesendet).
+async fn detected_fixture(probe: Value) -> Fixture {
+    let f = fixture_with(Some(probe), true, queries_with_existing());
+    let (env, ev) = hit();
+    f.decider
+        .on_match_completed(&env, &ev, &cfg())
+        .await
+        .unwrap();
+    assert_eq!(subjects(&f), ["vp.video.duplicate_detected"]);
+    f
+}
+
+async fn resolve(f: &Fixture, action: &str) -> (Envelope, Result<ResolveOutcome, DecideError>) {
+    let (env, cmd) = resolve_cmd(action, OLD_ID);
+    let out = f.decider.on_duplicate_resolve(&env, &cmd, &cfg()).await;
+    (env, out)
+}
+
+fn in_work(f: &Fixture) -> bool {
+    f.dir
+        .path()
+        .join(format!("work/{NEW_ID}/original.mkv"))
+        .exists()
+}
+
+fn in_duplicates(f: &Fixture) -> bool {
+    f.dir
+        .path()
+        .join(format!("duplicates/{NEW_ID}/original.mkv"))
+        .exists()
+}
+
+#[tokio::test]
+async fn replace_moves_back_and_requests_encode_with_replaces() {
+    let f = detected_fixture(probe_json(1920, 1080)).await;
+    let (cmd_env, out) = resolve(&f, "replace").await;
+    assert_eq!(
+        out.unwrap(),
+        ResolveOutcome::Requeued {
+            video_id: NEW_ID.into(),
+            profile: "standard".into(),
+            replaces: Some(OLD_ID.into())
+        }
+    );
+    assert!(in_work(&f) && !in_duplicates(&f));
+    assert_eq!(
+        fs::read(f.dir.path().join(format!("work/{NEW_ID}/original.mkv"))).unwrap(),
+        b"video"
+    );
+    assert_eq!(
+        subjects(&f),
+        [
+            "vp.video.duplicate_detected",
+            "vp.encode.requested.standard"
+        ]
+    );
+    let enc = data_of(&f, "vp.encode.requested.standard");
+    assert_valid("commands", "encode.requested", &enc);
+    assert_eq!(enc["replaces_video_id"], OLD_ID);
+    assert_eq!(enc["path"], format!("work/{NEW_ID}/original.mkv"));
+    assert_eq!(enc["inbox_relpath"], "Konzerte/new.mkv");
+    assert_eq!(enc["original_name"], "new.mkv");
+    let (_, sent) = f.emit.sent().remove(1);
+    assert_eq!(sent.causation_id.as_ref(), Some(&cmd_env.id));
+    assert_eq!(marker_in(&f, "work").stage, Stage::Resolved);
+}
+
+#[tokio::test]
+async fn not_duplicate_moves_back_without_replaces() {
+    let f = detected_fixture(probe_json(1920, 1080)).await;
+    let (_, out) = resolve(&f, "not_duplicate").await;
+    assert_eq!(
+        out.unwrap(),
+        ResolveOutcome::Requeued {
+            video_id: NEW_ID.into(),
+            profile: "standard".into(),
+            replaces: None
+        }
+    );
+    assert!(in_work(&f) && !in_duplicates(&f));
+    let enc = data_of(&f, "vp.encode.requested.standard");
+    assert_valid("commands", "encode.requested", &enc);
+    assert!(enc.get("replaces_video_id").is_none());
+}
+
+#[tokio::test]
+async fn discard_and_defer_change_nothing() {
+    for action in ["discard", "defer"] {
+        let f = detected_fixture(probe_json(1920, 1080)).await;
+        let (_, out) = resolve(&f, action).await;
+        assert_eq!(out.unwrap(), ResolveOutcome::NoAction, "{action}");
+        assert!(in_duplicates(&f) && !in_work(&f), "{action}");
+        assert_eq!(subjects(&f), ["vp.video.duplicate_detected"], "{action}");
+        assert_eq!(marker_in(&f, "duplicates").stage, Stage::DuplicateDetected);
+    }
+}
+
+#[tokio::test]
+async fn duplicate_command_does_not_move_or_send_twice() {
+    let f = detected_fixture(probe_json(1920, 1080)).await;
+    let (env, cmd) = resolve_cmd("replace", OLD_ID);
+    f.decider
+        .on_duplicate_resolve(&env, &cmd, &cfg())
+        .await
+        .unwrap();
+    let first = f.emit.sent().remove(1).1.id;
+    // Zustellung „mindestens einmal“: dasselbe Command erneut.
+    let again = f
+        .decider
+        .on_duplicate_resolve(&env, &cmd, &cfg())
+        .await
+        .unwrap();
+    assert!(matches!(again, ResolveOutcome::Requeued { .. }));
+    assert!(in_work(&f) && !in_duplicates(&f));
+    let sent = f.emit.sent();
+    assert!(
+        sent[1..]
+            .iter()
+            .all(|(s, e)| s == "vp.encode.requested.standard" && e.id == first)
+    );
+    // Ein zweites Command mit anderer ID wird ignoriert, nichts Neues gesendet.
+    let before = f.emit.sent().len();
+    let (_, other) = resolve(&f, "not_duplicate").await;
+    assert_eq!(other.unwrap(), ResolveOutcome::AlreadyResolved);
+    assert_eq!(f.emit.sent().len(), before);
+}
+
+#[tokio::test]
+async fn crash_after_move_before_send_resends_stored_envelope() {
+    let f = detected_fixture(probe_json(1920, 1080)).await;
+    let (env, cmd) = resolve_cmd("replace", OLD_ID);
+    f.emit.fail_next(1);
+    let err = f
+        .decider
+        .on_duplicate_resolve(&env, &cmd, &cfg())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DecideError::Retry(_)), "{err:?}");
+    assert!(in_work(&f));
+    assert_eq!(marker_in(&f, "work").stage, Stage::Resolving);
+    let stored = marker_in(&f, "work").resolution.unwrap().encode.id.clone();
+    f.decider
+        .on_duplicate_resolve(&env, &cmd, &cfg())
+        .await
+        .unwrap();
+    let sent = f.emit.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].1.id, stored);
+    assert_eq!(marker_in(&f, "work").stage, Stage::Resolved);
+}
+
+#[tokio::test]
+async fn crash_before_move_completes_on_retry() {
+    let f = detected_fixture(probe_json(1920, 1080)).await;
+    let (env, cmd) = resolve_cmd("replace", OLD_ID);
+    f.emit.fail_next(1);
+    f.decider
+        .on_duplicate_resolve(&env, &cmd, &cfg())
+        .await
+        .unwrap_err();
+    // Absturz vor dem rename nachstellen: Ordner mit Marker (Resolving) wieder nach duplicates/.
+    fs::rename(
+        f.dir.path().join(format!("work/{NEW_ID}")),
+        f.dir.path().join(format!("duplicates/{NEW_ID}")),
+    )
+    .unwrap();
+    assert_eq!(marker_in(&f, "duplicates").stage, Stage::Resolving);
+    f.decider
+        .on_duplicate_resolve(&env, &cmd, &cfg())
+        .await
+        .unwrap();
+    assert!(in_work(&f) && !in_duplicates(&f));
+    assert_eq!(f.emit.sent().len(), 2);
+    assert_eq!(marker_in(&f, "work").stage, Stage::Resolved);
+}
+
+#[tokio::test]
+async fn video_without_duplicate_stage_is_permanent() {
+    let f = fixture(queries_with_existing());
+    let (_, out) = resolve(&f, "replace").await;
+    assert!(matches!(out, Err(DecideError::Permanent(_))), "{out:?}");
+    assert!(subjects(&f).is_empty());
+    assert!(in_work(&f));
+    // Unbekanntes Video.
+    fs::remove_dir_all(f.dir.path().join(format!("work/{NEW_ID}"))).unwrap();
+    let (_, out) = resolve(&f, "replace").await;
+    assert!(matches!(out, Err(DecideError::Permanent(_))), "{out:?}");
+}
+
+#[tokio::test]
+async fn wrong_existing_video_is_permanent() {
+    let f = detected_fixture(probe_json(1920, 1080)).await;
+    let (env, cmd) = resolve_cmd("replace", "01JD7W3K5Q8Z9X2M4N6P8R0T3X");
+    let out = f.decider.on_duplicate_resolve(&env, &cmd, &cfg()).await;
+    assert!(matches!(out, Err(DecideError::Permanent(_))), "{out:?}");
+    assert!(in_duplicates(&f) && !in_work(&f));
+    assert_eq!(f.emit.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn profile_rule_applies_on_resolve() {
+    let f = detected_fixture(probe_json(7680, 4320)).await;
+    let (_, out) = resolve(&f, "replace").await;
+    assert_eq!(
+        out.unwrap(),
+        ResolveOutcome::Requeued {
+            video_id: NEW_ID.into(),
+            profile: "uhd".into(),
+            replaces: Some(OLD_ID.into())
+        }
+    );
+    assert_eq!(data_of(&f, "vp.encode.requested.uhd")["profile"], "uhd");
+}
+
+#[tokio::test]
+async fn marker_without_probe_probes_duplicates_file() {
+    let f = fixture_with(None, true, queries_with_existing());
+    let (env, ev) = hit();
+    f.decider
+        .on_match_completed(&env, &ev, &cfg())
+        .await
+        .unwrap();
+    // Probe nachträglich aus dem Marker entfernen (Marker aus der Zeit vor dem Feature).
+    let dir = f.dir.path().join(format!("duplicates/{NEW_ID}"));
+    let mut m = IngestMarker::load(&dir).unwrap();
+    m.probe = None;
+    m.save(&dir).unwrap();
+    let (_, out) = resolve(&f, "not_duplicate").await;
+    assert!(
+        matches!(out, Ok(ResolveOutcome::Requeued { .. })),
+        "{out:?}"
+    );
 }

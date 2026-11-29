@@ -549,6 +549,12 @@ class JobStage(StrEnum):
     sort = "sort"
 
 
+class Reason(StrEnum):
+    artist_renamed = "artist_renamed"
+    artist_merged = "artist_merged"
+    sort_assign = "sort_assign"
+
+
 class LogicalPath(RootModel[str]):
     model_config = ConfigDict(
         regex_engine="python-re",
@@ -1009,7 +1015,7 @@ class ArtistMergedV1(SchemaModel):
     )
     moves: list[PathMove] | None = Field(
         None,
-        description="Ordner-Verschiebungen in der Bibliothek, die dabei ausgeführt wurden.",
+        description="Ordner-Verschiebungen in der Bibliothek. Leer, wenn der Catalog das Event veröffentlicht (UI); die Verschiebungen meldet der Sorter einzeln als vp.library.moved.",
     )
     source_names: list[ArtistName] = Field(..., min_length=1)
     target_name: ArtistName
@@ -1058,7 +1064,7 @@ class ArtistRenamedV1(SchemaModel):
     match_key: MatchKey = Field(..., description="Neuer Match-Key.")
     moves: list[PathMove] | None = Field(
         None,
-        description="Ordner-Verschiebungen in der Bibliothek, die dabei ausgeführt wurden.",
+        description="Ordner-Verschiebungen in der Bibliothek. Leer, wenn der Catalog das Event veröffentlicht (UI); die Verschiebungen meldet der Sorter einzeln als vp.library.moved.",
     )
     new_name: ArtistName
     old_name: ArtistName
@@ -1374,6 +1380,22 @@ class JobRetryV1(SchemaModel):
         ..., description="Benutzer, der den Command in der UI ausgelöst hat."
     )
     stage: JobStage
+    video_id: VideoId
+
+
+class LibraryMovedV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    artist: ArtistName | None = Field(
+        None, description="Künstler nach der Verschiebung (falls geändert)."
+    )
+    from_: LogicalPath = Field(..., alias="from", description="Bisheriger Pfad.")
+    reason: Reason = Field(..., description="Auslöser der Verschiebung.")
+    title: constr(min_length=1, max_length=1024) | None = Field(
+        None, description="Titel (ohne Endung) nach der Verschiebung (falls geändert)."
+    )
+    to: LogicalPath = Field(..., description="Neuer Pfad.")
     video_id: VideoId
 
 
