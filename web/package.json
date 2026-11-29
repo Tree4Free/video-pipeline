@@ -12,7 +12,8 @@
     "gen:api": "openapi-typescript ../docs/api/openapi.yaml -o src/lib/api/schema.d.ts",
     "lint": "prettier --check . && eslint .",
     "format": "prettier --write .",
-    "check": "node scripts/check-api-types.mjs && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "gen:event-types": "node scripts/gen-event-types.mjs",
+    "check": "node scripts/gen-event-types.mjs && node scripts/check-api-types.mjs && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "vitest run",
     "build": "vite build",
     "postbuild": "node scripts/check-no-msw.mjs"

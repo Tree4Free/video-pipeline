@@ -3,6 +3,7 @@
 </script>
 
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import type { EventEnvelope } from '$lib/api';
   import { formatRelative } from '$lib/format';
   import { summarizeData } from '$lib/events/causality';
@@ -11,12 +12,15 @@
     event,
     depth = 0,
     highlight = 'none',
-    onselect
+    onselect,
+    children
   }: {
     event: EventEnvelope;
     depth?: number;
     highlight?: Highlight;
     onselect?: (id: string) => void;
+    /** Extra content in the head line (e.g. a video link). */
+    children?: Snippet;
   } = $props();
 
   const summary = $derived(summarizeData(event.data));
@@ -41,6 +45,7 @@
       <time datetime={event.time} title={absolute}>{formatRelative(event.time)}</time>
       <span class="source">{event.source}</span>
       {#if summary}<span class="summary">{summary}</span>{/if}
+      {@render children?.()}
     </div>
     <details>
       <summary>Daten</summary>

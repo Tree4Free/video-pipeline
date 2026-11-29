@@ -27,8 +27,7 @@ const lists: Record<string, unknown> = {
   '/unsorted': d.unsortedPage,
   '/artists': d.artistPage,
   '/trash': d.trashPage,
-  '/settings': { items: d.settings },
-  '/events': d.eventPage
+  '/settings': { items: d.settings }
 };
 
 export const authHandlers: RequestHandler[] = [
@@ -54,9 +53,9 @@ export const readHandlers: RequestHandler[] = Object.entries(lists).map(([path, 
   http.get(`${BASE}${path}`, authed(body))
 );
 
-const notFound = () =>
+const notFound = (detail = 'Video nicht gefunden') =>
   HttpResponse.json(
-    { title: 'Not Found', status: 404, detail: 'Video nicht gefunden' },
+    { title: 'Not Found', status: 404, detail },
     { status: 404, headers: { 'Content-Type': 'application/problem+json' } }
   );
 
@@ -97,6 +96,57 @@ export const videoHandlers: RequestHandler[] = [
     const svg =
       '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#888"/></svg>';
     return new HttpResponse(svg, { headers: { 'Content-Type': 'image/svg+xml' } });
+  })
+];
+
+const badRequest = (detail: string) =>
+  HttpResponse.json(
+    { title: 'Bad Request', status: 400, detail },
+    { status: 400, headers: { 'Content-Type': 'application/problem+json' } }
+  );
+
+const typeMatches = (pattern: string, type: string) =>
+  pattern.endsWith('*') ? type.startsWith(pattern.slice(0, -1)) : type === pattern;
+
+/** Event log: filters by type (prefix `*`), service, source, video, correlation, range, `q`, `order`. */
+export const eventHandlers: RequestHandler[] = [
+  http.get(`${BASE}/events`, ({ request }) => {
+    if (!loggedIn) return unauthorized();
+    const p = new URL(request.url).searchParams;
+    const types = p.getAll('type');
+    const bad = types.find((t) => t.slice(0, -1).includes('*') || t === '');
+    if (bad !== undefined) return badRequest(`Ungültiges Typ-Muster: ${bad}`);
+    const from = p.get('from') ? Date.parse(p.get('from')!) : null;
+    const to = p.get('to') ? Date.parse(p.get('to')!) : null;
+    const q = p.get('q')?.toLowerCase();
+    let items = d.allEvents.filter((e) => {
+      const t = Date.parse(e.time);
+      return (
+        (types.length === 0 || types.some((x) => typeMatches(x, e.type))) &&
+        (!p.get('service') || e.source.split('@')[0] === p.get('service')) &&
+        (!p.get('source') || e.source === p.get('source')) &&
+        (!p.get('video_id') || e.subject === `video/${p.get('video_id')}`) &&
+        (!p.get('correlation_id') || e.correlation_id === p.get('correlation_id')) &&
+        (from === null || t >= from) &&
+        (to === null || t <= to) &&
+        (!q || JSON.stringify(e.data).toLowerCase().includes(q))
+      );
+    });
+    if (p.get('order') === 'asc') items = [...items].reverse();
+    const total = items.length;
+    const limit = Number(p.get('limit') ?? 50);
+    const start = Number(p.get('cursor') ?? 0);
+    const next = start + limit < total ? String(start + limit) : null;
+    return HttpResponse.json({
+      items: items.slice(start, start + limit),
+      total,
+      next_cursor: next
+    });
+  }),
+  http.get(`${BASE}/events/:id`, ({ params }) => {
+    if (!loggedIn) return unauthorized();
+    const e = d.allEvents.find((x) => x.id === params.id);
+    return e ? HttpResponse.json(e) : notFound('Event nicht gefunden');
   })
 ];
 
@@ -190,6 +240,7 @@ export const handlers: (RequestHandler | WebSocketHandler)[] = [
   ...authHandlers,
   ...readHandlers,
   ...videoHandlers,
+  ...eventHandlers,
   ...commandHandlers,
   ...liveHandlers
 ];
