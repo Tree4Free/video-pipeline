@@ -1,5 +1,6 @@
 import { http, HttpResponse, ws, type RequestHandler, type WebSocketHandler } from 'msw';
 import * as d from './data';
+import type { Schemas } from '../lib/api/types';
 
 const BASE = '/api/v1';
 export const MOCK_PASSWORD = 'mock';
@@ -22,10 +23,8 @@ const authed = (body: unknown) => () =>
 const lists: Record<string, unknown> = {
   '/dashboard': d.dashboard,
   '/services': { items: d.services },
-  '/rejects': d.rejectPage,
   '/unsorted': d.unsortedPage,
   '/artists': d.artistPage,
-  '/trash': d.trashPage,
   '/settings': { items: d.settings },
   '/events': d.eventPage
 };
@@ -167,6 +166,123 @@ export const duplicateHandlers: RequestHandler[] = [
   })
 ];
 
+/** Mutable reject/trash stores; `resetMockRejectsTrash` restores the seed data. */
+let rejects = structuredClone(d.rejectPage.items ?? []);
+let trash = structuredClone(d.trashEntries);
+let nextTrashId = 100;
+export function resetMockRejectsTrash(): void {
+  rejects = structuredClone(d.rejectPage.items ?? []);
+  trash = structuredClone(d.trashEntries);
+  nextTrashId = 100;
+}
+
+const trashTotal = () => trash.reduce((n, e) => n + e.size_bytes, 0);
+
+export const rejectTrashHandlers: RequestHandler[] = [
+  http.get(`${BASE}/rejects`, ({ request }) => {
+    if (!loggedIn) return unauthorized();
+    const p = new URL(request.url).searchParams;
+    const resolved = p.get('resolved') ?? 'open';
+    const codes = p.getAll('reason_code');
+    const items = rejects
+      .filter((r) =>
+        resolved === 'any'
+          ? true
+          : resolved === 'open'
+            ? r.resolved === null
+            : r.resolved === resolved
+      )
+      .filter((r) => codes.length === 0 || codes.includes(r.reason_code));
+    return HttpResponse.json({ items, total: items.length, next_cursor: null });
+  }),
+  http.post(`${BASE}/rejects/:id/retry`, ({ params }) => {
+    if (!loggedIn) return unauthorized();
+    const r = rejects.find((x) => x.id === Number(params.id));
+    if (!r) return problem(404, 'Not Found', 'Reject nicht gefunden');
+    if (r.resolved) return problem(409, 'Conflict', 'Reject bereits bearbeitet');
+    r.resolved = 'RETRIED';
+    return HttpResponse.json(d.commandAccepted('vp.job.retry'), { status: 202 });
+  }),
+  http.post(`${BASE}/rejects/:id/trash`, ({ params }) => {
+    if (!loggedIn) return unauthorized();
+    const r = rejects.find((x) => x.id === Number(params.id));
+    if (!r) return problem(404, 'Not Found', 'Reject nicht gefunden');
+    if (r.resolved || r.video_id == null) {
+      return problem(409, 'Conflict', 'Reject bereits bearbeitet oder ohne Video');
+    }
+    r.resolved = 'DELETED';
+    nextTrashId += 1;
+    trash.unshift({
+      id: nextTrashId,
+      video_id: r.video_id,
+      original_name: r.original_name ?? null,
+      path: `trash/${nextTrashId}/${r.original_name ?? 'unbekannt'}`,
+      kind: 'reject',
+      size_bytes: 52_000_000,
+      added_at: new Date().toISOString()
+    });
+    return HttpResponse.json(d.commandAccepted('vp.reject.trash'), { status: 202 });
+  }),
+  http.get(`${BASE}/trash/summary`, () => {
+    if (!loggedIn) return unauthorized();
+    const by = new Map<string, { kind: string; count: number; size_bytes: number }>();
+    for (const e of trash) {
+      const k = by.get(e.kind) ?? { kind: e.kind, count: 0, size_bytes: 0 };
+      k.count += 1;
+      k.size_bytes += e.size_bytes;
+      by.set(e.kind, k);
+    }
+    const oldest = trash.map((e) => e.added_at).sort()[0] ?? null;
+    return HttpResponse.json({
+      count: trash.length,
+      total_size_bytes: trashTotal(),
+      oldest_added_at: oldest,
+      by_kind: [...by.values()]
+    } as Schemas['TrashSummary']);
+  }),
+  http.get(`${BASE}/trash`, ({ request }) => {
+    if (!loggedIn) return unauthorized();
+    const kinds = new URL(request.url).searchParams.getAll('kind');
+    const items = trash.filter((e) => kinds.length === 0 || kinds.includes(e.kind));
+    return HttpResponse.json({
+      items,
+      total: items.length,
+      total_size_bytes: trashTotal(),
+      next_cursor: null
+    });
+  }),
+  http.post(`${BASE}/trash/purge`, async ({ request }) => {
+    if (!loggedIn) return unauthorized();
+    const body = (await request.json()) as { confirm?: boolean; expected_count?: number };
+    if (body.confirm !== true || typeof body.expected_count !== 'number') {
+      return problem(400, 'Bad Request', 'confirm und expected_count erforderlich');
+    }
+    if (body.expected_count !== trash.length) {
+      return problem(409, 'Conflict', 'Papierkorb hat sich geändert');
+    }
+    trash = [];
+    return HttpResponse.json(d.commandAccepted('vp.trash.purge'), { status: 202 });
+  }),
+  http.post(`${BASE}/trash/:id/purge`, async ({ params, request }) => {
+    if (!loggedIn) return unauthorized();
+    const body = (await request.json()) as { confirm?: boolean };
+    if (body.confirm !== true) return problem(400, 'Bad Request', 'confirm erforderlich');
+    if (!trash.some((e) => e.id === Number(params.id))) {
+      return problem(404, 'Not Found', 'Eintrag nicht gefunden');
+    }
+    trash = trash.filter((e) => e.id !== Number(params.id));
+    return HttpResponse.json(d.commandAccepted('vp.trash.purge'), { status: 202 });
+  }),
+  http.post(`${BASE}/trash/:id/restore`, ({ params }) => {
+    if (!loggedIn) return unauthorized();
+    if (!trash.some((e) => e.id === Number(params.id))) {
+      return problem(404, 'Not Found', 'Eintrag nicht gefunden');
+    }
+    trash = trash.filter((e) => e.id !== Number(params.id));
+    return HttpResponse.json(d.commandAccepted('vp.trash.restore'), { status: 202 });
+  })
+];
+
 export const liveLink = ws.link('*/api/v1/ws');
 
 export const liveHandlers: WebSocketHandler[] = [
@@ -247,6 +363,7 @@ export const liveHandlers: WebSocketHandler[] = [
 export const handlers: (RequestHandler | WebSocketHandler)[] = [
   ...authHandlers,
   ...duplicateHandlers,
+  ...rejectTrashHandlers,
   ...readHandlers,
   ...videoHandlers,
   ...commandHandlers,
