@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 use vp_common::generated::{
-    ArtistAddedV1, ArtistMergedV1, ArtistRenamedV1, CatalogVideoGetRequestV1, DuplicateResolveV1,
-    Envelope, LibraryMovedV1Reason, RejectTrashV1, SortAssignV1, SorterConfig as GeneratedConfig,
-    TrashPurgeV1, TrashRestoreV1, Ulid, VerifyCompletedV1,
+    ArtistAddedV1, ArtistAliasAddedV1, ArtistAliasRemovedV1, ArtistMergedV1, ArtistRemovedV1,
+    ArtistRenamedV1, CatalogVideoGetRequestV1, DuplicateResolveV1, Envelope, LibraryMovedV1Reason,
+    RejectTrashV1, SortAssignV1, SorterConfig as GeneratedConfig, TrashPurgeV1, TrashRestoreV1,
+    Ulid, VerifyCompletedV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{
@@ -346,6 +347,27 @@ pub async fn handle_artist_added<E: SortEmitter>(
     Ok(())
 }
 
+/// Spawns a consumer for one artist subject that only updates the cache (no files are moved).
+macro_rules! spawn_cache_consumer {
+    ($consumer:expr, $payload:ty, $wrap:expr, $cache:expr, $shutdown:expr, $gate:expr) => {{
+        let (consumer, cache, shutdown, gate) = ($consumer, $cache, $shutdown, $gate);
+        tokio::spawn(async move {
+            let store = MemoryProcessedStore::default();
+            let handler = |incoming: Incoming<$payload>, _d| {
+                let cache = &cache;
+                async move {
+                    cache.apply(&$wrap(incoming.payload));
+                    Ok(())
+                }
+            };
+            if let Err(e) = run_consumer_gated(consumer, &store, handler, shutdown, 1, gate).await
+            {
+                tracing::error!(subject = <$payload>::SUBJECT, error = %e, "artist consumer ended");
+            }
+        })
+    }};
+}
+
 /// Lädt die Künstlerliste mit Backoff, bis es gelingt oder der Dienst endet.
 async fn load_artists<Q: QueryClient>(
     cache: &ArtistCache,
@@ -398,6 +420,21 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     let merged_consumer = get_or_create_consumer(
         &runtime.js,
         &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistMergedV1::SUBJECT),
+    )
+    .await?;
+    let removed_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistRemovedV1::SUBJECT),
+    )
+    .await?;
+    let alias_added_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistAliasAddedV1::SUBJECT),
+    )
+    .await?;
+    let alias_removed_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistAliasRemovedV1::SUBJECT),
     )
     .await?;
     let verify_consumer = get_or_create_consumer(
@@ -530,6 +567,31 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     };
     tokio::spawn(renamed);
     tokio::spawn(merged);
+    // Removal and alias changes only update the list; no files are moved.
+    spawn_cache_consumer!(
+        removed_consumer,
+        ArtistRemovedV1,
+        ArtistEvent::Removed,
+        cache.clone(),
+        shutdown.clone(),
+        runtime.pause_gate()
+    );
+    spawn_cache_consumer!(
+        alias_added_consumer,
+        ArtistAliasAddedV1,
+        ArtistEvent::AliasAdded,
+        cache.clone(),
+        shutdown.clone(),
+        runtime.pause_gate()
+    );
+    spawn_cache_consumer!(
+        alias_removed_consumer,
+        ArtistAliasRemovedV1,
+        ArtistEvent::AliasRemoved,
+        cache.clone(),
+        shutdown.clone(),
+        runtime.pause_gate()
+    );
 
     // Geänderte Vergleichsregeln gelten sofort für neue Ablagen.
     let mut cfg_rx = cfg_watch.subscribe();
