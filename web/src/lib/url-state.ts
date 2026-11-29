@@ -9,7 +9,9 @@ export type FieldSpec =
   | { type: 'boolean' }
   | { type: 'enum'; values: readonly string[]; default: string }
   /** Calendar date `YYYY-MM-DD`. */
-  | { type: 'date' };
+  | { type: 'date' }
+  /** ISO-8601 instant, normalised to UTC (`toISOString()`). */
+  | { type: 'datetime' };
 
 export type FilterSpec<T> = { [K in keyof T]: FieldSpec };
 
@@ -20,6 +22,7 @@ export function emptyValue(f: FieldSpec): unknown {
   switch (f.type) {
     case 'string':
     case 'date':
+    case 'datetime':
       return '';
     case 'string[]':
       return [];
@@ -59,6 +62,10 @@ function parseField(f: FieldSpec, params: URLSearchParams, key: string): unknown
       return first !== undefined && DATE_RE.test(first) && !Number.isNaN(Date.parse(first))
         ? first
         : '';
+    case 'datetime': {
+      const t = first === undefined ? NaN : Date.parse(first);
+      return Number.isNaN(t) ? '' : new Date(t).toISOString();
+    }
   }
 }
 
@@ -80,6 +87,7 @@ export function toSearch<T>(filters: T, spec: FilterSpec<T>): string {
     switch (f.type) {
       case 'string':
       case 'date':
+      case 'datetime':
         if (typeof v === 'string' && v !== '') params.set(k, v);
         break;
       case 'string[]':
@@ -109,4 +117,21 @@ export function countActive<T>(filters: T, spec: FilterSpec<T>, keys?: (keyof T)
     if (Array.isArray(v) ? v.length > 0 : v !== empty) n += 1;
   }
   return n;
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** ISO instant → value for `<input type="datetime-local">` (local time, minute precision). */
+export function toLocalInput(iso: string): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return '';
+  const d = new Date(t);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Value of `<input type="datetime-local">` (local time) → ISO instant in UTC; invalid/empty → `''`. */
+export function fromLocalInput(value: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) return '';
+  const t = new Date(value).getTime(); // no offset → interpreted as local time
+  return Number.isNaN(t) ? '' : new Date(t).toISOString();
 }

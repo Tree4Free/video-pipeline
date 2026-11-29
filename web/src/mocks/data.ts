@@ -101,7 +101,7 @@ const video = (
   status: Schemas['VideoStatus']
 ): Schemas['VideoSummary'] => ({
   id,
-  correlation_id: ulid(id),
+  correlation_id: `01JD7X3K9V5T2M8Q4R6WC${String(id).padStart(5, '0')}`, // 26 chars, unique per video
   original_name: name,
   status,
   created_at: '2026-11-23T18:00:00Z',
@@ -478,33 +478,15 @@ export const settings: Schemas['ConfigEntry'][] = [
   }
 ];
 
+/** All mock events of all videos, newest first (ties by id). Gives the event log ~30 rows. */
+export const allEvents: Schemas['EventEnvelope'][] = videos
+  .flatMap((v) => videoEvents(v.id))
+  .sort((a, b) => Date.parse(b.time) - Date.parse(a.time) || (a.id < b.id ? 1 : -1));
+
 export const eventPage: Schemas['EventPage'] = {
   ...page,
-  total: 2,
-  items: [
-    {
-      id: ulid(1),
-      type: 'video.hashed',
-      version: 1,
-      source: 'hash-worker@nas-01',
-      time: now,
-      subject: 'video/4712',
-      correlation_id: ulid(4712),
-      causation_id: null,
-      data: {}
-    },
-    {
-      id: ulid(2),
-      type: 'video.probed',
-      version: 1,
-      source: 'analyzer@nas-01',
-      time: now,
-      subject: 'video/4712',
-      correlation_id: ulid(4712),
-      causation_id: null,
-      data: {}
-    }
-  ]
+  total: allEvents.length,
+  items: allEvents
 };
 
 export const commandAccepted = (subject = 'vp.job.retry'): Schemas['CommandAccepted'] => ({
