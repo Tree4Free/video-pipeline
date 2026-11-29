@@ -253,6 +253,9 @@ pub struct ToolPaths {
     /// Pfad zu `SvtAv1EncApp`.
     #[arg(long = "svtav1", env = "VP_SVTAV1", default_value = "SvtAv1EncApp")]
     pub svtav1: PathBuf,
+    /// Pfad zu `xav`.
+    #[arg(long = "xav", env = "VP_XAV", default_value = "xav")]
+    pub xav: PathBuf,
 }
 
 impl Default for ToolPaths {
@@ -261,6 +264,7 @@ impl Default for ToolPaths {
             ffmpeg: "ffmpeg".into(),
             ffprobe: "ffprobe".into(),
             svtav1: "SvtAv1EncApp".into(),
+            xav: "xav".into(),
         }
     }
 }
@@ -359,5 +363,6 @@ mod tests {
         let t = ToolPaths::default();
         assert_eq!(t.ffmpeg, PathBuf::from("ffmpeg"));
         assert_eq!(t.svtav1, PathBuf::from("SvtAv1EncApp"));
+        assert_eq!(t.xav, PathBuf::from("xav"));
     }
 }

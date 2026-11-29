@@ -3,24 +3,26 @@
 //!
 //! Die gemeinsamen Container-Regeln (Stream-Mapping, Audio, Untertitel,
 //! `hvc1`, `faststart`) liegen in [`crate::mapping`]; Backends liefern nur die
-//! Videoeinstellungen und die Prozessstruktur. Weitere Backends (z. B. `xav`,
-//! Issue #33) implementieren dasselbe Trait.
+//! Videoeinstellungen und die Prozessstruktur. Weitere Backends implementieren
+//! dasselbe Trait.
 
 mod ffmpeg;
 mod remux;
 mod svtav1_essential;
+mod xav;
 
 use std::path::Path;
 
 pub use ffmpeg::FfmpegBackend;
 pub use remux::RemuxBackend;
 pub use svtav1_essential::SvtAv1EssentialBackend;
+pub use xav::XavBackend;
 
 use vp_common::probe::ProbeInfo;
 
 use crate::config::{Backend, EncoderConfig};
-use crate::mapping::StreamMap;
-use crate::plan::{PlanError, PlanIo, Requirements, Step};
+use crate::mapping::{MuxInputs, StreamMap, output_args};
+use crate::plan::{PlanError, PlanIo, ProcessSpec, ProgressSource, Requirements, Step, Tool};
 
 /// Alles, was ein Backend zum Planen braucht.
 pub struct BackendContext<'a> {
@@ -42,7 +44,7 @@ pub struct BackendBuild {
     pub video_codec: String,
 }
 
-/// Ein Encoder-Backend (`svtav1-essential`, `ffmpeg`, `remux`, später `xav`).
+/// Ein Encoder-Backend (`svtav1-essential`, `ffmpeg`, `remux`, `xav`).
 pub trait EncoderBackend: Send + Sync {
     /// Wert von `tool` im Profil.
     fn id(&self) -> &'static str;
@@ -61,7 +63,7 @@ pub fn backend_for(profile: &Backend) -> Result<&'static dyn EncoderBackend, Pla
         Backend::SvtAv1Essential(_) => Ok(&SvtAv1EssentialBackend),
         Backend::Ffmpeg(_) => Ok(&FfmpegBackend),
         Backend::Remux => Ok(&RemuxBackend),
-        Backend::Xav(_) => Err(PlanError::UnsupportedTool("xav")),
+        Backend::Xav(_) => Ok(&XavBackend),
     }
 }
 
@@ -75,6 +77,40 @@ pub fn ffmpeg_prelude(progress: bool) -> Vec<String> {
         a.extend(["-nostats", "-progress", "pipe:1"].map(String::from));
     }
     a
+}
+
+/// Mux-Schritt für Backends, die das Video in eine Zwischendatei kodieren:
+/// Video (`-c:v copy`, Eingang 0) plus Audio/Untertitel aus dem Original (Eingang 1)
+/// nach `ctx.output` (Design-Doc 6.3).
+pub(crate) fn mux_step(ctx: &BackendContext<'_>, video: &Path) -> Step {
+    let copy = ["-c:v".to_string(), "copy".to_string()];
+    let mut mux = ffmpeg_prelude(true);
+    mux.extend([
+        "-i".into(),
+        path_arg(video),
+        "-i".into(),
+        path_arg(&ctx.io.input),
+    ]);
+    mux.extend(output_args(
+        ctx.stream_map,
+        &MuxInputs {
+            video: "0:v:0".into(),
+            original_input: 1,
+            video_codec_args: &copy,
+            output_codec: "av1",
+            tag: None,
+        },
+        ctx.output,
+    ));
+    Step {
+        label: "mux".into(),
+        pipeline: vec![ProcessSpec::new(Tool::Ffmpeg, mux)],
+        progress: ProgressSource::FfmpegProgress {
+            process: 0,
+            duration_s: Some(ctx.probe.duration_s),
+        },
+        weight: 0.05,
+    }
 }
 
 fn mismatch(backend: &str, profile: &Backend) -> PlanError {
