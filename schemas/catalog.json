@@ -569,6 +569,22 @@
       ]
     },
     {
+      "subject": "vp.reject.trash",
+      "type": "reject.trash",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/reject.trash.v1.schema.json",
+      "example": "examples/reject.trash.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "sorter"
+      ]
+    },
+    {
       "subject": "vp.job.retry",
       "type": "job.retry",
       "version": 1,

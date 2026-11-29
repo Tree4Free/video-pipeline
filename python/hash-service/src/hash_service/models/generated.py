@@ -1496,6 +1496,22 @@ class QualityComparison(SchemaModel):
     new_is_better: bool
 
 
+class RejectTrashV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    path: LogicalPath = Field(
+        ...,
+        description="Logischer Pfad der abgewiesenen Datei unter rejected/, wie in vp.video.rejected.",
+    )
+    requested_by: UserName = Field(
+        ..., description="Benutzer, der den Command in der UI ausgelöst hat."
+    )
+    video_id: VideoId = Field(
+        ..., description="Video-ID des Rejects (Ordner rejected/<video_id>/)."
+    )
+
+
 class ServiceHeartbeatV1(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",

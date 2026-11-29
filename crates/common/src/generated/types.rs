@@ -4744,6 +4744,17 @@ impl ::std::convert::TryFrom<::std::string::String> for RejectReason {
         value.parse()
     }
 }
+///Reject aus der UI in den Papierkorb verschieben (Design-Doc 7.4, Art `reject`).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RejectTrashV1 {
+    ///Logischer Pfad der abgewiesenen Datei unter rejected/, wie in vp.video.rejected.
+    pub path: LogicalPath,
+    ///Benutzer, der den Command in der UI ausgelöst hat.
+    pub requested_by: UserName,
+    ///Video-ID des Rejects (Ordner rejected/<video_id>/).
+    pub video_id: VideoId,
+}
 ///Lebenszeichen und Fähigkeiten einer Service-Instanz (Design-Doc 4.4, 9); nicht persistent (Core-NATS).
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]

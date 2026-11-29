@@ -229,6 +229,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.artist.prerun_completed` | Event | Sorter | Catalog, UI |
 | `vp.trash.added` / `.restored` / `.purged` | Event | Sorter, Catalog | Catalog, UI |
 | `vp.trash.purge` / `vp.trash.restore` | Command | UI | Sorter |
+| `vp.reject.trash` | Command | UI → Catalog | Sorter |
 | `vp.duplicate.resolve` | Command | UI → Catalog | Catalog, Analyzer, Sorter, Matcher (Ausnahmeliste) |
 | `vp.job.retry` / `vp.job.cancel` | Command | UI | betroffener Service |
 | `vp.service.pause` / `vp.service.resume` | Command | UI | betroffener Service |

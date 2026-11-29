@@ -839,7 +839,7 @@ paths:
       x-nats-command:
         subject: vp.reject.trash
         schema: schemas/commands/reject.trash.v1.schema.json
-      x-nats-pending: '#62'
+      x-nats-pending: '#149'
       parameters:
         - $ref: '#/components/parameters/RejectId'
         - $ref: '#/components/parameters/IdempotencyKey'
