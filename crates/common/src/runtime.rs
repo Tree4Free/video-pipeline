@@ -87,6 +87,16 @@ impl HealthHandle {
     pub fn set_degraded(&self, reason: Option<String>) {
         self.state.set_degraded(reason);
     }
+
+    /// Wie [`Runtime::set_capabilities`], aber von Hintergrundtasks aus nutzbar.
+    pub fn set_capabilities(&self, caps: ServiceHeartbeatV1Capabilities) {
+        self.state.set_capabilities(caps);
+    }
+
+    /// Wie [`Runtime::job_guard`], aber ohne Zugriff auf die `Runtime` (klonbar in Handlern).
+    pub fn job_guard(&self) -> ActiveJobGuard {
+        ActiveJobGuard::new(self.state.clone())
+    }
 }
 
 /// Zählt einen laufenden Job in `load.active_jobs`; `Drop` zählt zurück.

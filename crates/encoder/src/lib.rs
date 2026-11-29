@@ -8,6 +8,7 @@
 //! - [`runner`] – Ausführung mit Pipes, Fortschritt, Abbruch
 //! - [`verify`] – Verifikation der Ergebnisdatei (6.6)
 //! - [`job`] – Job-Ablauf ohne NATS: Planen → Encoding → Verifikation → `staging/`
+//! - [`service`] – NATS-Anbindung: Work-Queue je Profil, Speicher-Check, Heartbeat, Commands
 //! - [`capabilities`] – Welche Werkzeuge/Encoder gibt es auf dieser Maschine?
 
 pub mod backend;
@@ -19,6 +20,7 @@ pub mod plan;
 pub mod probe_ext;
 pub mod progress;
 pub mod runner;
+pub mod service;
 pub mod verify;
 
 pub use plan::{EncodePlan, PlanError, PlanIo, PlanMode, PlanWarning, plan};
