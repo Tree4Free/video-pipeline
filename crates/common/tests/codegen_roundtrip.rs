@@ -160,7 +160,7 @@ fn all_query_examples_roundtrip() {
     let catalog = read_json(&root.join("catalog.json"));
     let queries = catalog["queries"].as_array().unwrap();
     assert_eq!(queries.len(), QUERIES.len());
-    assert_eq!(QUERIES.len(), 3);
+    assert_eq!(QUERIES.len(), 4);
     for (raw, entry) in queries.iter().zip(QUERIES) {
         assert_eq!(raw["subject"], entry.subject);
         assert_eq!(raw["name"], entry.name);

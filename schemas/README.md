@@ -8,7 +8,7 @@ schemas/
 ├── catalog.json                         maschinenlesbarer Event-Katalog (Subject → Schema → Erzeuger/Verbraucher → Stream)
 ├── events/<type>.v<N>.schema.json       Payload je Event, z. B. video.ingested.v1.schema.json
 ├── commands/<type>.v<N>.schema.json     Payload je Command, z. B. duplicate.resolve.v1.schema.json
-├── queries/<name>.{request,response}.v<N>.schema.json   Request/Reply-Abfragen beim Catalog (kein Umschlag)
+├── queries/<name>.{request,response}.v<N>.schema.json   Request/Reply-Abfragen (kein Umschlag)
 ├── defs/<name>.schema.json              gemeinsame Definitionen (per relativem $ref eingebunden)
 ├── examples/<type>.v<N>.json            mindestens eine vollständige Beispielnachricht (Umschlag + data) je Schema
 ├── examples/queries/<name>.{request,response}.v<N>.json   Beispiel je Request und Response (nur Body)
@@ -97,7 +97,7 @@ Der Catalog schreibt zusätzlich alle Subjects aus `VP_EVENTS` ins Event-Log; di
 
 ## Abfragen (Request/Reply)
 
-Lesende Abfragen beim Catalog sind **Core-NATS-Request/Reply ohne Umschlag** (kein Event, nicht persistent, nicht im Event-Log).
+Lesende Abfragen (beim Catalog, „Erneut prüfen“ beim Matcher) sind **Core-NATS-Request/Reply ohne Umschlag** (kein Event, nicht persistent, nicht im Event-Log).
 Request- und Response-Body sind JSON nach dem jeweiligen Schema in `queries/`; die Version steht im Dateinamen (`.v1`), nicht im Subject.
 **Fehler** stehen nicht im Body, sondern in den NATS-Headern `Nats-Service-Error` (Text) und `Nats-Service-Error-Code`
 (`400` ungültige Anfrage, `404` nicht gefunden, `500` intern), wie bei NATS-Micro. Der Hash-Export ist seitenweise
@@ -109,6 +109,7 @@ Geprüft von `tests/test_schemas.py` gegen `catalog.json` (Schlüssel `queries`)
 | `vp.catalog.hashes.export` | [`queries/catalog.hashes.export.request.v1.schema.json`](queries/catalog.hashes.export.request.v1.schema.json) | [`queries/catalog.hashes.export.response.v1.schema.json`](queries/catalog.hashes.export.response.v1.schema.json) | matcher | catalog |
 | `vp.catalog.video.get` | [`queries/catalog.video.get.request.v1.schema.json`](queries/catalog.video.get.request.v1.schema.json) | [`queries/catalog.video.get.response.v1.schema.json`](queries/catalog.video.get.response.v1.schema.json) | analyzer, encoder, sorter | catalog |
 | `vp.catalog.artists.list` | [`queries/catalog.artists.list.request.v1.schema.json`](queries/catalog.artists.list.request.v1.schema.json) | [`queries/catalog.artists.list.response.v1.schema.json`](queries/catalog.artists.list.response.v1.schema.json) | sorter | catalog |
+| `vp.matcher.recheck` | [`queries/matcher.recheck.request.v1.schema.json`](queries/matcher.recheck.request.v1.schema.json) | [`queries/matcher.recheck.response.v1.schema.json`](queries/matcher.recheck.response.v1.schema.json) | catalog | matcher |
 
 ## Prüfen
 

@@ -12,6 +12,7 @@ from catalog import (
     CATALOG_SUBJECTS,
     ENCODER,
     HASH_WORKER,
+    REQUEST_REPLY,
     SERVICE_USERS,
     STREAMS,
     may_consume,
@@ -224,23 +225,29 @@ def test_services_create_streams_idempotently(streams, user):
     asyncio.run(run())
 
 
-def test_request_reply_with_catalog(nats_server):
-    """Services fragen den Catalog per Request/Reply (vp.catalog.*), nur erlaubte Abfragen."""
+def test_request_reply_queries(nats_server):
+    """Abfragen per Request/Reply (Catalog- und Matcher-Responder), nur erlaubte Fragende."""
 
     async def run():
-        catalog = await connect(nats_server, CATALOG)
+        responders = {}
+        for s in REQUEST_REPLY:
+            (responder,) = s.consumers
+            if responder not in responders:
+                responders[responder] = await connect(nats_server, responder)
 
         async def respond(msg):
             await msg.respond(b'{"ok": true}')
 
-        await catalog.nc.subscribe("vp.catalog.>", queue="catalog", cb=respond)
-        await catalog.nc.flush()
+        for s in REQUEST_REPLY:
+            (responder,) = s.consumers
+            await responders[responder].nc.subscribe(s.name, queue=responder, cb=respond)
+        for conn in responders.values():
+            await conn.nc.flush()
 
-        for s in CATALOG_SUBJECTS:
-            if not s.name.startswith("vp.catalog."):
-                continue
+        for s in REQUEST_REPLY:
+            (responder,) = s.consumers
             for user in SERVICE_USERS:
-                if user == CATALOG:
+                if user == responder:
                     continue
                 conn = await connect(nats_server, user)
                 try:
@@ -250,7 +257,8 @@ def test_request_reply_with_catalog(nats_server):
                     answered = False
                 assert answered == (user in s.producers), (user, s.name)
                 await conn.close()
-        await catalog.close()
+        for conn in responders.values():
+            await conn.close()
 
     asyncio.run(run())
 

@@ -1,6 +1,6 @@
 mod support;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use support::*;
 use ulid::Ulid;
@@ -224,4 +224,90 @@ async fn unknown_400_401() {
     check(&api, "getDuplicate", &r, StatusCode::UNAUTHORIZED);
     let r = get(&app.router, "/api/v1/duplicates", None).await;
     check(&api, "listDuplicates", &r, StatusCode::UNAUTHORIZED);
+}
+
+// ───────────────────────────── POST /duplicates/recheck (Stub bis #166) ─────────────────────────────
+
+async fn recheck(app: &TestApp, c: Option<&str>, body: Option<Value>, status: StatusCode) -> Value {
+    let r = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/duplicates/recheck",
+        c,
+        body,
+    )
+    .await;
+    check(&OpenApi::load(), "recheckDuplicates", &r, status)
+}
+
+#[tokio::test]
+async fn recheck_valid_body_is_501() {
+    let (app, c, _) = seeded().await;
+    for body in [
+        json!({}),
+        json!({"thresholds": {"distance_tolerance": 24, "match_percent_duplicate": 85.5}}),
+        json!({"thresholds": {}, "duplicate_ids": [1, 2]}),
+    ] {
+        recheck(&app, Some(&c), Some(body), StatusCode::NOT_IMPLEMENTED).await;
+    }
+}
+
+#[tokio::test]
+async fn recheck_invalid_body_is_400() {
+    let (app, c, _) = seeded().await;
+    let too_many: Vec<i64> = (1..=101).collect();
+    for body in [
+        json!({"thresholds": {"distance_tolerance": 257}}),
+        json!({"thresholds": {"quality_tolerance": 101}}),
+        json!({"thresholds": {"match_percent_duplicate": 100.5}}),
+        json!({"thresholds": {"match_percent_partial": -1}}),
+        json!({"thresholds": {"candidate_min_hits": 0}}),
+        // erfordert neues Hashing, darum nicht änderbar
+        json!({"thresholds": {"sample_interval_s": 1.0}}),
+        json!({"thresholds": {"frame_dedupe_distance": 10}}),
+        json!({"duplicate_ids": []}),
+        json!({"duplicate_ids": [0]}),
+        json!({"duplicate_ids": [1, 1]}),
+        json!({"duplicate_ids": too_many}),
+        json!({"unexpected": 1}),
+    ] {
+        recheck(&app, Some(&c), Some(body), StatusCode::BAD_REQUEST).await;
+    }
+    // kein JSON
+    let r = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/duplicates/recheck",
+        Some(&c),
+        None,
+    )
+    .await;
+    check(
+        &OpenApi::load(),
+        "recheckDuplicates",
+        &r,
+        StatusCode::BAD_REQUEST,
+    );
+}
+
+#[tokio::test]
+async fn recheck_requires_session() {
+    let (app, _, _) = seeded().await;
+    recheck(&app, None, Some(json!({})), StatusCode::UNAUTHORIZED).await;
+}
+
+#[tokio::test]
+async fn recheck_route_does_not_shadow_detail() {
+    let (app, c, i) = seeded().await;
+    // GET auf die statische Route: Methode nicht erlaubt, nicht „Fall `recheck`“.
+    let r = get(&app.router, "/api/v1/duplicates/recheck", Some(&c)).await;
+    assert_eq!(r.status, StatusCode::METHOD_NOT_ALLOWED, "{}", r.text());
+    // Detailroute funktioniert weiter.
+    let r = get(
+        &app.router,
+        &format!("/api/v1/duplicates/{}", i[0]),
+        Some(&c),
+    )
+    .await;
+    check(&OpenApi::load(), "getDuplicate", &r, StatusCode::OK);
 }

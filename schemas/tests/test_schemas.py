@@ -378,7 +378,8 @@ def test_queries_unique_and_complete() -> None:
             assert q[f"{side}_example"] == f"examples/queries/{q['name']}.{side}.v{q['version']}.json"
             assert (SCHEMAS / q[f"{side}_schema"]).is_file()
             assert (SCHEMAS / q[f"{side}_example"]).is_file()
-        assert q["requesters"] and q["responder"] == "catalog"
+        assert q["requesters"] and q["responder"] not in q["requesters"]
+        assert q["responder"] in {"catalog", "matcher"}
         assert q["subject"] not in {e["subject"] for e in ENTRIES}
 
 
@@ -452,3 +453,31 @@ def test_artists_list_request_is_empty_object() -> None:
     v = validator_for("queries/catalog.artists.list.request.v1.schema.json")
     assert errors(v, {}) == []
     assert errors(v, {"filter": "x"})
+
+
+def test_recheck_request_rejects_rehashing_params_and_bad_ids() -> None:
+    v = validator_for("queries/matcher.recheck.request.v1.schema.json")
+    ids = ["01JD7W3K5Q8Z9X2M4N6P8R0T1V"]
+    assert errors(v, {"video_ids": ids}) == []
+    assert errors(v, {"video_ids": []})
+    assert errors(v, {"video_ids": ids * 2})
+    assert errors(v, {"video_ids": ["x"]})
+    assert errors(v, {"video_ids": ids, "thresholds": {"sample_interval_s": 1.0}})
+    assert errors(v, {"video_ids": ids, "thresholds": {"frame_dedupe_distance": 10}})
+    assert errors(v, {"video_ids": ids, "thresholds": {"match_percent_duplicate": 101}})
+    assert errors(v, {"video_ids": ids, "sample_size": 0})
+
+
+def test_recheck_request_limits_video_count() -> None:
+    v = validator_for("queries/matcher.recheck.request.v1.schema.json")
+    ids = [f"01JD7W3K5Q8Z9X2M4N6P8R{n:04d}" for n in range(101)]
+    assert errors(v, {"video_ids": ids[:100]}) == []
+    assert errors(v, {"video_ids": ids})
+
+
+def test_recheck_response_requires_full_thresholds() -> None:
+    q = next(q for q in QUERIES if q["name"] == "matcher.recheck")
+    v = validator_for(q["response_schema"])
+    body = load(SCHEMAS / q["response_example"])
+    del body["thresholds"]["candidate_min_hits"]
+    assert errors(v, body)

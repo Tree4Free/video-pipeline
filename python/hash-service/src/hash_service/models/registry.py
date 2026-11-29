@@ -524,4 +524,13 @@ QUERIES: dict[str, QueryEntry] = {
         request=g.CatalogArtistsListRequestV1,
         response=g.CatalogArtistsListResponseV1,
     ),
+    "vp.matcher.recheck": QueryEntry(
+        subject="vp.matcher.recheck",
+        name="matcher.recheck",
+        version=1,
+        request_schema="queries/matcher.recheck.request.v1.schema.json",
+        response_schema="queries/matcher.recheck.response.v1.schema.json",
+        request=g.MatcherRecheckRequestV1,
+        response=g.MatcherRecheckResponseV1,
+    ),
 }

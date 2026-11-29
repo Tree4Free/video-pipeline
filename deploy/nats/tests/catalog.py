@@ -10,7 +10,7 @@ Ergänzt werden nur Regeln, die nicht im Katalog stehen:
 - Die Web-UI spricht nie direkt mit NATS; ihre Commands setzt der Catalog ab
   (im Katalog bereits als Erzeuger `catalog` eingetragen).
 - Der Catalog liest den gesamten Stream VP_EVENTS (Event-Log, Design-Doc 8.1).
-- Request/Reply-Abfragen beim Catalog (`vp.catalog.*`) stehen im Katalog unter
+- Request/Reply-Abfragen (`vp.catalog.*` beim Catalog, `vp.matcher.recheck` beim Matcher) stehen im Katalog unter
   `queries` (Issue #103) und landen hier in REQUEST_REPLY.
 """
 
@@ -63,7 +63,7 @@ def _load_catalog() -> tuple[Subject, ...]:
     return tuple(result)
 
 
-# Abfragen beim Catalog per Request/Reply (Issue #103, Schlüssel `queries` im Katalog);
+# Abfragen per Request/Reply (Issue #103, Schlüssel `queries` im Katalog);
 # „Verbraucher“ = Responder, „Erzeuger“ = Fragende.
 def _load_queries() -> tuple[Subject, ...]:
     queries = json.loads(CATALOG_JSON.read_text(encoding="utf-8"))["queries"]
