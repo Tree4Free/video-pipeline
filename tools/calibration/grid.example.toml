@@ -1,0 +1,8 @@
+# Value lists per parameter; the baseline value (design doc 5.5) is always added.
+# Omitted parameters stay at the baseline. 3*3*3*3 = 81 combinations.
+distance_tolerance = [24, 31, 38]
+match_percent_duplicate = [70.0, 80.0, 90.0]
+match_percent_partial = [70.0, 80.0, 90.0]
+candidate_min_hits = [4, 8, 12]
+# quality_tolerance = [30, 50]
+# sample_size = [32, 64]
