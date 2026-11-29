@@ -1,0 +1,161 @@
+//! Duplikat-Entscheidung gegen einen echten `nats-server` (JetStream, Request/Reply) (#24).
+//! Ohne `nats-server` übersprungen (mit `VP_REQUIRE_NATS_SERVER=1` ein Fehler).
+#![cfg(unix)]
+
+#[path = "../../common/tests/support/nats_server.rs"]
+mod nats_server;
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use futures::StreamExt;
+use serde_json::{Value, json};
+use vp_analyzer::decide::{DecideConfig, DecideOutcome, Decider};
+use vp_analyzer::ingest::NatsEmit;
+use vp_analyzer::ingest::marker::IngestMarker;
+use vp_common::generated::{CatalogVideoGetResponseV1, MatchCompletedV1};
+use vp_common::nats::{
+    DEFAULT_QUERY_TIMEOUT, EventContext, NatsQueryClient, Publisher, Source, StreamSetup,
+    build_envelope, ensure_streams,
+};
+use vp_common::paths::StorageRoot;
+use vp_common::probe::{FfprobeRunner, Prober};
+
+const NEW_ID: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
+const OLD_ID: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T2W";
+const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn prepare(root: &Path) {
+    let work = root.join("work").join(NEW_ID);
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(root.join("duplicates")).unwrap();
+    fs::write(work.join("original.mkv"), b"video").unwrap();
+    let marker: IngestMarker = serde_json::from_value(json!({
+        "video_id": NEW_ID, "original_name": "new.mkv", "original_ext": "mkv",
+        "inbox_relpath": null, "origin": "manual", "origin_ref": null,
+        "source_event_id": null, "source_path": "inbox/new.mkv", "stage": "done",
+        "pending": null, "reject": null, "sha256": SHA, "size_bytes": 5, "duration_s": 60.0,
+        "last_event_id": null,
+        "probe": { "container": "matroska,webm", "video_codec": "h264", "width": 1920,
+            "height": 1080, "fps": 25.0, "bit_depth": 8, "hdr": "sdr", "duration_s": 60.0,
+            "size_bytes": 5, "audio_streams": [], "subtitle_streams": [] }
+    }))
+    .unwrap();
+    marker.save(&work).unwrap();
+}
+
+async fn run(
+    candidates: Value,
+) -> Option<(Vec<(String, Value)>, tempfile::TempDir, DecideOutcome)> {
+    let server = nats_server::NatsServer::start()?;
+    let dir = tempfile::tempdir().unwrap();
+    prepare(dir.path());
+    let client = async_nats::connect(server.url()).await.unwrap();
+    let js = async_nats::jetstream::new(client.clone());
+    ensure_streams(&js, StreamSetup::CreateOrUpdate)
+        .await
+        .unwrap();
+
+    // Catalog-Attrappe als Responder.
+    let mut get = client.subscribe("vp.catalog.video.get").await.unwrap();
+    let responder = client.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = get.next().await {
+            let resp: CatalogVideoGetResponseV1 = serde_json::from_value(json!({
+                "video_id": OLD_ID, "status": "stored", "original_name": "old.mkv",
+                "origin": "manual", "sha256_original": SHA, "duration_s": 60.0,
+                "source": { "audio_codecs": [], "width": 1280, "height": 720, "fps": 25.0,
+                            "bit_depth": 8, "video_codec": "h264", "bitrate": 2_000_000 }
+            }))
+            .unwrap();
+            if let Some(reply) = msg.reply {
+                responder
+                    .publish(reply, serde_json::to_vec(&resp).unwrap().into())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    let mut sub = client.subscribe("vp.>").await.unwrap();
+    client.flush().await.unwrap();
+
+    let source = Source::new("analyzer", "nats-test").unwrap();
+    let publisher = Publisher::new(client.clone(), source.clone());
+    let decider = Decider::new(
+        StorageRoot::new(dir.path()).unwrap(),
+        NatsEmit(publisher),
+        NatsQueryClient::new(client.clone(), DEFAULT_QUERY_TIMEOUT),
+        Prober::new(FfprobeRunner::new()),
+        source.clone(),
+    );
+    let ev: MatchCompletedV1 = serde_json::from_value(json!({
+        "video_id": NEW_ID, "sha256": SHA, "candidates": candidates,
+        "thresholds": { "distance_tolerance": 31, "quality_tolerance": 50,
+            "match_percent_duplicate": 90.0, "match_percent_partial": 90.0,
+            "candidate_min_hits": 3 }
+    }))
+    .unwrap();
+    let env = build_envelope(&ev, &source, &EventContext::for_video(&ev.video_id)).unwrap();
+    let cfg = DecideConfig {
+        default_profile: "standard".into(),
+        ..Default::default()
+    };
+    let outcome = decider.on_match_completed(&env, &ev, &cfg).await.unwrap();
+    // Zweites Mal: nichts Neues.
+    decider.on_match_completed(&env, &ev, &cfg).await.unwrap();
+
+    let mut seen = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(msg) = sub.next().await {
+            if msg.subject.as_str().starts_with("vp.video.")
+                || msg.subject.as_str().starts_with("vp.encode.")
+            {
+                let v: Value = serde_json::from_slice(&msg.payload).unwrap();
+                seen.push((msg.subject.to_string(), v));
+            }
+        }
+    })
+    .await;
+    Some((seen, dir, outcome))
+}
+
+#[tokio::test]
+async fn no_match_publishes_unique_and_encode_request() {
+    let Some((seen, dir, outcome)) = run(json!([])).await else {
+        return; // kein nats-server
+    };
+    assert!(matches!(outcome, DecideOutcome::Unique { .. }));
+    let subjects: Vec<_> = seen.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(
+        subjects,
+        ["vp.video.unique", "vp.encode.requested.standard"]
+    );
+    assert_eq!(seen[1].1["type"], "encode.requested");
+    assert!(
+        dir.path()
+            .join(format!("work/{NEW_ID}/original.mkv"))
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn match_publishes_duplicate_detected_and_moves_file() {
+    let Some((seen, dir, outcome)) = run(json!([{
+        "video_id": OLD_ID, "match_type": "exact", "query_match_pct": 100.0,
+        "target_match_pct": 100.0
+    }]))
+    .await
+    else {
+        return;
+    };
+    assert!(matches!(outcome, DecideOutcome::Duplicate { .. }));
+    let subjects: Vec<_> = seen.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(subjects, ["vp.video.duplicate_detected"]);
+    assert_eq!(seen[0].1["data"]["existing_video_id"], OLD_ID);
+    assert!(
+        dir.path()
+            .join(format!("duplicates/{NEW_ID}/original.mkv"))
+            .exists()
+    );
+}

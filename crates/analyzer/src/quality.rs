@@ -13,6 +13,10 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use vp_common::generated::{
+    CatalogVideoGetResponseV1Media, CatalogVideoGetResponseV1MediaHdr, QualityComparison,
+    QualityComparisonCriteriaItem, QualityComparisonCriteriaItemResult, QualityComparisonCriterion,
+};
 use vp_common::probe::{HdrFormat, ProbeInfo};
 
 /// Zwei Dauern gelten als gleich, wenn sie höchstens so viele Sekunden auseinander liegen.
@@ -72,6 +76,35 @@ impl From<&ProbeInfo> for VideoQuality {
             audio_channels: best_audio.and_then(|a| a.channels),
             audio_bitrate: best_audio.and_then(|a| a.bitrate),
         }
+    }
+}
+
+/// Quell-Metadaten des Bestandsvideos aus der Antwort von `vp.catalog.video.get`.
+///
+/// Fehlt `hdr`, gilt das Video als SDR (siehe [`VideoQuality::hdr`]). Die Antwort enthält keine
+/// Audio-Kennzahlen; das Audio-Kriterium wird dann `unknown`.
+pub fn quality_from_media(
+    media: &CatalogVideoGetResponseV1Media,
+    duration_s: Option<f64>,
+) -> VideoQuality {
+    use CatalogVideoGetResponseV1MediaHdr as H;
+    VideoQuality {
+        width: media.width.and_then(|v| u32::try_from(v.get()).ok()),
+        height: media.height.and_then(|v| u32::try_from(v.get()).ok()),
+        duration_s,
+        fps: media.fps,
+        bit_depth: media.bit_depth.and_then(|v| u8::try_from(v.get()).ok()),
+        hdr: media.hdr.map(|h| match h {
+            H::Sdr => HdrFormat::Sdr,
+            H::Hdr10 => HdrFormat::Hdr10,
+            H::Hdr10plus => HdrFormat::Hdr10Plus,
+            H::Hlg => HdrFormat::Hlg,
+            H::DolbyVision => HdrFormat::DolbyVision,
+        }),
+        video_codec: media.video_codec.as_ref().map(|c| c.to_string()),
+        bitrate: media.bitrate,
+        audio_channels: None,
+        audio_bitrate: None,
     }
 }
 
@@ -303,6 +336,74 @@ pub struct Comparison {
     pub score: f64,
     /// Alle aktiven Kriterien in der konfigurierten Reihenfolge.
     pub criteria: Vec<CriterionResult>,
+}
+
+impl From<&Comparison> for QualityComparison {
+    /// Abbildung auf `defs/quality-comparison`. Je Kriterium wird eine Kennzahl gemeldet:
+    /// Pixelzahl, Sekunden, Bittiefe (ein HDR-Unterschied zeigt sich nur in `result`),
+    /// effektive Qualität bzw. Audio-Kanäle. Fehlt ein Wert, steht `0`; ein `unknown`-Ergebnis
+    /// wird als `equal` gemeldet (das Schema kennt nur drei Ergebnisse).
+    fn from(cmp: &Comparison) -> Self {
+        let criteria: Vec<QualityComparisonCriteriaItem> = cmp
+            .criteria
+            .iter()
+            .map(|r| {
+                let (criterion, new_value, existing_value) = match r.criterion {
+                    Criterion::Resolution => (
+                        QualityComparisonCriterion::Resolution,
+                        r.new.pixels.map(|v| v as f64),
+                        r.existing.pixels.map(|v| v as f64),
+                    ),
+                    Criterion::Duration => (
+                        QualityComparisonCriterion::Duration,
+                        r.new.duration_s,
+                        r.existing.duration_s,
+                    ),
+                    Criterion::ColorDepthHdr => (
+                        QualityComparisonCriterion::ColorDepth,
+                        r.new.bit_depth.map(f64::from),
+                        r.existing.bit_depth.map(f64::from),
+                    ),
+                    Criterion::EffectiveQuality => (
+                        QualityComparisonCriterion::EffectiveQuality,
+                        r.new.effective_quality,
+                        r.existing.effective_quality,
+                    ),
+                    Criterion::Audio => (
+                        QualityComparisonCriterion::Audio,
+                        r.new.audio_channels.map(f64::from),
+                        r.existing.audio_channels.map(f64::from),
+                    ),
+                };
+                QualityComparisonCriteriaItem {
+                    criterion,
+                    new_value: new_value.unwrap_or(0.0),
+                    existing_value: existing_value.unwrap_or(0.0),
+                    weight: Some(r.weight),
+                    result: match r.outcome {
+                        Outcome::NewBetter => QualityComparisonCriteriaItemResult::NewBetter,
+                        Outcome::ExistingBetter => {
+                            QualityComparisonCriteriaItemResult::ExistingBetter
+                        }
+                        Outcome::Equal | Outcome::Unknown => {
+                            QualityComparisonCriteriaItemResult::Equal
+                        }
+                    },
+                }
+            })
+            .collect();
+        let decisive_criterion = cmp
+            .criteria
+            .iter()
+            .zip(&criteria)
+            .find(|(r, _)| matches!(r.outcome, Outcome::NewBetter | Outcome::ExistingBetter))
+            .map(|(_, c)| c.criterion);
+        QualityComparison {
+            new_is_better: cmp.new_is_better,
+            decisive_criterion,
+            criteria,
+        }
+    }
 }
 
 /// Vergleicht ein neues Video mit den Quell-Metadaten des Bestandsvideos (Design-Doc 5.7).
@@ -1001,5 +1102,38 @@ mod tests {
 
         let back: Comparison = serde_json::from_value(json).unwrap();
         assert_eq!(back, cmp);
+    }
+
+    #[test]
+    fn schema_comparison_maps_values_and_decisive_criterion() {
+        let mut new = base();
+        new.height = Some(2160);
+        new.width = Some(3840);
+        let cmp = compare(&new, &base(), &QualityConfig::default());
+        let q = QualityComparison::from(&cmp);
+        assert!(q.new_is_better);
+        assert_eq!(
+            q.decisive_criterion,
+            Some(QualityComparisonCriterion::Resolution)
+        );
+        assert_eq!(q.criteria.len(), cmp.criteria.len());
+        assert_eq!(q.criteria[0].new_value, 3840.0 * 2160.0);
+        assert_eq!(
+            q.criteria[0].result,
+            QualityComparisonCriteriaItemResult::NewBetter
+        );
+        assert_eq!(q.criteria[0].weight, Some(16.0));
+    }
+
+    #[test]
+    fn schema_comparison_unknown_is_equal_without_decisive_criterion() {
+        let cmp = compare(&VideoQuality::default(), &base(), &QualityConfig::default());
+        let q = QualityComparison::from(&cmp);
+        assert_eq!(q.decisive_criterion, None);
+        assert!(
+            q.criteria
+                .iter()
+                .all(|c| c.result == QualityComparisonCriteriaItemResult::Equal)
+        );
     }
 }

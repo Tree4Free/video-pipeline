@@ -9,6 +9,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use vp_common::generated::{Envelope, Origin, RejectReason};
+use vp_common::probe::ProbeInfo;
 
 /// Dateiname des Markers im Arbeitsordner.
 pub const MARKER_FILE: &str = "ingest.json";
@@ -32,12 +33,30 @@ pub enum Stage {
     Rejecting,
     /// `video.rejected` gesendet; Ingest abgeschlossen.
     Rejected,
+    /// Duplikat-Entscheidung getroffen und samt Umschlägen in `decision` gespeichert
+    /// (noch nichts verschoben/gesendet).
+    Deciding,
+    /// `video.unique` und `encode.requested.<profil>` gesendet; Datei bleibt in `work/`.
+    EncodeRequested,
+    /// Duplikat: Ordner wird von `work/<id>/` nach `duplicates/<id>/` verschoben.
+    DuplicateMoving,
+    /// `video.duplicate_detected` gesendet; Datei liegt unter `duplicates/<id>/`.
+    DuplicateDetected,
 }
 
 impl Stage {
-    /// Ingest abgeschlossen (kein Wiederanlauf nötig).
+    /// Ingest abgeschlossen (kein Wiederanlauf des Ingests nötig). Die Stufen ab `Deciding`
+    /// gehören der Duplikat-Entscheidung (`decide`).
     pub fn is_final(self) -> bool {
-        matches!(self, Stage::Done | Stage::Rejected)
+        matches!(
+            self,
+            Stage::Done
+                | Stage::Rejected
+                | Stage::Deciding
+                | Stage::EncodeRequested
+                | Stage::DuplicateMoving
+                | Stage::DuplicateDetected
+        )
     }
 }
 
@@ -58,6 +77,21 @@ pub struct Pending {
     pub envelope: Envelope,
     /// Stufe nach erfolgreichem Senden.
     pub next_stage: Stage,
+}
+
+/// Gespeicherte Duplikat-Entscheidung samt fertig gebauten Umschlägen (Event-IDs bleiben bei
+/// jeder Wiederholung gleich).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Decision {
+    /// Kein Treffer: `video.unique` + `encode.requested.<profile>`.
+    Unique {
+        profile: String,
+        unique: Box<Envelope>,
+        encode: Box<Envelope>,
+    },
+    /// Treffer: `video.duplicate_detected`.
+    Duplicate { detected: Box<Envelope> },
 }
 
 /// Beschlossene Abweisung.
@@ -85,6 +119,12 @@ pub struct IngestMarker {
     pub pending: Option<Pending>,
     pub reject: Option<RejectInfo>,
     pub sha256: Option<String>,
+    /// Probe-Ergebnis (gesetzt, sobald `video.probed` gebaut wurde; alte Marker haben keins).
+    #[serde(default)]
+    pub probe: Option<ProbeInfo>,
+    /// Duplikat-Entscheidung (ab Stufe `Deciding`).
+    #[serde(default)]
+    pub decision: Option<Decision>,
     pub size_bytes: Option<u64>,
     pub duration_s: Option<f64>,
     /// ID des zuletzt gebauten Events (Verursacher des nächsten).
@@ -92,6 +132,15 @@ pub struct IngestMarker {
 }
 
 impl IngestMarker {
+    /// Dateiname der Arbeitskopie: `original.<ext>` bzw. `original`.
+    pub fn file_name(&self) -> String {
+        if self.original_ext.is_empty() {
+            "original".to_owned()
+        } else {
+            format!("original.{}", self.original_ext)
+        }
+    }
+
     /// Speichert atomar (`.part` + `fsync` + `rename`).
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         let tmp = dir.join(format!("{MARKER_FILE}.part"));
@@ -126,6 +175,8 @@ mod tests {
             pending: None,
             reject: None,
             sha256: None,
+            probe: None,
+            decision: None,
             size_bytes: None,
             duration_s: None,
             last_event_id: None,
@@ -147,7 +198,27 @@ mod tests {
     }
 
     #[test]
+    fn old_marker_without_probe_and_decision_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = serde_json::to_value(sample()).unwrap();
+        let obj = v.as_object_mut().unwrap();
+        obj.remove("probe");
+        obj.remove("decision");
+        std::fs::write(
+            dir.path().join(MARKER_FILE),
+            serde_json::to_vec(&v).unwrap(),
+        )
+        .unwrap();
+        let m = IngestMarker::load(dir.path()).unwrap();
+        assert!(m.probe.is_none() && m.decision.is_none());
+    }
+
+    #[test]
     fn stage_progression() {
+        assert!(Stage::Done < Stage::Deciding && Stage::Deciding < Stage::EncodeRequested);
+        assert!(Stage::EncodeRequested < Stage::DuplicateMoving);
+        assert!(Stage::DuplicateMoving < Stage::DuplicateDetected);
+        assert!(Stage::Deciding.is_final() && Stage::DuplicateDetected.is_final());
         assert!(Stage::Created < Stage::Moved && Stage::Moved < Stage::Ingested);
         assert!(Stage::Ingested < Stage::Probed && Stage::Probed < Stage::Done);
         assert!(Stage::Done.is_final() && Stage::Rejected.is_final());
