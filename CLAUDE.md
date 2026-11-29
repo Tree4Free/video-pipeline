@@ -149,5 +149,6 @@ Vorlage `.github/ISSUE_TEMPLATE/task.yml`. Neue Issues bekommen `status:needs-pl
 - **Externe Werkzeuge** (ffmpeg, ffprobe, SvtAv1EncApp, xav) als Prozesse aufrufen, nicht als Bibliothek linken. In Tests hinter einem Trait/Interface mocken.
 - Rust-Abhängigkeiten nur über `[workspace.dependencies]` im Wurzel-`Cargo.toml`.
 - Fehler: `thiserror` in Bibliotheksmodulen, `anyhow` in `main`. Logs mit `tracing`, strukturiert.
-- Code und Bezeichner Englisch; Doku, Issues und PRs Deutsch.
+- Code, Bezeichner, Kommentare, Commit-Messages und Log-Meldungen Englisch; Doku, Issues und PRs Deutsch.
+- Agenten denken und arbeiten intern auf Englisch. Antworten und Statusmeldungen: präzise und kurz (Ergebnis, Blocker, nächster Schritt – keine Rückblicke).
 - Keine Secrets im Repo.

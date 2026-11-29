@@ -2,7 +2,7 @@ name: Images
 
 # Container-Images aller Services (Design-Doc 11): Multi-Arch (amd64, arm64), Push nach
 # ghcr.io/tree4free/video-pipeline/<service> bei Push auf main und bei Tags `v*`.
-# Bei Pull Requests werden die Images nur gebaut und getestet, nicht gepusht.
+# Läuft bewusst nicht bei Pull Requests (Actions-Minuten sparen); manuell per `workflow_dispatch` auslösbar.
 #
 # Jede Architektur baut nativ auf einem eigenen Runner (kein QEMU für Rust/C++-Builds).
 # Steht kein arm64-Runner zur Verfügung, kann über die Repository-Variable `ARM64_RUNNER`
@@ -12,12 +12,11 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 concurrency:
   group: images-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
