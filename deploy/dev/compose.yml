@@ -2,9 +2,17 @@
 #
 #   docker compose -f deploy/dev/compose.yml up
 #
+# Profil `pipeline` (Issue #49): zusätzlich alle Services der Pipeline, gebaut aus den
+# lokalen Dockerfiles (deploy/docker), mit schnellem Software-Encoder-Profil für Tests.
+#
+#   docker compose -f deploy/dev/compose.yml --profile pipeline up -d --build --wait
+#   # Web-UI/API: http://127.0.0.1:8080 (Benutzer admin, Passwort dev-admin-ui)
+#
+# Die Konfiguration (deploy/dev/config/*.json) schreibt der Einmal-Container `config-seed`
+# in den KV-Bucket `vp-config`. Ende-zu-Ende-Tests: tests/e2e/README.md.
+#
 # Zugangsdaten: .env.example (nur Beispielwerte). Eigene Werte in deploy/dev/.env
-# überschreiben sie (Datei ist von Git ausgeschlossen). Die Services der Pipeline
-# kommen später als weitere Einträge hinzu; das Volume /data ist vorbereitet.
+# überschreiben sie (Datei ist von Git ausgeschlossen).
 name: vp-dev
 
 x-vp-env: &vp-env
@@ -12,6 +20,25 @@ x-vp-env: &vp-env
     - path: .env.example
     - path: .env
       required: false
+
+# Gemeinsame Einstellungen der Pipeline-Services (nur Profil `pipeline`).
+x-vp-service: &vp-service
+  profiles: ["pipeline"]
+  user: "${VP_UID:-1000}:${VP_GID:-1000}"
+  restart: unless-stopped
+  depends_on:
+    nats:
+      condition: service_healthy
+    storage-init:
+      condition: service_completed_successfully
+    config-seed:
+      condition: service_completed_successfully
+
+x-vp-service-env: &vp-service-env
+  RUST_LOG: ${RUST_LOG:-info}
+  VP_NATS_URL: nats://nats:4222
+  VP_STORAGE_ROOT: /data
+  VP_HEARTBEAT_INTERVAL_S: "5"
 
 services:
   nats:
@@ -48,6 +75,10 @@ services:
   storage-init:
     <<: *vp-env
     image: alpine:3.22
+    environment:
+      # überschreibt .env.example, damit die E2E-Tests (Host-Benutzer) in die Inbox schreiben können
+      VP_UID: ${VP_UID:-1000}
+      VP_GID: ${VP_GID:-1000}
     command:
       - sh
       - -c
@@ -56,8 +87,146 @@ services:
         /data/duplicates /data/rejected /data/trash
         && chown "$${VP_UID}:$${VP_GID}" /data /data/inbox /data/work /data/staging
         /data/library /data/library/_Unsortiert /data/duplicates /data/rejected /data/trash
+        && mkdir -p /data/work/encoder /state/catalog /state/matcher
+        && chown "$${VP_UID}:$${VP_GID}" /data/work/encoder /state/catalog /state/matcher
+    volumes:
+      - ${VP_DATA_DIR:-./data}:/data
+      # Zustand der Pipeline-Services (Profil `pipeline`); gehört danach VP_UID:VP_GID
+      - catalog-data:/state/catalog
+      - matcher-state:/state/matcher
+
+  # --- Profil `pipeline` -------------------------------------------------------------------
+
+  # Legt den KV-Bucket `vp-config` an (Referenz: deploy/nats/jetstream/KV_vp-config.json)
+  # und schreibt deploy/dev/config/<schlüssel>.json hinein. Läuft als Benutzer `catalog`
+  # (einziger mit Schreibrecht auf $KV.vp-config.>).
+  config-seed:
+    profiles: ["pipeline"]
+    image: natsio/nats-box:0.19.2
+    restart: "no"
+    depends_on:
+      nats:
+        condition: service_healthy
+    environment:
+      NATS_URL: nats://nats:4222
+      NATS_USER: catalog
+      NATS_PASSWORD: ${VP_NATS_CATALOG_PASSWORD:-dev-catalog}
+    volumes:
+      - ./config:/config:ro
+    entrypoint: ["sh", "-euc"]
+    command:
+      - |
+        nats kv info vp-config >/dev/null 2>&1 || nats kv add vp-config \
+          --history 64 --storage file --replicas 1 --max-value-size 1MiB --max-bucket-size 64MiB \
+          --description "Konfiguration je Service (dev)"
+        for f in /config/*.json; do
+          key="$$(basename "$$f" .json)"
+          nats kv put vp-config "$$key" "$$(cat "$$f")"
+          echo "seeded $$key"
+        done
+
+  catalog:
+    <<: *vp-service
+    build:
+      context: ../..
+      dockerfile: deploy/docker/rust.Dockerfile
+      target: runtime-static
+      args: { CRATE: catalog }
+    # Der Passwort-Hash (nur Dev) steht in .env.example
+    env_file:
+      - path: .env.example
+      - path: .env
+        required: false
+    environment:
+      <<: *vp-service-env
+      VP_NATS_USER: catalog
+      VP_NATS_PASSWORD: ${VP_NATS_CATALOG_PASSWORD:-dev-catalog}
+      VP_CATALOG_BIND: 0.0.0.0:8080
+      VP_CATALOG_DB: /var/lib/vp/catalog.db
+      VP_CATALOG_USER: admin
+    # Kein Healthcheck: das Image (distroless) hat weder Shell noch wget, und der Service kein
+    # Healthcheck-Subcommand. Die E2E-Tests warten per Polling auf GET /api/v1/health.
+    ports:
+      - "127.0.0.1:${VP_UI_PORT:-8080}:8080"
+    volumes:
+      - ${VP_DATA_DIR:-./data}:/data
+      - catalog-data:/var/lib/vp
+
+  analyzer:
+    <<: *vp-service
+    build:
+      context: ../..
+      dockerfile: deploy/docker/rust.Dockerfile
+      target: runtime-ffmpeg
+      args: { CRATE: analyzer }
+    environment:
+      <<: *vp-service-env
+      VP_NATS_USER: analyzer
+      VP_NATS_PASSWORD: ${VP_NATS_ANALYZER_PASSWORD:-dev-analyzer}
+    volumes:
+      - ${VP_DATA_DIR:-./data}:/data
+
+  hash-worker:
+    <<: *vp-service
+    build:
+      context: ../..
+      dockerfile: deploy/docker/hash-service.Dockerfile
+      target: runtime
+    command: ["worker"]
+    environment:
+      <<: *vp-service-env
+      VP_NATS_USER: hash-worker
+      VP_NATS_PASSWORD: ${VP_NATS_HASH_WORKER_PASSWORD:-dev-hash-worker}
+    volumes:
+      - ${VP_DATA_DIR:-./data}:/data:ro
+
+  matcher:
+    <<: *vp-service
+    build:
+      context: ../..
+      dockerfile: deploy/docker/hash-service.Dockerfile
+      target: runtime
+    command: ["matcher"]
+    environment:
+      <<: *vp-service-env
+      VP_NATS_USER: matcher
+      VP_NATS_PASSWORD: ${VP_NATS_MATCHER_PASSWORD:-dev-matcher}
+      VP_STATE_DIR: /state
+    volumes:
+      - ${VP_DATA_DIR:-./data}:/data:ro
+      - matcher-state:/state
+
+  sorter:
+    <<: *vp-service
+    build:
+      context: ../..
+      dockerfile: deploy/docker/rust.Dockerfile
+      target: runtime-static
+      args: { CRATE: sorter }
+    environment:
+      <<: *vp-service-env
+      VP_NATS_USER: sorter
+      VP_NATS_PASSWORD: ${VP_NATS_SORTER_PASSWORD:-dev-sorter}
+    volumes:
+      - ${VP_DATA_DIR:-./data}:/data
+
+  encoder:
+    <<: *vp-service
+    build:
+      context: ../..
+      dockerfile: deploy/docker/rust.Dockerfile
+      target: runtime-encoder
+      args: { CRATE: encoder }
+    environment:
+      <<: *vp-service-env
+      VP_NATS_USER: encoder
+      VP_NATS_PASSWORD: ${VP_NATS_ENCODER_PASSWORD:-dev-encoder}
+      # Arbeitsverzeichnis im Test-Stack auf dem Datenvolumen (im Betrieb: lokale SSD)
+      VP_WORKDIR: /data/work/encoder
     volumes:
       - ${VP_DATA_DIR:-./data}:/data
 
 volumes:
   nats-data:
+  catalog-data:
+  matcher-state:
