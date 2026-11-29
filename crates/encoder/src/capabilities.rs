@@ -69,6 +69,8 @@ pub struct Capabilities {
     pub ffmpeg_encoders: BTreeSet<String>,
     /// Erste Zeile von `SvtAv1EncApp --version`; `None`, wenn es fehlt.
     pub svtav1_version: Option<String>,
+    /// Version aus der `XAV:`-Zeile von `xav -h` (xav hat kein `--version`); `None`, wenn es fehlt.
+    pub xav_version: Option<String>,
 }
 
 /// Fehlende Voraussetzung.
@@ -102,6 +104,7 @@ impl Capabilities {
         match tool {
             Tool::Ffmpeg => self.ffmpeg_version.is_some(),
             Tool::SvtAv1EncApp => self.svtav1_version.is_some(),
+            Tool::Xav => self.xav_version.is_some(),
         }
     }
 
@@ -211,7 +214,45 @@ pub async fn detect<I: ToolInvoker>(invoker: &I, tools: &ToolPaths) -> Capabilit
         }
     }
 
+    match invoker.output(&tools.xav, &["-h"]).await {
+        Ok(out) => caps.xav_version = parse_xav_version(&out.stdout),
+        Err(e) => {
+            tracing::info!(error = %e, path = %tools.xav.display(), "xav nicht gefunden")
+        }
+    }
+
     caps
+}
+
+/// Version aus der Hilfe von `xav -h`. xav kennt kein `--version`; die Hilfe endet mit
+/// Zeilen `XAV:  <version>  <datum>` (farbig, mit ANSI-Sequenzen).
+fn parse_xav_version(help: &str) -> Option<String> {
+    let plain = strip_ansi(help);
+    let line = plain
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("XAV:"))?;
+    let rest = line.strip_prefix("XAV:")?.trim();
+    (!rest.is_empty()).then(|| rest.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Entfernt CSI-Sequenzen (`ESC [ … <Buchstabe>`).
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            for n in chars.by_ref() {
+                if n.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -334,10 +375,38 @@ mod tests {
             )]))
         );
         let xav = Backend::Xav(serde_json::from_value(serde_json::json!({"tool": "xav"})).unwrap());
-        assert!(matches!(
+        assert_eq!(
             caps.supports_profile(&xav),
-            Err(UnsupportedProfile::Plan(_))
-        ));
+            Err(UnsupportedProfile::Missing(vec![Missing::Tool(Tool::Xav)]))
+        );
+    }
+
+    /// `xav -h` ends with colored version lines (captured from the pinned build, see docs/encoder/xav.md).
+    const XAV_HELP: &str = "\x1b[1;95mFormat: xav [options] <INPUT>\x1b[0m\n\
+        \x1b[1;96m-w \x1b[1;95m\u{2503} \x1b[1;96m--worker     \x1b[1;97mParallelism\n\
+        \n\
+        \x1b[1;96mXAV:         \x1b[1;92mv0.1.0-b4664ed  \x1b[1;94m2026-11-20\x1b[0m\n\
+        \x1b[1;96mSVT-AV1:     \x1b[1;92mv3.1.2  \x1b[1;94m2026-10-01\x1b[0m\n";
+
+    #[tokio::test]
+    async fn detects_xav_version_from_help() {
+        let invoker = FakeInvoker(HashMap::from([
+            (("ffmpeg", "-version"), ok("ffmpeg version 7.1 Copyright")),
+            (("ffmpeg", "-encoders"), ok(ENCODERS)),
+            (("xav", "-h"), ok(XAV_HELP)),
+        ]));
+        let caps = detect(&invoker, &ToolPaths::default()).await;
+        assert_eq!(
+            caps.xav_version.as_deref(),
+            Some("v0.1.0-b4664ed 2026-11-20")
+        );
+        let xav = Backend::Xav(serde_json::from_value(serde_json::json!({"tool": "xav"})).unwrap());
+        assert!(caps.supports_profile(&xav).is_ok());
+    }
+
+    #[test]
+    fn xav_help_without_version_line_is_not_a_tool() {
+        assert_eq!(parse_xav_version("Unknown arg: -h\n"), None);
     }
 
     #[tokio::test]

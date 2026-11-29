@@ -206,6 +206,7 @@ fn fixture(config: EncoderConfig) -> Fixture {
         tool_versions: ToolVersions {
             ffmpeg: Some("7.1".into()),
             svtav1: None,
+            xav: None,
         },
         storage: StorageRoot::new(&storage_dir).unwrap(),
         workdir_root: dir.path().join("ssd"),

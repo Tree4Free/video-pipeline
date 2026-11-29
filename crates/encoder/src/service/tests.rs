@@ -21,6 +21,7 @@ fn caps(encoders: &[&str]) -> Capabilities {
             .map(|s| s.to_string())
             .collect::<BTreeSet<_>>(),
         svtav1_version: None,
+        xav_version: None,
     }
 }
 

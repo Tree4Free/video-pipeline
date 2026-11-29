@@ -1,9 +1,11 @@
 //! `svtav1-essential`: `ffmpeg` dekodiert nach y4m, `SvtAv1EncApp` kodiert nach
 //! IVF, danach Remux mit Audio/Untertiteln aus dem Original (Design-Doc 6.3).
 
-use super::{BackendBuild, BackendContext, EncoderBackend, ffmpeg_prelude, mismatch, path_arg};
+use super::{
+    BackendBuild, BackendContext, EncoderBackend, ffmpeg_prelude, mismatch, mux_step, path_arg,
+};
 use crate::config::Backend;
-use crate::mapping::{MuxInputs, main_video_spec, output_args};
+use crate::mapping::main_video_spec;
 use crate::plan::{PlanError, ProcessSpec, ProgressSource, Requirements, Step, Tool};
 use crate::probe_ext;
 
@@ -36,7 +38,7 @@ impl EncoderBackend for SvtAv1EssentialBackend {
         let mut decode = ffmpeg_prelude(false);
         decode.extend([
             "-i".into(),
-            input.clone(),
+            input,
             "-map".into(),
             main_video_spec(0),
             "-pix_fmt".into(),
@@ -73,29 +75,7 @@ impl EncoderBackend for SvtAv1EssentialBackend {
             weight: 0.95,
         };
 
-        let copy = ["-c:v".to_string(), "copy".to_string()];
-        let mut mux = ffmpeg_prelude(true);
-        mux.extend(["-i".into(), path_arg(&ivf), "-i".into(), input]);
-        mux.extend(output_args(
-            ctx.stream_map,
-            &MuxInputs {
-                video: "0:v:0".into(),
-                original_input: 1,
-                video_codec_args: &copy,
-                output_codec: "av1",
-                tag: None,
-            },
-            ctx.output,
-        ));
-        let mux = Step {
-            label: "mux".into(),
-            pipeline: vec![ProcessSpec::new(Tool::Ffmpeg, mux)],
-            progress: ProgressSource::FfmpegProgress {
-                process: 0,
-                duration_s: Some(ctx.probe.duration_s),
-            },
-            weight: 0.05,
-        };
+        let mux = mux_step(ctx, &ivf);
 
         Ok(BackendBuild {
             steps: vec![encode, mux],

@@ -194,6 +194,7 @@ impl TokioProcessRunner {
         match tool {
             Tool::Ffmpeg => &self.tools.ffmpeg,
             Tool::SvtAv1EncApp => &self.tools.svtav1,
+            Tool::Xav => &self.tools.xav,
         }
     }
 }

@@ -325,6 +325,9 @@ pub(crate) fn heartbeat_capabilities(
     if let Some(v) = &caps.svtav1_version {
         tools.insert("SvtAv1EncApp".to_string(), v.clone());
     }
+    if let Some(v) = &caps.xav_version {
+        tools.insert("xav".to_string(), v.clone());
+    }
     ServiceHeartbeatV1Capabilities {
         encode_profiles: selection
             .supported

@@ -21,6 +21,10 @@ python -m hash_service.reference VIDEO [VIDEO ...] --hwaccel qsv
 
 Tests mit echtem FFmpeg tragen den Marker `native` und werden ohne `ffmpeg` bzw. ohne `pip install -e '.[hashing]'` übersprungen (`vpdq` braucht zum Bauen die libav-Header, siehe CI-Job `python-native`).
 
+## Worker (`hash_service.worker`, Issue #25)
+
+`python -m hash_service worker` (Env `VP_NATS_URL`, `VP_STORAGE_ROOT`) zieht je Instanz einen Job aus `vp.hash.requested` (Work-Queue `VP_HASH`, gemeinsamer Consumer `hash-worker-hash-requested`; skaliert wird über mehrere Instanzen), hasht im Thread (Event-Loop bleibt frei für `in_progress` und Heartbeat) und sendet `vp.video.hashed`. Passt die Frame-Liste nicht in eine Nachricht (`min(4 MiB, max_payload)`, 10 % Reserve), wird sie gleichmäßig in Teile mit `chunk {index, count}` aufgeteilt. `hash_method` nennt das tatsächlich genutzte Dekodierverfahren (z. B. `pdqhash-ffmpeg/0.2.9+none` nach Fallback). Datei fehlt → `vp.video.rejected` (`HASH_FAILED`) und `term`; Dekodierfehler → Retry, beim letzten Versuch `HASH_FAILED`. Nach teilweiser Zustellung werden alle Teile erneut gesendet; die Zusammenführung je `(video_id, chunk.index)` macht der Matcher (#136).
+
 ## Runtime (`hash_service.runtime`, Issue #23)
 
 NATS-Grundlagen, die Hash-Worker und Matcher gemeinsam nutzen und die sich wie das Rust-Gegenstück (`vp-common`) verhalten: `connect` (Env `VP_NATS_URL`, `VP_NATS_USER`, `VP_NATS_PASSWORD`, `VP_NATS_CA_FILE`), `build_envelope`/`Publisher` (generierte Modelle, `Nats-Msg-Id` = Event-ID), `decode`, `ensure_streams` (nur anlegen, nie ändern), `ConsumerSpec`/`ensure_consumer`/`run_consumer` (Ack/Nak/`in_progress`, Doppel-Schutz über `ProcessedStore`), `StorageRoot` (logische ↔ physische Pfade), `ConfigWatch` (KV `vp-config` → `hash-service`). Heartbeat, Pause/Resume, Shutdown und CLI folgen in #86.
