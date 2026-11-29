@@ -26,10 +26,10 @@ Ein Benutzer pro Service. Die Rechte folgen dem Event-Katalog (Design-Doc 4.3, m
 |---|---|---|
 | `analyzer` | `vp.file.available`, `vp.video.{ingested,probed,rejected,unique,duplicate_detected}`, `vp.hash.requested`, `vp.encode.requested.*`; fragt `vp.catalog.video.get` | `vp.file.available`, `vp.match.completed`, `vp.duplicate.resolve` |
 | `hash-worker` | `vp.video.hashed`, `vp.video.rejected` (`HASH_FAILED`) | Work-Queue `VP_HASH` (`vp.hash.requested`) |
-| `matcher` | `vp.match.completed`; fragt `vp.catalog.hashes.export` | `vp.video.hashed`, `vp.sort.{completed,unorganized}`, `vp.duplicate.resolve` |
+| `matcher` | `vp.match.completed`; fragt `vp.catalog.hashes.export` | `vp.video.hashed`, `vp.sort.{completed,unorganized}`, `vp.duplicate.resolve`; beantwortet `vp.matcher.recheck` |
 | `encoder` | `vp.video.rejected`, `vp.encode.{started,progress,completed,failed}`, `vp.verify.{completed,failed}`; fragt `vp.catalog.video.get` | Work-Queue `VP_ENCODE` (`vp.encode.requested.<profil>`) |
 | `sorter` | `vp.sort.{completed,unorganized,failed,suggested}`, `vp.artist.{added,renamed,merged,prerun_completed}`, `vp.trash.{added,restored,purged}`; fragt `vp.catalog.{video.get,artists.list}` | `vp.verify.*`, `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed,prerun,import}`, `vp.sort.assign`, `vp.trash.{purge,restore}`, `vp.duplicate.resolve` |
-| `catalog` | `vp.encode.requested.*`, `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed,prerun,import}`, `vp.sort.assign`, `vp.trash.*`, `vp.duplicate.resolve`, `vp.job.{retry,cancel}`, `vp.config.changed`, `vp.service.{pause,resume}`; schreibt KV `vp-config` | gesamter Stream `VP_EVENTS`; Core: `vp.service.heartbeat`, `vp.encode.progress`; beantwortet `vp.catalog.>` |
+| `catalog` | `vp.encode.requested.*`, `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed,prerun,import}`, `vp.sort.assign`, `vp.trash.*`, `vp.duplicate.resolve`, `vp.job.{retry,cancel}`, `vp.config.changed`, `vp.service.{pause,resume}`; fragt `vp.matcher.recheck`; schreibt KV `vp-config` | gesamter Stream `VP_EVENTS`; Core: `vp.service.heartbeat`, `vp.encode.progress`; beantwortet `vp.catalog.>` |
 | `admin` | alles im Konto `VP` (nats-CLI, Backups #48, Fehlersuche) | alles |
 | `sys` | Systemkonto | – |
 
@@ -37,7 +37,7 @@ Zusätzlich für alle Services: `vp.service.heartbeat` veröffentlichen; `vp.job
 
 Den Download-Service (Phase 2) als Benutzer `download` erst mit dem Service aktivieren (auskommentierter Block in `nats.conf`).
 
-Die Tests leiten die erwartete Rechtematrix aus `schemas/catalog.json` ab (`tests/catalog.py`, ergänzt um die Request/Reply-Abfragen `vp.catalog.*` aus #12, die noch nicht im Katalog stehen) und prüfen sie am laufenden Server. **Wer den Katalog ändert, passt `nats.conf` an** – sonst schlägt die CI fehl.
+Die Tests leiten die erwartete Rechtematrix aus `schemas/catalog.json` ab (`tests/catalog.py`, ergänzt um die Request/Reply-Abfragen `vp.catalog.*` und `vp.matcher.recheck` aus dem Katalog-Schlüssel `queries`) und prüfen sie am laufenden Server. **Wer den Katalog ändert, passt `nats.conf` an** – sonst schlägt die CI fehl.
 
 ### Vorgaben für die Client-Bibliotheken (#9, #23)
 
@@ -65,7 +65,7 @@ Die Services legen Streams und Consumer beim Start idempotent selbst an (`common
 | KV `vp-config` (Stream `KV_vp-config`) | `$KV.vp-config.<service>` | 64 Versionen je Schlüssel, `allow_direct` | 64 MiB |
 
 - Alle Streams: Dateispeicher, 1 Replikat, Duplikatfenster 2 min. Die Services setzen `Nats-Msg-Id` = Event-ID (#9), so werden doppelt gesendete Events verworfen.
-- **Nicht persistent** (Core-NATS, in keinem Stream): `vp.encode.progress`, `vp.service.heartbeat`, Request/Reply `vp.catalog.*`.
+- **Nicht persistent** (Core-NATS, in keinem Stream): `vp.encode.progress`, `vp.service.heartbeat`, Request/Reply `vp.catalog.*` und `vp.matcher.recheck`.
 - `vp.service.pause`/`resume` sind persistent (Katalog); jede Instanz liest sie mit einem eigenen Consumer (`deliver_policy: new`).
 - KV-Schlüssel: `analyzer`, `hash-service` (Worker und Matcher), `encoder`, `sorter`, `catalog` (#2). Konfiguration ist nicht geheim: Jeder Service darf den ganzen Bucket lesen, schreiben darf nur der Catalog.
 

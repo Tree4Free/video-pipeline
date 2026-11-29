@@ -1,0 +1,28 @@
+{
+  "thresholds": {
+    "distance_tolerance": 24,
+    "quality_tolerance": 50,
+    "match_percent_duplicate": 85,
+    "match_percent_partial": 80,
+    "candidate_min_hits": 8
+  },
+  "results": [
+    {
+      "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+      "candidates": [
+        {
+          "video_id": "01J9QH2B4C6D8E0F1G3H5J7K9M",
+          "match_type": "perceptual",
+          "query_match_pct": 97.4,
+          "target_match_pct": 95.1,
+          "sample_hits": 61
+        }
+      ]
+    },
+    {
+      "video_id": "01J9QH2B4C6D8E0F1G3H5J7K9M",
+      "candidates": []
+    }
+  ],
+  "missing": []
+}

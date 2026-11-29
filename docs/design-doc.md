@@ -247,6 +247,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
   - Nachsortieren (7.3): `vp.sort.suggested` je passendem Video in `_Unsortiert`; bestätigt wird mit `vp.sort.assign`.
   - Vorlauf (7.2): `vp.artist.prerun` → `vp.artist.prerun_completed` (Kandidatenliste mit Häufigkeit, Beispielen und Prognose für `_Unsortiert`) → `vp.artist.import` (bestätigte Liste) → `vp.artist.added` mit `source: import`.
   - Service-Steuerung (UI-Bereich „Services“): `vp.service.pause` / `vp.service.resume` für einen Service oder eine einzelne Instanz.
+- **Abfragen (Request/Reply):** Lesende Abfragen laufen über Core-NATS-Request/Reply ohne Umschlag und ohne Event-Log: `vp.catalog.*` beim Catalog (Hash-Export, Videozeile, Künstlerliste) und `vp.matcher.recheck` beim Matcher („Erneut prüfen“, 5.5; Anfragender ist der Catalog). Schemas unter `schemas/queries/`, Zuordnung in `schemas/catalog.json` (`queries`), Details in `schemas/README.md`.
 - **Zustellung „mindestens einmal“:** Jeder Handler ist idempotent und merkt sich bereits verarbeitete Event-IDs.
 - **Ablauf als Choreografie:** Jeder Service reagiert auf das vorherige Event. Ein zentraler Orchestrator entfällt. Den Gesamtzustand eines Videos hält der Catalog, indem er die Events zu einer Zustandsmaschine verdichtet (siehe 10).
 
@@ -348,7 +349,7 @@ Ein Brute-Force-Vergleich jedes neuen Frames gegen Millionen Hashes ist auf dem 
 | `sample_interval_s` | Abtastintervall für vPDQ | 1,0 |
 | `frame_dedupe_distance` | Ausdünnung ähnlicher Folge-Frames | 10 |
 
-Die Startwerte sind Ausgangspunkte; die echten Werte werden mit einem Testset kalibriert (siehe 13). Die UI kann über die Funktion „Erneut prüfen“ zeigen, wie sich geänderte Werte auf bestehende Paare auswirken.
+Die Startwerte sind Ausgangspunkte; die echten Werte werden mit einem Testset kalibriert (siehe 13). Die UI kann über die Funktion „Erneut prüfen“ zeigen, wie sich geänderte Werte auf bestehende Paare auswirken: Die UI ruft `POST /duplicates/recheck` auf, der Catalog fragt den Matcher per `vp.matcher.recheck` (4.3). Geändert werden können nur Werte, die kein neues Hashing erfordern; `sample_interval_s` und `frame_dedupe_distance` gehören nicht dazu (5.4).
 
 ### 5.6 Ergebnis
 

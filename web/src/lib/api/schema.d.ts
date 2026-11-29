@@ -326,6 +326,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/duplicates/recheck": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Duplikate mit geänderten Schwellwerten erneut prüfen (Design-Doc 5.5)
+         * @description Zeigt, wie sich geänderte Schwellwerte auf bestehende Paare auswirken, ohne etwas zu
+         *     speichern. Der Catalog fragt den Matcher per Request/Reply (`vp.matcher.recheck`,
+         *     Schema `schemas/queries/matcher.recheck.request.v1.schema.json`) und vergleicht die
+         *     neuen Kandidaten mit den gespeicherten Fällen. Fehlende Schwellwerte = aktuelle
+         *     Konfiguration. `sample_interval_s` und `frame_dedupe_distance` sind nicht änderbar
+         *     (neues Hashing nötig, Design-Doc 5.4). Ohne `duplicate_ids` gelten alle offenen Paare,
+         *     begrenzt auf 100 Videos (`truncated`).
+         *     `501`, bis die Umsetzung (#166) vorliegt; `504` bei Matcher-Zeitüberschreitung.
+         */
+        post: operations["recheckDuplicates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/duplicates/{duplicate_id}": {
         parameters: {
             query?: never;
@@ -1270,6 +1297,46 @@ export interface components {
             action: components["schemas"]["DuplicateAction"];
             note?: string;
         };
+        /** @description Schwellwerte (Design-Doc 5.5); alle optional, fehlend = aktuelle Konfiguration */
+        RecheckThresholds: {
+            distance_tolerance?: number;
+            quality_tolerance?: number;
+            match_percent_duplicate?: number;
+            match_percent_partial?: number;
+            candidate_min_hits?: number;
+        };
+        RecheckRequest: {
+            thresholds?: components["schemas"]["RecheckThresholds"];
+            /** @description Ohne Angabe alle offenen Paare (höchstens 100 Videos) */
+            duplicate_ids?: number[];
+        };
+        RecheckMatch: {
+            match_type: components["schemas"]["MatchType"];
+            query_match_pct: number;
+            target_match_pct: number;
+        };
+        RecheckPair: {
+            /** @description Fehlt bei neu hinzugekommenen Paaren (`added`) */
+            duplicate_id?: number;
+            video_id: components["schemas"]["Ulid"];
+            other_video_id: components["schemas"]["Ulid"];
+            /** @enum {string} */
+            change: "unchanged" | "changed" | "dropped" | "added";
+            before?: components["schemas"]["RecheckMatch"];
+            after?: components["schemas"]["RecheckMatch"];
+        };
+        RecheckResult: {
+            /** @description Wirksame Schwellwerte, vollständig */
+            thresholds: {
+                distance_tolerance: number;
+                quality_tolerance: number;
+                match_percent_duplicate: number;
+                match_percent_partial: number;
+                candidate_min_hits: number;
+            };
+            pairs: components["schemas"]["RecheckPair"][];
+            truncated: boolean;
+        };
         Reject: {
             id: number;
             video_id?: number | null;
@@ -1540,6 +1607,15 @@ export interface components {
         };
         /** @description Noch nicht verfügbar (Umsetzung steht aus, z. B. */
         NotImplemented: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Ein Service hat nicht rechtzeitig geantwortet (z. B. Matcher bei `vp.matcher.recheck`) */
+        GatewayTimeout: {
             headers: {
                 [name: string]: unknown;
             };
@@ -2053,6 +2129,36 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    recheckDuplicates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecheckRequest"];
+            };
+        };
+        responses: {
+            /** @description Auswirkung der Schwellwerte */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecheckResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            501: components["responses"]["NotImplemented"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     getDuplicate: {

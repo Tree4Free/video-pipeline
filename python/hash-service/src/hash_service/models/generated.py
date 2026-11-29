@@ -603,7 +603,7 @@ class Percent(RootModel[confloat(ge=0.0, le=100.0)]):
     )
 
 
-class Result(StrEnum):
+class Result1(StrEnum):
     new_better = "new_better"
     existing_better = "existing_better"
     equal = "equal"
@@ -1479,6 +1479,59 @@ class MatchThresholds(SchemaModel):
     )
 
 
+class Thresholds(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    candidate_min_hits: conint(ge=1) | None = Field(
+        None, description="Mindesttreffer in der Stichprobe für einen Kandidaten."
+    )
+    distance_tolerance: conint(ge=0, le=256) | None = Field(
+        None, description="Max. Hamming-Distanz zweier Frame-Hashes."
+    )
+    match_percent_duplicate: Percent | None = Field(
+        None, description="Übereinstimmung in beide Richtungen ≥ Wert → Duplikat."
+    )
+    match_percent_partial: Percent | None = Field(
+        None, description="Übereinstimmung nur in eine Richtung ≥ Wert → Ausschnitt."
+    )
+    quality_tolerance: conint(ge=0, le=100) | None = Field(
+        None, description="Frames mit geringerer PDQ-Qualität werden ignoriert."
+    )
+
+
+class MatcherRecheckRequestV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    sample_size: conint(ge=1) | None = Field(
+        None,
+        description="Optional: Größe der FAISS-Stichprobe je Video (sonst Konfiguration).",
+    )
+    thresholds: Thresholds | None = Field(
+        None,
+        description="Überschreibt einzelne Schwellwerte; Eigenschaften wie defs/match-thresholds, alle optional.",
+    )
+    video_ids: list[VideoId] = Field(..., max_length=100, min_length=1)
+
+
+class Result(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    candidates: list[MatchCandidate]
+    video_id: VideoId
+
+
+class MatcherRecheckResponseV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    missing: list[VideoId] = Field(..., description="Videos, die nicht im Index sind.")
+    results: list[Result]
+    thresholds: MatchThresholds = Field(..., description="Wirksame Schwellwerte, vollständig.")
+
+
 class ProbeInfo(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1512,7 +1565,7 @@ class Criterion1(SchemaModel):
         ...,
         description="Kennzahl des neuen Videos (z. B. Pixelzahl, Sekunden, Bittiefe, Bit pro Pixel und Frame × Codec-Faktor, Kanäle).",
     )
-    result: Result
+    result: Result1
     weight: confloat(ge=0.0) | None = Field(None, description="Gewicht laut Konfiguration.")
 
 

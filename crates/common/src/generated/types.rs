@@ -4109,6 +4109,54 @@ impl ::std::convert::TryFrom<::std::string::String> for MatchType {
         value.parse()
     }
 }
+///„Erneut prüfen“ (Design-Doc 5.5): Kandidaten für bereits indizierte Videos mit geänderten Schwellwerten neu berechnen. Fehlende Schwellwerte = aktuelle Konfiguration. `sample_interval_s` und `frame_dedupe_distance` sind bewusst nicht enthalten, weil eine Änderung neues Hashing erfordert (Design-Doc 5.4).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MatcherRecheckRequestV1 {
+    ///Optional: Größe der FAISS-Stichprobe je Video (sonst Konfiguration).
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub sample_size: ::std::option::Option<::std::num::NonZeroU64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub thresholds: ::std::option::Option<MatcherRecheckRequestV1Thresholds>,
+    pub video_ids: ::std::vec::Vec<VideoId>,
+}
+///Überschreibt einzelne Schwellwerte; Eigenschaften wie defs/match-thresholds, alle optional.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MatcherRecheckRequestV1Thresholds {
+    ///Mindesttreffer in der Stichprobe für einen Kandidaten.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub candidate_min_hits: ::std::option::Option<::std::num::NonZeroU64>,
+    ///Max. Hamming-Distanz zweier Frame-Hashes.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub distance_tolerance: ::std::option::Option<i64>,
+    ///Übereinstimmung in beide Richtungen ≥ Wert → Duplikat.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub match_percent_duplicate: ::std::option::Option<Percent>,
+    ///Übereinstimmung nur in eine Richtung ≥ Wert → Ausschnitt.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub match_percent_partial: ::std::option::Option<Percent>,
+    ///Frames mit geringerer PDQ-Qualität werden ignoriert.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub quality_tolerance: ::std::option::Option<i64>,
+}
+///Neu berechnete Kandidaten je Video mit den wirksamen Schwellwerten. Videos, die nicht im Index sind, stehen in `missing`. Fehler stehen in den NATS-Headern (siehe README).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MatcherRecheckResponseV1 {
+    ///Videos, die nicht im Index sind.
+    pub missing: ::std::vec::Vec<VideoId>,
+    pub results: ::std::vec::Vec<MatcherRecheckResponseV1ResultsItem>,
+    ///Wirksame Schwellwerte, vollständig.
+    pub thresholds: MatchThresholds,
+}
+///`MatcherRecheckResponseV1ResultsItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MatcherRecheckResponseV1ResultsItem {
+    pub candidates: ::std::vec::Vec<MatchCandidate>,
+    pub video_id: VideoId,
+}
 ///Kandidatensuche und Vergleich im Matcher (Design-Doc 5.4, 5.5). Lässt sich ohne Neuaufbau des Index ändern.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]

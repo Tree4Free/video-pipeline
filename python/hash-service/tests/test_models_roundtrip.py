@@ -128,7 +128,7 @@ def test_query_example_roundtrip(entry, side):
 def test_queries_match_catalog_json():
     raw = _load(SCHEMAS / "catalog.json")["queries"]
     assert list(QUERIES) == [q["subject"] for q in raw]
-    assert len(QUERIES) == 3
+    assert len(QUERIES) == 4
     for q in raw:
         entry = QUERIES[q["subject"]]
         assert (entry.name, entry.version) == (q["name"], q["version"])

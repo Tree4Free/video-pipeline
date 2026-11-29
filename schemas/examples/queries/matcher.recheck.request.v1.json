@@ -1,0 +1,11 @@
+{
+  "video_ids": [
+    "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+    "01J9QH2B4C6D8E0F1G3H5J7K9M"
+  ],
+  "thresholds": {
+    "distance_tolerance": 24,
+    "match_percent_duplicate": 85
+  },
+  "sample_size": 64
+}

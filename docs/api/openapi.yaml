@@ -25,7 +25,8 @@ info:
     `CommandAccepted`-Objekt. Das Ergebnis kommt asynchron als Event über den Live-Stream.
     Jeder solche Endpunkt trägt die Erweiterung `x-nats-command` (Subject + Schema-Datei
     unter `schemas/commands/`). Endpunkte, die der Catalog selbst ausführt und als Event
-    veröffentlicht, tragen `x-nats-event`; rein lesende oder lokale Endpunkte tragen
+    veröffentlicht, tragen `x-nats-event`; Endpunkte, die den Matcher per Request/Reply
+    fragen, tragen `x-nats-query`; rein lesende oder lokale Endpunkte tragen
     `x-nats: none`. `x-nats-pending: '#<issue>'` markiert Subjects, die noch nicht im
     Event-Katalog (Design-Doc 4.3) stehen; das genannte Issue ergänzt sie (#1 bzw. #62).
 
@@ -678,6 +679,47 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /duplicates/recheck:
+    post:
+      tags: [duplicates]
+      operationId: recheckDuplicates
+      summary: Duplikate mit geänderten Schwellwerten erneut prüfen (Design-Doc 5.5)
+      description: |
+        Zeigt, wie sich geänderte Schwellwerte auf bestehende Paare auswirken, ohne etwas zu
+        speichern. Der Catalog fragt den Matcher per Request/Reply (`vp.matcher.recheck`,
+        Schema `schemas/queries/matcher.recheck.request.v1.schema.json`) und vergleicht die
+        neuen Kandidaten mit den gespeicherten Fällen. Fehlende Schwellwerte = aktuelle
+        Konfiguration. `sample_interval_s` und `frame_dedupe_distance` sind nicht änderbar
+        (neues Hashing nötig, Design-Doc 5.4). Ohne `duplicate_ids` gelten alle offenen Paare,
+        begrenzt auf 100 Videos (`truncated`).
+        `501`, bis die Umsetzung (#166) vorliegt; `504` bei Matcher-Zeitüberschreitung.
+      x-ui-area: Duplikate
+      x-nats-query: vp.matcher.recheck
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecheckRequest'
+      responses:
+        '200':
+          description: Auswirkung der Schwellwerte
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecheckResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
   /duplicates/{duplicate_id}:
     get:
       tags: [duplicates]
@@ -1906,6 +1948,12 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    GatewayTimeout:
+      description: Ein Service hat nicht rechtzeitig geantwortet (z. B. Matcher bei `vp.matcher.recheck`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     InternalError:
       description: Interner Fehler (Details nur im Log)
       content:
@@ -2608,6 +2656,113 @@ components:
         note:
           type: string
           maxLength: 500
+
+    RecheckThresholds:
+      description: Schwellwerte (Design-Doc 5.5); alle optional, fehlend = aktuelle Konfiguration
+      type: object
+      additionalProperties: false
+      properties:
+        distance_tolerance:
+          type: integer
+          minimum: 0
+          maximum: 256
+        quality_tolerance:
+          type: integer
+          minimum: 0
+          maximum: 100
+        match_percent_duplicate:
+          type: number
+          minimum: 0
+          maximum: 100
+        match_percent_partial:
+          type: number
+          minimum: 0
+          maximum: 100
+        candidate_min_hits:
+          type: integer
+          minimum: 1
+    RecheckRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        thresholds:
+          $ref: '#/components/schemas/RecheckThresholds'
+        duplicate_ids:
+          description: Ohne Angabe alle offenen Paare (höchstens 100 Videos)
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: integer
+            minimum: 1
+    RecheckMatch:
+      type: object
+      additionalProperties: false
+      required: [match_type, query_match_pct, target_match_pct]
+      properties:
+        match_type:
+          $ref: '#/components/schemas/MatchType'
+        query_match_pct:
+          type: number
+          minimum: 0
+          maximum: 100
+        target_match_pct:
+          type: number
+          minimum: 0
+          maximum: 100
+    RecheckPair:
+      type: object
+      additionalProperties: false
+      required: [video_id, other_video_id, change]
+      properties:
+        duplicate_id:
+          description: Fehlt bei neu hinzugekommenen Paaren (`added`)
+          type: integer
+          minimum: 1
+        video_id:
+          $ref: '#/components/schemas/Ulid'
+        other_video_id:
+          $ref: '#/components/schemas/Ulid'
+        change:
+          type: string
+          enum: [unchanged, changed, dropped, added]
+        before:
+          $ref: '#/components/schemas/RecheckMatch'
+        after:
+          $ref: '#/components/schemas/RecheckMatch'
+    RecheckResult:
+      type: object
+      additionalProperties: false
+      required: [thresholds, pairs, truncated]
+      properties:
+        thresholds:
+          description: Wirksame Schwellwerte, vollständig
+          type: object
+          additionalProperties: false
+          required:
+            - distance_tolerance
+            - quality_tolerance
+            - match_percent_duplicate
+            - match_percent_partial
+            - candidate_min_hits
+          properties:
+            distance_tolerance:
+              type: integer
+            quality_tolerance:
+              type: integer
+            match_percent_duplicate:
+              type: number
+            match_percent_partial:
+              type: number
+            candidate_min_hits:
+              type: integer
+        pairs:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecheckPair'
+        truncated:
+          type: boolean
 
     # ── Rejects ──
     Reject:

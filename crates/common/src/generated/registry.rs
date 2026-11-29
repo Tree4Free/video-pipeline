@@ -369,6 +369,11 @@ impl Query for CatalogArtistsListRequestV1 {
     type Response = CatalogArtistsListResponseV1;
 }
 
+impl Query for MatcherRecheckRequestV1 {
+    const SUBJECT: &'static str = "vp.matcher.recheck";
+    type Response = MatcherRecheckResponseV1;
+}
+
 /// Alle Request/Reply-Abfragen aus `schemas/catalog.json` (Schlüssel `queries`).
 pub const QUERIES: &[QueryEntry] = &[
     QueryEntry {
@@ -391,6 +396,13 @@ pub const QUERIES: &[QueryEntry] = &[
         version: 1,
         request_schema: "queries/catalog.artists.list.request.v1.schema.json",
         response_schema: "queries/catalog.artists.list.response.v1.schema.json",
+    },
+    QueryEntry {
+        subject: "vp.matcher.recheck",
+        name: "matcher.recheck",
+        version: 1,
+        request_schema: "queries/matcher.recheck.request.v1.schema.json",
+        response_schema: "queries/matcher.recheck.response.v1.schema.json",
     },
 ];
 
@@ -994,6 +1006,12 @@ pub fn roundtrip_query_body(
         ("catalog.artists.list", 1, "response") => serde_json::to_value(serde_json::from_value::<
             CatalogArtistsListResponseV1,
         >(body)?),
+        ("matcher.recheck", 1, "request") => {
+            serde_json::to_value(serde_json::from_value::<MatcherRecheckRequestV1>(body)?)
+        }
+        ("matcher.recheck", 1, "response") => {
+            serde_json::to_value(serde_json::from_value::<MatcherRecheckResponseV1>(body)?)
+        }
         (n, v, s) => Err(serde::de::Error::custom(format!(
             "unbekannte Abfrage {n} v{v} {s}"
         ))),

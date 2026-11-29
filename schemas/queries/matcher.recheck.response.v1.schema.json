@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.matcher.recheck (Response)",
+  "description": "Neu berechnete Kandidaten je Video mit den wirksamen Schwellwerten. Videos, die nicht im Index sind, stehen in `missing`. Fehler stehen in den NATS-Headern (siehe README).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "thresholds",
+    "results",
+    "missing"
+  ],
+  "properties": {
+    "thresholds": {
+      "$ref": "../defs/match-thresholds.schema.json",
+      "description": "Wirksame Schwellwerte, vollständig."
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "video_id",
+          "candidates"
+        ],
+        "properties": {
+          "video_id": {
+            "$ref": "../defs/video-id.schema.json"
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "../defs/match-candidate.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs/video-id.schema.json"
+      },
+      "description": "Videos, die nicht im Index sind."
+    }
+  }
+}

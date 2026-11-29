@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.matcher.recheck (Request)",
+  "description": "„Erneut prüfen“ (Design-Doc 5.5): Kandidaten für bereits indizierte Videos mit geänderten Schwellwerten neu berechnen. Fehlende Schwellwerte = aktuelle Konfiguration. `sample_interval_s` und `frame_dedupe_distance` sind bewusst nicht enthalten, weil eine Änderung neues Hashing erfordert (Design-Doc 5.4).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_ids"
+  ],
+  "properties": {
+    "video_ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "../defs/video-id.schema.json"
+      }
+    },
+    "thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Überschreibt einzelne Schwellwerte; Eigenschaften wie defs/match-thresholds, alle optional.",
+      "properties": {
+        "distance_tolerance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 256,
+          "description": "Max. Hamming-Distanz zweier Frame-Hashes."
+        },
+        "quality_tolerance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Frames mit geringerer PDQ-Qualität werden ignoriert."
+        },
+        "match_percent_duplicate": {
+          "$ref": "../defs/percent.schema.json",
+          "description": "Übereinstimmung in beide Richtungen ≥ Wert → Duplikat."
+        },
+        "match_percent_partial": {
+          "$ref": "../defs/percent.schema.json",
+          "description": "Übereinstimmung nur in eine Richtung ≥ Wert → Ausschnitt."
+        },
+        "candidate_min_hits": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Mindesttreffer in der Stichprobe für einen Kandidaten."
+        }
+      }
+    },
+    "sample_size": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Optional: Größe der FAISS-Stichprobe je Video (sonst Konfiguration)."
+    }
+  }
+}

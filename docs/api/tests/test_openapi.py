@@ -112,7 +112,7 @@ def test_readme_coverage_table_matches_spec(spec: dict) -> None:
 
 def test_every_operation_declares_nats_effect(spec: dict) -> None:
     for path, method, op in operations(spec):
-        keys = {"x-nats", "x-nats-command", "x-nats-event"} & op.keys()
+        keys = {"x-nats", "x-nats-command", "x-nats-event", "x-nats-query"} & op.keys()
         assert len(keys) == 1, f"{method.upper()} {path}: exactly one x-nats* key"
         if "x-nats" in op:
             assert op["x-nats"] == "none"
@@ -142,6 +142,17 @@ def test_commands_reference_known_subjects(spec: dict) -> None:
                     f"{method.upper()} {path}: {subject} not in design-doc 4.3 "
                     "(mark x-nats-pending: '#<issue>' and open a schema issue)"
                 )
+
+
+def test_queries_reference_catalog_queries(spec: dict) -> None:
+    import json
+
+    queries = json.loads((REPO / "schemas" / "catalog.json").read_text(encoding="utf-8"))["queries"]
+    subjects = {q["subject"] for q in queries}
+    for path, method, op in operations(spec):
+        if "x-nats-query" in op:
+            assert op["x-nats-query"] in subjects, f"{method.upper()} {path}"
+            assert f"`{op['x-nats-query']}`" in README_PATH.read_text(encoding="utf-8")
 
 
 def test_commands_answer_202(spec: dict) -> None:

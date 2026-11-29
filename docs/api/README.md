@@ -27,6 +27,7 @@ Die CI führt dieselben Schritte im Job `api` aus.
 | `x-ui-area` | UI-Bereich aus Design-Doc 9 (oder `Anmeldung`/`System`), auch als Liste |
 | `x-nats-command` | `{subject, schema}` des NATS-Commands, das der Endpunkt auslöst; Antwort `202` mit `CommandAccepted` |
 | `x-nats-event` | `{subject, schema}` des Events, das der Catalog selbst veröffentlicht (synchrone Antwort) |
+| `x-nats-query` | Subject der Request/Reply-Abfrage (Schemas unter `schemas/queries/`), die der Catalog beantwortet bzw. stellt; Antwort synchron |
 | `x-nats: none` | rein lesend bzw. nur Catalog-intern |
 | `x-nats-pending` | Subject steht noch nicht im Event-Katalog 4.3; das genannte Issue ergänzt es |
 
@@ -42,7 +43,7 @@ Die Payload-Typen unter `components/schemas` sind vorläufig lokal definiert und
 | **Dashboard** | `GET /dashboard`; Hängende Jobs: `POST /videos/{video_id}/jobs/retry`, `POST /videos/{video_id}/jobs/cancel`; live über `GET /ws` | `vp.job.retry`, `vp.job.cancel` |
 | **Services** | `GET /services`, `GET /services/{instance}`, `POST /services/{instance}/pause`, `POST /services/{instance}/resume`; Heartbeats live über `/ws` | `vp.service.pause`, `vp.service.resume` (#1) |
 | **Videos** | `GET /videos`, `GET /videos/{video_id}`, `GET /videos/{video_id}/events` (Zeitleiste), `GET /videos/{video_id}/thumbnail`; Jobs siehe Dashboard | – |
-| **Duplikate** | `GET /duplicates`, `GET /duplicates/{duplicate_id}`, `POST /duplicates/{duplicate_id}/resolve`; Vorschaubilder über `/videos/{video_id}/thumbnail` | `vp.duplicate.resolve` |
+| **Duplikate** | `GET /duplicates`, `GET /duplicates/{duplicate_id}`, `POST /duplicates/{duplicate_id}/resolve`, `POST /duplicates/recheck`; Vorschaubilder über `/videos/{video_id}/thumbnail` | `vp.duplicate.resolve`, `vp.matcher.recheck` (Abfrage) |
 | **Rejects** | `GET /rejects`, `GET /rejects/{reject_id}`, `POST /rejects/{reject_id}/retry`, `POST /rejects/{reject_id}/trash` | `vp.job.retry`, `vp.reject.trash` (#62) |
 | **Unsortiert** | `GET /unsorted`, `GET /unsorted/suggestions`, `POST /unsorted/suggestions/confirm`, `POST /unsorted/{video_id}/assign` | `vp.sort.assign` |
 | **Künstler** | `GET /artists`, `POST /artists`, `GET /artists/{artist_id}`, `PATCH /artists/{artist_id}`, `DELETE /artists/{artist_id}`, `POST /artists/{artist_id}/aliases`, `DELETE /artists/{artist_id}/aliases/{alias}`, `POST /artists/{artist_id}/merge`, `GET /artists/prerun`, `POST /artists/prerun`, `POST /artists/import` | Events `vp.artist.added`, `vp.artist.renamed`, `vp.artist.merged`, `vp.artist.removed` (#62), `vp.artist.alias_added` (#62), `vp.artist.alias_removed` (#62); Commands `vp.artist.prerun`, `vp.artist.import` (#1) |

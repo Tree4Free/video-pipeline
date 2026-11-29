@@ -800,6 +800,19 @@
         "sorter"
       ],
       "responder": "catalog"
+    },
+    {
+      "subject": "vp.matcher.recheck",
+      "name": "matcher.recheck",
+      "version": 1,
+      "request_schema": "queries/matcher.recheck.request.v1.schema.json",
+      "response_schema": "queries/matcher.recheck.response.v1.schema.json",
+      "request_example": "examples/queries/matcher.recheck.request.v1.json",
+      "response_example": "examples/queries/matcher.recheck.response.v1.json",
+      "requesters": [
+        "catalog"
+      ],
+      "responder": "matcher"
     }
   ]
 }
