@@ -82,7 +82,7 @@ Der Catalog schreibt zusätzlich alle Subjects aus `VP_EVENTS` ins Event-Log; di
 | `vp.artist.prerun` | Command | [`commands/artist.prerun.v1.schema.json`](commands/artist.prerun.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |
 | `vp.artist.prerun_completed` | Event | [`events/artist.prerun_completed.v1.schema.json`](events/artist.prerun_completed.v1.schema.json) | sorter | catalog | ja (VP_EVENTS) |
 | `vp.artist.import` | Command | [`commands/artist.import.v1.schema.json`](commands/artist.import.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |
-| `vp.trash.added` | Event | [`events/trash.added.v1.schema.json`](events/trash.added.v1.schema.json) | sorter, catalog | catalog | ja (VP_EVENTS) |
+| `vp.trash.added` | Event | [`events/trash.added.v1.schema.json`](events/trash.added.v1.schema.json) | sorter, catalog | catalog, matcher | ja (VP_EVENTS) |
 | `vp.trash.restored` | Event | [`events/trash.restored.v1.schema.json`](events/trash.restored.v1.schema.json) | sorter, catalog | catalog | ja (VP_EVENTS) |
 | `vp.trash.purged` | Event | [`events/trash.purged.v1.schema.json`](events/trash.purged.v1.schema.json) | sorter, catalog | catalog | ja (VP_EVENTS) |
 | `vp.trash.purge` | Command | [`commands/trash.purge.v1.schema.json`](commands/trash.purge.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |

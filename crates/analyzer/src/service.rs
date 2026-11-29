@@ -7,7 +7,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use tokio_util::sync::CancellationToken;
 use vp_common::generated::{
-    AnalyzerConfig, DuplicateResolveV1, EncoderConfig, FileAvailableV1, MatchCompletedV1,
+    AnalyzerConfig, DuplicateResolveV1, EncoderConfig, FileAvailableV1, JobRetryV1,
+    MatchCompletedV1,
 };
 use vp_common::nats::{
     ConsumerSpec, DEFAULT_QUERY_TIMEOUT, HandlerError, MemoryProcessedStore, NatsQueryClient,
@@ -59,6 +60,7 @@ fn decide_config(analyzer: &AnalyzerConfig, encoder: &EncoderConfig) -> DecideCo
     DecideConfig {
         rules: analyzer.profile_rules.clone(),
         default_profile: encoder.default_profile.to_string(),
+        profiles: encoder.profiles.keys().map(|k| (**k).clone()).collect(),
         quality,
     }
 }
@@ -250,6 +252,8 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     let sd = shutdown.clone();
     let (resolve_cfg, resolve_encoder, resolve_decider) =
         (cfg_watch.clone(), encoder_watch.clone(), decider.clone());
+    let (retry_cfg, retry_encoder, retry_decider) =
+        (cfg_watch.clone(), encoder_watch.clone(), decider.clone());
     tokio::spawn(async move {
         // Beide Watches leben so lange wie der Consumer.
         let handler = |incoming: vp_common::nats::Incoming<MatchCompletedV1>, _d| {
@@ -312,6 +316,42 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         };
         if let Err(e) = run_consumer_gated(consumer, &store, handler, sd, 1, gate).await {
             tracing::error!(error = %e, "duplicate.resolve-Consumer beendet");
+        }
+    });
+
+    // 6. vp.job.retry (stage encode): re-request encoding of rejected videos (#127). Broadcast
+    // like the other services; there is only one analyzer instance.
+    let consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::broadcast("analyzer", runtime.instance(), "vp.job.retry"),
+    )
+    .await?;
+    let gate = runtime.pause_gate();
+    let store = MemoryProcessedStore::default();
+    let sd = shutdown.clone();
+    tokio::spawn(async move {
+        let handler = |incoming: vp_common::nats::Incoming<JobRetryV1>, _d| {
+            let cfg = decide_config(&retry_cfg.current().value, &retry_encoder.current().value);
+            let decider = retry_decider.clone();
+            async move {
+                let id = incoming.payload.video_id.0.to_string();
+                match decider
+                    .on_job_retry(&incoming.envelope, &incoming.payload, &cfg)
+                    .await
+                {
+                    Ok(outcome) => {
+                        tracing::info!(video_id = %id, ?outcome, "job.retry handled");
+                        Ok(())
+                    }
+                    Err(DecideError::Retry(e)) => Err(HandlerError::Retry(format!("{id}: {e}"))),
+                    Err(DecideError::Permanent(e)) => {
+                        Err(HandlerError::Permanent(format!("{id}: {e}")))
+                    }
+                }
+            }
+        };
+        if let Err(e) = run_consumer_gated(consumer, &store, handler, sd, 1, gate).await {
+            tracing::error!(error = %e, "job.retry-Consumer beendet");
         }
     });
 

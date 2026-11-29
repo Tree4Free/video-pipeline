@@ -14,15 +14,15 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 use vp_common::generated::{
     AnalyzerConfigProfileRule, CatalogVideoGetRequestV1, DuplicateResolution, DuplicateResolveV1,
-    EncodeProfile, EncodeRequestedV1, Envelope, MatchCandidate, MatchCompletedV1,
-    QualityComparison, VideoDuplicateDetectedV1, VideoId, VideoUniqueV1,
+    EncodeProfile, EncodeRequestedV1, Envelope, JobRetryV1, JobStage, MatchCandidate,
+    MatchCompletedV1, QualityComparison, VideoDuplicateDetectedV1, VideoId, VideoUniqueV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{EventContext, NatsError, QueryClient, QueryError, Source, build_envelope};
 use vp_common::paths::StorageRoot;
 use vp_common::probe::{ProbeRunner, Prober};
 
-use crate::ingest::marker::{Decision, IngestMarker, ResolutionInfo, Stage};
+use crate::ingest::marker::{Decision, IngestMarker, ResolutionInfo, RetryPlan, Stage};
 use crate::ingest::{Emit, IngestError};
 use crate::profile::select_profile;
 use crate::quality::{QualityConfig, VideoQuality, compare, quality_from_media};
@@ -32,6 +32,8 @@ use crate::quality::{QualityConfig, VideoQuality, compare, quality_from_media};
 pub struct DecideConfig {
     pub rules: Vec<AnalyzerConfigProfileRule>,
     pub default_profile: String,
+    /// Names of the configured encoder profiles (validates `job.retry.profile`).
+    pub profiles: Vec<String>,
     pub quality: QualityConfig,
 }
 
@@ -63,6 +65,17 @@ pub enum ResolveOutcome {
     NoAction,
     /// Das Duplikat wurde schon mit einem anderen Command aufgelöst; nichts getan.
     AlreadyResolved,
+}
+
+/// Result of `vp.job.retry`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RetryOutcome {
+    /// `encode.requested.<profile>` sent (again) for the rejected video.
+    Requeued { video_id: String, profile: String },
+    /// Other stage than `encode`; not the analyzer's job.
+    NotMine,
+    /// The catalog does not report the video as `REJECTED` (running jobs are the encoder's).
+    NotApplicable { video_id: String },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -322,6 +335,106 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
             video_id: id,
             profile: res.profile,
             replaces,
+        })
+    }
+
+    /// Handles `vp.job.retry` with `stage: encode` for a video the encoder rejected (#127):
+    /// sends `encode.requested.<profile>` again; the catalog projection marks the reject `RETRIED`.
+    ///
+    /// The envelope is stored in the marker before sending, so a redelivered command re-sends the
+    /// same event ID (JetStream dedupe, catalog dedupe).
+    pub async fn on_job_retry(
+        &self,
+        env: &Envelope,
+        cmd: &JobRetryV1,
+        cfg: &DecideConfig,
+    ) -> Result<RetryOutcome, DecideError> {
+        if cmd.stage != JobStage::Encode {
+            return Ok(RetryOutcome::NotMine);
+        }
+        let _serial = self.serial.lock().await;
+        let id = cmd.video_id.0.to_string();
+        let command_id = env.id.to_string();
+        let work = self.dir("work", &id);
+        let marker = match IngestMarker::load(&work) {
+            Ok(m) => Some(m),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(io_err(&work)(e)),
+        };
+        // Redelivery: the first delivery already stored the plan; the catalog status has moved on.
+        if let Some(plan) = marker
+            .as_ref()
+            .and_then(|m| m.retries.iter().find(|r| r.command_id == command_id))
+        {
+            self.emit
+                .emit_to::<EncodeRequestedV1>(&plan.profile, &plan.encode)
+                .await?;
+            return Ok(RetryOutcome::Requeued {
+                video_id: id,
+                profile: plan.profile.clone(),
+            });
+        }
+        let status = self
+            .queries
+            .request(&CatalogVideoGetRequestV1 {
+                video_id: cmd.video_id.clone(),
+            })
+            .await
+            .map_err(|e| query_error(&e))?
+            .status;
+        if status.as_str() != "REJECTED" {
+            tracing::debug!(video_id = %id, status = status.as_str(), "job.retry(encode): video not rejected, ignored");
+            return Ok(RetryOutcome::NotApplicable { video_id: id });
+        }
+        let Some(mut m) = marker else {
+            tracing::warn!(video_id = %id, "job.retry(encode): no ingest marker under work/");
+            return Err(invalid(format!("{id}: kein Arbeitsordner unter work/")));
+        };
+        if !work.join(m.file_name()).exists() {
+            tracing::warn!(video_id = %id, "job.retry(encode): original missing");
+            return Err(invalid(format!("{id}: Original fehlt in work/")));
+        }
+        let file = work.join(m.file_name());
+        let probe = self.probe_of(&mut m, &file).await?;
+        let profile = match &cmd.profile {
+            Some(p) => {
+                let name: &str = p;
+                if !cfg.profiles.iter().any(|n| n == name) {
+                    tracing::error!(video_id = %id, profile = name, "job.retry(encode): unknown profile");
+                    return Err(invalid(format!("{id}: unbekanntes Profil {name}")));
+                }
+                name.to_owned()
+            }
+            None => select_profile(&probe, &cfg.rules, &cfg.default_profile),
+        };
+        let encode_profile = EncodeProfile::try_from(profile.as_str())
+            .map_err(|e| invalid(format!("ungültiges Profil {profile:?}: {e}")))?;
+        let mut data = json!({
+            "video_id": m.video_id,
+            "profile": encode_profile,
+            "path": format!("work/{}/{}", m.video_id, m.file_name()),
+            "original_name": m.original_name,
+            "inbox_relpath": m.inbox_relpath,
+            "source_probe": probe,
+        });
+        if let Some(r) = m.resolution.as_ref().filter(|r| r.action == "replace") {
+            data["replaces_video_id"] = json!(r.existing_video_id);
+        }
+        let encode_payload: EncodeRequestedV1 = payload(data)?;
+        let encode = build_envelope(&encode_payload, &self.source, &EventContext::caused_by(env))?;
+        m.last_event_id = Some(encode.id.to_string());
+        m.retries.push(RetryPlan {
+            command_id,
+            profile: profile.clone(),
+            encode: Box::new(encode.clone()),
+        });
+        m.save(&work).map_err(io_err(&work))?;
+        self.emit
+            .emit_to::<EncodeRequestedV1>(&profile, &encode)
+            .await?;
+        Ok(RetryOutcome::Requeued {
+            video_id: id,
+            profile,
         })
     }
 

@@ -11,10 +11,12 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use serde_json::{Value, json};
-use vp_analyzer::decide::{DecideConfig, DecideOutcome, Decider};
+use vp_analyzer::decide::{DecideConfig, DecideOutcome, Decider, RetryOutcome};
 use vp_analyzer::ingest::NatsEmit;
 use vp_analyzer::ingest::marker::IngestMarker;
-use vp_common::generated::{CatalogVideoGetResponseV1, DuplicateResolveV1, MatchCompletedV1};
+use vp_common::generated::{
+    CatalogVideoGetResponseV1, DuplicateResolveV1, JobRetryV1, MatchCompletedV1,
+};
 use vp_common::nats::{
     DEFAULT_QUERY_TIMEOUT, EventContext, NatsQueryClient, Publisher, Source, StreamSetup,
     build_envelope, ensure_streams,
@@ -260,4 +262,65 @@ async fn resolve_replace_requeues_file_and_publishes_encode_request() {
             .exists()
     );
     assert!(!dir.path().join(format!("duplicates/{NEW_ID}")).exists());
+}
+
+/// `job.retry(encode)` for a video the catalog reports as `REJECTED` re-requests encoding (#127).
+#[tokio::test]
+async fn job_retry_of_rejected_video_publishes_encode_request() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    prepare(dir.path());
+    let client = async_nats::connect(server.url()).await.unwrap();
+    let js = async_nats::jetstream::new(client.clone());
+    ensure_streams(&js, StreamSetup::CreateOrUpdate)
+        .await
+        .unwrap();
+    let mut get = client.subscribe("vp.catalog.video.get").await.unwrap();
+    let responder = client.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = get.next().await {
+            let resp: CatalogVideoGetResponseV1 = serde_json::from_value(json!({
+                "video_id": NEW_ID, "status": "REJECTED", "original_name": "new.mkv",
+                "origin": "manual", "sha256_original": SHA, "duration_s": 60.0,
+                "source": { "audio_codecs": [], "width": 1920, "height": 1080 }
+            }))
+            .unwrap();
+            if let Some(reply) = msg.reply {
+                responder
+                    .publish(reply, serde_json::to_vec(&resp).unwrap().into())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    let mut sub = client.subscribe("vp.encode.>").await.unwrap();
+    client.flush().await.unwrap();
+
+    let source = Source::new("analyzer", "nats-test").unwrap();
+    let decider = Decider::new(
+        StorageRoot::new(dir.path()).unwrap(),
+        NatsEmit(Publisher::new(client.clone(), source.clone())),
+        NatsQueryClient::new(client.clone(), DEFAULT_QUERY_TIMEOUT),
+        Prober::new(FfprobeRunner::new()),
+        source.clone(),
+    );
+    let cmd: JobRetryV1 = serde_json::from_value(
+        json!({ "video_id": NEW_ID, "stage": "encode", "requested_by": "tester" }),
+    )
+    .unwrap();
+    let env = build_envelope(&cmd, &source, &EventContext::for_video(&cmd.video_id)).unwrap();
+    let cfg = DecideConfig {
+        default_profile: "standard".into(),
+        profiles: vec!["standard".into()],
+        ..Default::default()
+    };
+    let out = decider.on_job_retry(&env, &cmd, &cfg).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Requeued { .. }));
+    let msg = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(msg.subject.as_str(), "vp.encode.requested.standard");
 }

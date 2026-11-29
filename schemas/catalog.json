@@ -550,7 +550,8 @@
         "catalog"
       ],
       "consumers": [
-        "catalog"
+        "catalog",
+        "matcher"
       ]
     },
     {
