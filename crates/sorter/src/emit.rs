@@ -44,6 +44,7 @@ impl SortEmitter for NatsSortEmitter {
             SortEvent::Unorganized(e) => send(p, ev, e).await,
             SortEvent::TrashAdded(e) => send(p, ev, e).await,
             SortEvent::Failed(e) => send(p, ev, e).await,
+            SortEvent::Suggested(e) => send(p, ev, e).await,
         }
     }
 }

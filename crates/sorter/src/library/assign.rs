@@ -1,0 +1,240 @@
+//! Manuelle Zuordnung eines Videos aus `_Unsortiert` (`vp.sort.assign`, Design-Doc 7.3).
+//!
+//! Der Plan (Zielpfad, Event-IDs) steht im Marker `staging/<id>/sort.json` (`assign`). Ein
+//! doppelt zugestelltes Command setzt dort fort: verschoben wird höchstens einmal, Events
+//! werden mit denselben IDs gesendet. Bibliotheksdateien neu zuordnen: #142.
+
+use vp_common::generated::{
+    ArtistAddedV1, ArtistSource, SortAssignV1, SortCompletedV1, SortFailedV1, SortRule, Ulid,
+    VideoId,
+};
+
+use super::marker::{AssignPlan, AssignStage, SortMarker, SortResult, Stage};
+use super::{
+    EmitError, LibraryEnv, LibraryError, SortEmitter, SortEnvelope, SortEvent, conv,
+    move_no_overwrite, new_ulid, save, ulid,
+};
+use crate::naming::{self, LIBRARY_EXTENSION, Outcome, fold, letter_group};
+
+/// Ausgang von [`assign`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssignOutcome {
+    /// Datei liegt am neuen Ort (auch bei wiederholtem Aufruf).
+    Assigned { path: String },
+    /// Abgelehnt; `vp.sort.failed` wurde gesendet, nichts wurde verschoben.
+    Rejected,
+}
+
+/// Ordnet ein Video aus `_Unsortiert` einem Künstler zu (siehe Moduldoku).
+///
+/// Dauerhafte Ablehnung (Video nicht in `_Unsortiert`, schon durch ein anderes Command
+/// zugeordnet) ergibt `vp.sort.failed` und [`AssignOutcome::Rejected`]. Alles andere ist
+/// vorübergehend (`Err`): erneut aufrufen, der Marker setzt fort.
+pub async fn assign<E: SortEmitter>(
+    cmd_id: &Ulid,
+    cmd: &SortAssignV1,
+    env: &LibraryEnv,
+    emitter: &E,
+) -> Result<AssignOutcome, LibraryError> {
+    let video_id = cmd.video_id.clone();
+    let staging_dir = env
+        .storage
+        .to_physical(&format!("staging/{}", video_id.0.as_str()))?;
+    let Some(mut marker) =
+        SortMarker::load(&staging_dir).map_err(|e| LibraryError::Marker(e.to_string()))?
+    else {
+        return reject(
+            cmd_id,
+            &video_id,
+            emitter,
+            "not_unorganized",
+            "no sort marker",
+        )
+        .await;
+    };
+
+    if marker.assign.is_none() {
+        let in_unorganized = marker.stage == Stage::Done
+            && matches!(marker.result, SortResult::Unorganized { .. })
+            && env.storage.to_physical(&marker.target)?.is_file();
+        if !in_unorganized {
+            return reject(
+                cmd_id,
+                &video_id,
+                emitter,
+                "not_unorganized",
+                "video is not in the unorganized folder",
+            )
+            .await;
+        }
+        match plan(cmd_id, cmd, env, &marker) {
+            Ok(p) => {
+                marker.assign = Some(p);
+                save(&marker, &staging_dir)?;
+            }
+            Err(detail) => {
+                return reject(cmd_id, &video_id, emitter, "assign_failed", &detail).await;
+            }
+        }
+    }
+    let mut plan = marker.assign.take().expect("plan was set above");
+    if plan.command_id != cmd_id.as_str() {
+        return reject(
+            cmd_id,
+            &video_id,
+            emitter,
+            "already_assigned",
+            "video was assigned by another command",
+        )
+        .await;
+    }
+    // Ein unbrauchbarer Plan (nur durch Handarbeit möglich) wird nicht fortgesetzt.
+    events(&plan, &video_id, cmd_id).map_err(LibraryError::Marker)?;
+
+    if plan.stage < AssignStage::Moved {
+        let (from, mut to) = (plan.from.clone(), plan.to.clone());
+        move_no_overwrite(&env.storage, &from, &mut to)?.ok_or_else(|| {
+            LibraryError::io(
+                format!("unorganized file {from}"),
+                std::io::Error::from(std::io::ErrorKind::NotFound),
+            )
+        })?;
+        plan.to = to;
+        plan.stage = AssignStage::Moved;
+        marker.assign = Some(plan.clone());
+        save(&marker, &staging_dir)?;
+    }
+    if plan.stage < AssignStage::Done {
+        let evs = events(&plan, &video_id, cmd_id).map_err(LibraryError::Marker)?;
+        for (i, ev) in evs.iter().enumerate().skip(plan.emitted) {
+            emitter.emit(ev).await?;
+            plan.emitted = i + 1;
+            marker.assign = Some(plan.clone());
+            save(&marker, &staging_dir)?;
+        }
+        plan.stage = AssignStage::Done;
+        marker.assign = Some(plan.clone());
+        save(&marker, &staging_dir)?;
+    }
+    Ok(AssignOutcome::Assigned { path: plan.to })
+}
+
+/// Plant die Zuordnung. `Err` = dauerhafter Fehler (Text für `vp.sort.failed`).
+fn plan(
+    cmd_id: &Ulid,
+    cmd: &SortAssignV1,
+    env: &LibraryEnv,
+    marker: &SortMarker,
+) -> Result<AssignPlan, String> {
+    let cfg = env.config.as_ref();
+    let SortResult::Unorganized { title: old_title } = &marker.result else {
+        return Err("video is not unorganized".into());
+    };
+    let title = cmd
+        .title
+        .as_ref()
+        .map_or_else(|| old_title.clone(), |t| t.to_string());
+    let requested = cmd.artist.to_string();
+    let (artist, add_artist_match_key) = match env.artists.resolve(&requested) {
+        Some(known) => (known.to_owned(), None),
+        None => (requested.clone(), Some(fold(&requested, cfg.matching))),
+    };
+    let ext = marker
+        .target
+        .rsplit('/')
+        .next()
+        .and_then(|f| f.rsplit_once('.'))
+        .map_or(LIBRARY_EXTENSION, |(_, e)| e);
+    let wanted = Outcome::Sorted {
+        group: letter_group(&artist, cfg),
+        artist: artist.clone(),
+        title: title.clone(),
+        rule: naming::Rule::Manual,
+        new_artist: add_artist_match_key.is_some(),
+    }
+    .target_path_with_ext(cfg, ext);
+    let to = super::free_target(&env.storage, &wanted).map_err(|e| e.to_string())?;
+
+    let plan = AssignPlan {
+        command_id: cmd_id.to_string(),
+        from: marker.target.clone(),
+        to,
+        artist,
+        title,
+        add_artist_match_key,
+        artist_event_id: new_ulid(),
+        sort_event_id: new_ulid(),
+        stage: AssignStage::Planned,
+        emitted: 0,
+    };
+    // Alle Werte müssen in die generierten Typen passen, sonst scheitert die Zuordnung jetzt
+    // und nicht erst nach dem Verschieben.
+    events(&plan, &cmd.video_id, cmd_id)?;
+    Ok(plan)
+}
+
+/// Events der Zuordnung in Sendereihenfolge (Künstler zuerst), mit festen IDs.
+fn events(
+    plan: &AssignPlan,
+    video_id: &VideoId,
+    cmd_id: &Ulid,
+) -> Result<Vec<SortEnvelope>, String> {
+    let env = |id: &str, event| -> Result<SortEnvelope, String> {
+        Ok(SortEnvelope {
+            id: ulid(id)?,
+            causation_id: cmd_id.clone(),
+            video_id: video_id.clone(),
+            event,
+        })
+    };
+    let mut out = Vec::new();
+    if let Some(key) = &plan.add_artist_match_key {
+        out.push(env(
+            &plan.artist_event_id,
+            SortEvent::ArtistAdded(ArtistAddedV1 {
+                aliases: None,
+                match_key: conv(key.as_str().try_into())?,
+                name: conv(plan.artist.as_str().try_into())?,
+                source: ArtistSource::Manual,
+            }),
+        )?);
+    }
+    out.push(env(
+        &plan.sort_event_id,
+        SortEvent::Completed(SortCompletedV1 {
+            artist: conv(plan.artist.as_str().try_into())?,
+            path: conv(plan.to.as_str().try_into())?,
+            replaced_video_id: None,
+            rule: SortRule::Manual,
+            title: conv(plan.title.as_str().try_into())?,
+            video_id: video_id.clone(),
+        }),
+    )?);
+    Ok(out)
+}
+
+async fn reject<E: SortEmitter>(
+    cmd_id: &Ulid,
+    video_id: &VideoId,
+    emitter: &E,
+    error: &str,
+    detail: &str,
+) -> Result<AssignOutcome, LibraryError> {
+    tracing::warn!(video_id = %video_id.0.as_str(), error, detail, "sort.assign rejected");
+    let event = SortFailedV1 {
+        detail: Some(detail.to_owned()),
+        error: error
+            .try_into()
+            .map_err(|e| EmitError(format!("invalid error code: {e}")))?,
+        video_id: video_id.clone(),
+    };
+    emitter
+        .emit(&SortEnvelope {
+            id: ulid(&new_ulid()).map_err(EmitError)?,
+            causation_id: cmd_id.clone(),
+            video_id: video_id.clone(),
+            event: SortEvent::Failed(event),
+        })
+        .await?;
+    Ok(AssignOutcome::Rejected)
+}
