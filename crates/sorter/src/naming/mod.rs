@@ -95,6 +95,12 @@ impl Outcome {
     /// `library/jkl/Lena Muster/Sommerlied.mp4`. Alle Bestandteile sind
     /// bereinigt (siehe [`sanitize_component`]).
     pub fn target_path(&self, cfg: &SorterConfig) -> String {
+        self.target_path_with_ext(cfg, LIBRARY_EXTENSION)
+    }
+
+    /// Wie [`target_path`](Self::target_path), aber mit anderer Endung (z. B. `mkv`
+    /// beim MKV-Fallback, Design-Doc 6.5). Die Endung wird bereinigt.
+    pub fn target_path_with_ext(&self, cfg: &SorterConfig, extension: &str) -> String {
         let mut parts = vec![sanitize_component(&cfg.library_root, MAX_COMPONENT_BYTES)];
         let file = match self {
             Self::Sorted {
@@ -105,14 +111,14 @@ impl Outcome {
             } => {
                 parts.push(sanitize_component(group, MAX_COMPONENT_BYTES));
                 parts.push(sanitize_component(artist, MAX_COMPONENT_BYTES));
-                sanitize_file_name(title, LIBRARY_EXTENSION)
+                sanitize_file_name(title, extension)
             }
             Self::Unorganized { name } => {
                 parts.push(sanitize_component(
                     &cfg.unorganized_dir,
                     MAX_COMPONENT_BYTES,
                 ));
-                sanitize_file_name(name, LIBRARY_EXTENSION)
+                sanitize_file_name(name, extension)
             }
         };
         parts.push(file);
