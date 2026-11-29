@@ -1344,6 +1344,9 @@ export interface components {
             /** Format: date-time */
             completed_at?: string | null;
             files_scanned?: number;
+            /** @description Dateien, die nach Import aller Kandidaten in `_Unsortiert` landen würden */
+            unorganized_forecast?: number;
+            unorganized_examples?: string[];
             candidates: {
                 name: string;
                 file_count: number;
@@ -2200,6 +2203,7 @@ export interface operations {
                     "application/json": components["schemas"]["UnsortedPage"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
         };
     };
@@ -2311,6 +2315,7 @@ export interface operations {
                     "application/json": components["schemas"]["ArtistPage"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
         };
     };
@@ -2365,6 +2370,7 @@ export interface operations {
                     "application/json": components["schemas"]["Artist"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
@@ -2601,6 +2607,7 @@ export interface operations {
                     "application/json": components["schemas"]["TrashPage"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
         };
     };

@@ -90,7 +90,13 @@ pub struct SortInfoFilter {
     pub unorganized_only: bool,
     /// Nur Einträge mit Vorschlag.
     pub with_suggestion_only: bool,
+    /// Nur Einträge ohne Vorschlag.
+    pub without_suggestion_only: bool,
+    /// Nur Einträge, für die dieser Künstler vorgeschlagen ist.
+    pub suggested_artist_id: Option<i64>,
     pub artist_id: Option<i64>,
+    /// Teilstring im Titel (ohne Beachtung der Groß-/Kleinschreibung, ASCII).
+    pub title_like: Option<String>,
 }
 
 /// Seitenweise Liste, nach Video-ID.
@@ -106,8 +112,17 @@ pub fn list(
     if filter.with_suggestion_only {
         w.raw("suggested_artist_id IS NOT NULL", []);
     }
+    if filter.without_suggestion_only {
+        w.raw("suggested_artist_id IS NULL", []);
+    }
+    if let Some(a) = filter.suggested_artist_id {
+        w.eq("suggested_artist_id", a);
+    }
     if let Some(a) = filter.artist_id {
         w.eq("artist_id", a);
+    }
+    if let Some(q) = &filter.title_like {
+        w.contains_any(&["title"], q);
     }
     fetch_page(
         conn,
@@ -118,6 +133,28 @@ pub fn list(
         page,
         map_row,
     )
+}
+
+/// Offene Vorschläge, gruppiert nach Künstler (nach Künstlername, Video-IDs aufsteigend).
+/// Nur Videos ohne Künstler zählen (`_Unsortiert`).
+pub fn suggestion_groups(conn: &Connection) -> Result<Vec<(i64, Vec<i64>)>> {
+    let mut stmt = conn.prepare(
+        "SELECT s.suggested_artist_id, s.video_id
+           FROM sort_info s JOIN artists a ON a.id = s.suggested_artist_id
+          WHERE s.artist_id IS NULL
+          ORDER BY a.name, a.id, s.video_id",
+    )?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut groups: Vec<(i64, Vec<i64>)> = Vec::new();
+    for (artist, video) in rows {
+        match groups.last_mut() {
+            Some((a, ids)) if *a == artist => ids.push(video),
+            _ => groups.push((artist, vec![video])),
+        }
+    }
+    Ok(groups)
 }
 
 #[cfg(test)]
@@ -188,6 +225,36 @@ mod tests {
             }),
             [v2]
         );
+
+        assert_eq!(
+            ids(SortInfoFilter {
+                without_suggestion_only: true,
+                ..Default::default()
+            }),
+            [v2]
+        );
+        assert_eq!(
+            ids(SortInfoFilter {
+                suggested_artist_id: Some(a),
+                ..Default::default()
+            }),
+            [v1]
+        );
+        assert_eq!(
+            ids(SortInfoFilter {
+                title_like: Some("SON".into()),
+                ..Default::default()
+            }),
+            [v1]
+        );
+        assert_eq!(
+            ids(SortInfoFilter {
+                title_like: Some("%".into()),
+                ..Default::default()
+            }),
+            Vec::<i64>::new()
+        );
+        assert_eq!(suggestion_groups(&conn).unwrap(), [(a, vec![v1])]);
 
         // Videofilter nach Künstler nutzt sort_info.
         let by_artist = videos::list(
