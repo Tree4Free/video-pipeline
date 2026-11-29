@@ -457,10 +457,16 @@ fn library_moved_updates_path_and_sort_info() {
 fn library_moved_duplicate_delivery_changes_nothing() {
     let mut fx = stored_fixture();
     let e = fx.env("library.moved", |_| {});
-    assert_eq!(apply(&fx.conn, &e).unwrap(), Outcome::Stored);
+    assert_eq!(
+        apply(&fx.conn, &e, &Naming::default()).unwrap(),
+        Outcome::Stored
+    );
     let before = (fx.dump(), stored_path(&fx), fx.warnings());
     // Same event id.
-    assert_eq!(apply(&fx.conn, &e).unwrap(), Outcome::Duplicate);
+    assert_eq!(
+        apply(&fx.conn, &e, &Naming::default()).unwrap(),
+        Outcome::Duplicate
+    );
     // Same content under a new event id.
     fx.put("library.moved");
     assert_eq!((fx.dump(), stored_path(&fx), fx.warnings()), before);
