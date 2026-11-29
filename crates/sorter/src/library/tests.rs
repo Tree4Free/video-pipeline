@@ -9,14 +9,14 @@ use vp_common::paths::StorageRoot;
 use super::*;
 use crate::naming::{Artist, MatchConfig};
 
-const VID: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
-const OLD: &str = "01J9QH2B4C6D8E0F1G3H5J7K9M";
+pub(crate) const VID: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
+pub(crate) const OLD: &str = "01J9QH2B4C6D8E0F1G3H5J7K9M";
 const EVENT: &str = "01JD7X0000000000000000003M";
 
-struct Fx {
-    _dir: tempfile::TempDir,
-    root: PathBuf,
-    env: LibraryEnv,
+pub(crate) struct Fx {
+    pub(crate) _dir: tempfile::TempDir,
+    pub(crate) root: PathBuf,
+    pub(crate) env: LibraryEnv,
 }
 
 fn fixture_with(cfg: SorterConfig, artists: &[Artist]) -> Fx {
@@ -35,30 +35,33 @@ fn fixture_with(cfg: SorterConfig, artists: &[Artist]) -> Fx {
     }
 }
 
-fn fixture() -> Fx {
+pub(crate) fn fixture() -> Fx {
     fixture_with(SorterConfig::default(), &[Artist::new("Lena Muster")])
 }
 
 impl Fx {
-    fn put(&self, logical: &str, content: &str) {
+    pub(crate) fn put(&self, logical: &str, content: &str) {
         let p = self.root.join(logical);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, content).unwrap();
     }
 
-    fn read(&self, logical: &str) -> String {
+    pub(crate) fn read(&self, logical: &str) -> String {
         fs::read_to_string(self.root.join(logical)).unwrap()
     }
 
-    fn exists(&self, logical: &str) -> bool {
+    pub(crate) fn exists(&self, logical: &str) -> bool {
         self.root.join(logical).exists()
     }
 
-    /// Alle Dateien relativ zur Wurzel, ohne Marker, sortiert.
+    /// Alle Dateien relativ zur Wurzel, ohne Marker und Papierkorb-Index, sortiert.
     fn files(&self) -> Vec<String> {
         fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
             for e in fs::read_dir(dir).unwrap() {
                 let p = e.unwrap().path();
+                if p.file_name().is_some_and(|n| n == ".index") {
+                    continue; // trash index, checked in `trash::tests`
+                }
                 if p.is_dir() {
                     walk(&p, root, out);
                 } else if p.file_name().is_some_and(|n| n != "sort.json") {
@@ -78,13 +81,18 @@ impl Fx {
     }
 
     /// Staging-Ergebnis und Original in `work/` anlegen.
-    fn stage(&self, ext: &str) {
+    pub(crate) fn stage(&self, ext: &str) {
         self.put(&format!("staging/{VID}/out.{ext}"), "encoded");
         self.put(&format!("work/{VID}/original.mkv"), "original");
     }
 }
 
-fn verify(name: &str, relpath: Option<&str>, ext: &str, replaces: bool) -> VerifyCompletedV1 {
+pub(crate) fn verify(
+    name: &str,
+    relpath: Option<&str>,
+    ext: &str,
+    replaces: bool,
+) -> VerifyCompletedV1 {
     let example: Value = serde_json::from_str(include_str!(
         "../../../../schemas/examples/verify.completed.v1.json"
     ))
@@ -104,7 +112,7 @@ fn verify(name: &str, relpath: Option<&str>, ext: &str, replaces: bool) -> Verif
     serde_json::from_value(data).unwrap()
 }
 
-fn input(v: VerifyCompletedV1, replaced_path: Option<&str>) -> PlaceInput {
+pub(crate) fn input(v: VerifyCompletedV1, replaced_path: Option<&str>) -> PlaceInput {
     let replaced = replaced_path.map(|p| ReplacedFile {
         video_id: VideoId(Ulid::try_from(OLD).unwrap()),
         path: p.to_owned(),
@@ -116,11 +124,11 @@ fn input(v: VerifyCompletedV1, replaced_path: Option<&str>) -> PlaceInput {
     }
 }
 
-fn types(em: &MemoryEmitter) -> Vec<&'static str> {
+pub(crate) fn types(em: &MemoryEmitter) -> Vec<&'static str> {
     em.sent().iter().map(|e| e.event.event_type()).collect()
 }
 
-fn validators() -> impl Fn(&str) -> jsonschema::Validator {
+pub(crate) fn validators() -> impl Fn(&str) -> jsonschema::Validator {
     const BASE: &str = "https://schemas.video-pipeline.invalid/";
     let schemas = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
     fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -158,7 +166,7 @@ fn validators() -> impl Fn(&str) -> jsonschema::Validator {
     }
 }
 
-fn assert_valid(events: &[SortEnvelope]) {
+pub(crate) fn assert_valid(events: &[SortEnvelope]) {
     let mk = validators();
     for e in events {
         let t = e.event.event_type();
