@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 use vp_common::generated::{
-    ArtistAddedV1, ArtistMergedV1, ArtistRenamedV1, CatalogVideoGetRequestV1, Envelope,
-    LibraryMovedV1Reason, SortAssignV1, SorterConfig as GeneratedConfig, Ulid, VerifyCompletedV1,
+    ArtistAddedV1, ArtistMergedV1, ArtistRenamedV1, CatalogVideoGetRequestV1, DuplicateResolveV1,
+    Envelope, LibraryMovedV1Reason, SortAssignV1, SorterConfig as GeneratedConfig, TrashPurgeV1,
+    TrashRestoreV1, Ulid, VerifyCompletedV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{
@@ -25,12 +26,15 @@ use crate::library::{
 };
 use crate::naming::SorterConfig;
 use crate::resort;
+use crate::trash::{self, TrashError};
 
 /// Serialisiert Ablage und Zuordnung, damit die Kollisionsprüfung ohne Wettlauf bleibt.
 pub type SerialLock = Arc<tokio::sync::Mutex<()>>;
 
 const LOAD_BACKOFF_START: Duration = Duration::from_secs(1);
 const LOAD_BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Abstand der Auto-Leeren-Prüfung des Papierkorbs.
+const AUTO_PURGE_INTERVAL: Duration = Duration::from_secs(3600);
 
 /// Reicht Events an den eigentlichen Emitter und übernimmt neue Künstler sofort in den Cache.
 struct CachingEmitter<'a, E> {
@@ -123,6 +127,66 @@ pub async fn handle_verify<Q: QueryClient, E: SortEmitter>(
             Err(HandlerError::Retry(format!("{video_id}: {e}")))
         }
     }
+}
+
+/// Auto-Leeren nach so vielen Tagen; `None` (Default) = aus.
+fn auto_purge_days(cfg: &GeneratedConfig) -> Option<u64> {
+    cfg.trash
+        .as_ref()
+        .and_then(|t| t.auto_purge_after_days)
+        .map(std::num::NonZeroU64::get)
+}
+
+fn trash_failure(what: &str, e: TrashError) -> HandlerError {
+    if e.is_permanent() {
+        tracing::error!(error = %e, "{what} failed permanently");
+        HandlerError::Permanent(format!("{what}: {e}"))
+    } else {
+        tracing::warn!(error = %e, "{what} failed temporarily; will retry");
+        HandlerError::Retry(format!("{what}: {e}"))
+    }
+}
+
+/// `vp.duplicate.resolve`: nur `discard` wirkt hier (Papierkorb); alles andere gehört dem Analyzer.
+pub async fn handle_duplicate_resolve<E: SortEmitter>(
+    envelope: &Envelope,
+    cmd: DuplicateResolveV1,
+    emitter: &E,
+    storage: &StorageRoot,
+) -> Result<(), HandlerError> {
+    let outcome = trash::discard_duplicate(&envelope.id, &cmd, storage, emitter)
+        .await
+        .map_err(|e| trash_failure("duplicate.resolve", e))?;
+    tracing::info!(video_id = %cmd.video_id.0.as_str(), ?outcome, "duplicate.resolve handled");
+    Ok(())
+}
+
+/// `vp.trash.restore`.
+pub async fn handle_trash_restore<E: SortEmitter>(
+    envelope: &Envelope,
+    cmd: TrashRestoreV1,
+    emitter: &E,
+    storage: &StorageRoot,
+) -> Result<(), HandlerError> {
+    let outcome = trash::restore(&envelope.id, &cmd, storage, emitter)
+        .await
+        .map_err(|e| trash_failure("trash.restore", e))?;
+    tracing::info!(trash_id = %cmd.trash_id.as_str(), requested_by = %*cmd.requested_by, ?outcome, "trash restore handled");
+    Ok(())
+}
+
+/// `vp.trash.purge`.
+pub async fn handle_trash_purge<E: SortEmitter>(
+    envelope: &Envelope,
+    cmd: TrashPurgeV1,
+    emitter: &E,
+    storage: &StorageRoot,
+) -> Result<(), HandlerError> {
+    let purged = trash::purge(&envelope.id, &cmd, storage, emitter)
+        .await
+        .map_err(|e| trash_failure("trash.purge", e))?;
+    tracing::info!(requested_by = %*cmd.requested_by, purged, "trash purge handled");
+    Ok(())
 }
 
 /// Behandelt ein `vp.sort.assign` (manuelle Zuordnung aus `_Unsortiert`).
@@ -334,6 +398,22 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     )
     .await?;
 
+    let resolve_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("sorter", DuplicateResolveV1::SUBJECT),
+    )
+    .await?;
+    let restore_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("sorter", TrashRestoreV1::SUBJECT),
+    )
+    .await?;
+    let purge_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("sorter", TrashPurgeV1::SUBJECT),
+    )
+    .await?;
+
     // Ohne Künstlerliste würden Videos fälschlich in `_Unsortiert` landen: nichts annehmen.
     let initial = cfg_watch.current().value;
     if !load_artists(&cache, &queries, &initial, &runtime.health(), &shutdown).await {
@@ -495,13 +575,98 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         1,
         runtime.pause_gate(),
     );
-    let (res, res_assign, shut) =
-        tokio::join!(consume, consume_assign, runtime.run_until_shutdown());
-    if let Err(e) = res {
-        tracing::error!(error = %e, "verify.completed consumer ended");
+
+    let resolve_store = MemoryProcessedStore::default();
+    let resolve_handler = |incoming: Incoming<DuplicateResolveV1>, _d| {
+        let (emitter, storage, serial) = (&emitter, &storage, &serial);
+        async move {
+            let _guard = serial.lock().await;
+            handle_duplicate_resolve(&incoming.envelope, incoming.payload, emitter, storage).await
+        }
+    };
+    let consume_resolve = run_consumer_gated(
+        resolve_consumer,
+        &resolve_store,
+        resolve_handler,
+        shutdown.clone(),
+        1,
+        runtime.pause_gate(),
+    );
+    let restore_store = MemoryProcessedStore::default();
+    let restore_handler = |incoming: Incoming<TrashRestoreV1>, _d| {
+        let (emitter, storage, serial) = (&emitter, &storage, &serial);
+        async move {
+            let _guard = serial.lock().await;
+            handle_trash_restore(&incoming.envelope, incoming.payload, emitter, storage).await
+        }
+    };
+    let consume_restore = run_consumer_gated(
+        restore_consumer,
+        &restore_store,
+        restore_handler,
+        shutdown.clone(),
+        1,
+        runtime.pause_gate(),
+    );
+    let purge_store = MemoryProcessedStore::default();
+    let purge_handler = |incoming: Incoming<TrashPurgeV1>, _d| {
+        let (emitter, storage, serial) = (&emitter, &storage, &serial);
+        async move {
+            let _guard = serial.lock().await;
+            handle_trash_purge(&incoming.envelope, incoming.payload, emitter, storage).await
+        }
+    };
+    let consume_purge = run_consumer_gated(
+        purge_consumer,
+        &purge_store,
+        purge_handler,
+        shutdown.clone(),
+        1,
+        runtime.pause_gate(),
+    );
+    let auto_purge = async {
+        let mut tick = tokio::time::interval(AUTO_PURGE_INTERVAL);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                () = shutdown.cancelled() => return,
+            }
+            let Some(days) = auto_purge_days(&cfg_watch.current().value) else {
+                continue;
+            };
+            let _guard = serial.lock().await;
+            match trash::auto_purge(&storage, &emitter, days, trash::now_secs()).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(purged = n, days, "trash auto-purge"),
+                Err(e) => tracing::warn!(error = %e, "trash auto-purge failed; will retry"),
+            }
+        }
+    };
+    match trash::migrate_legacy(&storage) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(entries = n, "trash index migrated from sort markers"),
+        Err(e) => tracing::warn!(error = %e, "trash index migration failed"),
     }
-    if let Err(e) = res_assign {
-        tracing::error!(error = %e, "sort.assign consumer ended");
+
+    let (res, res_assign, res_resolve, res_restore, res_purge, (), shut) = tokio::join!(
+        consume,
+        consume_assign,
+        consume_resolve,
+        consume_restore,
+        consume_purge,
+        auto_purge,
+        runtime.run_until_shutdown()
+    );
+    for (name, res) in [
+        ("verify.completed", res),
+        ("sort.assign", res_assign),
+        ("duplicate.resolve", res_resolve),
+        ("trash.restore", res_restore),
+        ("trash.purge", res_purge),
+    ] {
+        if let Err(e) = res {
+            tracing::error!(consumer = name, error = %e, "consumer ended");
+        }
     }
     shut?;
     Ok(())
@@ -616,6 +781,14 @@ mod tests {
 
     fn types(em: &MemoryEmitter) -> Vec<&'static str> {
         em.sent().iter().map(|e| e.event.event_type()).collect()
+    }
+
+    #[test]
+    fn auto_purge_is_off_by_default() {
+        assert_eq!(auto_purge_days(&GeneratedConfig::default()), None);
+        let cfg: GeneratedConfig =
+            serde_json::from_value(json!({ "trash": { "auto_purge_after_days": 3 } })).unwrap();
+        assert_eq!(auto_purge_days(&cfg), Some(3));
     }
 
     #[tokio::test]

@@ -201,6 +201,7 @@ fn build_app(
     let naming = vp_catalog::naming::SharedNaming::default();
     let state = AppState {
         readers,
+        writer: writer.clone(),
         auth: Arc::new(auth),
         started_at: std::time::Instant::now(),
         thumbnails: Arc::new(ThumbnailService::new(
@@ -450,6 +451,18 @@ pub fn assert_valid_command(subject: &str, env: &Envelope) {
     assert_schema(
         &schema_validator(&format!("commands/{ty}.v1.schema.json")),
         "command data",
+        &v["data"],
+    );
+}
+
+/// Umschlag gegen `envelope.schema.json`, `data` gegen das Event-Schema (`events/<type>.v1`).
+pub fn assert_valid_event(env: &Envelope) {
+    let v = serde_json::to_value(env).unwrap();
+    assert_schema(&schema_validator("envelope.schema.json"), "envelope", &v);
+    let ty = v["type"].as_str().unwrap().to_owned();
+    assert_schema(
+        &schema_validator(&format!("events/{ty}.v1.schema.json")),
+        "event data",
         &v["data"],
     );
 }

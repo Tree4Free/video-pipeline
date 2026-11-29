@@ -13,6 +13,9 @@
 //! Aufrufe von [`place`] für dieselbe Bibliothek sind nicht vorgesehen; die Prüfung vor dem
 //! `rename` fängt nur Dateien ab, die von außen entstanden sind.
 //!
+//! **Papierkorb-Index:** Jeder Eintrag wird zusätzlich in `trash/.index/` vermerkt (siehe
+//! [`crate::trash`]).
+//!
 //! **Papierkorb-Pfade:** `trash/<video_id>/<kind>/<datei>` mit `kind` = `original` bzw.
 //! `replaced` (festgelegt im Plan von #37; Design-Doc 7.4 nennt nur `trash/<id>/`).
 
@@ -30,7 +33,8 @@ use std::sync::Arc;
 
 use vp_common::generated::{
     ArtistAddedV1, ArtistSource, LibraryMovedV1, SortCompletedV1, SortFailedV1, SortRule,
-    SortSuggestedV1, SortUnorganizedV1, TrashAddedV1, TrashKind, Ulid, VerifyCompletedV1, VideoId,
+    SortSuggestedV1, SortUnorganizedV1, TrashAddedV1, TrashKind, TrashPurgedV1, TrashRestoredV1,
+    Ulid, VerifyCompletedV1, VideoId,
 };
 use vp_common::paths::{PathError, StorageRoot};
 
@@ -43,6 +47,7 @@ pub use relocate::{MoveOutcome, move_artist, move_video};
 pub use unorganized::{UnorganizedEntry, unorganized};
 
 use crate::naming::{self, ArtistIndex, LIBRARY_EXTENSION, NameInput, Outcome, SorterConfig};
+use crate::trash::{TrashEntry, TrashIndex, TrashState};
 
 /// Eine ersetzte Bestandsdatei (`replaces_video_id`, Design-Doc 5.8).
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +94,9 @@ pub enum SortEvent {
     Failed(SortFailedV1),
     Suggested(SortSuggestedV1),
     Moved(LibraryMovedV1),
+    /// Aus [`crate::trash`]: Wiederherstellen und endgültiges Löschen.
+    Restored(TrashRestoredV1),
+    Purged(TrashPurgedV1),
 }
 
 impl SortEvent {
@@ -102,6 +110,8 @@ impl SortEvent {
             Self::Failed(_) => "sort.failed",
             Self::Suggested(_) => "sort.suggested",
             Self::Moved(_) => "library.moved",
+            Self::Restored(_) => "trash.restored",
+            Self::Purged(_) => "trash.purged",
         }
     }
 
@@ -115,6 +125,8 @@ impl SortEvent {
             Self::Failed(e) => serde_json::to_value(e),
             Self::Suggested(e) => serde_json::to_value(e),
             Self::Moved(e) => serde_json::to_value(e),
+            Self::Restored(e) => serde_json::to_value(e),
+            Self::Purged(e) => serde_json::to_value(e),
         };
         v.expect("generated event types always serialize")
     }
@@ -389,12 +401,12 @@ pub async fn place<E: SortEmitter>(
                 save(&marker, &staging_dir)?;
             }
             Step::Original if marker.stage < Stage::OriginalTrashed => {
-                trash(&env.storage, marker.original.as_mut())?;
+                trash(&env.storage, TrashKind::Original, marker.original.as_mut())?;
                 marker.stage = Stage::OriginalTrashed;
                 save(&marker, &staging_dir)?;
             }
             Step::Replaced if marker.stage < Stage::ReplacedTrashed => {
-                trash(&env.storage, marker.replaced.as_mut())?;
+                trash(&env.storage, TrashKind::Replaced, marker.replaced.as_mut())?;
                 marker.stage = Stage::ReplacedTrashed;
                 save(&marker, &staging_dir)?;
             }
@@ -593,8 +605,13 @@ fn trash_plan(
     }))
 }
 
-/// Verschiebt den geplanten Papierkorb-Eintrag (idempotent).
-fn trash(storage: &StorageRoot, plan: Option<&mut TrashPlan>) -> Result<(), LibraryError> {
+/// Verschiebt den geplanten Papierkorb-Eintrag (idempotent) und legt ihn im Papierkorb-Index an
+/// (vor dem Senden von `trash.added`; ein vorhandener Eintrag bleibt unberührt).
+fn trash(
+    storage: &StorageRoot,
+    kind: TrashKind,
+    plan: Option<&mut TrashPlan>,
+) -> Result<(), LibraryError> {
     let Some(plan) = plan else { return Ok(()) };
     let (from, mut to) = (plan.from.clone(), plan.to.clone());
     match move_no_overwrite(storage, &from, &mut to)? {
@@ -603,6 +620,25 @@ fn trash(storage: &StorageRoot, plan: Option<&mut TrashPlan>) -> Result<(), Libr
             tracing::warn!(path = %from, "file to trash vanished; no trash event");
             plan.skipped = true;
         }
+    }
+    if !plan.skipped {
+        let entry = TrashEntry {
+            trash_id: plan.trash_id.clone(),
+            video_id: plan.video_id.clone(),
+            kind,
+            path: plan.to.clone(),
+            original_path: plan.from.clone(),
+            size_bytes: plan.size_bytes,
+            added_at: crate::trash::now_secs(),
+            added_event_id: plan.event_id.clone(),
+            // `trash.added` sendet der Marker von `place` selbst.
+            added_emitted: true,
+            command_id: None,
+            state: TrashState::InTrash,
+        };
+        TrashIndex::new(storage)
+            .create_if_absent(&entry)
+            .map_err(|e| LibraryError::io(format!("write trash index {}", plan.trash_id), e))?;
     }
     Ok(())
 }
@@ -654,4 +690,4 @@ fn exists(path: &Path, logical: &str) -> Result<bool, LibraryError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
