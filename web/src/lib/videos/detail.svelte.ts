@@ -1,0 +1,119 @@
+import { api, ApiError, idempotencyHeaders, unwrap } from '$lib/api';
+import type { EncodeProgress, EventEnvelope, Schemas } from '$lib/api';
+import type { DeliveredMessage } from '$lib/live';
+import { byTime } from '$lib/events/causality';
+
+export const EVENT_PAGE_SIZE = 500;
+export const EVENT_CAP = 2000;
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export class VideoDetailState {
+  video: Schemas['VideoDetail'] | null = $state(null);
+  events: EventEnvelope[] = $state([]);
+  eventsTruncated = $state(false);
+  loaded = $state(false);
+  notFound = $state(false);
+  error: string | null = $state(null);
+  progress: EncodeProgress | null = $state(null);
+  /** Retry accepted; waits for the next event. */
+  retryRequested = $state(false);
+  retryMessage: string | null = $state(null);
+  retryError: string | null = $state(null);
+  readonly id: number;
+
+  constructor(id: number) {
+    this.id = id;
+  }
+
+  async load(): Promise<void> {
+    if (!Number.isInteger(this.id) || this.id < 0) {
+      this.notFound = true;
+      this.loaded = true;
+      return;
+    }
+    try {
+      this.video = unwrap(
+        await api.GET('/videos/{video_id}', { params: { path: { video_id: this.id } } })
+      );
+      this.error = null;
+      this.notFound = false;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) this.notFound = true;
+      else this.error = msg(e);
+      this.loaded = true;
+      return;
+    }
+    await this.loadEvents();
+    this.loaded = true;
+  }
+
+  /** Follows `next_cursor` up to `EVENT_CAP` events. */
+  async loadEvents(): Promise<void> {
+    const all: EventEnvelope[] = [];
+    let cursor: string | null = null;
+    try {
+      do {
+        const page: Schemas['EventPage'] = unwrap(
+          await api.GET('/videos/{video_id}/events', {
+            params: {
+              path: { video_id: this.id },
+              query: { limit: EVENT_PAGE_SIZE, ...(cursor ? { cursor } : {}) }
+            }
+          })
+        );
+        all.push(...(page.items ?? []));
+        cursor = page.next_cursor;
+      } while (cursor && all.length < EVENT_CAP);
+      this.eventsTruncated = cursor !== null;
+      this.events = all.slice(0, EVENT_CAP).sort(byTime);
+    } catch (e) {
+      this.error = msg(e);
+    }
+  }
+
+  async reloadVideo(): Promise<void> {
+    try {
+      this.video = unwrap(
+        await api.GET('/videos/{video_id}', { params: { path: { video_id: this.id } } })
+      );
+    } catch (e) {
+      this.error = msg(e);
+    }
+  }
+
+  applyLive(m: DeliveredMessage): void {
+    if (m.type === 'event') {
+      const ev = m.event;
+      if (!this.events.some((e) => e.id === ev.id)) {
+        this.events = [...this.events, ev].sort(byTime);
+      }
+      this.retryRequested = false;
+      if (m.video?.status_changed) void this.reloadVideo();
+    } else if (m.type === 'progress') {
+      if (m.progress.video_id === this.id) this.progress = m.progress;
+    }
+  }
+
+  async retry(): Promise<void> {
+    this.retryError = null;
+    this.retryMessage = null;
+    try {
+      unwrap(
+        await api.POST('/videos/{video_id}/jobs/retry', {
+          params: { path: { video_id: this.id } },
+          headers: idempotencyHeaders(),
+          body: {}
+        })
+      );
+      this.retryRequested = true;
+      this.retryMessage = 'Wiederholung angefordert – warte auf das nächste Event.';
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        this.retryError = `Bereits in Bearbeitung oder nicht wiederholbar: ${e.message}`;
+      } else {
+        this.retryError = msg(e);
+      }
+    }
+  }
+}
