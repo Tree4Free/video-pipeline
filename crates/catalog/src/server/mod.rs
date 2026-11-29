@@ -86,6 +86,7 @@ pub async fn run(
     }
     let state = AppState {
         readers: readers.clone(),
+        writer: writer.clone(),
         auth: Arc::new(auth),
         started_at: Instant::now(),
         commands: match publisher {

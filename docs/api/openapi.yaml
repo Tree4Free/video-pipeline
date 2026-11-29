@@ -1072,6 +1072,10 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '409':
           $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /artists/{artist_id}:
     get:
       tags: [artists]
@@ -1101,8 +1105,10 @@ paths:
       description: |
         Der Catalog veröffentlicht `vp.artist.renamed`; der Sorter verschiebt daraufhin den
         Künstlerordner (ggf. in eine andere Buchstabengruppe). Der alte Name wird
-        automatisch als Alias behalten, wenn `keep_old_name_as_alias` gesetzt ist.
-        `409` bei Namenskonflikt.
+        automatisch als Alias behalten. `keep_old_name_as_alias: false` wird vorerst mit `400`
+        abgelehnt (die Projektion behält den alten Schlüssel immer als Alias).
+        `409` bei Namenskonflikt, `503`, wenn NATS nicht erreichbar ist. Gleicher Name: `200`
+        ohne Event.
       x-ui-area: Künstler
       x-nats-event:
         subject: vp.artist.renamed
@@ -1131,6 +1137,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     delete:
       tags: [artists]
       operationId: deleteArtist
@@ -1154,6 +1164,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
   /artists/{artist_id}/aliases:
     post:
       tags: [artists]
@@ -1188,6 +1202,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
   /artists/{artist_id}/aliases/{alias}:
     delete:
       tags: [artists]
@@ -1217,6 +1233,10 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
   /artists/{artist_id}/merge:
     post:
       tags: [artists]
@@ -1254,6 +1274,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /artists/prerun:
     get:
       tags: [artists]
@@ -1856,6 +1880,18 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
 
+    NotImplemented:
+      description: Noch nicht verfügbar (wartet auf ein fehlendes NATS-Subject, #62)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InternalError:
+      description: Interner Fehler (Details nur im Log)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     ServiceUnavailable:
       description: Vorübergehend nicht verfügbar (z. B. ffmpeg-Zeitüberschreitung); später erneut versuchen
       headers:

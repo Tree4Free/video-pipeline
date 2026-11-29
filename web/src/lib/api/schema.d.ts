@@ -566,8 +566,10 @@ export interface paths {
          * Künstler umbenennen
          * @description Der Catalog veröffentlicht `vp.artist.renamed`; der Sorter verschiebt daraufhin den
          *     Künstlerordner (ggf. in eine andere Buchstabengruppe). Der alte Name wird
-         *     automatisch als Alias behalten, wenn `keep_old_name_as_alias` gesetzt ist.
-         *     `409` bei Namenskonflikt.
+         *     automatisch als Alias behalten. `keep_old_name_as_alias: false` wird vorerst mit `400`
+         *     abgelehnt (die Projektion behält den alten Schlüssel immer als Alias).
+         *     `409` bei Namenskonflikt, `503`, wenn NATS nicht erreichbar ist. Gleicher Name: `200`
+         *     ohne Event.
          */
         patch: operations["renameArtist"];
         trace?: never;
@@ -1522,6 +1524,24 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description Noch nicht verfügbar (wartet auf ein fehlendes NATS-Subject, */
+        NotImplemented: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Interner Fehler (Details nur im Log) */
+        InternalError: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description Vorübergehend nicht verfügbar (z. B. ffmpeg-Zeitüberschreitung); später erneut versuchen */
         ServiceUnavailable: {
             headers: {
@@ -2350,6 +2370,8 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     getArtist: {
@@ -2395,9 +2417,11 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            501: components["responses"]["NotImplemented"];
         };
     };
     renameArtist: {
@@ -2431,6 +2455,8 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     addArtistAlias: {
@@ -2461,6 +2487,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            501: components["responses"]["NotImplemented"];
         };
     };
     removeArtistAlias: {
@@ -2485,8 +2512,10 @@ export interface operations {
                     "application/json": components["schemas"]["Artist"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            501: components["responses"]["NotImplemented"];
         };
     };
     mergeArtist: {
@@ -2520,6 +2549,8 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     getArtistPrerun: {

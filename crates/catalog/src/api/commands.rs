@@ -180,6 +180,27 @@ impl From<CommandAccepted> for Accepted {
     }
 }
 
+/// Baut den Umschlag und übergibt ihn an NATS; liefert den veröffentlichten Umschlag, damit
+/// der Aufrufer das Event selbst projizieren kann (Künstler-Endpunkte).
+/// Fehlt die NATS-Verbindung oder scheitert das Veröffentlichen → `503`.
+pub async fn publish_event<M: Message>(
+    state: &AppState,
+    payload: M,
+    ev: EventContext,
+) -> Result<Envelope, ApiError> {
+    let publisher = &state.commands;
+    let envelope = build_envelope(&payload, publisher.source(), &ev)
+        .map_err(|e| ApiError::Internal(format!("cannot build envelope: {e}")))?;
+    publisher
+        .publish(M::SUBJECT.to_owned(), M::STREAM, envelope.clone())
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %e, subject = M::SUBJECT, "message not published");
+            ApiError::CommandsUnavailable("command bus unavailable, retry later".into())
+        })?;
+    Ok(envelope)
+}
+
 /// Baut den Umschlag, übergibt ihn an NATS und liefert die Bestätigung.
 /// Fehlt die NATS-Verbindung oder scheitert das Veröffentlichen → `503`.
 pub async fn send<M: Message>(
@@ -187,22 +208,13 @@ pub async fn send<M: Message>(
     payload: M,
     ev: EventContext,
 ) -> Result<CommandAccepted, ApiError> {
-    let publisher = &state.commands;
-    let envelope = build_envelope(&payload, publisher.source(), &ev)
-        .map_err(|e| ApiError::Internal(format!("cannot build envelope: {e}")))?;
+    let envelope = publish_event(state, payload, ev).await?;
     let accepted = CommandAccepted {
         command_id: envelope.id.to_string(),
         subject: M::SUBJECT.to_owned(),
         accepted_at: envelope.time.to_rfc3339_opts(SecondsFormat::Millis, true),
         correlation_id: envelope.correlation_id.as_ref().map(|c| c.to_string()),
     };
-    publisher
-        .publish(M::SUBJECT.to_owned(), M::STREAM, envelope)
-        .await
-        .map_err(|e| {
-            tracing::warn!(error = %e, subject = M::SUBJECT, "command not published");
-            ApiError::CommandsUnavailable("command bus unavailable, retry later".into())
-        })?;
     tracing::info!(subject = M::SUBJECT, command_id = %accepted.command_id, "command accepted");
     Ok(accepted)
 }
@@ -221,17 +233,32 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<Accepted, ApiError>>,
 {
+    let value = idempotent_value(state, ctx, scope, || async { Ok(f().await?.0) }).await?;
+    Ok(Accepted(value))
+}
+
+/// Wie [`idempotent`], aber für beliebige JSON-Antworten (Status bestimmt der Aufrufer).
+pub async fn idempotent_value<F, Fut>(
+    state: &AppState,
+    ctx: &CommandContext,
+    scope: &str,
+    f: F,
+) -> Result<Value, ApiError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Value, ApiError>>,
+{
     let Some(key) = &ctx.idempotency_key else {
         return f().await;
     };
     let cache_key = format!("{}\u{1f}{scope}\u{1f}{key}", ctx.requested_by);
     if let Some(hit) = state.idempotency.lookup(&cache_key, Instant::now()) {
-        return Ok(Accepted(hit));
+        return Ok(hit);
     }
     let out = f().await?;
     state
         .idempotency
-        .store(cache_key, out.0.clone(), Instant::now());
+        .store(cache_key, out.clone(), Instant::now());
     Ok(out)
 }
 
