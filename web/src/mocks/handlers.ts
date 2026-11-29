@@ -22,7 +22,6 @@ const authed = (body: unknown) => () =>
 const lists: Record<string, unknown> = {
   '/dashboard': d.dashboard,
   '/services': { items: d.services },
-  '/videos': d.videoPage,
   '/rejects': d.rejectPage,
   '/unsorted': d.unsortedPage,
   '/artists': d.artistPage,
@@ -53,6 +52,52 @@ export const authHandlers: RequestHandler[] = [
 export const readHandlers: RequestHandler[] = Object.entries(lists).map(([path, body]) =>
   http.get(`${BASE}${path}`, authed(body))
 );
+
+const notFound = () =>
+  HttpResponse.json(
+    { title: 'Not Found', status: 404, detail: 'Video nicht gefunden' },
+    { status: 404, headers: { 'Content-Type': 'application/problem+json' } }
+  );
+
+/** Videos: minimal filtering (`q`, `status`, `stalled`) so that mock mode is usable. */
+export const videoHandlers: RequestHandler[] = [
+  http.get(`${BASE}/videos`, ({ request }) => {
+    if (!loggedIn) return unauthorized();
+    const p = new URL(request.url).searchParams;
+    const q = p.get('q')?.toLowerCase();
+    const status = p.getAll('status');
+    let items = d.videos.filter(
+      (v) =>
+        (!q || v.original_name.toLowerCase().includes(q)) &&
+        (status.length === 0 || status.includes(v.status)) &&
+        (p.get('stalled') !== 'true' || v.stalled)
+    );
+    const total = items.length;
+    const limit = Number(p.get('limit') ?? 50);
+    const start = Number(p.get('cursor') ?? 0);
+    items = items.slice(start, start + limit);
+    const next = start + limit < total ? String(start + limit) : null;
+    return HttpResponse.json({ items, total, next_cursor: next });
+  }),
+  http.get(`${BASE}/videos/:id`, ({ params }) => {
+    if (!loggedIn) return unauthorized();
+    const v = d.videoDetail(Number(params.id));
+    return v ? HttpResponse.json(v) : notFound();
+  }),
+  http.get(`${BASE}/videos/:id/events`, ({ params }) => {
+    if (!loggedIn) return unauthorized();
+    const id = Number(params.id);
+    if (!d.videoDetail(id)) return notFound();
+    return HttpResponse.json({ items: d.videoEvents(id), next_cursor: null });
+  }),
+  http.get(`${BASE}/videos/:id/thumbnail`, ({ params }) => {
+    if (!loggedIn) return unauthorized();
+    if (!d.videoDetail(Number(params.id))) return notFound();
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#888"/></svg>';
+    return new HttpResponse(svg, { headers: { 'Content-Type': 'image/svg+xml' } });
+  })
+];
 
 /** Alle Command-Endpunkte (POST/PUT/PATCH/DELETE außer Auth) → 202 CommandAccepted. */
 export const commandHandlers: RequestHandler[] = (['post', 'put', 'patch', 'delete'] as const).map(
@@ -203,6 +248,7 @@ export const handlers: (RequestHandler | WebSocketHandler)[] = [
   ...authHandlers,
   ...duplicateHandlers,
   ...readHandlers,
+  ...videoHandlers,
   ...commandHandlers,
   ...liveHandlers
 ];
