@@ -40,7 +40,17 @@ async def _run(role: str) -> int:
     except Exception as e:  # noqa: BLE001
         logger.error("startup failed", extra={"role": role, "error": str(e) or type(e).__name__})
         return 1
-    # Worker-/Matcher-Logik folgt in #25.
+    if role == "worker":
+        from hash_service.worker import run_worker
+
+        try:
+            await run_worker(runtime)
+        except Exception as e:  # noqa: BLE001
+            logger.error("worker failed", extra={"error": str(e) or type(e).__name__})
+            runtime.stop.set()
+            await runtime.run_until_stopped()
+            return 1
+    # Matcher role: #136.
     await runtime.run_until_stopped()
     return 0
 

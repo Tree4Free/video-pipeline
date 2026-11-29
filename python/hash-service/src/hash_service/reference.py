@@ -82,7 +82,7 @@ def measure_deviation(
     unfiltered = HashingConfig(
         config.sample_interval_s, quality_tolerance=0, frame_dedupe_distance=0
     )
-    ours = compute_frame_hashes(path, unfiltered, hwaccel)
+    ours, _ = compute_frame_hashes(path, unfiltered, hwaccel)
     reference = compute_reference_hashes(path, unfiltered, apply_filters=False)
     return compare_hashes(ours, reference)
 

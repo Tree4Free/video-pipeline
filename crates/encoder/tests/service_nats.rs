@@ -1,11 +1,14 @@
 //! Ende-zu-Ende: echtes Encoder-Binary gegen `nats-server` mit Temp-`/data` und echtem ffmpeg (#107).
-//! Wird ohne `nats-server` oder `ffmpeg` übersprungen.
+//! Wird ohne `nats-server` übersprungen (außer `VP_REQUIRE_NATS_SERVER=1`) und ohne
+//! `ffmpeg` (außer `VP_REQUIRE_FFMPEG=1`).
 #![cfg(unix)]
 
 #[path = "../../common/tests/support/nats_server.rs"]
 mod nats_server;
 
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -37,20 +40,31 @@ fn stop(mut child: Child) {
     let _ = child.wait();
 }
 
-fn make_video(path: &std::path::Path) -> bool {
+fn make_video(path: &std::path::Path, duration_s: u32, size: &str) -> bool {
     Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc=d=3:s=160x120:r=10",
-        ])
-        .args(["-f", "lavfi", "-i", "sine=d=3", "-pix_fmt", "yuv420p", "-y"])
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg(format!("testsrc=d={duration_s}:s={size}:r=25"))
+        .arg("-f")
+        .arg("lavfi")
+        .arg("-i")
+        .arg(format!("sine=d={duration_s}"))
+        .args(["-pix_fmt", "yuv420p", "-y"])
         .arg(path)
         .status()
         .is_ok_and(|s| s.success())
+}
+
+/// Erzeugt das Testvideo; ohne ffmpeg `false` (übersprungen), mit `VP_REQUIRE_FFMPEG=1` Panik.
+fn prepare_video(path: &std::path::Path, duration_s: u32, size: &str) -> bool {
+    if make_video(path, duration_s, size) {
+        return true;
+    }
+    assert!(
+        std::env::var("VP_REQUIRE_FFMPEG").as_deref() != Ok("1"),
+        "ffmpeg fehlt, VP_REQUIRE_FFMPEG=1"
+    );
+    eprintln!("ffmpeg nicht verfügbar – Test übersprungen");
+    false
 }
 
 #[tokio::test]
@@ -62,8 +76,7 @@ async fn encodes_job_into_staging_and_emits_events() {
     let work = tempfile::tempdir().unwrap();
     let orig_dir = dir.path().join("work").join(ID);
     std::fs::create_dir_all(&orig_dir).unwrap();
-    if !make_video(&orig_dir.join("original.mp4")) {
-        eprintln!("ffmpeg nicht verfügbar – Test übersprungen");
+    if !prepare_video(&orig_dir.join("original.mp4"), 3, "160x120") {
         return;
     }
 
@@ -147,4 +160,173 @@ async fn unreachable_storage_reports_degraded() {
     .await;
     stop(child);
     result.expect("Heartbeat `degraded` innerhalb von 60 s");
+}
+
+/// Shutdown während des Encodings: keine Bestätigung, Neuzustellung an eine zweite Instanz,
+/// die den Job abschließt; nie ein `out.*` ohne vorherige `.part` in `staging/<id>/`.
+#[tokio::test]
+async fn shutdown_during_encode_redelivers_and_completes() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let work_a = tempfile::tempdir().unwrap();
+    let work_b = tempfile::tempdir().unwrap();
+    let orig_dir = dir.path().join("work").join(ID);
+    std::fs::create_dir_all(&orig_dir).unwrap();
+    // Lang genug, dass das Encoding auch auf schnellen Maschinen mehrere Sekunden dauert.
+    if !prepare_video(&orig_dir.join("original.mp4"), 60, "640x360") {
+        return;
+    }
+
+    // Beobachter: `out.mp4` darf erst erscheinen, nachdem `.part` gesehen wurde
+    // (oder das Encoding laut Events abgeschlossen ist).
+    let staged = dir.path().join("staging").join(ID);
+    let seen_part = Arc::new(AtomicBool::new(false));
+    let encode_done = Arc::new(AtomicBool::new(false));
+    let violation = Arc::new(AtomicBool::new(false));
+    let observer = {
+        let (staged, seen_part, encode_done, violation) = (
+            staged.clone(),
+            seen_part.clone(),
+            encode_done.clone(),
+            violation.clone(),
+        );
+        tokio::spawn(async move {
+            loop {
+                // `out.mp4` zuerst prüfen: Erscheint es zwischen den Prüfungen, ist `.part`
+                // dem Rename sicher vorausgegangen und wird beim nächsten Durchlauf gesehen.
+                let out = staged.join("out.mp4").exists();
+                if staged.join("out.mp4.part").exists() {
+                    seen_part.store(true, Ordering::SeqCst);
+                }
+                if out && !seen_part.load(Ordering::SeqCst) && !encode_done.load(Ordering::SeqCst) {
+                    violation.store(true, Ordering::SeqCst);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+    };
+
+    let client = async_nats::connect(server.url()).await.unwrap();
+    let mut sub = client.subscribe("vp.>").await.unwrap();
+    let child_a = spawn(&server.url(), dir.path(), work_a.path());
+
+    let publisher = Publisher::new(client.clone(), Source::new("analyzer", "e2e").unwrap());
+    let req: EncodeRequestedV1 = serde_json::from_value(json!({
+        "video_id": ID,
+        "path": format!("work/{ID}/original.mp4"),
+        "original_name": "original.mp4",
+        "profile": PROFILE,
+    }))
+    .unwrap();
+
+    // Phase 1: Encoder A bis zum laufenden Encoding bringen.
+    let (mut published, mut started, mut progressed) = (false, false, false);
+    let phase1 = tokio::time::timeout(Duration::from_secs(120), async {
+        while let Some(msg) = sub.next().await {
+            let env: Value = serde_json::from_slice(&msg.payload).unwrap_or_default();
+            match env["type"].as_str().unwrap_or_default() {
+                "service.heartbeat" if !published => {
+                    publisher
+                        .publish_to(PROFILE, &req, &EventContext::origin())
+                        .await
+                        .unwrap();
+                    published = true;
+                }
+                "encode.started" => started = true,
+                "encode.progress" if started => progressed = true,
+                "verify.completed" | "video.rejected" | "encode.completed" => {
+                    panic!("Job endete vor dem Shutdown: {env}")
+                }
+                _ => {}
+            }
+            if started && progressed {
+                break;
+            }
+        }
+    })
+    .await;
+    if phase1.is_err() {
+        stop(child_a);
+        observer.abort();
+        panic!("encode.started/encode.progress von Encoder A innerhalb von 120 s erwartet");
+    }
+    stop(child_a);
+
+    // Nach A: keine Ergebnis-Events, kein `out.*` in staging.
+    let mut after_a = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(msg) = sub.next().await {
+            let env: Value = serde_json::from_slice(&msg.payload).unwrap_or_default();
+            after_a.push(env["type"].as_str().unwrap_or_default().to_owned());
+        }
+    })
+    .await;
+    assert!(
+        !after_a.iter().any(|t| matches!(
+            t.as_str(),
+            "verify.completed" | "video.rejected" | "encode.completed"
+        )),
+        "Ergebnis-Event nach Abbruch: {after_a:?}"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&staged)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("out."))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        leftovers.is_empty(),
+        "staging/{ID} enthält nach dem Abbruch: {leftovers:?}"
+    );
+
+    // Phase 2: Encoder B erhält die Nachricht erneut (attempt >= 2) und schließt ab.
+    let child_b = spawn(&server.url(), dir.path(), work_b.path());
+    let (mut redelivered, mut completed) = (false, 0);
+    let phase2 = tokio::time::timeout(Duration::from_secs(240), async {
+        while let Some(msg) = sub.next().await {
+            let env: Value = serde_json::from_slice(&msg.payload).unwrap_or_default();
+            match env["type"].as_str().unwrap_or_default() {
+                "encode.started" if env["payload"]["attempt"].as_u64() >= Some(2) => {
+                    redelivered = true;
+                }
+                "encode.completed" => encode_done.store(true, Ordering::SeqCst),
+                "verify.completed" => {
+                    completed += 1;
+                    break;
+                }
+                "video.rejected" => panic!("Job abgelehnt: {env}"),
+                _ => {}
+            }
+        }
+    })
+    .await;
+    // Kurz nachlauschen, um ein doppeltes `verify.completed` zu erkennen.
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(msg) = sub.next().await {
+            let env: Value = serde_json::from_slice(&msg.payload).unwrap_or_default();
+            if env["type"] == "verify.completed" {
+                completed += 1;
+            }
+        }
+    })
+    .await;
+    stop(child_b);
+    observer.abort();
+    phase2.expect("Neuzustellung und verify.completed innerhalb von 240 s");
+
+    assert!(redelivered, "kein encode.started mit attempt >= 2");
+    assert_eq!(completed, 1, "genau ein verify.completed erwartet");
+    assert!(
+        !violation.load(Ordering::SeqCst),
+        "out.mp4 erschien ohne vorherige .part-Datei"
+    );
+    assert!(
+        staged.join("out.mp4").is_file(),
+        "staging/{ID}/out.mp4 fehlt"
+    );
+    assert!(!staged.join("out.mp4.part").exists());
 }

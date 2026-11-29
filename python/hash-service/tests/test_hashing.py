@@ -226,11 +226,19 @@ def fake_hasher(rgb: np.ndarray) -> tuple[bytes, int]:
 
 def test_compute_frame_hashes_filters() -> None:
     source = FakeSource([0, 0xFF, 0xFF, 0x0F, 0x00])
-    result = compute_frame_hashes(
+    result, used = compute_frame_hashes(
         "v.mp4", HashingConfig(), HwAccel.NONE, source=source, hasher=fake_hasher
     )
     assert [(f.frame_number, f.timestamp_s) for f in result] == [(25, 1.0), (75, 3.0)]
     assert source.calls == [HwAccel.NONE]
+    assert used is HwAccel.NONE
+
+
+def test_used_hwaccel_is_reported() -> None:
+    _, used = compute_frame_hashes(
+        "v.mp4", HashingConfig(), HwAccel.QSV, source=FakeSource([0xFF]), hasher=fake_hasher
+    )
+    assert used is HwAccel.QSV
 
 
 @pytest.mark.parametrize("fail_after", [0, 2])
@@ -239,7 +247,7 @@ def test_hw_failure_falls_back_to_software(
 ) -> None:
     source = FakeSource([0x01, 0x0F, 0xFF], fail_hw_after=fail_after)
     with caplog.at_level(logging.WARNING, logger="hash_service.hashing"):
-        result = compute_frame_hashes(
+        result, used = compute_frame_hashes(
             "v.mp4",
             HashingConfig(quality_tolerance=0),
             HwAccel.QSV,
@@ -249,6 +257,7 @@ def test_hw_failure_falls_back_to_software(
     assert source.calls == [HwAccel.QSV, HwAccel.NONE]
     assert [f.frame_number for f in result] == [0, 25, 50]
     assert "Software" in caplog.text
+    assert used is HwAccel.NONE
 
 
 def test_software_failure_is_raised() -> None:
