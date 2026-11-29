@@ -14,7 +14,15 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Some(Command::HashPassword) => return server::hash_password_from_stdin(),
         Some(Command::Rebuild { sorter_config }) => {
-            return server::rebuild_from_cli(&cli.server.db, sorter_config.as_deref());
+            // The writer handle blocks on a channel: not allowed on a runtime thread.
+            let db = cli.server.db.clone();
+            return tokio::task::spawn_blocking(move || {
+                server::rebuild_from_cli(&db, sorter_config.as_deref())
+            })
+            .await?;
+        }
+        Some(Command::Backup { out }) => {
+            return server::backup_from_cli(&cli.server.db, &out);
         }
         None => {}
     }
