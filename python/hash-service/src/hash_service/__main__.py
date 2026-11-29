@@ -7,6 +7,7 @@ import sys
 from importlib import metadata
 from typing import Literal
 
+LOCK_EXIT_CODE = 2
 ROLES = ("worker", "matcher")
 SERVICE_BY_ROLE: dict[str, Literal["hash-worker", "matcher"]] = {
     "worker": "hash-worker",
@@ -32,6 +33,20 @@ def _version() -> str:
 async def _run(role: str) -> int:
     from hash_service.runtime.service import ServiceRuntime
 
+    lock = None
+    if role == "matcher":
+        from hash_service.lock import InstanceLock, LockError
+
+        lock = InstanceLock.in_state_dir()
+        try:
+            lock.acquire()
+        except LockError as e:
+            logger.error("another matcher instance is running", extra={"error": str(e)})
+            return LOCK_EXIT_CODE
+        except OSError as e:
+            logger.error("matcher lock unavailable", extra={"error": str(e)})
+            return 1
+
     try:
         runtime = await ServiceRuntime.start(SERVICE_BY_ROLE[role], version=_version())
     except TimeoutError:
@@ -50,7 +65,16 @@ async def _run(role: str) -> int:
             runtime.stop.set()
             await runtime.run_until_stopped()
             return 1
-    # Matcher role: #136.
+    elif role == "matcher":
+        from hash_service.matcher_service import run_matcher
+
+        try:
+            await run_matcher(runtime)
+        except Exception as e:  # noqa: BLE001
+            logger.error("matcher failed", extra={"error": str(e) or type(e).__name__})
+            runtime.stop.set()
+            await runtime.run_until_stopped()
+            return 1
     await runtime.run_until_stopped()
     return 0
 

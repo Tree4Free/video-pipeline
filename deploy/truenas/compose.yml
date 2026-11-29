@@ -159,6 +159,7 @@ services:
       - ${VP_APPS_DATASET:?}/matcher:/state
       - *vp-tls
     deploy:
+      replicas: 1 # exactly one matcher (flock on /state/matcher.lock as a second guard)
       resources:
         limits:
           memory: 1536M
