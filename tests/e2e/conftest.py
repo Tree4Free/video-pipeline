@@ -19,7 +19,7 @@ import socket
 import subprocess
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -75,6 +75,8 @@ def free_port() -> int:
 class Stack:
     base_url: str
     data_dir: Path
+    # compose environment of a stack started by the fixture; empty for an external stack
+    env: dict[str, str] = field(default_factory=dict)
 
 
 def _compose(env: dict[str, str], *args: str, check: bool = True):
@@ -95,6 +97,9 @@ def _compose(env: dict[str, str], *args: str, check: bool = True):
         capture_output=True,
         text=True,
     )
+
+
+compose = _compose  # public name for helpers (chaos tests, Issue #50)
 
 
 def _wait_healthy(base_url: str, timeout: float = 180.0) -> None:
@@ -150,7 +155,7 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
             pytest.fail(f"docker compose up failed:\n{up.stdout}\n{up.stderr}")
         base_url = f"http://127.0.0.1:{ui_port}/api/v1"
         _wait_healthy(base_url)
-        yield Stack(base_url, data_dir)
+        yield Stack(base_url, data_dir, env)
     finally:
         if _failed:
             _save_logs(env)
@@ -197,6 +202,17 @@ def restore_settings(api: Api) -> Iterator[Callable[[str, dict], None]]:
         api.put_setting(key, value, comment="e2e restore")
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """The coverage check evaluates the other scenarios, so it runs last."""
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers", "chaos: fault-injection scenarios (tests/e2e/chaos), run only with -m chaos"
+    )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Chaos tests need ``-m chaos``; the coverage check runs last (it evaluates the rest)."""
+    if "chaos" not in (config.getoption("-m") or ""):
+        skip = pytest.mark.skip(reason="chaos scenario: run with -m chaos")
+        for item in items:
+            if item.get_closest_marker("chaos"):
+                item.add_marker(skip)
     items.sort(key=lambda i: i.path.name == "test_coverage.py")

@@ -1,0 +1,47 @@
+name: Chaos
+
+# Bewusst kein pull_request- und kein schedule-Trigger (Entscheidung zur Schonung der
+# Actions-Minuten, #50). Aufbau wie e2e.yml (#173).
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: chaos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chaos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90 # inklusive Image-Build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: docker/setup-buildx-action@v3
+      - name: Images bauen (GHA-Cache)
+        working-directory: deploy/dev # env_file-Pfade der Compose-Datei sind relativ dazu
+        env:
+          COMPOSE_PROFILES: pipeline
+        run: |
+          docker buildx bake -f compose.yml \
+            --set '*.cache-from=type=gha' \
+            --set '*.cache-to=type=gha,mode=max' \
+            --load
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: pip install -r tests/e2e/requirements.txt
+      - run: ruff check tests/e2e && ruff format --check tests/e2e
+      - name: Chaos-Tests
+        run: pytest tests/e2e -m chaos -rs --durations=20
+        env:
+          VP_REQUIRE_DOCKER: "1"
+      - name: Logs hochladen
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos-logs
+          path: tests/e2e/.logs/
+          if-no-files-found: warn

@@ -276,3 +276,48 @@ async def test_save_snapshot_only_when_changed(pub: FakePublisher, tmp_path: Pat
     assert await svc.save_snapshot(tmp_path) is True
     loaded = snapshot.load(tmp_path)
     assert loaded is not None and len(loaded[0]) == 1 and loaded[1].get(A) is not None
+
+
+def recheck_req(videos: list[str], **kw):
+    from hash_service.models import MatcherRecheckRequestV1
+
+    return MatcherRecheckRequestV1.model_validate({"video_ids": videos, **kw})
+
+
+async def test_recheck_matches_completed_candidates_and_keeps_index(svc, pub) -> None:
+    codes = random_codes(1)
+    await svc.on_hashed(hashed(A, codes, sha(1)), None)
+    await svc.on_hashed(hashed(B, jitter(codes), sha(2)), None)
+    completed = last(pub)
+    revision, size = svc.matcher.revision, len(svc.matcher)
+
+    resp = await svc.on_recheck(recheck_req([B]))
+
+    assert resp.missing == []
+    assert resp.results[0].candidates == completed.candidates
+    assert resp.thresholds == completed.thresholds
+    assert (svc.matcher.revision, len(svc.matcher)) == (revision, size)
+
+
+async def test_recheck_overrides_and_missing(svc, pub) -> None:
+    codes = random_codes(1)
+    await svc.on_hashed(hashed(A, codes, sha(1)), None)
+    await svc.on_hashed(hashed(B, jitter(codes), sha(2)), None)
+
+    resp = await svc.on_recheck(
+        recheck_req([C, B], thresholds={"distance_tolerance": 0}, sample_size=8)
+    )
+
+    assert [v.root.root for v in resp.missing] == [C]
+    assert [r.video_id.root.root for r in resp.results] == [B]
+    assert resp.results[0].candidates == []
+    assert resp.thresholds.distance_tolerance == 0
+    assert resp.thresholds.candidate_min_hits == Thresholds().candidate_min_hits
+
+
+async def test_recheck_invalid_threshold_is_400(svc) -> None:
+    from hash_service.runtime.query import QueryReplyError
+
+    with pytest.raises(QueryReplyError) as e:
+        await svc.on_recheck(recheck_req([A], thresholds={"distance_tolerance": 256}))
+    assert e.value.code == 400

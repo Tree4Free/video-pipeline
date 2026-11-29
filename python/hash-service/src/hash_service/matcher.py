@@ -325,14 +325,38 @@ class Matcher:
         nur wenige Stichproben-Frames dessen Bereich. Fällt das unter ``candidate_min_hits``,
         wird der Ausschnitt in dieser Richtung nicht gefunden (Design-Doc 5.4, Stichprobe).
         """
+        codes, qualities = _frames_to_arrays(frames)
+        query_codes = codes[qualities >= thresholds.quality_tolerance]
+        return self._query_codes(query_codes, sha256, thresholds, video_id)
+
+    def query_indexed(self, video_id: int, thresholds: Thresholds) -> list[Match] | None:
+        """Recomputes the candidates of an already indexed video; read-only ("recheck").
+
+        The frames come from the index itself, so the result equals :meth:`query` with the
+        stored frames and the same thresholds. The video does not match itself and the exception
+        list applies. Returns ``None`` if the video is not indexed. Does not change the index
+        or :attr:`revision`.
+        """
+        entry = self._videos.get(video_id)
+        if entry is None:
+            return None
+        query_codes = self._target_codes(video_id, thresholds.quality_tolerance)
+        return self._query_codes(query_codes, entry[2], thresholds, video_id)
+
+    def _query_codes(
+        self,
+        query_codes: np.ndarray,
+        sha256: str,
+        thresholds: Thresholds,
+        video_id: int | None,
+    ) -> list[Match]:
+        """Core of :meth:`query`; ``query_codes`` are already filtered by quality."""
         allowed = self._allowed(video_id)
 
         exact = sorted(i for i in self._sha256.get(sha256.lower(), ()) if allowed(i))
         if exact:
             return [Match(i, "exact", 100.0, 100.0, 0) for i in exact]
 
-        codes, qualities = _frames_to_arrays(frames)
-        query_codes = codes[qualities >= thresholds.quality_tolerance]
         if len(query_codes) == 0 or self.total_frames == 0:
             return []
 
