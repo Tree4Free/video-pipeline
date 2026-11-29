@@ -1,0 +1,241 @@
+# Betriebshandbuch
+
+Installation, Erstbestand, Updates, Backup und Fehlerbehebung der Video-Pipeline. Maßgeblich ist das
+[Design-Doc](design-doc.md) (Abschnitte 3.2, 3.3, 6.7, 11, 11.1, 13). Dieses Handbuch verweist auf die
+Anleitungen in `deploy/` und wiederholt sie nicht.
+
+> **Stand der Verifikation:** Alle Schritte auf echter Hardware (TrueNAS, Mac Mini) sind **noch nicht
+> erprobt**. Compose-Datei, Skripte und Plists sind nur lokal validiert (siehe die Hinweise zur
+> Verifikation in den Teil-Anleitungen). Schritte, die echte Hardware brauchen, sind mit
+> **[Nutzerschritt]** markiert; Abweichungen und Ergebnisse bitte in die jeweilige Teil-Anleitung
+> eintragen. Stellen, deren Oberfläche noch fehlt, tragen den Hinweis **UI folgt**; dort ist die API
+> genannt, die schon vorhanden ist.
+
+## 1. Überblick
+
+| Wo | Dienste | Aufgabe |
+|---|---|---|
+| NAS (TrueNAS Scale, Intel N95, 8 GB) | NATS, Catalog (mit Web-UI), Analyzer, Hash-Worker, Matcher, Sorter, optional `encoder-qsv` | Broker, Datenbank, Ingest, Hashing, Duplikate, Einsortierung |
+| Mac Mini (Apple M6) | Encoder (nativ, launchd), optional Hash-Worker (venv) | AV1-/H.265-Encoding; beim Erstbestand zusätzliches Hashing |
+
+Datenfluss: Dateien landen in `inbox/`. Der Analyzer übernimmt sie nach `work/<id>/`, prüft sie (Probe) und
+lässt sie hashen. Der Matcher sucht Duplikate; eindeutige Videos gehen als Job in die Encoding-Queue. Der Mac
+kodiert lokal und legt das Ergebnis nach `staging/<id>/`. Der Sorter sortiert es in `library/` ein und
+verschiebt das Original nach `trash/`. Der Catalog speichert alle Events in `catalog.db` und zeigt den Stand in
+der Web-UI. Alle Dateien liegen auf **einem** ZFS-Dataset (`videos`, `/data`), damit jedes Verschieben ein
+atomares `rename` ist (Design-Doc 3.2). Die Pipeline löscht nie Dateien; „Löschen“ heißt `trash/`.
+
+`<pool>`, die LAN-IP des NAS und der Name der Freigabe sind Platzhalter; echte Werte stehen nie im Repository.
+
+## 2. Installation NAS (TrueNAS Scale)
+
+Ausführliche Befehle: [`deploy/truenas/README.md`](../deploy/truenas/README.md). Reihenfolge:
+
+1. **[Nutzerschritt] Voraussetzungen:** TrueNAS Scale 24.10 oder neuer, iGPU aktiv (`ls /dev/dri` zeigt
+   `renderD128`), Shell-Zugriff. Datasets `<pool>/videos` (ein Dataset, `recordsize` 1M) und `<pool>/apps/vp`
+   (`16K`, bevorzugt SSD) anlegen, **keine** Unter-Datasets in `videos` (Abschnitt 2 der Teil-Anleitung).
+2. **Rechte und SMB:** Benutzer `apps` (568:568), SMB-Benutzer für den Mac in der Gruppe `apps`, Freigabe auf
+   `videos` (Abschnitte 3 und 4 der Teil-Anleitung). Die Ordnerstruktur aus Design-Doc 3.2 legt der Container
+   `storage-init` mit [`init-storage.sh`](../deploy/truenas/init-storage.sh) an.
+3. **Secrets:** `vp.env` aus [`vp.env.example`](../deploy/truenas/vp.env.example) erzeugen: je NATS-Benutzer
+   ein bcrypt-Hash (Server) und ein Klartext-Passwort (Client), TLS-Zertifikate nach `apps/vp/tls/`, Catalog-
+   Passwort mit `vp-catalog hash-password` ([`deploy/nats/README.md`](../deploy/nats/README.md), Abschnitte
+   „Zugangsdaten“ und „TLS“). `vp.env` ist von Git ausgeschlossen und bleibt auf dem NAS.
+4. **Custom App:** NATS-Konfiguration und Web-UI-Build auf das Dataset kopieren, `compose.yml` als Custom App
+   installieren (Abschnitt 7 der Teil-Anleitung).
+5. **Prüfen:**
+   - `docker compose ps`: alle Dienste laufen, `storage-init` ist mit 0 beendet.
+   - `curl -s http://127.0.0.1:8222/healthz` auf dem NAS liefert `{"status":"ok"}`.
+   - Web-UI unter `http://<VP_LAN_IP>:<VP_UI_PORT>` erreichbar, Anmeldung mit `VP_CATALOG_USER`.
+   - Die NAS-Dienste erscheinen mit Heartbeat (`GET /api/v1/services`, live über [Live-Stream](api/websocket.md)).
+   - Quick Sync: `docker exec <hash-worker-container> vainfo` meldet HEVC-Profile mit `VAEntrypointVLD`.
+     Fehlt es, dekodiert der Hash-Worker in Software (siehe Abschnitt 8).
+
+## 3. Installation Mac Mini
+
+Ausführlich: [`deploy/macos/README.md`](../deploy/macos/README.md). Kurzfassung, alles **[Nutzerschritt]**:
+
+1. SMB-Freigabe per autofs einhängen, `signing_required=no` in `/etc/nsmb.conf`, wenn das NAS es zulässt
+   (Design-Doc 3.3); `VP_STORAGE_ROOT` auf den Einhängepunkt setzen.
+2. CA-Zertifikat des NAS nach `/opt/vp/etc/nats-ca.pem` kopieren; die NATS-Benutzer `encoder` und
+   `hash-worker` müssen zu den Passwörtern in `/opt/vp/etc/*.env` passen.
+3. Ruhezustand abschalten (`pmset`, Abschnitt 3 der Teil-Anleitung); für Start ohne Login `install.sh --system`.
+4. `deploy/macos/install.sh` mit dem Encoder-Binary aus dem CI-Artefakt `vp-encoder-aarch64-apple-darwin`
+   oder lokalem Build; danach `vp.env` und `vp-hash.env` anpassen und den Dienst neu starten.
+5. **Prüfen:** `encoder@macmini` erscheint mit Heartbeat in der Dienstliste (Fähigkeiten und Profile siehe
+   Heartbeat). Ohne Heartbeat: NATS-Erreichbarkeit, Zertifikat und Passwort prüfen (Abschnitt 8). Mount testen:
+   `ls "$VP_STORAGE_ROOT"` muss `inbox`, `work`, `library` usw. zeigen.
+
+**Nicht geprüft:** Der gesamte Mac-Teil (autofs, launchd, Ruhezustand, Dienste auf echter Hardware) ist laut
+`deploy/macos/README.md` Abschnitt 7 noch ungeprüft.
+
+## 4. Erstbestand
+
+Hintergrund und Rechnung: Design-Doc 6.7 (2.500 h Material für 10.000 Videos) und 13. Die Dauer hängt allein
+von der Gesamtgeschwindigkeit des Mac ab (1× Echtzeit ≈ 104 Tage, 4× ≈ 26 Tage, 8× ≈ 13 Tage).
+
+### 4.1 Vorlauf der Künstlerliste
+
+Vor dem Erstbestand die Künstlerliste aufbauen, damit der Sorter nicht alles nach `_Unsortiert` schickt
+(Design-Doc 7.2/7.3):
+
+1. Dateien des Erstbestands nach `inbox/` legen (Unterordner sind erlaubt) und die Verarbeitung so lange
+   anhalten, wie der Vorlauf dauert: Dienste pausieren (Abschnitt 4.5).
+2. Vorlauf auslösen: `POST /api/v1/artists/prerun`. Der Sorter liest die Dateinamen in der Inbox und sammelt
+   Kandidaten; das Ergebnis liefert `GET /api/v1/artists/prerun`. **UI folgt** (Bereich Künstler).
+3. Kandidaten prüfen, Aliasse pflegen und zusammenführen (`POST /artists/{artist_id}/merge`,
+   `POST /artists/{artist_id}/aliases`), dann die geprüfte Liste übernehmen (`POST /artists/import`).
+4. Namensregeln testen: `POST /api/v1/settings/sorter/test` zeigt, wie ein Dateiname zerlegt würde.
+
+Pfade, Rollen und Antworten stehen in [`api/openapi.yaml`](api/openapi.yaml) und
+[`api/README.md`](api/README.md).
+
+### 4.2 Zusätzlicher Hash-Worker auf dem Mac
+
+Das Hashing auf dem schwachen NAS kann zum Engpass werden. Auf dem Mac läuft dafür ein zusätzlicher
+Hash-Worker in der venv (Design-Doc 11/13, [`deploy/macos/README.md`](../deploy/macos/README.md) Abschnitt 6):
+
+- Er ist ein weiterer Verbraucher der Work-Queue `VP_HASH`; JetStream verteilt die Aufträge.
+- Starten und stoppen (nach dem Erstbestand) mit `launchctl bootstrap`/`bootout`, Befehle in der Teil-Anleitung.
+- Er braucht den NATS-Benutzer `hash-worker` und Zugriff auf `storage_root` über SMB.
+- Der Mac teilt sich die CPU mit dem Encoder: Läuft der Hash-Worker, sinkt die Encoding-Geschwindigkeit.
+  Ihn darum nur betreiben, solange viele Videos auf den Hash warten.
+
+### 4.3 Speed-Stufe wählen
+
+Die Speed-Stufe der AV1-Profile (`speed`, `parallel_jobs`) bestimmt Dauer und Dateigröße
+(Design-Doc 6.3/6.7, Konfigurationsschema [`schemas/config/encoder.schema.json`](../schemas/config/encoder.schema.json)).
+Entscheidungsgrundlage ist das Messprotokoll [`measurements/encoder.md`](measurements/encoder.md) (Benchmark
+`vp-encoder bench`, Anleitung [`tools/bench-encoder/README.md`](../tools/bench-encoder/README.md)). **Die
+Messung steht aus** (**[Nutzerschritt]**, Issue #167); bis dahin gilt der Standard aus dem Schema.
+Möglich ist, den Erstbestand mit einer schnelleren Stufe zu kodieren und danach auf die langsamere
+umzustellen. Die Änderung läuft über die Einstellungen (`PUT /api/v1/settings/{key}`, **UI folgt**,
+Versionsverlauf siehe Abschnitt 6.4).
+
+### 4.4 Beobachtung unter Volllast
+
+Der Speicher des NAS (8 GB) ist die knappste Ressource (Design-Doc 11.1/13). In den ersten Tagen beobachten:
+
+- **RAM und Container:** `docker stats` auf dem NAS; Limits laut Design-Doc 11.1 (Matcher 1,5 GB, Hash-Worker
+  512 MB, Rust-Dienste 128–256 MB, NATS 256 MB). Werden Container wegen Speichermangel beendet (`docker
+  inspect` zeigt `OOMKilled`), die ARC begrenzen
+  ([`deploy/truenas/README.md`](../deploy/truenas/README.md) Abschnitt 11).
+- **Plattenplatz:** Füllstand von `videos` (`work/` und `staging/` wachsen, wenn der Sorter hinterherhinkt;
+  `trash/` wächst mit jedem fertigen Video, bis es geleert wird) und von `apps/vp` (NATS-Streams, `catalog.db`).
+- **Dienste:** Status `degraded` im Heartbeat (z. B. Freigabe am Mac nicht erreichbar, Abschnitt 8) und
+  Warteschlangen: `nats --user admin stream ls` zeigt die Größe von `VP_HASH` und `VP_ENCODE`
+  ([`deploy/nats/README.md`](../deploy/nats/README.md)).
+- **Dauer hochrechnen:** nach ein bis zwei Tagen die fertigen Videominuten pro Tag ablesen und gegen die
+  Tabelle in Design-Doc 6.7 halten.
+
+### 4.5 Pausieren und Fortsetzen
+
+Dienste einzeln anhalten: `POST /api/v1/services/{instance}/pause` und `…/resume` (Command
+`vp.service.pause`/`resume`, im Heartbeat als `paused` sichtbar; **UI folgt**). Die Pipeline soll Neustarts,
+Updates und Ruhezustand des Mac ohne Datenverlust überstehen (Design-Doc 13); ein nicht abgeschlossener Job
+bleibt in der Queue. Das ist auf echter Hardware noch nicht getestet (M7, Fehlertests).
+
+## 5. Laufender Betrieb
+
+- **Inbox befüllen:** Dateien nach `inbox/` legen (SMB oder lokal auf dem NAS). Der Watcher läuft nur auf dem
+  NAS (Design-Doc 5.1).
+- **Duplikate:** Treffer erscheinen im Bereich Duplikate; Entscheidung per
+  `POST /api/v1/duplicates/{duplicate_id}/resolve` (**UI folgt**). Nichts wird automatisch gelöscht. Ein
+  verworfenes Duplikat oder eine ersetzte Bestandsdatei geht nach `trash/`.
+- **Rejects:** Abgewiesene Dateien liegen unter `rejected/<id>/`; erneut versuchen
+  (`POST /rejects/{reject_id}/retry`) oder in den Papierkorb legen (`…/trash`).
+- **Unsortiert:** Dateien ohne eindeutigen Künstler liegen in `library/_Unsortiert/`. Zuordnung per
+  `POST /unsorted/{video_id}/assign` bzw. Vorschläge bestätigen (`POST /unsorted/suggestions/confirm`).
+- **Papierkorb:** Originale und verworfene Dateien liegen in `trash/<id>/`. Wiederherstellen:
+  `POST /trash/{trash_id}/restore`. **Endgültig gelöscht wird nur über `POST /trash/{trash_id}/purge` bzw.
+  `POST /trash/purge`** (Command `vp.trash.purge`, Design-Doc 7.4). Ein automatisches Leeren ist standardmäßig aus.
+- **Konfiguration** nur über die Einstellungen ändern (Abschnitt 6.4), nicht in den Containern.
+
+## 6. Updates
+
+### 6.1 Images (NAS)
+
+Tags und Reihenfolge laut [`deploy/README.md`](../deploy/README.md) und Abschnitt 10 der
+[TrueNAS-Anleitung](../deploy/truenas/README.md):
+
+1. `VP_VERSION` in `vp.env` auf den neuen Tag setzen (`latest`, `main`, `sha-<commit>` oder Release-Version).
+2. Zuerst NATS und Catalog (der Catalog gleicht die Streams an die Referenz an), danach Analyzer, Sorter,
+   Matcher, zuletzt Hash-Worker/Encoder: `docker compose pull && docker compose up -d`.
+3. Danach Web-UI und Heartbeats aller Dienste prüfen (Abschnitt 2, Punkt 5). Dienste akzeptieren mindestens die
+   aktuelle und die vorherige Schema-Version (Design-Doc 11.1).
+
+### 6.2 Mac-Binary
+
+Neues CI-Artefakt `vp-encoder-aarch64-apple-darwin` laden oder neu bauen und `deploy/macos/install.sh` erneut
+ausführen; die Env-Dateien bleiben erhalten. Vor dem Update den Encoder pausieren (Abschnitt 4.5) und laufende
+Jobs abwarten oder abbrechen (`POST /videos/{video_id}/jobs/cancel`).
+
+### 6.3 Nach TrueNAS-Updates
+
+TrueNAS-Updates können Kernel und GPU-Treiber ändern (Design-Doc 11.1, 13):
+
+1. `ls -l /dev/dri` und `stat -c %g /dev/dri/renderD128`: Gerät und GID unverändert? Sonst `VP_RENDER_GID`
+   anpassen.
+2. **`vainfo` im Hash-Worker-Container wiederholen** (HEVC mit `VAEntrypointVLD`).
+3. Schlägt es fehl, dekodiert der Hash-Worker in Software; der Mac-Worker (4.2) gleicht das aus.
+
+### 6.4 Konfigurationsänderungen
+
+Die Konfiguration liegt im KV-Bucket `vp-config` und wird nur vom Catalog geschrieben. Änderungen laufen über
+`PUT /api/v1/settings/{key}`; der Versionsverlauf (`GET …/history`) erlaubt, einen früheren Stand
+wiederherzustellen (`POST …/history/{revision}/restore`). Die Dienste übernehmen neue Werte per Event
+`vp.config.changed`. Die Schemas stehen unter [`schemas/config/`](../schemas/config).
+
+## 7. Backup und Restore
+
+Zu sichern (Design-Doc 11.1, „Backups“):
+
+| Was | Wo | Hinweis |
+|---|---|---|
+| `catalog.db` | `<pool>/apps/vp/catalog/` | SQLite-Online-Backup, nicht die Datei im Betrieb kopieren (WAL) |
+| NATS-JetStream-Daten | `<pool>/apps/vp/nats/` | Streams `VP_EVENTS`, `VP_HASH`, `VP_ENCODE` und KV `vp-config` |
+| Konfigurations-Bucket `vp-config` | im NATS-Verzeichnis | alle Dienstkonfigurationen mit Versionen |
+| Matcher-Snapshot | `<pool>/apps/vp/matcher/` (`/state`) | Beschleunigung für den Neustart des Matchers |
+| `vp.env`, TLS-Schlüssel | NAS-Ordner mit `compose.yml` bzw. `apps/vp/tls/` | getrennt und verschlüsselt aufbewahren, nie ins Repository |
+
+> **Die Werkzeuge für Backup und Restore kommen mit Issue #48** (PR #172) und werden dann hier ergänzt. Bis
+> dahin der manuelle Weg, **[Nutzerschritt]**, nicht erprobt:
+
+1. **ZFS-Snapshots** von `apps/vp` per *Data Protection → Periodic Snapshot Tasks*
+   ([`deploy/truenas/README.md`](../deploy/truenas/README.md) Abschnitt 2). Die Videos in `videos` brauchen
+   ein eigenes Backup-Konzept (z. B. Replikation).
+2. **SQLite-Online-Backup:**
+   `sqlite3 <pool>/apps/vp/catalog/catalog.db ".backup '<pool>/apps/vp/backup/catalog-<datum>.db'"`.
+3. **Restore `catalog.db`:** Catalog stoppen, Datei zurückkopieren, Catalog starten. Passt die Datenbank nicht
+   zum Stand der Dateien, siehe „Datenbank neu aufbauen“ in Abschnitt 8; Quelle ist der Event-Log (`events`).
+4. **Restore NATS:** Dataset-Snapshot zurückspielen, NATS vor allen anderen Diensten starten.
+
+## 8. Fehlerbehebung
+
+| Symptom | Ursache | Lösung |
+|---|---|---|
+| Encoder `degraded`, nimmt keine Jobs an | SMB-Freigabe am Mac nicht erreichbar (Ruhezustand, Netz, Anmeldung) | Mount prüfen (`ls "$VP_STORAGE_ROOT"`), autofs neu laden (`sudo automount -cv`); der Encoder macht von selbst weiter ([`deploy/macos/README.md`](../deploy/macos/README.md) Abschnitt 3) |
+| Encoder fehlt in der Dienstliste | NATS nicht erreichbar, falsches Passwort oder CA, Dienst nicht gestartet | `launchctl print`, Log `~/Library/Logs/vp/encoder.err.log`; `VP_NATS_URL`, `VP_NATS_USER`, `VP_NATS_PASSWORD`, `VP_NATS_CA_FILE` prüfen |
+| Encoder ohne Profile | `ffmpeg` oder `SvtAv1EncApp` nicht gefunden | Werkzeugpfade (`--ffmpeg`, `--svtav1`) prüfen; `build-svtav1-essential.sh`; xav siehe [`encoder/xav.md`](encoder/xav.md) |
+| Hash-Worker langsam, `vainfo` ohne Profile | `/dev/dri` fehlt, falsche `VP_RENDER_GID`, Treiber nach Update | Abschnitt 6.3; Rückfall ist Software-Dekodierung |
+| Start scheitert an `/dev/dri/renderD128` | iGPU im BIOS aus | iGPU aktivieren oder Geräteeintrag bei `hash-worker` entfernen ([`deploy/truenas/README.md`](../deploy/truenas/README.md) Abschnitt 13) |
+| Matcher startet nicht (Sperre `matcher.lock`) | Eine zweite Matcher-Instanz hält die Sperre in `/state` | Genau **eine** Matcher-Instanz betreiben (Design-Doc 5.4); die andere stoppen. `matcher.lock` nicht löschen, solange ein Prozess läuft |
+| Videos hängen in einem Zustand | Job verloren oder Dienst während des Jobs abgestürzt | Erneut anstoßen mit `POST /api/v1/videos/{video_id}/jobs/retry`, abbrechen mit `…/jobs/cancel` (Commands `vp.job.retry`/`vp.job.cancel`, **UI folgt**) |
+| Live-Ansicht lückenhaft, Fehler `replay_truncated` | Nachholen nach einem Verbindungsabbruch umfasst mehr als 1000 Events | Die UI lädt per REST nach (`GET /api/v1/events`), siehe [Live-Stream](api/websocket.md) |
+| Datenbank fehlt, ist beschädigt oder passt nicht zu den Dateien | Dateisystemfehler, falscher Restore | Catalog stoppen, `vp-catalog rebuild` ausführen (baut `videos`, `vpdq_frames`, `rejects` usw. aus der Tabelle `events` neu auf; Datenbankpfad `VP_CATALOG_DB`, siehe [`crates/catalog/README.md`](../crates/catalog/README.md)), danach Catalog starten |
+| `storage-init` bricht ab („anderen Dateisystem“) | Unter-Datasets in `videos` | Ein Dataset verwenden |
+| `permission denied` unter `/data`, Mac-Dateien nicht lesbar | UID/GID, Modus oder SMB-Gruppe falsch | `apps:apps`, Modus `2775`, SMB-Benutzer in Gruppe `apps` |
+| Platte voll (`videos`) | `trash/`, `work/` oder `staging/` wachsen | `trash/` über die UI leeren (endgültig nur dort). Wächst `staging/`, läuft der Sorter nicht: Sorter-Log prüfen. Nie von Hand in `work/` oder `staging/` löschen |
+| Platte voll (`apps/vp`) | NATS-Streams oder `catalog.db` wachsen | Streamgrößen prüfen (`nats stream ls`), Platz schaffen oder Dataset erweitern |
+| Container beendet (`OOMKilled`) | RAM des NAS knapp | Abschnitt 4.4, ARC begrenzen |
+| NATS startet nicht, `variable is not set` | Passwort-Variable fehlt oder `$` im Hash falsch gequotet | `vp.env` mit `vp.env.example` vergleichen; [`deploy/nats/README.md`](../deploy/nats/README.md) Abschnitt „Zugangsdaten“ |
+| Port nicht erreichbar | `VP_LAN_IP` falsch | Muss die NAS-IP sein; Ports sind nie auf `0.0.0.0` gebunden |
+| UI-Anmeldung gesperrt (429) | Mehr als 5 Fehlversuche in 60 s | 60 s warten (`Retry-After`) |
+| Namen mit Umlauten falsch einsortiert | NFD/NFC zwischen macOS und Linux | Der Sorter normalisiert auf NFC (Design-Doc 3.3); Originalnamen nicht auf dem Mac umbenennen |
+
+## 9. Verifikation dieses Handbuchs
+
+Lokal geprüft: alle relativen Links und Überschriften-Anker in `docs/**/*.md` und `deploy/**/README.md`
+(`python tools/check_docs.py`). Befehle und Abläufe auf echter Hardware sind **nicht** geprüft; die
+Teil-Anleitungen sammeln das Ergebnis des ersten echten Laufs. Als **[Nutzerschritt]** gelten: Installation
+NAS und Mac (Abschnitte 2 und 3), Messung der Speed-Stufe (4.3), manuelles Backup und Restore (7).
