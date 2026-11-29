@@ -211,7 +211,7 @@ async fn retry_publishes_one_valid_command() {
     let r = f
         .post(
             &format!("/api/v1/videos/{id}/jobs/retry"),
-            Some(json!({"reason": "hängt", "profile": "x"})),
+            Some(json!({"reason": "hängt"})),
         )
         .await;
     let body = accepted(&f, "retryVideoJob", &r);
@@ -219,8 +219,46 @@ async fn retry_publishes_one_valid_command() {
     let (subject, env) = f.one_command();
     assert_eq!(subject, "vp.job.retry");
     assert_eq!(env["data"]["stage"], "hash");
+    assert_eq!(env["data"]["reason"], "hängt");
+    assert!(env["data"].get("profile").is_none());
     assert_eq!(env["data"]["video_id"], ulid(1));
     assert_eq!(env["correlation_id"], ulid(1));
+}
+
+#[tokio::test]
+async fn retry_encode_passes_profile_and_reason() {
+    let f = fx().await;
+    let id = f.video(1, VideoStatus::EncodeQueued).await;
+    let r = f
+        .post(
+            &format!("/api/v1/videos/{id}/jobs/retry"),
+            Some(json!({"profile": "av1-svt-essential", "reason": "Qualität"})),
+        )
+        .await;
+    accepted(&f, "retryVideoJob", &r);
+    let (subject, env) = f.one_command();
+    assert_eq!(subject, "vp.job.retry");
+    assert_eq!(env["data"]["stage"], "encode");
+    assert_eq!(env["data"]["profile"], "av1-svt-essential");
+    assert_eq!(env["data"]["reason"], "Qualität");
+}
+
+#[tokio::test]
+async fn retry_invalid_options_are_400() {
+    let f = fx().await;
+    let enc = f.video(1, VideoStatus::EncodeQueued).await;
+    let hash = f.video(2, VideoStatus::HashQueued).await;
+    for (id, body) in [
+        (enc, json!({"profile": "Not Valid"})),
+        (enc, json!({"reason": "x".repeat(501)})),
+        (hash, json!({"profile": "av1-svt-essential"})),
+    ] {
+        let r = f
+            .post(&format!("/api/v1/videos/{id}/jobs/retry"), Some(body))
+            .await;
+        check(&f.api, "retryVideoJob", &r, StatusCode::BAD_REQUEST);
+    }
+    f.none_sent();
 }
 
 #[tokio::test]
