@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from hash_service.hashing import HashingConfig, HwAccel, ProbeError, compute_frame_hashes
+from hash_service.hashing import HashingConfig, HwAccel, ProbeError
+from hash_service.hashing import compute_frame_hashes as _compute
 from hash_service.reference import compare_hashes
 
 pytestmark = [
@@ -25,6 +26,11 @@ pytest.importorskip("pdqhash")
 
 UNFILTERED = HashingConfig(quality_tolerance=0, frame_dedupe_distance=0)
 DISTANCE_TOLERANCE = 31  # Design-Doc 5.5, Startwert des Matchers
+
+
+def compute_frame_hashes(*args, **kwargs):
+    """Frames only; the tuple form is covered in test_hashing.py."""
+    return _compute(*args, **kwargs)[0]
 
 
 def ffmpeg(*args: str) -> None:

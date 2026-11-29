@@ -13,7 +13,7 @@ Software-Dekodierung sind auch die Hashes bitgleich (siehe `hash_service.referen
 Bewusste Abweichung von `vpdq`: FFmpeg dreht Videos mit Rotations-Metadaten
 (Handy-Hochformat) automatisch, gehasht wird also das Bild, wie es angezeigt wird.
 
-Dieses Modul kennt kein NATS; der Worker (#25) ruft `compute_frame_hashes` auf.
+Dieses Modul kennt kein NATS; der Worker (`hash_service.worker`) ruft `compute_frame_hashes` auf.
 """
 
 from __future__ import annotations
@@ -169,8 +169,11 @@ def compute_frame_hashes(
     *,
     source: FrameSource | None = None,
     hasher: FrameHasher = pdq_hash_rgb,
-) -> list[FrameHash]:
+) -> tuple[list[FrameHash], HwAccel]:
     """Berechnet die gefilterten PDQ-Frame-Hashes eines Videos.
+
+    Gibt zusätzlich das tatsächlich genutzte Dekodierverfahren zurück (nach Auflösung von
+    `AUTO` und nach einem etwaigen Fallback auf Software).
 
     Scheitert die Hardware-Dekodierung, wird automatisch auf Software zurückgefallen
     (mit Warnung im Log). Alle Videos werden mit demselben Verfahren gehasht; die
@@ -184,13 +187,13 @@ def compute_frame_hashes(
 
     if resolved is not HwAccel.NONE:
         try:
-            return _hash_video(path, config, resolved, source, hasher)
+            return _hash_video(path, config, resolved, source, hasher), resolved
         except DecodeError as err:
             log.warning(
                 "Hardware-Dekodierung fehlgeschlagen, falle auf Software zurück",
                 extra={"path": str(path), "hwaccel": resolved.value, "error": str(err)},
             )
-    return _hash_video(path, config, HwAccel.NONE, source, hasher)
+    return _hash_video(path, config, HwAccel.NONE, source, hasher), HwAccel.NONE
 
 
 def _hash_video(
