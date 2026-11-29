@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { countActive, defaultFilters, parseFilters, toSearch, type FilterSpec } from './url-state';
+import {
+  countActive,
+  defaultFilters,
+  fromLocalInput,
+  parseFilters,
+  toLocalInput,
+  toSearch,
+  type FilterSpec
+} from './url-state';
 
 interface F {
   s: string;
@@ -46,5 +54,23 @@ describe('url-state', () => {
     const f = { ...defaultFilters(spec), a: ['A'], b: true };
     expect(countActive(f, spec)).toBe(2);
     expect(countActive(f, spec, ['n', 'b'])).toBe(1);
+  });
+
+  it('round_trips_datetime_normalised_to_utc', () => {
+    const dspec: FilterSpec<{ t: string }> = { t: { type: 'datetime' } };
+    const f = parseFilters(url('?t=2026-11-01T10:00:00%2B01:00'), dspec);
+    expect(f.t).toBe('2026-11-01T09:00:00.000Z');
+    expect(parseFilters(url(toSearch(f, dspec)), dspec)).toEqual(f);
+    expect(parseFilters(url('?t=gestern'), dspec).t).toBe('');
+    expect(toSearch({ t: '' }, dspec)).toBe('');
+  });
+
+  it('converts_local_input_and_utc_both_ways', () => {
+    const iso = fromLocalInput('2026-11-01T10:30');
+    expect(iso).toBe(new Date(2026, 10, 1, 10, 30).toISOString());
+    expect(toLocalInput(iso)).toBe('2026-11-01T10:30');
+    expect(fromLocalInput('')).toBe('');
+    expect(fromLocalInput('nonsense')).toBe('');
+    expect(toLocalInput('nonsense')).toBe('');
   });
 });
