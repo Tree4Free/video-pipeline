@@ -564,6 +564,9 @@ pub struct ArtistPrerunV1 {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ArtistRenamedV1 {
+    ///false: der alte Name/Schlüssel wird nicht als Alias behalten (ein vorhandener Alias wird entfernt). Fehlt das Feld, gilt true.
+    #[serde(default = "defaults::default_bool::<true>")]
+    pub keep_old_name_as_alias: bool,
     ///Neuer Match-Key.
     pub match_key: MatchKey,
     ///Ordner-Verschiebungen in der Bibliothek. Leer, wenn der Catalog das Event veröffentlicht (UI); die Verschiebungen meldet der Sorter einzeln als vp.library.moved.

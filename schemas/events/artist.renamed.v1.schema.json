@@ -20,6 +20,11 @@
       "$ref": "../defs/match-key.schema.json",
       "description": "Neuer Match-Key."
     },
+    "keep_old_name_as_alias": {
+      "type": "boolean",
+      "default": true,
+      "description": "false: der alte Name/Schlüssel wird nicht als Alias behalten (ein vorhandener Alias wird entfernt). Fehlt das Feld, gilt true."
+    },
     "moves": {
       "type": "array",
       "items": {

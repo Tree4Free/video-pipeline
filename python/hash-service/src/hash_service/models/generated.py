@@ -1061,6 +1061,10 @@ class ArtistRenamedV1(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    keep_old_name_as_alias: bool | None = Field(
+        True,
+        description="false: der alte Name/Schlüssel wird nicht als Alias behalten (ein vorhandener Alias wird entfernt). Fehlt das Feld, gilt true.",
+    )
     match_key: MatchKey = Field(..., description="Neuer Match-Key.")
     moves: list[PathMove] | None = Field(
         None,
