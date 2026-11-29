@@ -56,6 +56,17 @@ impl Publisher {
             .await
     }
 
+    /// Wie [`Self::republish`], aber mit Subject-Suffix (Gegenstück zu [`Self::publish_to`]),
+    /// z. B. `encode.requested.<profil>`.
+    pub async fn republish_to<M: Message>(
+        &self,
+        subject_suffix: &str,
+        envelope: &Envelope,
+    ) -> Result<(), NatsError> {
+        self.send_envelope::<M>(format!("{}.{subject_suffix}", M::SUBJECT), envelope)
+            .await
+    }
+
     async fn send_envelope<M: Message>(
         &self,
         subject: String,
