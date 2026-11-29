@@ -22,6 +22,7 @@ use config::ServerConfig;
 use tokio_util::sync::CancellationToken;
 use vp_common::config::ConfigWatch;
 use vp_common::generated::SorterConfig;
+use vp_common::nats::query::NatsQueryClient;
 use vp_common::paths::StorageRoot;
 
 /// Erzeugt einen argon2id-PHC-String aus dem Passwort (ohne Zeilenende).
@@ -106,6 +107,13 @@ pub async fn run(
             storage_root,
         )),
         stuck_policy: Arc::new(StuckPolicy::default()),
+        recheck: match &nats {
+            Some(c) => Arc::new(api::recheck::QueryRecheck(NatsQueryClient::new(
+                c.clone(),
+                api::recheck::RECHECK_TIMEOUT,
+            ))),
+            None => Arc::new(api::recheck::NoNats),
+        },
         progress: progress.clone(),
         services: services.clone(),
         naming: naming.clone(),

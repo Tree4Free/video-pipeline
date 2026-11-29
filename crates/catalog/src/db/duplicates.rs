@@ -183,6 +183,17 @@ pub fn for_video(conn: &Connection, video_id: i64) -> Result<Vec<Duplicate>> {
     Ok(rows)
 }
 
+/// Alle offenen Fälle, aufsteigend nach ID.
+pub fn list_open(conn: &Connection) -> Result<Vec<Duplicate>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM duplicates WHERE status = 'OPEN' ORDER BY id"
+    ))?;
+    let rows = stmt
+        .query_map([], map_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 /// Schließt einen Fall ab. Liefert `false`, wenn er nicht existiert.
 pub fn resolve(
     conn: &Connection,

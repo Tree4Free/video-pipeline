@@ -1,0 +1,96 @@
+"""Chaos scenarios (Issue #50): inject a fault in a given phase, expect a clean recovery.
+
+Run with ``pytest tests/e2e -m chaos``; skipped otherwise. Needs the stack started by the
+``stack`` fixture (not ``VP_E2E_URL``) and a host user that is not root for ``block_data``.
+No media file is deleted by the tests; only files in the throw-away data directory change.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from api import Api
+from chaos.control import Control
+from chaos.invariants import check_all
+from chaos.matrix import SCENARIOS, Scenario
+from chaos.phases import PhaseMissed, wait_all_ended, wait_until_status
+from conftest import Stack, compose
+from inbox import drop
+from media import make_video, reencode
+
+pytestmark = pytest.mark.chaos
+
+PHASE_TIMEOUT_S = 180.0
+END_TIMEOUT_S = 300.0
+KILL_DELAY_S = 3.0
+SEED_BASE = 600  # disjoint from the seeds of the state-machine scenarios (201..252)
+
+
+@pytest.fixture
+def ctl(stack: Stack) -> Iterator[Control]:
+    if not stack.env:
+        pytest.skip("chaos tests need the stack started by the fixture (no VP_E2E_URL)")
+
+    def run(*args: str, check: bool = True):
+        return compose(stack.env, *args, check=check)
+
+    control = Control(run, stack.data_dir)
+    yield control
+    # next scenario starts from a healthy stack; otherwise bring it up again from scratch
+    if not control.ensure_healthy():
+        run("down", "--remove-orphans", check=False)
+        if not control.ensure_healthy(600):
+            pytest.fail("stack did not become healthy after the chaos scenario")
+
+
+def _inject(ctl: Control, s: Scenario) -> None:
+    if s.fault == "kill":
+        with ctl.killed(s.target, KILL_DELAY_S):
+            pass
+    elif s.fault == "restart":
+        ctl.restart_nats()
+    elif s.fault == "disconnect":
+        ctl.disconnect(s.target, s.seconds)
+    elif s.fault == "block_data":
+        if os.geteuid() == 0:
+            pytest.skip("root bypasses chmod 000, block_data needs a non-root host user")
+        ctl.block_data(s.target, s.seconds)
+    else:  # pragma: no cover
+        raise ValueError(s.fault)
+
+
+@pytest.mark.parametrize("s", SCENARIOS, ids=lambda s: s.id)
+def test_chaos(s: Scenario, api: Api, data_dir: Path, ctl: Control, tmp_path: Path) -> None:
+    index = SCENARIOS.index(s)
+    artist = f"E2E Chaos {index:02d}"
+    api.create_artist(artist)
+    seed = SEED_BASE + index * 10
+    video_args = {"seconds": 60, "size": "640x360"}
+
+    # a stored original, so the matcher path (duplicate) is part of every scenario
+    base_name = f"{artist} - Basis.mp4"
+    base_src = make_video(tmp_path / "base.mp4", seed=seed, **video_args)
+    drop(base_src, data_dir, base_name)
+    base = api.wait_for_status(base_name, {"STORED", "UNORGANIZED"}, 300)
+
+    names = [f"{artist} - Titel {i}.mp4" for i in range(s.videos - 1)]
+    for i, name in enumerate(names, start=1):
+        drop(make_video(tmp_path / f"v{i}.mp4", seed=seed + i, **video_args), data_dir, name)
+    variant = f"{artist} - Variante.mp4"
+    drop(reencode(base_src, tmp_path / "variant.mp4"), data_dir, variant)
+    names.append(variant)
+
+    try:
+        wait_until_status(api, names[0], s.phase, PHASE_TIMEOUT_S)
+    except PhaseMissed as e:
+        pytest.skip(f"phase missed: {e}")
+    _inject(ctl, s)
+
+    videos = wait_all_ended(api, names, END_TIMEOUT_S)
+    videos.append(api.get_video(base["id"]))
+    timelines = {v["id"]: api.timeline(v["id"]) for v in videos}
+    check_all(s.id, api, data_dir, videos, timelines)

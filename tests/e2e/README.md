@@ -25,6 +25,8 @@ Die Fixture `batch` (`scenarios.py`) legt alle unabhängigen Eingaben gleichzeit
 
 Ziel: Testlauf unter 15 Minuten (ohne Image-Build). `.github/workflows/e2e.yml` läuft bei Push auf `main`, bei Tags `v*` und manuell (`workflow_dispatch`), bewusst **nicht** bei Pull Requests. Bei Fehlern werden `tests/e2e/.logs/` als Artefakt hochgeladen. Die Laufzeit des gesamten Stack-Laufs ist noch nicht gemessen (kein Docker-Daemon in der Entwicklungsumgebung).
 
+Robustheitstests (Störungen wie `kill -9`, NATS-Neustart, Netztrennung) liegen in `chaos/` und laufen nur mit `-m chaos`: [chaos/README.md](chaos/README.md).
+
 ## Voraussetzungen
 
 - Docker mit Compose-Plugin und laufendem Daemon (BuildKit)

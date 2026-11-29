@@ -408,3 +408,47 @@ def test_threshold_validation() -> None:
         Thresholds(candidate_min_hits=0)
     with pytest.raises(ValueError):
         Matcher(nhash=17, bits_per_hash=16)
+
+
+def test_query_indexed_equals_query_at_ingest_and_is_read_only(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    original = random_video(rng, 300)
+    matcher.add(1, original, sha(1))
+    matcher.add(2, random_video(rng, 300), sha(2))
+    new = reencode(rng, original)
+    at_ingest = matcher.query_and_add(3, new, sha(3), T)
+    assert [m.existing_id for m in at_ingest] == [1]
+    size, revision, total = len(matcher), matcher.revision, matcher.total_frames
+
+    recheck = matcher.query_indexed(3, T)
+
+    assert recheck == at_ingest
+    assert (len(matcher), matcher.revision, matcher.total_frames) == (size, revision, total)
+
+
+def test_query_indexed_unknown_video_is_none(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    matcher.add(1, random_video(rng, 50), sha(1))
+    assert matcher.query_indexed(42, T) is None
+
+
+def test_query_indexed_respects_exceptions_and_thresholds(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    original = random_video(rng, 300)
+    matcher.add(1, original, sha(1))
+    matcher.query_and_add(2, reencode(rng, original), sha(2), T)
+    assert [m.existing_id for m in matcher.query_indexed(2, T) or []] == [1]
+
+    strict = Thresholds(distance_tolerance=0)
+    assert matcher.query_indexed(2, strict) == []
+
+    matcher.add_exception(1, 2)
+    assert matcher.query_indexed(2, T) == []
+
+
+def test_query_indexed_exact_match_by_sha(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    frames = random_video(rng, 50)
+    matcher.add(1, frames, sha(1))
+    matcher.add(2, frames, sha(1))
+    assert matcher.query_indexed(2, T) == [Match(1, "exact", 100.0, 100.0, 0)]
