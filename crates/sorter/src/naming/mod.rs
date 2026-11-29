@@ -57,6 +57,8 @@ pub enum Rule {
     ArtistList,
     /// Elternordner in der Inbox ist ein bekannter Künstler.
     ParentFolder,
+    /// Manuelle Zuordnung (`vp.sort.assign`).
+    Manual,
 }
 
 impl Rule {
@@ -65,6 +67,7 @@ impl Rule {
             Self::Separator => "separator",
             Self::ArtistList => "artist_list",
             Self::ParentFolder => "parent_folder",
+            Self::Manual => "manual",
         }
     }
 }

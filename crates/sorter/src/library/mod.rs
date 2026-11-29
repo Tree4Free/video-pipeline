@@ -16,8 +16,10 @@
 //! **Papierkorb-Pfade:** `trash/<video_id>/<kind>/<datei>` mit `kind` = `original` bzw.
 //! `replaced` (festgelegt im Plan von #37; Design-Doc 7.4 nennt nur `trash/<id>/`).
 
+mod assign;
 mod collision;
 pub mod marker;
+mod unorganized;
 
 use std::future::Future;
 use std::io;
@@ -25,13 +27,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use vp_common::generated::{
-    ArtistAddedV1, ArtistSource, SortCompletedV1, SortFailedV1, SortRule, SortUnorganizedV1,
-    TrashAddedV1, TrashKind, Ulid, VerifyCompletedV1, VideoId,
+    ArtistAddedV1, ArtistSource, SortCompletedV1, SortFailedV1, SortRule, SortSuggestedV1,
+    SortUnorganizedV1, TrashAddedV1, TrashKind, Ulid, VerifyCompletedV1, VideoId,
 };
 use vp_common::paths::{PathError, StorageRoot};
 
+pub use assign::{AssignOutcome, assign};
 pub use collision::free_target;
-pub use marker::{SortMarker, SortResult, Stage, TrashPlan};
+pub use marker::{AssignPlan, AssignStage, SortMarker, SortResult, Stage, TrashPlan};
+pub use unorganized::{UnorganizedEntry, unorganized};
 
 use crate::naming::{self, ArtistIndex, LIBRARY_EXTENSION, NameInput, Outcome, SorterConfig};
 
@@ -78,6 +82,7 @@ pub enum SortEvent {
     Unorganized(SortUnorganizedV1),
     TrashAdded(TrashAddedV1),
     Failed(SortFailedV1),
+    Suggested(SortSuggestedV1),
 }
 
 impl SortEvent {
@@ -89,6 +94,7 @@ impl SortEvent {
             Self::Unorganized(_) => "sort.unorganized",
             Self::TrashAdded(_) => "trash.added",
             Self::Failed(_) => "sort.failed",
+            Self::Suggested(_) => "sort.suggested",
         }
     }
 
@@ -100,6 +106,7 @@ impl SortEvent {
             Self::Unorganized(e) => serde_json::to_value(e),
             Self::TrashAdded(e) => serde_json::to_value(e),
             Self::Failed(e) => serde_json::to_value(e),
+            Self::Suggested(e) => serde_json::to_value(e),
         };
         v.expect("generated event types always serialize")
     }
@@ -482,6 +489,7 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
                 naming::Rule::Separator => SortRule::Separator,
                 naming::Rule::ArtistList => SortRule::ArtistList,
                 naming::Rule::ParentFolder => SortRule::ParentFolder,
+                naming::Rule::Manual => SortRule::Manual,
             },
             add_artist_match_key: (*new_artist && cfg.auto_add_artists_from_separator)
                 .then(|| naming::fold(artist, cfg.matching)),
@@ -527,6 +535,9 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
         replaced_video_id: v.replaces_video_id.as_ref().map(|i| i.0.to_string()),
         original,
         replaced,
+        original_name: Some(v.original_name.to_string()),
+        inbox_relpath: v.inbox_relpath.as_ref().map(|p| p.to_string()),
+        assign: None,
     };
     // Alle Werte müssen in die generierten Typen passen, sonst scheitert die Ablage jetzt
     // und nicht erst nach dem Verschieben.

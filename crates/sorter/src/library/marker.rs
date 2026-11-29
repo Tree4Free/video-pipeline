@@ -62,7 +62,43 @@ pub struct TrashPlan {
     pub skipped: bool,
 }
 
+/// Fortschritt einer manuellen Zuordnung (`vp.sort.assign`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssignStage {
+    /// Geplant, noch nichts verschoben.
+    Planned,
+    /// Datei liegt am neuen Ort.
+    Moved,
+    /// Alle Events gesendet.
+    Done,
+}
+
+/// Plan einer manuellen Zuordnung aus `_Unsortiert`; hält Zielpfad und Event-IDs fest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssignPlan {
+    /// Event-ID des auslösenden `vp.sort.assign` (Idempotenzschlüssel).
+    pub command_id: String,
+    /// Logischer Pfad vor dem Verschieben (in `_Unsortiert`).
+    pub from: String,
+    /// Logischer Zielpfad (nach dem Verschieben der tatsächliche Pfad).
+    pub to: String,
+    pub artist: String,
+    pub title: String,
+    /// Künstler ist neu und wird über `vp.artist.added` (`source: manual`) angelegt.
+    pub add_artist_match_key: Option<String>,
+    pub artist_event_id: String,
+    pub sort_event_id: String,
+    pub stage: AssignStage,
+    /// Anzahl bereits gesendeter Events (Künstler zuerst, dann `sort.completed`).
+    #[serde(default)]
+    pub emitted: usize,
+}
+
 /// Inhalt von `staging/<id>/sort.json`.
+///
+/// Die Marker sind zugleich der Index der Videos in `_Unsortiert` (siehe
+/// [`super::unorganized`]); das Aufräumen von `staging/` darf sie deshalb nicht löschen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SortMarker {
     /// Event-ID des auslösenden `verify.completed`.
@@ -81,6 +117,15 @@ pub struct SortMarker {
     pub replaced_video_id: Option<String>,
     pub original: Option<TrashPlan>,
     pub replaced: Option<TrashPlan>,
+    /// Originalname aus `verify.completed` (für das Nachsortieren). Ältere Marker: `None`.
+    #[serde(default)]
+    pub original_name: Option<String>,
+    /// Pfad des Originals relativ zur Inbox (für den Elternordner-Hinweis). Ältere Marker: `None`.
+    #[serde(default)]
+    pub inbox_relpath: Option<String>,
+    /// Manuelle Zuordnung, falls eine begonnen wurde.
+    #[serde(default)]
+    pub assign: Option<AssignPlan>,
 }
 
 impl SortMarker {
@@ -129,6 +174,9 @@ mod tests {
             replaced_video_id: None,
             original: None,
             replaced: None,
+            original_name: Some("Lena - Lied.mkv".into()),
+            inbox_relpath: None,
+            assign: None,
         }
     }
 
@@ -140,6 +188,21 @@ mod tests {
         m.save(dir.path()).unwrap();
         assert_eq!(SortMarker::load(dir.path()).unwrap(), Some(m));
         assert!(!dir.path().join("sort.json.part").exists());
+    }
+
+    #[test]
+    fn old_marker_without_new_fields_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = serde_json::to_value(sample()).unwrap();
+        for k in ["original_name", "inbox_relpath", "assign"] {
+            v.as_object_mut().unwrap().remove(k);
+        }
+        std::fs::write(dir.path().join(MARKER_FILE), v.to_string()).unwrap();
+        let m = SortMarker::load(dir.path()).unwrap().unwrap();
+        assert_eq!(
+            (m.original_name, m.inbox_relpath, m.assign),
+            (None, None, None)
+        );
     }
 
     #[test]

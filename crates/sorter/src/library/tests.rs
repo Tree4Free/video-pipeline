@@ -3,7 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use vp_common::generated::{SortRule, TrashKind, Ulid, VerifyCompletedV1};
+use vp_common::generated::{
+    ArtistSource, SortAssignV1, SortRule, TrashKind, Ulid, VerifyCompletedV1,
+};
 use vp_common::paths::StorageRoot;
 
 use super::*;
@@ -579,4 +581,292 @@ async fn missing_original_is_skipped_without_trash_event() {
     let inp = input(verify("Lena Muster - Lied.mkv", None, "mp4", false), None);
     placed(place(&inp, &fx.env, &em).await.unwrap());
     assert_eq!(types(&em), ["sort.completed"]);
+}
+
+// ---- Manuelle Zuordnung (`vp.sort.assign`) und Index der unsortierten Videos -----------
+
+const CMD: &str = "01JD7X0000000000000000004A";
+const CMD2: &str = "01JD7X0000000000000000004B";
+
+fn cmd(artist: &str, title: Option<&str>) -> SortAssignV1 {
+    let mut v = json!({ "video_id": VID, "artist": artist, "requested_by": "admin" });
+    if let Some(t) = title {
+        v["title"] = t.into();
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+fn cmd_id(s: &str) -> Ulid {
+    Ulid::try_from(s).unwrap()
+}
+
+/// Legt ein Video in `_Unsortiert` ab; liefert den Emitter mit den Ablage-Events.
+async fn unsorted(fx: &Fx, name: &str) -> MemoryEmitter {
+    fx.stage("mp4");
+    let em = MemoryEmitter::new();
+    let v = verify(name, None, "mp4", false);
+    place(&input(v, None), &fx.env, &em).await.unwrap();
+    em
+}
+
+fn assigned(o: AssignOutcome) -> String {
+    match o {
+        AssignOutcome::Assigned { path } => path,
+        AssignOutcome::Rejected => panic!("Assigned expected"),
+    }
+}
+
+#[tokio::test]
+async fn assign_to_known_artist_moves_file_and_emits_manual_completed() {
+    let fx = fixture();
+    let em = unsorted(&fx, "Mein Sommerlied.mkv").await;
+    let before = em.sent().len();
+    let c = cmd("Lena Muster", None);
+    let path = assigned(assign(&cmd_id(CMD), &c, &fx.env, &em).await.unwrap());
+    assert_eq!(path, "library/jkl/Lena Muster/Mein Sommerlied.mp4");
+    assert_eq!(fx.read(&path), "encoded");
+    assert!(!fx.exists("library/_Unsortiert/Mein Sommerlied.mp4"));
+    let new = &em.sent()[before..];
+    assert_eq!(new.len(), 1, "exactly one event per moved file");
+    let SortEvent::Completed(done) = &new[0].event else {
+        panic!("{:?}", new[0])
+    };
+    assert_eq!(done.rule, SortRule::Manual);
+    assert_eq!(done.path.to_string(), path);
+    assert_eq!(new[0].causation_id, cmd_id(CMD));
+    assert_valid(new);
+}
+
+#[tokio::test]
+async fn assign_with_title_correction() {
+    let fx = fixture();
+    let em = unsorted(&fx, "kaputter titel.mkv").await;
+    let before = em.sent().len();
+    let c = cmd("Lena Muster", Some("Sommerlied"));
+    let path = assigned(assign(&cmd_id(CMD), &c, &fx.env, &em).await.unwrap());
+    assert_eq!(path, "library/jkl/Lena Muster/Sommerlied.mp4");
+    let SortEvent::Completed(done) = &em.sent()[before].event else {
+        panic!()
+    };
+    assert_eq!(done.title.as_str(), "Sommerlied");
+}
+
+#[tokio::test]
+async fn assign_resolves_alias_to_main_name() {
+    let fx = fixture_with(
+        SorterConfig::default(),
+        &[Artist::new("Lena Muster").with_aliases(["LM"])],
+    );
+    let em = unsorted(&fx, "x.mkv").await;
+    let path = assigned(
+        assign(&cmd_id(CMD), &cmd("lm", None), &fx.env, &em)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(path, "library/jkl/Lena Muster/x.mp4");
+    assert!(!types(&em).contains(&"artist.added"));
+}
+
+#[tokio::test]
+async fn assign_to_new_artist_emits_artist_added_manual_first() {
+    let fx = fixture();
+    let em = unsorted(&fx, "Lied.mkv").await;
+    let before = em.sent().len();
+    let path = assigned(
+        assign(&cmd_id(CMD), &cmd("Neue Band", None), &fx.env, &em)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(path, "library/mno/Neue Band/Lied.mp4");
+    let new = &em.sent()[before..];
+    let t: Vec<_> = new.iter().map(|e| e.event.event_type()).collect();
+    assert_eq!(t, ["artist.added", "sort.completed"]);
+    let SortEvent::ArtistAdded(a) = &new[0].event else {
+        panic!()
+    };
+    assert_eq!(a.source, ArtistSource::Manual);
+    assert_eq!(a.match_key.as_str(), "neue band");
+    assert_valid(new);
+}
+
+#[tokio::test]
+async fn assign_collision_takes_next_free_name_and_never_overwrites() {
+    let fx = fixture();
+    fx.put("library/jkl/Lena Muster/Lied.mp4", "existing");
+    let em = unsorted(&fx, "Lied.mkv").await;
+    let path = assigned(
+        assign(&cmd_id(CMD), &cmd("Lena Muster", None), &fx.env, &em)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(path, "library/jkl/Lena Muster/Lied (2).mp4");
+    assert_eq!(fx.read("library/jkl/Lena Muster/Lied.mp4"), "existing");
+    assert_eq!(fx.read(&path), "encoded");
+}
+
+#[tokio::test]
+async fn duplicate_assign_moves_once_and_sends_nothing_new() {
+    let fx = fixture();
+    let em = unsorted(&fx, "Lied.mkv").await;
+    let c = cmd("Neue Band", None);
+    assign(&cmd_id(CMD), &c, &fx.env, &em).await.unwrap();
+    let first = em.sent();
+    let again = assign(&cmd_id(CMD), &c, &fx.env, &em).await.unwrap();
+    assert_eq!(em.sent(), first);
+    assert_eq!(assigned(again), "library/mno/Neue Band/Lied.mp4");
+    assert!(!fx.exists("library/mno/Neue Band/Lied (2).mp4"));
+}
+
+#[tokio::test]
+async fn assign_resumes_after_emit_failure_with_same_ids() {
+    for fail_after in [0, 1] {
+        let fx = fixture();
+        let em = unsorted(&fx, "Lied.mkv").await;
+        let before = em.sent().len();
+        let c = cmd("Neue Band", None);
+        em.fail_after(fail_after);
+        assign(&cmd_id(CMD), &c, &fx.env, &em).await.unwrap_err();
+        // Datei ist verschoben, Rest der Events fehlt noch.
+        assert!(fx.exists("library/mno/Neue Band/Lied.mp4"));
+        assert_eq!(em.sent().len(), before + fail_after);
+        em.clear_failure();
+        assign(&cmd_id(CMD), &c, &fx.env, &em).await.unwrap();
+        let new = &em.sent()[before..];
+        let t: Vec<_> = new.iter().map(|e| e.event.event_type()).collect();
+        assert_eq!(t, ["artist.added", "sort.completed"], "{fail_after}");
+        let ids: HashSet<_> = new.iter().map(|e| e.id.to_string()).collect();
+        assert_eq!(ids.len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn assign_resumes_after_crash_between_rename_and_marker_update() {
+    let fx = fixture();
+    let em = unsorted(&fx, "Lied.mkv").await;
+    let before = em.sent().len();
+    let c = cmd("Lena Muster", None);
+    // Plan speichern, dann Datei verschieben, ohne die Stufe zu speichern (simulierter Absturz).
+    em.fail_after(0);
+    assign(&cmd_id(CMD), &c, &fx.env, &em).await.unwrap_err();
+    let dir = fx.root.join(format!("staging/{VID}"));
+    let mut m = SortMarker::load(&dir).unwrap().unwrap();
+    let plan = m.assign.as_mut().unwrap();
+    plan.stage = AssignStage::Planned;
+    m.save(&dir).unwrap();
+    em.clear_failure();
+    let path = assigned(assign(&cmd_id(CMD), &c, &fx.env, &em).await.unwrap());
+    assert_eq!(path, "library/jkl/Lena Muster/Lied.mp4");
+    assert_eq!(em.sent().len(), before + 1);
+}
+
+#[tokio::test]
+async fn assign_of_sorted_or_unknown_video_is_rejected_without_moving() {
+    // bereits einsortiert
+    let fx = fixture();
+    fx.stage("mp4");
+    let em = MemoryEmitter::new();
+    let v = verify("Lena Muster - Lied.mkv", None, "mp4", false);
+    place(&input(v, None), &fx.env, &em).await.unwrap();
+    let files = fx.files();
+    let before = em.sent().len();
+    let out = assign(&cmd_id(CMD), &cmd("Bob", None), &fx.env, &em)
+        .await
+        .unwrap();
+    assert_eq!(out, AssignOutcome::Rejected);
+    assert_eq!(fx.files(), files);
+    let new = &em.sent()[before..];
+    assert_eq!(types_of(new), ["sort.failed"]);
+    let SortEvent::Failed(f) = &new[0].event else {
+        panic!()
+    };
+    assert_eq!(f.error.as_str(), "not_unorganized");
+    assert_valid(new);
+
+    // unbekanntes Video (kein Marker)
+    let fx = fixture();
+    let em = MemoryEmitter::new();
+    let out = assign(&cmd_id(CMD), &cmd("Bob", None), &fx.env, &em)
+        .await
+        .unwrap();
+    assert_eq!(out, AssignOutcome::Rejected);
+    assert_eq!(types(&em), ["sort.failed"]);
+    assert!(fx.files().is_empty());
+}
+
+fn types_of(events: &[SortEnvelope]) -> Vec<&'static str> {
+    events.iter().map(|e| e.event.event_type()).collect()
+}
+
+#[tokio::test]
+async fn second_command_for_assigned_video_is_rejected() {
+    let fx = fixture();
+    let em = unsorted(&fx, "Lied.mkv").await;
+    assign(&cmd_id(CMD), &cmd("Lena Muster", None), &fx.env, &em)
+        .await
+        .unwrap();
+    let before = em.sent().len();
+    let out = assign(&cmd_id(CMD2), &cmd("Bob", None), &fx.env, &em)
+        .await
+        .unwrap();
+    assert_eq!(out, AssignOutcome::Rejected);
+    assert!(fx.exists("library/jkl/Lena Muster/Lied.mp4"));
+    assert_eq!(types_of(&em.sent()[before..]), ["sort.failed"]);
+}
+
+#[tokio::test]
+async fn unorganized_index_lists_only_open_unsorted_videos() {
+    let fx = fixture();
+    assert!(
+        super::unorganized::unorganized(&fx.env.storage)
+            .unwrap()
+            .is_empty()
+    );
+    let em = unsorted(&fx, "Lied.mkv").await;
+    let list = super::unorganized::unorganized(&fx.env.storage).unwrap();
+    assert_eq!(
+        list,
+        [UnorganizedEntry {
+            video_id: VID.into(),
+            path: "library/_Unsortiert/Lied.mp4".into(),
+            original_name: "Lied.mkv".into(),
+            parent_folder: None,
+        }]
+    );
+    // Marker ohne Namen (älterer Stand): Name aus Titel und Endung.
+    let dir = fx.root.join(format!("staging/{VID}"));
+    let mut m = SortMarker::load(&dir).unwrap().unwrap();
+    m.original_name = None;
+    m.save(&dir).unwrap();
+    assert_eq!(
+        super::unorganized::unorganized(&fx.env.storage).unwrap()[0].original_name,
+        "Lied.mp4"
+    );
+    // Nach der Zuordnung nicht mehr enthalten.
+    assign(&cmd_id(CMD), &cmd("Lena Muster", None), &fx.env, &em)
+        .await
+        .unwrap();
+    assert!(
+        super::unorganized::unorganized(&fx.env.storage)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn suggestion_event_validates_against_schema() {
+    let fx = fixture();
+    let entry = UnorganizedEntry {
+        video_id: VID.into(),
+        path: "library/_Unsortiert/Lena Muster - Lied.mp4".into(),
+        original_name: "Lena Muster - Lied.mkv".into(),
+        parent_folder: None,
+    };
+    let s = crate::resort::suggestions(&[entry], &fx.env.config, &fx.env.artists, "Lena Muster");
+    assert_eq!(s.len(), 1);
+    assert_valid(&[SortEnvelope {
+        id: Ulid::try_from(CMD).unwrap(),
+        causation_id: Ulid::try_from(EVENT).unwrap(),
+        video_id: s[0].video_id.clone(),
+        event: SortEvent::Suggested(s[0].clone()),
+    }]);
 }
