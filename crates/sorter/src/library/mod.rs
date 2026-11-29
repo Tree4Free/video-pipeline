@@ -21,7 +21,9 @@
 
 mod assign;
 mod collision;
+pub mod library_index;
 pub mod marker;
+pub mod relocate;
 mod unorganized;
 
 use std::future::Future;
@@ -30,15 +32,18 @@ use std::path::Path;
 use std::sync::Arc;
 
 use vp_common::generated::{
-    ArtistAddedV1, ArtistSource, SortCompletedV1, SortFailedV1, SortRule, SortSuggestedV1,
-    SortUnorganizedV1, TrashAddedV1, TrashKind, TrashPurgedV1, TrashRestoredV1, Ulid,
-    VerifyCompletedV1, VideoId,
+    ArtistAddedV1, ArtistSource, LibraryMovedV1, SortCompletedV1, SortFailedV1, SortRule,
+    SortSuggestedV1, SortUnorganizedV1, TrashAddedV1, TrashKind, TrashPurgedV1, TrashRestoredV1,
+    Ulid, VerifyCompletedV1, VideoId,
 };
 use vp_common::paths::{PathError, StorageRoot};
 
 pub use assign::{AssignOutcome, assign};
 pub use collision::free_target;
-pub use marker::{AssignPlan, AssignStage, SortMarker, SortResult, Stage, TrashPlan};
+pub use marker::{
+    AssignPlan, AssignStage, MovePlan, MoveStage, SortMarker, SortResult, Stage, TrashPlan,
+};
+pub use relocate::{MoveOutcome, move_artist, move_video};
 pub use unorganized::{UnorganizedEntry, unorganized};
 
 use crate::naming::{self, ArtistIndex, LIBRARY_EXTENSION, NameInput, Outcome, SorterConfig};
@@ -88,6 +93,7 @@ pub enum SortEvent {
     TrashAdded(TrashAddedV1),
     Failed(SortFailedV1),
     Suggested(SortSuggestedV1),
+    Moved(LibraryMovedV1),
     /// Aus [`crate::trash`]: Wiederherstellen und endgültiges Löschen.
     Restored(TrashRestoredV1),
     Purged(TrashPurgedV1),
@@ -103,6 +109,7 @@ impl SortEvent {
             Self::TrashAdded(_) => "trash.added",
             Self::Failed(_) => "sort.failed",
             Self::Suggested(_) => "sort.suggested",
+            Self::Moved(_) => "library.moved",
             Self::Restored(_) => "trash.restored",
             Self::Purged(_) => "trash.purged",
         }
@@ -117,6 +124,7 @@ impl SortEvent {
             Self::TrashAdded(e) => serde_json::to_value(e),
             Self::Failed(e) => serde_json::to_value(e),
             Self::Suggested(e) => serde_json::to_value(e),
+            Self::Moved(e) => serde_json::to_value(e),
             Self::Restored(e) => serde_json::to_value(e),
             Self::Purged(e) => serde_json::to_value(e),
         };
@@ -550,6 +558,7 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
         original_name: Some(v.original_name.to_string()),
         inbox_relpath: v.inbox_relpath.as_ref().map(|p| p.to_string()),
         assign: None,
+        moves: Vec::new(),
     };
     // Alle Werte müssen in die generierten Typen passen, sonst scheitert die Ablage jetzt
     // und nicht erst nach dem Verschieben.
