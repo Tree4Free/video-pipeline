@@ -1,11 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Sortierregel",
-  "description": "Angewandte Sortierregel (Design-Doc 7.2, 8.2 sort_info.rule).",
+  "description": "Angewandte Sortierregel (Design-Doc 7.2, 8.2 sort_info.rule). parent_folder: Elternordner in der Inbox ist ein bekannter Künstler (inbox_parent_folder_as_artist_hint).",
   "type": "string",
   "enum": [
     "separator",
     "artist_list",
+    "parent_folder",
     "manual",
     "unorganized"
   ]

@@ -679,6 +679,7 @@ class Sha256(RootModel[constr(pattern=r"^[0-9a-f]{64}$")]):
 class SortRule(StrEnum):
     separator = "separator"
     artist_list = "artist_list"
+    parent_folder = "parent_folder"
     manual = "manual"
     unorganized = "unorganized"
 

@@ -164,7 +164,7 @@ async fn seed(app: TestApp) -> (TestApp, String) {
                     video_id: v1,
                     artist_id: Some(lena),
                     title: "Alpha".into(),
-                    rule: "separator".into(),
+                    rule: "parent_folder".into(),
                     suggested_artist_id: None,
                 },
             )?;
@@ -468,7 +468,7 @@ async fn get_video_detail_fields() {
         v["encode"],
         serde_json::json!({"profile":"av1-slow","settings":{"crf":28},"encoded_on":"macmini","encode_seconds":42.5})
     );
-    assert_eq!(v["sort"]["rule"], "separator");
+    assert_eq!(v["sort"]["rule"], "parent_folder");
     assert_eq!(v["sort"]["artist"]["name"], "Lena Muster");
     assert!(v["sort"]["suggested_artist"].is_null());
     assert_eq!(v["warnings"][0]["code"], "SUBS");

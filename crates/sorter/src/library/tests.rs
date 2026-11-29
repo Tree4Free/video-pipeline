@@ -292,7 +292,8 @@ async fn parent_folder_hint() {
     let SortEvent::Completed(c) = &em.sent()[0].event else {
         panic!()
     };
-    assert_eq!(c.rule, SortRule::ArtistList);
+    assert_eq!(c.rule, SortRule::ParentFolder);
+    assert_valid(&em.sent());
 }
 
 #[tokio::test]

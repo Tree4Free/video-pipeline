@@ -1905,7 +1905,7 @@ components:
       enum: [original, replaced, discarded_duplicate, reject]
     SortRule:
       type: string
-      enum: [separator, artist_list, manual, unorganized]
+      enum: [separator, artist_list, parent_folder, manual, unorganized]
     ArtistSource:
       type: string
       enum: [separator, import, manual]
