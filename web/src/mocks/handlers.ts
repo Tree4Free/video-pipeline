@@ -23,7 +23,6 @@ const lists: Record<string, unknown> = {
   '/dashboard': d.dashboard,
   '/services': { items: d.services },
   '/videos': d.videoPage,
-  '/duplicates': d.duplicatePage,
   '/rejects': d.rejectPage,
   '/unsorted': d.unsortedPage,
   '/artists': d.artistPage,
@@ -63,6 +62,65 @@ export const commandHandlers: RequestHandler[] = (['post', 'put', 'patch', 'dele
       return loggedIn ? HttpResponse.json(d.commandAccepted(), { status: 202 }) : unauthorized();
     })
 );
+
+/** Mutable duplicate store; `resetMockDuplicates` restores the seed data. */
+let duplicates = structuredClone(d.duplicateDetails);
+export function resetMockDuplicates(): void {
+  duplicates = structuredClone(d.duplicateDetails);
+}
+
+const RESOLVED = {
+  replace: 'REPLACED',
+  discard: 'DISCARDED',
+  not_duplicate: 'NOT_DUPLICATE'
+} as const;
+
+const problem = (status: number, title: string, detail: string) =>
+  HttpResponse.json(
+    { title, status, detail },
+    { status, headers: { 'Content-Type': 'application/problem+json' } }
+  );
+
+const SVG = (label: string) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#667"/><text x="160" y="95" fill="#fff" font-size="20" text-anchor="middle">${label}</text></svg>`;
+
+export const duplicateHandlers: RequestHandler[] = [
+  http.get(`${BASE}/duplicates`, ({ request }) => {
+    if (!loggedIn) return unauthorized();
+    const url = new URL(request.url);
+    const statuses = url.searchParams.getAll('status');
+    const matchType = url.searchParams.get('match_type');
+    const items = duplicates
+      .filter((x) => statuses.length === 0 || statuses.includes(x.status))
+      .filter((x) => !matchType || x.match_type === matchType)
+      .map(d.duplicateSummary);
+    return HttpResponse.json({ items, total: items.length, next_cursor: null });
+  }),
+  http.get(`${BASE}/duplicates/:id`, ({ params }) => {
+    if (!loggedIn) return unauthorized();
+    const found = duplicates.find((x) => x.id === Number(params.id));
+    return found ? HttpResponse.json(found) : problem(404, 'Not Found', 'Fall nicht gefunden');
+  }),
+  http.post(`${BASE}/duplicates/:id/resolve`, async ({ params, request }) => {
+    if (!loggedIn) return unauthorized();
+    const found = duplicates.find((x) => x.id === Number(params.id));
+    if (!found) return problem(404, 'Not Found', 'Fall nicht gefunden');
+    if (found.status !== 'OPEN') return problem(409, 'Conflict', 'Fall bereits entschieden');
+    const body = (await request.json()) as { action: keyof typeof RESOLVED | 'defer' };
+    if (body.action !== 'defer') {
+      found.status = RESOLVED[body.action];
+      found.resolved_by = 'admin';
+      found.resolved_at = new Date().toISOString();
+    }
+    return HttpResponse.json(d.commandAccepted(), { status: 202 });
+  }),
+  http.get(`${BASE}/videos/:id/thumbnail`, ({ params, request }) => {
+    const t = new URL(request.url).searchParams.get('t') ?? '';
+    return new HttpResponse(SVG(`Video ${String(params.id)} @ ${t} s`), {
+      headers: { 'Content-Type': 'image/svg+xml' }
+    });
+  })
+];
 
 export const liveLink = ws.link('*/api/v1/ws');
 
@@ -143,6 +201,7 @@ export const liveHandlers: WebSocketHandler[] = [
 /** Reihenfolge: spezifische Handler vor dem generischen Command-Catch-all. */
 export const handlers: (RequestHandler | WebSocketHandler)[] = [
   ...authHandlers,
+  ...duplicateHandlers,
   ...readHandlers,
   ...commandHandlers,
   ...liveHandlers
