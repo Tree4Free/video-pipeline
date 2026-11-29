@@ -163,6 +163,18 @@ impl Auth {
         Some(s.clone())
     }
 
+    /// Looks up a session without extending it (long-lived WebSocket connections must not
+    /// keep the session alive on their own).
+    pub fn peek(&self, token: &str) -> Option<Session> {
+        let now = self.now();
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&token_key(token))
+            .filter(|s| s.expires_at > now)
+            .cloned()
+    }
+
     pub fn logout(&self, token: &str) {
         self.sessions
             .lock()

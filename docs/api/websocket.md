@@ -6,7 +6,7 @@ Endpunkt: `GET /api/v1/ws` (WebSocket-Upgrade, gleicher Ursprung wie die UI). Si
 
 - Die Sitzung wird beim Upgrade über das Cookie `vp_session` geprüft; ohne gültige Sitzung antwortet der Server mit `401` und es findet kein Upgrade statt.
 - Läuft die Sitzung während der Verbindung ab, sendet der Server eine `error`-Nachricht mit `code: "session_expired"` und schließt mit Close-Code `4401`.
-- Der Server prüft den `Origin`-Header gegen den eigenen Ursprung (Schutz gegen Cross-Site-WebSocket-Hijacking).
+- Der Server prüft den `Origin`-Header gegen den eigenen Ursprung, also gegen den `Host`-Header der Anfrage (Schutz gegen Cross-Site-WebSocket-Hijacking); ein fremder `Origin` wird mit `403` abgelehnt. Anfragen ohne `Origin` (kein Browser) sind erlaubt. Ist die Anfrage kein WebSocket-Handshake, antwortet der Server mit `426`.
 - Alle Nachrichten sind JSON-Textframes, UTF-8. Jede Nachricht hat ein Feld `type`.
 
 ## Ablauf

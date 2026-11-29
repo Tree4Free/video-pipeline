@@ -111,6 +111,22 @@ pub fn ingested_inbox_relpath(conn: &Connection, correlation_id: &str) -> Result
         .and_then(|d| d.get("inbox_relpath")?.as_str().map(str::to_owned)))
 }
 
+/// Newest stored event ID (ULIDs sort by creation time).
+pub fn last_id(conn: &Connection) -> Result<Option<String>> {
+    Ok(conn.query_row("SELECT MAX(id) FROM events", [], |r| r.get(0))?)
+}
+
+/// Up to `limit` events with `id > after`, ascending by ID (WebSocket `since` replay).
+pub fn after(conn: &Connection, after: &str, limit: usize) -> Result<Vec<EventRecord>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM events WHERE id > ?1 ORDER BY id LIMIT ?2"
+    ))?;
+    let rows = stmt
+        .query_map(params![after, limit as i64], map_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 pub fn exists(conn: &Connection, id: &str) -> Result<bool> {
     Ok(conn
         .query_row("SELECT 1 FROM events WHERE id = ?1", [id], |_| Ok(()))
@@ -385,6 +401,21 @@ pub(crate) mod tests {
             ..Default::default()
         };
         assert_eq!(n(f), 0);
+    }
+
+    #[test]
+    fn last_id_and_after() {
+        let conn = testutil::conn();
+        assert_eq!(last_id(&conn).unwrap(), None);
+        seed(&conn);
+        assert_eq!(last_id(&conn).unwrap().as_deref(), Some("01E"));
+        let ids: Vec<_> = after(&conn, "01B", 2)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, ["01C", "01D"]);
+        assert!(after(&conn, "01E", 10).unwrap().is_empty());
     }
 
     #[test]

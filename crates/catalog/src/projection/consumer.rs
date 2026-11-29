@@ -10,8 +10,9 @@ use tokio_util::sync::CancellationToken;
 use vp_common::generated::Envelope;
 use vp_common::nats::{ConsumerSpec, consumer_name, get_or_create_consumer};
 
-use super::{Outcome, apply};
+use super::{Outcome, apply_described};
 use crate::db::Writer;
+use crate::live::events::{EventBus, StoredEvent};
 use crate::naming::SharedNaming;
 
 pub const STREAM: &str = "VP_EVENTS";
@@ -37,6 +38,7 @@ pub async fn run(
     js: jetstream::Context,
     writer: Writer,
     naming: SharedNaming,
+    events: EventBus,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     let consumer = get_or_create_consumer(&js, &consumer_spec())
@@ -68,16 +70,23 @@ pub async fn run(
         let rules = naming.get();
         match w
             .transaction(move |tx| {
-                apply(tx, &env_for_tx, &rules).map_err(|e| match e {
+                apply_described(tx, &env_for_tx, &rules).map_err(|e| match e {
                     super::ProjectionError::Db(d) => d,
                     other => crate::db::DbError::Task(other.to_string()),
                 })
             })
             .await
         {
-            Ok(outcome) => {
-                if outcome == Outcome::Duplicate {
-                    tracing::debug!(event = %*env.id, "event already stored");
+            Ok((outcome, video)) => {
+                match outcome {
+                    Outcome::Duplicate => {
+                        tracing::debug!(event = %*env.id, "event already stored");
+                    }
+                    // Only after the commit, and never for duplicates.
+                    Outcome::Stored => events.publish(StoredEvent {
+                        envelope: env.clone(),
+                        video,
+                    }),
                 }
                 if let Err(e) = msg.ack().await {
                     tracing::warn!(error = %e, "ack failed");

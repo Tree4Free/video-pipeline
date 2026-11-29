@@ -7,7 +7,7 @@ use vp_catalog::db::videos::{self, StuckPolicy, VideoStatus as S};
 use vp_catalog::db::{PageRequest, frames, migrations, rejects};
 use vp_catalog::naming::Naming;
 use vp_catalog::projection::rebuild::rebuild;
-use vp_catalog::projection::{Outcome, apply, project};
+use vp_catalog::projection::{Outcome, apply, apply_described, project};
 use vp_common::generated::{CatalogConfig, Envelope};
 
 const VID: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
@@ -587,4 +587,38 @@ fn stalled_query() {
     assert!(!check(S::HashQueued, 59, &custom));
     // Frisches Event in einem Zwischenzustand
     assert!(!check(S::Verified, 1, &policy));
+}
+
+#[test]
+fn apply_described_reports_the_video_and_status_changes() {
+    let mut fx = Fx::new();
+    let naming = Naming::default();
+    let short = |e: &Envelope, fx: &Fx| apply_described(&fx.conn, e, &naming).unwrap();
+
+    let e = fx.env("video.ingested", |_| {});
+    let (outcome, video) = short(&e, &fx);
+    assert_eq!(outcome, Outcome::Stored);
+    let v = video.expect("video known after ingest");
+    assert_eq!((v.status.as_str(), v.status_changed), ("INGESTED", true));
+
+    // Duplicate delivery: nothing stored, nothing to announce.
+    assert_eq!(short(&e, &fx), (Outcome::Duplicate, None));
+
+    let probed = fx.env("video.probed", |_| {});
+    let (_, video) = short(&probed, &fx);
+    let v2 = video.unwrap();
+    assert_eq!(
+        (v2.id, v2.status.as_str(), v2.status_changed),
+        (v.id, "PROBED", true)
+    );
+
+    // `encode.failed` keeps the status of a known video.
+    fx.put("video.hashed");
+    let failed = fx.env("encode.failed", |_| {});
+    let (_, video) = short(&failed, &fx);
+    assert!(!video.expect("video known").status_changed);
+
+    // An event about an unknown video carries no projection.
+    let other = fx.env("video.probed", |d| d["video_id"] = json!(OLD));
+    assert_eq!(short(&other, &fx).1, None);
 }

@@ -316,13 +316,15 @@ async fn publish_and_project<M: vp_common::message::Message>(
     tracing::info!(event = %*env.id, subject = M::SUBJECT, requested_by, "artist event published");
     let naming = state.naming.get();
     let env_id = env.id.to_string();
-    state
+    let env_for_bus = env.clone();
+    let (value, outcome, video) = state
         .writer
         .transaction(move |tx| {
-            crate::projection::apply(tx, &env, &naming).map_err(|e| match e {
-                crate::projection::ProjectionError::Db(d) => d,
-                other => DbError::Task(other.to_string()),
-            })?;
+            let (outcome, video) =
+                crate::projection::apply_described(tx, &env, &naming).map_err(|e| match e {
+                    crate::projection::ProjectionError::Db(d) => d,
+                    other => DbError::Task(other.to_string()),
+                })?;
             let id = id_of(tx)?;
             let Some(a) = artists::get(tx, id)? else {
                 return Err(DbError::Task(format!(
@@ -330,7 +332,7 @@ async fn publish_and_project<M: vp_common::message::Message>(
                 )));
             };
             let n = artists::video_count(tx, id)?;
-            artist_json(tx, &naming, &a, n)
+            Ok((artist_json(tx, &naming, &a, n)?, outcome, video))
         })
         .await
         .map_err(|e| {
@@ -338,7 +340,15 @@ async fn publish_and_project<M: vp_common::message::Message>(
             ApiError::Internal(format!(
                 "event {env_id} published but projection failed: {e}"
             ))
-        })
+        })?;
+    // After the commit; the consumer sees a duplicate later and stays silent.
+    if outcome == crate::projection::Outcome::Stored {
+        state.events.publish(crate::live::events::StoredEvent {
+            envelope: env_for_bus,
+            video,
+        });
+    }
+    Ok(value)
 }
 
 fn json_response(status: StatusCode, location: Option<String>, value: Value) -> Response {

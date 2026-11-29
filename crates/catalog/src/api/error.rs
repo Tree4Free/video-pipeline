@@ -13,6 +13,10 @@ pub enum ApiError {
     BadRequest(String),
     #[error("unauthorized")]
     Unauthorized,
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+    #[error("upgrade required")]
+    UpgradeRequired,
     #[error("not found")]
     NotFound,
     #[error("conflict: {0}")]
@@ -49,6 +53,12 @@ impl ApiError {
                 StatusCode::UNAUTHORIZED,
                 "Unauthorized",
                 "login required or credentials invalid".into(),
+            ),
+            ApiError::Forbidden(m) => (StatusCode::FORBIDDEN, "Forbidden", m.clone()),
+            ApiError::UpgradeRequired => (
+                StatusCode::UPGRADE_REQUIRED,
+                "Upgrade Required",
+                "this endpoint requires a WebSocket upgrade".into(),
             ),
             ApiError::NotFound => (
                 StatusCode::NOT_FOUND,

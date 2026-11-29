@@ -1704,7 +1704,10 @@ paths:
       summary: WebSocket-Live-Stream (Events, Heartbeats, Fortschritt)
       description: |
         WebSocket-Upgrade. Nachrichtenformat und Abo-Filter: siehe `docs/api/websocket.md`.
-        Die Sitzung wird über das Cookie geprüft; ohne Sitzung `401` vor dem Upgrade.
+        Die Sitzung wird über das Cookie geprüft; ohne Sitzung `401` vor dem Upgrade. Ein
+        `Origin`-Header, der nicht zum `Host` der Anfrage passt, wird mit `403` abgelehnt
+        (Schutz gegen Cross-Site-WebSocket-Hijacking); Anfragen ohne `Origin` sind erlaubt.
+        Ist die Anfrage kein WebSocket-Handshake, antwortet der Server mit `426`.
       x-ui-area: [Dashboard, Services, Videos, Duplikate, Event-Log]
       x-nats: none
       responses:
@@ -1712,8 +1715,24 @@ paths:
           description: Protokollwechsel zu WebSocket
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Fremder `Origin`
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '426':
-          description: Upgrade auf WebSocket erforderlich
+          description: 'Upgrade auf WebSocket erforderlich (Header `Upgrade: websocket`)'
+          headers:
+            Upgrade:
+              description: Immer `websocket`
+              schema:
+                type: string
+                const: websocket
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /health:
     get:
       tags: [system]
