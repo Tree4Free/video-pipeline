@@ -91,7 +91,7 @@ impl ArtistCache {
                     if let Some(i) = find(&list, &old) {
                         let artist = &mut list[i];
                         artist.name = new;
-                        if !artist.aliases.contains(&old) {
+                        if r.keep_old_name_as_alias && !artist.aliases.contains(&old) {
                             artist.aliases.push(old);
                         }
                     }
@@ -224,6 +224,22 @@ mod tests {
         let idx = cache.snapshot();
         assert_eq!(idx.resolve("Lena Beispiel"), Some("Lena Beispiel"));
         assert_eq!(idx.resolve("Lena Muster"), Some("Lena Beispiel"));
+    }
+
+    #[test]
+    fn renamed_without_alias_forgets_old_name() {
+        let cache = ArtistCache::default();
+        cache.apply(&added("Lena Muster", &[]));
+        cache.apply(&ArtistEvent::Renamed(
+            serde_json::from_value(json!({
+                "old_name": "Lena Muster", "new_name": "Lena Beispiel",
+                "match_key": "lena beispiel", "keep_old_name_as_alias": false
+            }))
+            .unwrap(),
+        ));
+        let idx = cache.snapshot();
+        assert_eq!(idx.resolve("Lena Beispiel"), Some("Lena Beispiel"));
+        assert_eq!(idx.resolve("Lena Muster"), None);
     }
 
     #[test]

@@ -75,6 +75,9 @@ Der Catalog schreibt zusätzlich alle Subjects aus `VP_EVENTS` ins Event-Log; di
 | `vp.artist.added` | Event | [`events/artist.added.v1.schema.json`](events/artist.added.v1.schema.json) | sorter, catalog | sorter, catalog | ja (VP_EVENTS) |
 | `vp.artist.renamed` | Event | [`events/artist.renamed.v1.schema.json`](events/artist.renamed.v1.schema.json) | sorter, catalog | sorter, catalog | ja (VP_EVENTS) |
 | `vp.artist.merged` | Event | [`events/artist.merged.v1.schema.json`](events/artist.merged.v1.schema.json) | sorter, catalog | sorter, catalog | ja (VP_EVENTS) |
+| `vp.artist.removed` | Event | [`events/artist.removed.v1.schema.json`](events/artist.removed.v1.schema.json) | catalog | catalog, sorter | ja (VP_EVENTS) |
+| `vp.artist.alias_added` | Event | [`events/artist.alias_added.v1.schema.json`](events/artist.alias_added.v1.schema.json) | catalog | catalog, sorter | ja (VP_EVENTS) |
+| `vp.artist.alias_removed` | Event | [`events/artist.alias_removed.v1.schema.json`](events/artist.alias_removed.v1.schema.json) | catalog | catalog, sorter | ja (VP_EVENTS) |
 | `vp.library.moved` | Event | [`events/library.moved.v1.schema.json`](events/library.moved.v1.schema.json) | sorter | catalog | ja (VP_EVENTS) |
 | `vp.artist.prerun` | Command | [`commands/artist.prerun.v1.schema.json`](commands/artist.prerun.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |
 | `vp.artist.prerun_completed` | Event | [`events/artist.prerun_completed.v1.schema.json`](events/artist.prerun_completed.v1.schema.json) | sorter | catalog | ja (VP_EVENTS) |

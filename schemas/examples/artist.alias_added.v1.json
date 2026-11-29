@@ -1,0 +1,13 @@
+{
+  "id": "01JD7X0000000000000000004B",
+  "type": "artist.alias_added",
+  "version": 1,
+  "source": "catalog@nas-01",
+  "time": "2026-11-23T19:50:00.417Z",
+  "subject": "artist/lena muster",
+  "data": {
+    "artist_name": "Lena Muster",
+    "alias": "L. Muster",
+    "alias_key": "l muster"
+  }
+}

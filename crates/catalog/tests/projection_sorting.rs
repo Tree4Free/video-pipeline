@@ -215,6 +215,26 @@ fn artist_renamed_keeps_old_key_as_alias() {
 }
 
 #[test]
+fn artist_renamed_without_alias_drops_old_key() {
+    let mut fx = Fx::new();
+    fx.put("artist.added");
+    let id = fx.artist("Lena Muster").unwrap().id;
+    // Old key is already an alias of this artist (e.g. from an earlier event).
+    artists::add_alias(&fx.conn, "lena muster", id).unwrap();
+    let rename = |d: &mut Value| {
+        d["match_key"] = json!("lena muster x");
+        d["keep_old_name_as_alias"] = json!(false);
+    };
+    fx.send("artist.renamed", rename);
+    let a = fx.artist("Léna Muster").unwrap();
+    assert_eq!(a.match_key, "lena muster x");
+    assert!(artists::aliases(&fx.conn, a.id).unwrap().is_empty());
+    let before = fx.dump();
+    fx.send("artist.renamed", rename);
+    assert_eq!(fx.dump(), before, "duplicate delivery changes nothing");
+}
+
+#[test]
 fn artist_merged_moves_aliases_and_sort_info() {
     let mut fx = Fx::new();
     fx.up_to_verified();

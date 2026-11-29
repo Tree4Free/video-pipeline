@@ -321,6 +321,26 @@ pub struct ArtistAddedV1 {
     pub name: ArtistName,
     pub source: ArtistSource,
 }
+///Einem Künstler wurde ein Alias zugeordnet; das ändert das Matching der Künstlerlisten-Regel (Design-Doc 7.2 Schritt 3, 7.3).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ArtistAliasAddedV1 {
+    pub alias: ArtistName,
+    ///Match-Key des Alias, vom Catalog mit der konfigurierten Normalisierung berechnet.
+    pub alias_key: MatchKey,
+    pub artist_name: ArtistName,
+}
+///Ein Alias wurde von einem Künstler entfernt; das ändert das Matching der Künstlerlisten-Regel (Design-Doc 7.2 Schritt 3, 7.3).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ArtistAliasRemovedV1 {
+    ///Anzeigeform des entfernten Alias (optional, für Logs).
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub alias: ::std::option::Option<ArtistName>,
+    ///Match-Key des entfernten Alias.
+    pub alias_key: MatchKey,
+    pub artist_name: ArtistName,
+}
 ///Bestätigte Künstlerliste aus dem Vorlauf übernehmen; erzeugt je Künstler vp.artist.added mit source 'import'.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -560,10 +580,21 @@ pub struct ArtistPrerunV1 {
     ///Benutzer, der den Command in der UI ausgelöst hat.
     pub requested_by: UserName,
 }
+///Ein Künstler ohne Videos wurde entfernt (UI, Bereich „Künstler“). Der Sorter entfernt ihn aus der Künstlerliste (Design-Doc 7.2).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ArtistRemovedV1 {
+    ///Match-Key des entfernten Künstlers.
+    pub match_key: MatchKey,
+    pub name: ArtistName,
+}
 ///Ein Künstler wurde umbenannt; der alte Name wird Alias (Design-Doc 7.3).
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ArtistRenamedV1 {
+    ///false: der alte Name/Schlüssel wird nicht als Alias behalten (ein vorhandener Alias wird entfernt). Fehlt das Feld, gilt true.
+    #[serde(default = "defaults::default_bool::<true>")]
+    pub keep_old_name_as_alias: bool,
     ///Neuer Match-Key.
     pub match_key: MatchKey,
     ///Ordner-Verschiebungen in der Bibliothek. Leer, wenn der Catalog das Event veröffentlicht (UI); die Verschiebungen meldet der Sorter einzeln als vp.library.moved.

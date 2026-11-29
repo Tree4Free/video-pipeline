@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.artist.alias_added",
+  "description": "Einem Künstler wurde ein Alias zugeordnet; das ändert das Matching der Künstlerlisten-Regel (Design-Doc 7.2 Schritt 3, 7.3).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "artist_name",
+    "alias",
+    "alias_key"
+  ],
+  "properties": {
+    "artist_name": {
+      "$ref": "../defs/artist-name.schema.json"
+    },
+    "alias": {
+      "$ref": "../defs/artist-name.schema.json"
+    },
+    "alias_key": {
+      "$ref": "../defs/match-key.schema.json",
+      "description": "Match-Key des Alias, vom Catalog mit der konfigurierten Normalisierung berechnet."
+    }
+  }
+}
