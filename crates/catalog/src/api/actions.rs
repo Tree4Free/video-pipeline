@@ -59,7 +59,7 @@ fn parse_id(s: &str) -> Result<i64, ApiError> {
 }
 
 /// Pflicht-Body; ungültiges JSON, fehlende oder unbekannte Felder → `400`.
-fn body<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
+pub(super) fn body<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
     serde_json::from_slice(b).map_err(|e| ApiError::bad_request(format!("invalid body: {e}")))
 }
 
@@ -72,7 +72,7 @@ fn opt_body<T: DeserializeOwned + Default>(b: &Bytes) -> Result<T, ApiError> {
     }
 }
 
-fn user(ctx: &CommandContext) -> Result<UserName, ApiError> {
+pub(super) fn user(ctx: &CommandContext) -> Result<UserName, ApiError> {
     UserName::try_from(ctx.requested_by.as_str())
         .map_err(|e| ApiError::Internal(format!("user name not valid for commands: {e}")))
 }
