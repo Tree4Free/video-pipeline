@@ -7,7 +7,8 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use vp_common::generated::{
     ArtistAddedV1, ArtistMergedV1, ArtistRenamedV1, CatalogVideoGetRequestV1, DuplicateResolveV1,
-    Envelope, SorterConfig as GeneratedConfig, TrashPurgeV1, TrashRestoreV1, VerifyCompletedV1,
+    Envelope, SortAssignV1, SorterConfig as GeneratedConfig, TrashPurgeV1, TrashRestoreV1, Ulid,
+    VerifyCompletedV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{
@@ -21,10 +22,14 @@ use crate::artists_cache::{ArtistCache, ArtistEvent};
 use crate::emit::NatsSortEmitter;
 use crate::library::{
     EmitError, LibraryEnv, LibraryError, PlaceInput, ReplacedFile, SortEmitter, SortEnvelope,
-    SortEvent, place,
+    SortEvent, assign, place, unorganized,
 };
 use crate::naming::SorterConfig;
+use crate::resort;
 use crate::trash::{self, TrashError};
+
+/// Serialisiert Ablage und Zuordnung, damit die Kollisionsprüfung ohne Wettlauf bleibt.
+pub type SerialLock = Arc<tokio::sync::Mutex<()>>;
 
 const LOAD_BACKOFF_START: Duration = Duration::from_secs(1);
 const LOAD_BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -184,6 +189,71 @@ pub async fn handle_trash_purge<E: SortEmitter>(
     Ok(())
 }
 
+/// Behandelt ein `vp.sort.assign` (manuelle Zuordnung aus `_Unsortiert`).
+pub async fn handle_assign<E: SortEmitter>(
+    envelope: &Envelope,
+    cmd: SortAssignV1,
+    emitter: &E,
+    storage: &StorageRoot,
+    config: &GeneratedConfig,
+    cache: &ArtistCache,
+) -> Result<(), HandlerError> {
+    let video_id = cmd.video_id.0.to_string();
+    let env = LibraryEnv {
+        storage: storage.clone(),
+        config: Arc::new(SorterConfig::from(config)),
+        artists: cache.snapshot(),
+    };
+    let emitter = CachingEmitter {
+        inner: emitter,
+        cache,
+    };
+    match assign(&envelope.id, &cmd, &env, &emitter).await {
+        Ok(outcome) => {
+            tracing::info!(%video_id, ?outcome, "assign finished");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!(%video_id, error = %e, "assign failed temporarily; will retry");
+            Err(HandlerError::Retry(format!("{video_id}: {e}")))
+        }
+    }
+}
+
+/// Behandelt ein `vp.artist.added`: Künstlerliste aktualisieren und Nachsortier-Vorschläge für
+/// `_Unsortiert` melden (nichts wird verschoben). Doppelte Vorschläge sind unschädlich.
+pub async fn handle_artist_added<E: SortEmitter>(
+    envelope: &Envelope,
+    added: ArtistAddedV1,
+    emitter: &E,
+    storage: &StorageRoot,
+    config: &GeneratedConfig,
+    cache: &ArtistCache,
+) -> Result<(), HandlerError> {
+    let name = added.name.to_string();
+    cache.apply(&ArtistEvent::Added(added));
+    let cfg = SorterConfig::from(config);
+    if !cfg.suggest_on_new_artist {
+        return Ok(());
+    }
+    let entries = unorganized(storage)
+        .map_err(|e| HandlerError::Retry(format!("list unorganized videos: {e}")))?;
+    for s in resort::suggestions(&entries, &cfg, &cache.snapshot(), &name) {
+        let ev = SortEnvelope {
+            id: Ulid::try_from(ulid::Ulid::generate().to_string().as_str())
+                .expect("generated ulid is valid"),
+            causation_id: envelope.id.clone(),
+            video_id: s.video_id.clone(),
+            event: SortEvent::Suggested(s),
+        };
+        emitter
+            .emit(&ev)
+            .await
+            .map_err(|e| HandlerError::Retry(e.to_string()))?;
+    }
+    Ok(())
+}
+
 /// Lädt die Künstlerliste mit Backoff, bis es gelingt oder der Dienst endet.
 async fn load_artists<Q: QueryClient>(
     cache: &ArtistCache,
@@ -252,8 +322,11 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
 
     // Consumer vor dem Laden anlegen, damit zwischenzeitliche Änderungen nicht verloren gehen;
     // sie werden erst nach dem Laden abgearbeitet.
-    let added =
-        spawn_artist_consumer::<ArtistAddedV1>(&runtime, &cache, ArtistEvent::Added).await?;
+    let added_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistAddedV1::SUBJECT),
+    )
+    .await?;
     let renamed =
         spawn_artist_consumer::<ArtistRenamedV1>(&runtime, &cache, ArtistEvent::Renamed).await?;
     let merged =
@@ -261,6 +334,12 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     let verify_consumer = get_or_create_consumer(
         &runtime.js,
         &ConsumerSpec::durable("sorter", VerifyCompletedV1::SUBJECT),
+    )
+    .await?;
+
+    let assign_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("sorter", SortAssignV1::SUBJECT),
     )
     .await?;
 
@@ -287,6 +366,34 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         runtime.run_until_shutdown().await?;
         return Ok(());
     }
+    let added = {
+        let (cache, storage) = (cache.clone(), storage.clone());
+        let (emitter, shutdown) = (NatsSortEmitter(runtime.publisher.clone()), shutdown.clone());
+        let (cfg_rx, gate) = (cfg_watch.subscribe(), runtime.pause_gate());
+        async move {
+            let store = MemoryProcessedStore::default();
+            let handler = |incoming: Incoming<ArtistAddedV1>, _d| {
+                let cfg = cfg_rx.borrow().value.clone();
+                let (cache, storage, emitter) = (&cache, &storage, &emitter);
+                async move {
+                    handle_artist_added(
+                        &incoming.envelope,
+                        incoming.payload,
+                        emitter,
+                        storage,
+                        &cfg,
+                        cache,
+                    )
+                    .await
+                }
+            };
+            if let Err(e) =
+                run_consumer_gated(added_consumer, &store, handler, shutdown, 1, gate).await
+            {
+                tracing::error!(subject = ArtistAddedV1::SUBJECT, error = %e, "artist consumer ended");
+            }
+        }
+    };
     tokio::spawn(added);
     tokio::spawn(renamed);
     tokio::spawn(merged);
@@ -308,17 +415,9 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     });
 
     let emitter = NatsSortEmitter(runtime.publisher.clone());
-    // Alle Dateioperationen laufen nacheinander (auch über die Consumer hinweg).
-    let serial = tokio::sync::Mutex::new(());
-    match trash::migrate_legacy(&storage) {
-        Ok(0) => {}
-        Ok(n) => tracing::info!(entries = n, "trash index migrated from sort markers"),
-        Err(e) => tracing::warn!(error = %e, "trash index migration failed"),
-    }
-    let gate = runtime.pause_gate();
-
-    let verify_store = MemoryProcessedStore::default();
-    let verify_handler = |incoming: Incoming<VerifyCompletedV1>, _d| {
+    let serial: SerialLock = SerialLock::default();
+    let store = MemoryProcessedStore::default();
+    let handler = |incoming: Incoming<VerifyCompletedV1>, _d| {
         let (cfg, cache) = (cfg_watch.current().value, cache.clone());
         let (queries, emitter, storage, serial) = (&queries, &emitter, &storage, &serial);
         async move {
@@ -335,6 +434,35 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
             .await
         }
     };
+    let gate = runtime.pause_gate();
+    let sd = shutdown.clone();
+    let consume = run_consumer_gated(verify_consumer, &store, handler, sd, 1, gate);
+    let assign_store = MemoryProcessedStore::default();
+    let assign_handler = |incoming: Incoming<SortAssignV1>, _d| {
+        let (cfg, cache) = (cfg_watch.current().value, cache.clone());
+        let (emitter, storage, serial) = (&emitter, &storage, &serial);
+        async move {
+            let _guard = serial.lock().await;
+            handle_assign(
+                &incoming.envelope,
+                incoming.payload,
+                emitter,
+                storage,
+                &cfg,
+                &cache,
+            )
+            .await
+        }
+    };
+    let consume_assign = run_consumer_gated(
+        assign_consumer,
+        &assign_store,
+        assign_handler,
+        shutdown.clone(),
+        1,
+        runtime.pause_gate(),
+    );
+
     let resolve_store = MemoryProcessedStore::default();
     let resolve_handler = |incoming: Incoming<DuplicateResolveV1>, _d| {
         let (emitter, storage, serial) = (&emitter, &storage, &serial);
@@ -343,6 +471,14 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
             handle_duplicate_resolve(&incoming.envelope, incoming.payload, emitter, storage).await
         }
     };
+    let consume_resolve = run_consumer_gated(
+        resolve_consumer,
+        &resolve_store,
+        resolve_handler,
+        shutdown.clone(),
+        1,
+        runtime.pause_gate(),
+    );
     let restore_store = MemoryProcessedStore::default();
     let restore_handler = |incoming: Incoming<TrashRestoreV1>, _d| {
         let (emitter, storage, serial) = (&emitter, &storage, &serial);
@@ -351,6 +487,14 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
             handle_trash_restore(&incoming.envelope, incoming.payload, emitter, storage).await
         }
     };
+    let consume_restore = run_consumer_gated(
+        restore_consumer,
+        &restore_store,
+        restore_handler,
+        shutdown.clone(),
+        1,
+        runtime.pause_gate(),
+    );
     let purge_store = MemoryProcessedStore::default();
     let purge_handler = |incoming: Incoming<TrashPurgeV1>, _d| {
         let (emitter, storage, serial) = (&emitter, &storage, &serial);
@@ -359,6 +503,14 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
             handle_trash_purge(&incoming.envelope, incoming.payload, emitter, storage).await
         }
     };
+    let consume_purge = run_consumer_gated(
+        purge_consumer,
+        &purge_store,
+        purge_handler,
+        shutdown.clone(),
+        1,
+        runtime.pause_gate(),
+    );
     let auto_purge = async {
         let mut tick = tokio::time::interval(AUTO_PURGE_INTERVAL);
         loop {
@@ -372,57 +524,32 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
             let _guard = serial.lock().await;
             match trash::auto_purge(&storage, &emitter, days, trash::now_secs()).await {
                 Ok(0) => {}
-                Ok(n) => tracing::info!(purged = n, days = days, "trash auto-purge"),
+                Ok(n) => tracing::info!(purged = n, days, "trash auto-purge"),
                 Err(e) => tracing::warn!(error = %e, "trash auto-purge failed; will retry"),
             }
         }
     };
+    match trash::migrate_legacy(&storage) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(entries = n, "trash index migrated from sort markers"),
+        Err(e) => tracing::warn!(error = %e, "trash index migration failed"),
+    }
 
-    let verify = run_consumer_gated(
-        verify_consumer,
-        &verify_store,
-        verify_handler,
-        shutdown.clone(),
-        1,
-        gate.clone(),
-    );
-    let resolve = run_consumer_gated(
-        resolve_consumer,
-        &resolve_store,
-        resolve_handler,
-        shutdown.clone(),
-        1,
-        gate.clone(),
-    );
-    let restore = run_consumer_gated(
-        restore_consumer,
-        &restore_store,
-        restore_handler,
-        shutdown.clone(),
-        1,
-        gate.clone(),
-    );
-    let purge = run_consumer_gated(
-        purge_consumer,
-        &purge_store,
-        purge_handler,
-        shutdown.clone(),
-        1,
-        gate,
-    );
-    let (v, r, t, p, (), shut) = tokio::join!(
-        verify,
-        resolve,
-        restore,
-        purge,
+    let (res, res_assign, res_resolve, res_restore, res_purge, (), shut) = tokio::join!(
+        consume,
+        consume_assign,
+        consume_resolve,
+        consume_restore,
+        consume_purge,
         auto_purge,
         runtime.run_until_shutdown()
     );
     for (name, res) in [
-        ("verify.completed", v),
-        ("duplicate.resolve", r),
-        ("trash.restore", t),
-        ("trash.purge", p),
+        ("verify.completed", res),
+        ("sort.assign", res_assign),
+        ("duplicate.resolve", res_resolve),
+        ("trash.restore", res_restore),
+        ("trash.purge", res_purge),
     ] {
         if let Err(e) = res {
             tracing::error!(consumer = name, error = %e, "consumer ended");
@@ -671,5 +798,94 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fx.cache.snapshot().resolve("neue band"), Some("Neue Band"));
+    }
+
+    fn added_event(name: &str, key: &str) -> (Envelope, ArtistAddedV1) {
+        let added: ArtistAddedV1 = serde_json::from_value(json!({
+            "name": name, "match_key": key, "source": "import"
+        }))
+        .unwrap();
+        let env = build_envelope(
+            &added,
+            &Source::new("catalog", "test").unwrap(),
+            &EventContext::default(),
+        )
+        .unwrap();
+        (env, added)
+    }
+
+    #[tokio::test]
+    async fn new_artist_suggests_unorganized_video_without_moving_it() {
+        let fx = fixture();
+        let em = MemoryEmitter::new();
+        let q = MockQueryClient::new();
+        fx.handle(&verify_event("Neue Band Lied.mkv", false), &q, &em)
+            .await
+            .unwrap();
+        assert!(fx.exists("library/_Unsortiert/Neue Band Lied.mp4"));
+        let before = em.sent().len();
+
+        let (env, added) = added_event("Neue Band", "neue band");
+        handle_artist_added(&env, added, &em, &fx.storage, &fx.cfg, &fx.cache)
+            .await
+            .unwrap();
+        let new = &em.sent()[before..];
+        assert_eq!(new.len(), 1);
+        let SortEvent::Suggested(s) = &new[0].event else {
+            panic!("{:?}", new[0])
+        };
+        assert_eq!(s.video_id.0.to_string(), VID);
+        assert_eq!(
+            s.proposed_path.as_ref().map(|p| p.to_string()).as_deref(),
+            Some("library/mno/Neue Band/Lied.mp4")
+        );
+        assert_eq!(new[0].causation_id, env.id);
+        assert!(fx.exists("library/_Unsortiert/Neue Band Lied.mp4"));
+        assert_eq!(fx.cache.snapshot().resolve("neue band"), Some("Neue Band"));
+    }
+
+    #[tokio::test]
+    async fn suggestions_can_be_disabled() {
+        let mut fx = fixture();
+        let em = MemoryEmitter::new();
+        let q = MockQueryClient::new();
+        fx.handle(&verify_event("Neue Band Lied.mkv", false), &q, &em)
+            .await
+            .unwrap();
+        fx.cfg.suggest_on_new_artist = false;
+        let before = em.sent().len();
+        let (env, added) = added_event("Neue Band", "neue band");
+        handle_artist_added(&env, added, &em, &fx.storage, &fx.cfg, &fx.cache)
+            .await
+            .unwrap();
+        assert_eq!(em.sent().len(), before);
+        assert!(fx.cache.snapshot().resolve("neue band").is_some());
+    }
+
+    #[tokio::test]
+    async fn assign_command_moves_file_and_registers_new_artist() {
+        let fx = fixture();
+        let em = MemoryEmitter::new();
+        let q = MockQueryClient::new();
+        fx.handle(&verify_event("Irgendwas.mkv", false), &q, &em)
+            .await
+            .unwrap();
+        let cmd: SortAssignV1 = serde_json::from_value(json!({
+            "video_id": VID, "artist": "Neue Band", "title": "Lied", "requested_by": "admin"
+        }))
+        .unwrap();
+        let env = build_envelope(
+            &cmd,
+            &Source::new("catalog", "test").unwrap(),
+            &EventContext::for_video(&cmd.video_id),
+        )
+        .unwrap();
+        handle_assign(&env, cmd, &em, &fx.storage, &fx.cfg, &fx.cache)
+            .await
+            .unwrap();
+        assert!(fx.exists("library/mno/Neue Band/Lied.mp4"));
+        assert!(!fx.exists("library/_Unsortiert/Irgendwas.mp4"));
+        assert_eq!(fx.cache.snapshot().resolve("neue band"), Some("Neue Band"));
+        assert_eq!(&types(&em)[2..], ["artist.added", "sort.completed"]);
     }
 }
