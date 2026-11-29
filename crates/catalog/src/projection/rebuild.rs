@@ -4,6 +4,7 @@ use rusqlite::Connection;
 
 use super::{ProjectionError, envelope_from, project};
 use crate::db::events::EventRecord;
+use crate::naming::Naming;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RebuildStats {
@@ -27,7 +28,10 @@ const TABLES: &[&str] = &[
 ];
 
 /// Leert die Fachtabellen und spielt alle gespeicherten Events in einer Transaktion neu ein.
-pub fn rebuild(conn: &mut Connection) -> Result<RebuildStats, ProjectionError> {
+///
+/// Alias-Schlüssel werden nach den **aktuellen** Regeln in `naming` neu berechnet (konsistent
+/// mit dem Sorter); nach einer Änderung der Match-Regeln erzeugt ein Neuaufbau also neue Schlüssel.
+pub fn rebuild(conn: &mut Connection, naming: &Naming) -> Result<RebuildStats, ProjectionError> {
     let tx = conn.transaction()?;
     for t in TABLES {
         let exists: bool = tx.query_row(
@@ -63,7 +67,7 @@ pub fn rebuild(conn: &mut Connection) -> Result<RebuildStats, ProjectionError> {
     for rec in &records {
         stats.events += 1;
         match envelope_from(rec) {
-            Ok(env) => project(&tx, &env)?,
+            Ok(env) => project(&tx, &env, naming)?,
             Err(e) => {
                 tracing::warn!(event = %rec.id, error = %e, "cannot project stored event");
                 stats.skipped += 1;

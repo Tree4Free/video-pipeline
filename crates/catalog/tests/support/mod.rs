@@ -106,6 +106,7 @@ pub struct TestApp {
     pub publisher: Arc<MockPublisher>,
     pub services: Arc<vp_catalog::live::services::ServiceRegistry>,
     pub progress: Arc<vp_catalog::live::progress::LiveProgress>,
+    pub naming: vp_catalog::naming::SharedNaming,
     _thumb_dir: tempfile::TempDir,
 }
 
@@ -197,6 +198,7 @@ fn build_app(
         readers.clone(),
         live_clock,
     ));
+    let naming = vp_catalog::naming::SharedNaming::default();
     let state = AppState {
         readers,
         auth: Arc::new(auth),
@@ -211,6 +213,7 @@ fn build_app(
         services: services.clone(),
         commands: commands.unwrap_or_else(|| publisher.clone()),
         idempotency: Arc::default(),
+        naming: naming.clone(),
     };
     TestApp {
         router: api::router(state, web_dir),
@@ -220,6 +223,7 @@ fn build_app(
         publisher,
         services,
         progress,
+        naming,
         _thumb_dir: thumb_dir,
     }
 }

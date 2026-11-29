@@ -13,7 +13,9 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Some(Command::HashPassword) => return server::hash_password_from_stdin(),
-        Some(Command::Rebuild) => return server::rebuild_from_cli(&cli.server.db),
+        Some(Command::Rebuild { sorter_config }) => {
+            return server::rebuild_from_cli(&cli.server.db, sorter_config.as_deref());
+        }
         None => {}
     }
     vp_common::telemetry::init("catalog")?;

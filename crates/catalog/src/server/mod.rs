@@ -16,9 +16,12 @@ use crate::db;
 use crate::db::videos::StuckPolicy;
 use crate::live::progress::LiveProgress;
 use crate::live::services::ServiceRegistry;
+use crate::naming::{Naming, SharedNaming};
 use crate::thumbnails::{FfmpegExtractor, ThumbnailService};
 use config::ServerConfig;
 use tokio_util::sync::CancellationToken;
+use vp_common::config::ConfigWatch;
+use vp_common::generated::SorterConfig;
 use vp_common::paths::StorageRoot;
 
 /// Erzeugt einen argon2id-PHC-String aus dem Passwort (ohne Zeilenende).
@@ -73,6 +76,14 @@ pub async fn run(
         config.service_offline_factor,
     ));
     let progress = Arc::new(LiveProgress::new(readers.clone(), clock));
+    // Sorter rules for alias keys and letter groups: defaults, then the configured values.
+    let naming = SharedNaming::default();
+    if let Some(js) = &js {
+        naming.follow(
+            ConfigWatch::<SorterConfig>::start(js.clone()).await?,
+            shutdown.clone(),
+        );
+    }
     let state = AppState {
         readers: readers.clone(),
         auth: Arc::new(auth),
@@ -90,15 +101,16 @@ pub async fn run(
         stuck_policy: Arc::new(StuckPolicy::default()),
         progress: progress.clone(),
         services: services.clone(),
+        naming: naming.clone(),
     };
     if !config.web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %config.web_dir.display(), "web UI not found; serving API only");
     }
     // Event-Konsum und Projektion (ohne NATS bleibt die HTTP-API nutzbar).
     let consumer = js.map(|js| {
-        let (w, t) = (writer.clone(), shutdown.clone());
+        let (w, n, t) = (writer.clone(), naming.clone(), shutdown.clone());
         tokio::spawn(async move {
-            if let Err(e) = crate::projection::consumer::run(js, w, t).await {
+            if let Err(e) = crate::projection::consumer::run(js, w, n, t).await {
                 tracing::error!(error = %e, "event consumer stopped");
             }
         })
@@ -148,12 +160,27 @@ pub async fn run(
     Ok(())
 }
 
-/// `vp-catalog rebuild`: Fachtabellen aus `events` neu aufbauen.
-pub fn rebuild_from_cli(db_path: &std::path::Path) -> anyhow::Result<()> {
+/// `vp-catalog rebuild`: Fachtabellen aus `events` neu aufbauen. Ohne `sorter_config` gelten
+/// die Default-Regeln des Sorters, sonst die Regeln aus der JSON-Datei (Defaults überlagert).
+pub fn rebuild_from_cli(
+    db_path: &std::path::Path,
+    sorter_config: Option<&std::path::Path>,
+) -> anyhow::Result<()> {
+    let naming = match sorter_config {
+        None => Naming::default(),
+        Some(path) => {
+            let raw =
+                std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+            let cfg = vp_common::config::effective_config::<SorterConfig>(Some(&raw))
+                .with_context(|| format!("invalid sorter config {}", path.display()))?;
+            Naming::from(&cfg)
+        }
+    };
     let (writer, _readers) =
         db::open(db_path, 1).with_context(|| format!("cannot open {}", db_path.display()))?;
-    let stats = writer.call_blocking(|conn| {
-        crate::projection::rebuild::rebuild(conn).map_err(|e| db::DbError::Task(e.to_string()))
+    let stats = writer.call_blocking(move |conn| {
+        crate::projection::rebuild::rebuild(conn, &naming)
+            .map_err(|e| db::DbError::Task(e.to_string()))
     })?;
     println!(
         "rebuilt from {} events ({} skipped)",

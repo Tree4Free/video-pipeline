@@ -55,7 +55,12 @@ fn start(
     tokio::task::JoinHandle<anyhow::Result<()>>,
 ) {
     let token = CancellationToken::new();
-    let h = tokio::spawn(consumer::run(js.clone(), writer.clone(), token.clone()));
+    let h = tokio::spawn(consumer::run(
+        js.clone(),
+        writer.clone(),
+        Default::default(),
+        token.clone(),
+    ));
     (token, h)
 }
 

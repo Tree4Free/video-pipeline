@@ -5,9 +5,11 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use vp_catalog::db::videos::{self, VideoStatus as S};
 use vp_catalog::db::{artists, migrations, sort_info, trash};
+use vp_catalog::naming::Naming;
 use vp_catalog::projection::rebuild::rebuild;
 use vp_catalog::projection::{Outcome, apply};
-use vp_common::generated::Envelope;
+use vp_common::generated::{Envelope, SorterConfig};
+use vp_common::naming::{MatchConfig, fold};
 
 const VID: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
 const TRASH: &str = "01JD80A2B4C6D8E0F1G3H5J7K9";
@@ -49,7 +51,7 @@ impl Fx {
 
     fn send(&mut self, ty: &str, f: impl FnOnce(&mut Value)) -> Outcome {
         let e = self.env(ty, f);
-        apply(&self.conn, &e).unwrap()
+        apply(&self.conn, &e, &Naming::default()).unwrap()
     }
 
     fn put(&mut self, ty: &str) {
@@ -134,6 +136,45 @@ fn artist_added_with_aliases() {
         artists::aliases(&fx.conn, a.id).unwrap(),
         ["l. muster", "lena"]
     );
+}
+
+/// Alias keys follow the configured sorter rules, identical to `vp_common::naming::fold`.
+#[test]
+fn alias_keys_use_configured_naming() {
+    let cfg: SorterConfig = serde_json::from_value(json!({
+        "ignore_leading_articles": true,
+        "match": { "ignore_accents": false, "case_insensitive": true, "word_boundary": true }
+    }))
+    .unwrap();
+    let naming = Naming::from(&cfg);
+    assert_ne!(naming, Naming::default());
+    let mut fx = Fx::new();
+    let aliases = ["L. Muster", "Léna", "ÄÖ Ünd"];
+    let e = fx.env("artist.added", |d| d["aliases"] = json!(aliases));
+    apply(&fx.conn, &e, &naming).unwrap();
+    let a = fx.artist("Lena Muster").unwrap();
+    let expected: Vec<String> = aliases
+        .iter()
+        .map(|s| fold(s, MatchConfig::from(&cfg)))
+        .collect();
+    let mut stored = artists::aliases(&fx.conn, a.id).unwrap();
+    let mut expected_sorted = expected.clone();
+    stored.sort();
+    expected_sorted.sort();
+    assert_eq!(stored, expected_sorted);
+    assert!(
+        stored.contains(&"léna".to_string()),
+        "accents kept: {stored:?}"
+    );
+    // Defaults would have folded the accent away.
+    assert_ne!(stored, {
+        let mut d: Vec<String> = aliases
+            .iter()
+            .map(|s| fold(s, MatchConfig::default()))
+            .collect();
+        d.sort();
+        d
+    });
 }
 
 #[test]
@@ -326,9 +367,15 @@ fn duplicate_delivery_changes_nothing() {
     let mut fx = Fx::new();
     fx.up_to_verified();
     let e = fx.env("artist.added", |_| {});
-    assert_eq!(apply(&fx.conn, &e).unwrap(), Outcome::Stored);
+    assert_eq!(
+        apply(&fx.conn, &e, &Naming::default()).unwrap(),
+        Outcome::Stored
+    );
     let before = fx.dump();
-    assert_eq!(apply(&fx.conn, &e).unwrap(), Outcome::Duplicate);
+    assert_eq!(
+        apply(&fx.conn, &e, &Naming::default()).unwrap(),
+        Outcome::Duplicate
+    );
     assert_eq!(fx.dump(), before);
 }
 
@@ -356,9 +403,9 @@ fn rebuild_reproduces_sorting_tables() {
     });
     let before = fx.dump();
     assert!(before.iter().all(|t| !t.is_empty()), "{before:?}");
-    rebuild(&mut fx.conn).unwrap();
+    rebuild(&mut fx.conn, &Naming::default()).unwrap();
     assert_eq!(fx.dump(), before);
-    rebuild(&mut fx.conn).unwrap();
+    rebuild(&mut fx.conn, &Naming::default()).unwrap();
     assert_eq!(fx.dump(), before);
 }
 

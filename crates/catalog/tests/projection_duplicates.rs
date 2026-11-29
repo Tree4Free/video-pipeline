@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use vp_catalog::db::duplicates::{self as dups, DuplicateStatus as D};
 use vp_catalog::db::migrations;
 use vp_catalog::db::videos::{self, VideoStatus as S};
+use vp_catalog::naming::Naming;
 use vp_catalog::projection::rebuild::rebuild;
 use vp_catalog::projection::{Outcome, apply};
 use vp_common::generated::Envelope;
@@ -51,7 +52,7 @@ impl Fx {
 
     fn send(&mut self, ty: &str, f: impl FnOnce(&mut Value)) -> Outcome {
         let e = self.env(ty, f);
-        apply(&self.conn, &e).unwrap()
+        apply(&self.conn, &e, &Naming::default()).unwrap()
     }
 
     fn put(&mut self, ty: &str) {
@@ -231,8 +232,14 @@ fn redelivery_and_same_content_are_idempotent() {
     let mut fx = Fx::new();
     fx.up_to_hashed();
     let e = fx.env("video.duplicate_detected", |_| {});
-    assert_eq!(apply(&fx.conn, &e).unwrap(), Outcome::Stored);
-    assert_eq!(apply(&fx.conn, &e).unwrap(), Outcome::Duplicate);
+    assert_eq!(
+        apply(&fx.conn, &e, &Naming::default()).unwrap(),
+        Outcome::Stored
+    );
+    assert_eq!(
+        apply(&fx.conn, &e, &Naming::default()).unwrap(),
+        Outcome::Duplicate
+    );
     // Same content under a new event id.
     fx.put("video.duplicate_detected");
     assert_eq!(fx.cases().len(), 1);
@@ -240,9 +247,15 @@ fn redelivery_and_same_content_are_idempotent() {
     let r = fx.env("duplicate.resolve", |d| {
         d["action"] = json!("not_duplicate")
     });
-    assert_eq!(apply(&fx.conn, &r).unwrap(), Outcome::Stored);
+    assert_eq!(
+        apply(&fx.conn, &r, &Naming::default()).unwrap(),
+        Outcome::Stored
+    );
     let after_first = fx.dump();
-    assert_eq!(apply(&fx.conn, &r).unwrap(), Outcome::Duplicate);
+    assert_eq!(
+        apply(&fx.conn, &r, &Naming::default()).unwrap(),
+        Outcome::Duplicate
+    );
     fx.resolve("not_duplicate"); // new id, no open case left
     assert_eq!(fx.dump(), after_first);
     assert_eq!(fx.exceptions().len(), 1);
@@ -300,7 +313,7 @@ fn rebuild_reproduces_tables() {
     fx.resolve("not_duplicate");
     let before = fx.dump();
     assert!(!before[0].is_empty() && !before[1].is_empty());
-    let stats = rebuild(&mut fx.conn).unwrap();
+    let stats = rebuild(&mut fx.conn, &Naming::default()).unwrap();
     assert_eq!(stats.skipped, 0);
     assert_eq!(fx.dump(), before);
 }
