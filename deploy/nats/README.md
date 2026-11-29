@@ -28,8 +28,8 @@ Ein Benutzer pro Service. Die Rechte folgen dem Event-Katalog (Design-Doc 4.3, m
 | `hash-worker` | `vp.video.hashed`, `vp.video.rejected` (`HASH_FAILED`) | Work-Queue `VP_HASH` (`vp.hash.requested`) |
 | `matcher` | `vp.match.completed`; fragt `vp.catalog.hashes.export` | `vp.video.hashed`, `vp.sort.{completed,unorganized}`, `vp.duplicate.resolve` |
 | `encoder` | `vp.video.rejected`, `vp.encode.{started,progress,completed,failed}`, `vp.verify.{completed,failed}`; fragt `vp.catalog.video.get` | Work-Queue `VP_ENCODE` (`vp.encode.requested.<profil>`) |
-| `sorter` | `vp.sort.{completed,unorganized,failed,suggested}`, `vp.artist.{added,renamed,merged,prerun_completed}`, `vp.trash.{added,restored,purged}`; fragt `vp.catalog.{video.get,artists.list}` | `vp.verify.*`, `vp.artist.{added,renamed,merged,prerun,import}`, `vp.sort.assign`, `vp.trash.{purge,restore}`, `vp.duplicate.resolve` |
-| `catalog` | `vp.encode.requested.*`, `vp.artist.{added,renamed,merged,prerun,import}`, `vp.sort.assign`, `vp.trash.*`, `vp.duplicate.resolve`, `vp.job.{retry,cancel}`, `vp.config.changed`, `vp.service.{pause,resume}`; schreibt KV `vp-config` | gesamter Stream `VP_EVENTS`; Core: `vp.service.heartbeat`, `vp.encode.progress`; beantwortet `vp.catalog.>` |
+| `sorter` | `vp.sort.{completed,unorganized,failed,suggested}`, `vp.artist.{added,renamed,merged,prerun_completed}`, `vp.trash.{added,restored,purged}`; fragt `vp.catalog.{video.get,artists.list}` | `vp.verify.*`, `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed,prerun,import}`, `vp.sort.assign`, `vp.trash.{purge,restore}`, `vp.duplicate.resolve` |
+| `catalog` | `vp.encode.requested.*`, `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed,prerun,import}`, `vp.sort.assign`, `vp.trash.*`, `vp.duplicate.resolve`, `vp.job.{retry,cancel}`, `vp.config.changed`, `vp.service.{pause,resume}`; schreibt KV `vp-config` | gesamter Stream `VP_EVENTS`; Core: `vp.service.heartbeat`, `vp.encode.progress`; beantwortet `vp.catalog.>` |
 | `admin` | alles im Konto `VP` (nats-CLI, Backups #48, Fehlersuche) | alles |
 | `sys` | Systemkonto | – |
 

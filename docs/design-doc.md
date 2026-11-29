@@ -224,6 +224,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.library.moved` | Event | Sorter | Catalog (`videos.stored_path` und `sort_info` nachziehen) |
 | `vp.sort.suggested` | Event | Sorter | Catalog, UI |
 | `vp.artist.added` / `.renamed` / `.merged` | Event | Sorter, Catalog | Sorter, Catalog |
+| `vp.artist.removed` / `.alias_added` / `.alias_removed` | Event | Catalog | Catalog, Sorter |
 | `vp.sort.assign` | Command | UI | Sorter |
 | `vp.artist.prerun` / `vp.artist.import` | Command | UI | Sorter |
 | `vp.artist.prerun_completed` | Event | Sorter | Catalog, UI |

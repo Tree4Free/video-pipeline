@@ -855,7 +855,7 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
         '501':
-          description: Subject `vp.reject.trash` ist noch nicht verfügbar (#62)
+          description: Subject `vp.reject.trash` ist noch nicht verfügbar (#149)
           content:
             application/problem+json:
               schema:
@@ -1152,7 +1152,6 @@ paths:
       x-nats-event:
         subject: vp.artist.removed
         schema: schemas/events/artist.removed.v1.schema.json
-      x-nats-pending: '#62'
       parameters:
         - $ref: '#/components/parameters/ArtistId'
       responses:
@@ -1178,7 +1177,6 @@ paths:
       x-nats-event:
         subject: vp.artist.alias_added
         schema: schemas/events/artist.alias_added.v1.schema.json
-      x-nats-pending: '#62'
       parameters:
         - $ref: '#/components/parameters/ArtistId'
       requestBody:
@@ -1213,7 +1211,6 @@ paths:
       x-nats-event:
         subject: vp.artist.alias_removed
         schema: schemas/events/artist.alias_removed.v1.schema.json
-      x-nats-pending: '#62'
       parameters:
         - $ref: '#/components/parameters/ArtistId'
         - name: alias
@@ -1881,7 +1878,7 @@ components:
             $ref: '#/components/schemas/Problem'
 
     NotImplemented:
-      description: Noch nicht verfügbar (wartet auf ein fehlendes NATS-Subject, #62)
+      description: Noch nicht verfügbar (Umsetzung steht aus, z. B. #149, #157)
       content:
         application/problem+json:
           schema:
