@@ -274,6 +274,14 @@ impl Message for TrashRestoreV1 {
     const STREAM: Option<&'static str> = Some("VP_EVENTS");
 }
 
+impl Message for RejectTrashV1 {
+    const TYPE: &'static str = "reject.trash";
+    const VERSION: u32 = 1;
+    const SUBJECT: &'static str = "vp.reject.trash";
+    const KIND: MessageKind = MessageKind::Command;
+    const STREAM: Option<&'static str> = Some("VP_EVENTS");
+}
+
 impl Message for JobRetryV1 {
     const TYPE: &'static str = "job.retry";
     const VERSION: u32 = 1;
@@ -705,6 +713,16 @@ pub const CATALOG: &[CatalogEntry] = &[
         example: "examples/trash.restore.v1.json",
     },
     CatalogEntry {
+        subject: "vp.reject.trash",
+        r#type: "reject.trash",
+        version: 1,
+        kind: MessageKind::Command,
+        stream: Some("VP_EVENTS"),
+        persistent: true,
+        schema: "commands/reject.trash.v1.schema.json",
+        example: "examples/reject.trash.v1.json",
+    },
+    CatalogEntry {
         subject: "vp.job.retry",
         r#type: "job.retry",
         version: 1,
@@ -866,6 +884,7 @@ pub fn roundtrip_payload(
         ("trash.restore", 1) => {
             serde_json::to_value(serde_json::from_value::<TrashRestoreV1>(data)?)
         }
+        ("reject.trash", 1) => serde_json::to_value(serde_json::from_value::<RejectTrashV1>(data)?),
         ("job.retry", 1) => serde_json::to_value(serde_json::from_value::<JobRetryV1>(data)?),
         ("job.cancel", 1) => serde_json::to_value(serde_json::from_value::<JobCancelV1>(data)?),
         ("service.pause", 1) => {

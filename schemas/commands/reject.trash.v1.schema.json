@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.reject.trash",
+  "description": "Reject aus der UI in den Papierkorb verschieben (Design-Doc 7.4, Art `reject`).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "path",
+    "requested_by"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json",
+      "description": "Video-ID des Rejects (Ordner rejected/<video_id>/)."
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Logischer Pfad der abgewiesenen Datei unter rejected/, wie in vp.video.rejected."
+    },
+    "requested_by": {
+      "$ref": "../defs/user-name.schema.json",
+      "description": "Benutzer, der den Command in der UI ausgelöst hat."
+    }
+  }
+}

@@ -59,7 +59,7 @@ Die Services legen Streams und Consumer beim Start idempotent selbst an (`common
 
 | Name | Subjects | Aufbewahrung | Limits |
 |---|---|---|---|
-| `VP_EVENTS` | alle persistenten Events und Commands: `vp.file.>`, `vp.video.>`, `vp.match.>`, `vp.encode.{started,completed,failed}`, `vp.verify.>`, `vp.sort.>`, `vp.artist.>`, `vp.library.>`, `vp.trash.>`, `vp.duplicate.>`, `vp.job.>`, `vp.config.>`, `vp.service.{pause,resume}` | `limits`, ältestes verwerfen, Löschen einzelner Nachrichten gesperrt | 10 GiB, 4 MB je Nachricht |
+| `VP_EVENTS` | alle persistenten Events und Commands: `vp.file.>`, `vp.video.>`, `vp.match.>`, `vp.encode.{started,completed,failed}`, `vp.verify.>`, `vp.sort.>`, `vp.artist.>`, `vp.library.>`, `vp.reject.>`, `vp.trash.>`, `vp.duplicate.>`, `vp.job.>`, `vp.config.>`, `vp.service.{pause,resume}` | `limits`, ältestes verwerfen, Löschen einzelner Nachrichten gesperrt | 10 GiB, 4 MB je Nachricht |
 | `VP_HASH` | `vp.hash.requested` | `workqueue` (Nachricht weg nach Ack) | 1 GiB |
 | `VP_ENCODE` | `vp.encode.requested.*` (ein Subject je Profil) | `workqueue` | 1 GiB |
 | KV `vp-config` (Stream `KV_vp-config`) | `$KV.vp-config.<service>` | 64 Versionen je Schlüssel, `allow_direct` | 64 MiB |

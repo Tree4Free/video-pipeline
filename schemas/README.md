@@ -84,6 +84,7 @@ Der Catalog schreibt zusätzlich alle Subjects aus `VP_EVENTS` ins Event-Log; di
 | `vp.trash.purged` | Event | [`events/trash.purged.v1.schema.json`](events/trash.purged.v1.schema.json) | sorter, catalog | catalog | ja (VP_EVENTS) |
 | `vp.trash.purge` | Command | [`commands/trash.purge.v1.schema.json`](commands/trash.purge.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |
 | `vp.trash.restore` | Command | [`commands/trash.restore.v1.schema.json`](commands/trash.restore.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |
+| `vp.reject.trash` | Command | [`commands/reject.trash.v1.schema.json`](commands/reject.trash.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |
 | `vp.job.retry` | Command | [`commands/job.retry.v1.schema.json`](commands/job.retry.v1.schema.json) | catalog | analyzer, hash-worker, matcher, encoder, sorter | ja (VP_EVENTS) |
 | `vp.job.cancel` | Command | [`commands/job.cancel.v1.schema.json`](commands/job.cancel.v1.schema.json) | catalog | analyzer, hash-worker, matcher, encoder, sorter | ja (VP_EVENTS) |
 | `vp.service.pause` | Command | [`commands/service.pause.v1.schema.json`](commands/service.pause.v1.schema.json) | catalog | analyzer, hash-worker, matcher, encoder, sorter | ja (VP_EVENTS) |
