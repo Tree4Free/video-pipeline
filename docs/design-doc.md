@@ -227,7 +227,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.sort.assign` | Command | UI | Sorter |
 | `vp.artist.prerun` / `vp.artist.import` | Command | UI | Sorter |
 | `vp.artist.prerun_completed` | Event | Sorter | Catalog, UI |
-| `vp.trash.added` / `.restored` / `.purged` | Event | Sorter, Catalog | Catalog, UI |
+| `vp.trash.added` / `.restored` / `.purged` | Event | Sorter, Catalog | Catalog, UI; `.added` zusätzlich Matcher (entfernt Hashes verworfener Duplikate, #136) |
 | `vp.trash.purge` / `vp.trash.restore` | Command | UI | Sorter |
 | `vp.reject.trash` | Command | UI → Catalog | Sorter |
 | `vp.duplicate.resolve` | Command | UI → Catalog | Catalog, Analyzer, Sorter, Matcher (Ausnahmeliste) |
