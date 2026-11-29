@@ -293,6 +293,7 @@ async fn parent_folder_hint() {
         panic!()
     };
     assert_eq!(c.rule, SortRule::ParentFolder);
+    assert_valid(&em.sent());
 }
 
 #[tokio::test]
