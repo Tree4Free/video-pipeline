@@ -1,0 +1,9 @@
+{
+  "inbox": {
+    "stability_period_s": 2,
+    "full_scan_interval_s": 10
+  },
+  "probe": {
+    "min_duration_s": 2
+  }
+}
