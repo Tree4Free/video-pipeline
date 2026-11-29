@@ -25,6 +25,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 ulid = { workspace = true }
 serde_json = { workspace = true }
+tokio-util = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

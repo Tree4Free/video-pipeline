@@ -480,8 +480,8 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
             title: title.clone(),
             rule: match rule {
                 naming::Rule::Separator => SortRule::Separator,
-                // Der Elternordner wird über die Künstlerliste aufgelöst.
-                naming::Rule::ArtistList | naming::Rule::ParentFolder => SortRule::ArtistList,
+                naming::Rule::ArtistList => SortRule::ArtistList,
+                naming::Rule::ParentFolder => SortRule::ParentFolder,
             },
             add_artist_match_key: (*new_artist && cfg.auto_add_artists_from_separator)
                 .then(|| naming::fold(artist, cfg.matching)),

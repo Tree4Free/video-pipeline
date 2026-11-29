@@ -7,3 +7,7 @@
 pub mod naming;
 
 pub mod library;
+
+pub mod artists_cache;
+pub mod emit;
+pub mod service;
