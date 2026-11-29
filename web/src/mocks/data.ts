@@ -111,12 +111,112 @@ const video = (
 export const videos: Schemas['VideoSummary'][] = [
   video(4711, 'Lena Muster - Sommerlied.mkv', 'ENCODING'),
   video(4712, 'Max Beispiel - Nachtfahrt.mp4', 'HASHED'),
-  video(4713, 'Unbekannt - Clip.avi', 'UNORGANIZED')
+  video(4713, 'Unbekannt - Clip.avi', 'UNORGANIZED'),
+  {
+    ...video(4714, 'Lena Muster - Winterlied.mkv', 'STORED'),
+    artist: { id: 1, name: 'Lena Muster' },
+    stored_path: 'library/jkl/Lena Muster/Winterlied.mkv',
+    duration_s: 215,
+    width: 1920,
+    height: 1080,
+    video_codec: 'av1',
+    size_bytes: 310_000_000,
+    src_size_bytes: 1_200_000_000
+  },
+  { ...video(4715, 'Max Beispiel - Regen.mp4', 'ENCODE_QUEUED'), stalled: true },
+  video(4716, 'Max Beispiel - Regen (besser).mp4', 'DUPLICATE'),
+  video(4717, 'defekt.mkv', 'REJECTED'),
+  video(4718, 'Lena Muster - Sommerlied (alt).mkv', 'REPLACED'),
+  video(4719, 'Max Beispiel - Sonnenuntergang.mkv', 'HASH_QUEUED'),
+  video(4720, 'Unbekannt - Mitschnitt.ts', 'PROBED')
 ];
 
 const page = { next_cursor: null };
 
 export const videoPage: Schemas['VideoPage'] = { ...page, total: videos.length, items: videos };
+
+const probeInfo = (over: Schemas['ProbeInfo'] = {}): Schemas['ProbeInfo'] => ({
+  container: 'matroska',
+  video_codec: 'h264',
+  audio_codecs: ['aac'],
+  size_bytes: 1_200_000_000,
+  bitrate: 8_000_000,
+  width: 1920,
+  height: 1080,
+  fps: 25,
+  bit_depth: 8,
+  hdr: null,
+  duration_s: 215,
+  ...over
+});
+
+/** 26 chars: 20 fixed + 4-digit video id + 2-digit event number. */
+const eventId = (video: number, n: number) =>
+  `01JD7X3K9V5T2M8Q4R6W${String(video).padStart(4, '0')}${String(n).padStart(2, '0')}`;
+
+export const videoDetail = (id: number): Schemas['VideoDetail'] | undefined => {
+  const v = videos.find((x) => x.id === id);
+  if (!v) return undefined;
+  const done = v.status === 'STORED';
+  return {
+    id: v.id,
+    correlation_id: v.correlation_id,
+    original_name: v.original_name,
+    origin: 'manual',
+    status: v.status,
+    ...(v.stalled ? { stalled: true } : {}),
+    status_since: '2026-11-23T17:30:00Z',
+    stored_path: v.stored_path ?? null,
+    replaces: id === 4716 ? 4715 : null,
+    replaced_by: id === 4715 ? 4716 : null,
+    sha256_original: 'a'.repeat(64),
+    sha256_stored: done ? 'b'.repeat(64) : null,
+    source: probeInfo(),
+    result: done ? probeInfo({ video_codec: 'av1', size_bytes: 310_000_000 }) : null,
+    encode: done
+      ? { profile: 'av1-svt-essential', encoded_on: 'encoder@macmini', encode_seconds: 1840 }
+      : null,
+    warnings: id === 4713 ? [{ code: 'NO_AUDIO', message: 'Keine Tonspur gefunden' }] : [],
+    created_at: v.created_at,
+    updated_at: v.updated_at
+  };
+};
+
+/**
+ * Event chain with a branch:
+ * discovered → probed → hashed → match.completed → (unique → encode.requested | duplicate.found)
+ */
+export const videoEvents = (id: number): Schemas['EventEnvelope'][] => {
+  const v = videos.find((x) => x.id === id);
+  if (!v) return [];
+  const ev = (
+    n: number,
+    type: string,
+    source: string,
+    minute: number,
+    cause: number | null,
+    data: Record<string, unknown> = {}
+  ): Schemas['EventEnvelope'] => ({
+    id: eventId(id, n),
+    type,
+    version: 1,
+    source,
+    time: `2026-11-23T17:${String(minute).padStart(2, '0')}:00Z`,
+    subject: `video/${id}`,
+    correlation_id: v.correlation_id,
+    causation_id: cause === null ? null : eventId(id, cause),
+    data: { video_id: id, ...data } as never // generated type is Record<string, never>
+  });
+  return [
+    ev(1, 'video.discovered', 'analyzer@nas-01', 0, null),
+    ev(2, 'video.probed', 'analyzer@nas-01', 1, 1, { container: 'matroska' }),
+    ev(3, 'video.hashed', 'hash-worker@nas-01', 5, 2),
+    ev(4, 'match.completed', 'hash-worker@nas-01', 6, 3, { matches: 0 }),
+    ev(5, 'video.unique', 'analyzer@nas-01', 7, 4),
+    ev(6, 'encode.requested', 'analyzer@nas-01', 8, 5, { profile: 'av1-svt-essential' }),
+    ev(7, 'video.note', 'catalog@nas-01', 9, 4, { reason: 'Nebenzweig' })
+  ];
+};
 
 export const duplicatePage: Schemas['DuplicatePage'] = {
   ...page,
