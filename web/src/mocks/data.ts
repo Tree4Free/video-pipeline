@@ -135,6 +135,134 @@ const page = { next_cursor: null };
 
 export const videoPage: Schemas['VideoPage'] = { ...page, total: videos.length, items: videos };
 
+const probe = (width: number, height: number, codec: string, mb: number): Schemas['ProbeInfo'] => ({
+  container: 'matroska',
+  video_codec: codec,
+  audio_codecs: ['aac'],
+  size_bytes: mb * 1_000_000,
+  bitrate: 8_000_000,
+  width,
+  height,
+  fps: 25,
+  bit_depth: 8,
+  hdr: null,
+  duration_s: 215
+});
+
+const thresholds = {
+  distance_tolerance: 8,
+  quality_tolerance: 0.1,
+  match_percent_duplicate: 90,
+  match_percent_partial: 30,
+  candidate_min_hits: 3
+};
+
+export const duplicateDetails: Schemas['DuplicateDetail'][] = [
+  {
+    id: 1,
+    status: 'OPEN',
+    match_type: 'perceptual',
+    query_match_pct: 97.5,
+    target_match_pct: 96.1,
+    new_is_better: true,
+    new_video: videos[1]!,
+    existing_video: videos[0]!,
+    detected_at: now,
+    new_source: probe(1920, 1080, 'h264', 900),
+    existing_source: probe(1280, 720, 'h264', 400),
+    comparison: {
+      new_is_better: true,
+      criteria: [
+        {
+          name: 'resolution',
+          new_value: '1920×1080',
+          existing_value: '1280×720',
+          weight: 4,
+          winner: 'new'
+        },
+        { name: 'duration', new_value: 215, existing_value: 215, weight: 1, winner: 'equal' },
+        { name: 'bit_depth_hdr', new_value: 8, existing_value: 8, weight: 2, winner: 'equal' },
+        {
+          name: 'effective_quality',
+          new_value: 0.82,
+          existing_value: 0.64,
+          weight: 3,
+          winner: 'new'
+        },
+        {
+          name: 'audio',
+          new_value: 'aac 2.0',
+          existing_value: 'aac 2.0',
+          weight: 1,
+          winner: 'equal'
+        }
+      ]
+    },
+    thresholds,
+    matched_segments: [
+      { new_t_s: 12, existing_t_s: 12.5, distance: 3 },
+      { new_t_s: 95, existing_t_s: 96, distance: 5 }
+    ]
+  },
+  {
+    id: 2,
+    status: 'OPEN',
+    match_type: 'partial',
+    query_match_pct: 42,
+    target_match_pct: 18.5,
+    new_is_better: false,
+    new_video: videos[2]!,
+    existing_video: videos[0]!,
+    detected_at: now,
+    new_source: probe(854, 480, 'mpeg4', 120),
+    existing_source: probe(1280, 720, 'h264', 400),
+    comparison: {
+      new_is_better: false,
+      criteria: [
+        {
+          name: 'resolution',
+          new_value: '854×480',
+          existing_value: '1280×720',
+          weight: 4,
+          winner: 'existing'
+        },
+        { name: 'duration', new_value: 90, existing_value: 215, weight: 1, winner: 'existing' }
+      ]
+    },
+    thresholds,
+    matched_segments: [{ new_t_s: 30, existing_t_s: 140, distance: 6 }]
+  },
+  {
+    id: 3,
+    status: 'OPEN',
+    match_type: 'exact',
+    query_match_pct: 100,
+    target_match_pct: 100,
+    new_is_better: null,
+    new_video: videos[2]!,
+    existing_video: videos[1]!,
+    detected_at: now,
+    new_source: probe(1280, 720, 'h264', 400),
+    existing_source: probe(1280, 720, 'h264', 400),
+    comparison: null,
+    thresholds,
+    matched_segments: []
+  }
+];
+
+const toSummary = (x: Schemas['DuplicateDetail']): Schemas['DuplicateSummary'] => ({
+  id: x.id,
+  status: x.status,
+  match_type: x.match_type,
+  query_match_pct: x.query_match_pct,
+  target_match_pct: x.target_match_pct,
+  new_is_better: x.new_is_better,
+  new_video: x.new_video,
+  existing_video: x.existing_video,
+  detected_at: x.detected_at,
+  resolved_by: x.resolved_by,
+  resolved_at: x.resolved_at
+});
 const probeInfo = (over: Schemas['ProbeInfo'] = {}): Schemas['ProbeInfo'] => ({
   container: 'matroska',
   video_codec: 'h264',
@@ -220,21 +348,11 @@ export const videoEvents = (id: number): Schemas['EventEnvelope'][] => {
 
 export const duplicatePage: Schemas['DuplicatePage'] = {
   ...page,
-  total: 1,
-  items: [
-    {
-      id: 1,
-      status: 'OPEN',
-      match_type: 'perceptual',
-      query_match_pct: 97.5,
-      target_match_pct: 96.1,
-      new_is_better: true,
-      new_video: videos[1]!,
-      existing_video: videos[0]!,
-      detected_at: now
-    }
-  ]
+  total: duplicateDetails.length,
+  items: duplicateDetails.map(toSummary)
 };
+
+export { toSummary as duplicateSummary };
 
 export const rejectPage: Schemas['RejectPage'] = {
   ...page,
