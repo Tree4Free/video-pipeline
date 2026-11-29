@@ -432,8 +432,9 @@ export interface paths {
         /**
          * In den Papierkorb
          * @description Verschiebt die Datei aus `rejected/<id>/` nach `trash/<id>/` (Art `reject`,
-         *     Design-Doc 7.4); der Reject wird als `DELETED` markiert. Endgültig gelöscht wird
-         *     nur über den Papierkorb. `409`, wenn bereits bearbeitet.
+         *     Design-Doc 7.4); der Reject wird als `DELETED` markiert und bei `vp.trash.restored`
+         *     wieder geöffnet. Endgültig gelöscht wird nur über den Papierkorb. `409`, wenn bereits
+         *     bearbeitet oder ohne Video (nie ingestierte Dateien bleiben unter `rejected/`).
          */
         post: operations["trashReject"];
         delete?: never;
@@ -2188,15 +2189,6 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-            /** @description Subject `vp.reject.trash` ist noch nicht verfügbar (#62) */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             503: components["responses"]["ServiceUnavailable"];
         };
     };

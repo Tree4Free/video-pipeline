@@ -3,8 +3,9 @@
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use vp_catalog::db::rejects::{self, RejectFilter};
 use vp_catalog::db::videos::{self, VideoStatus as S};
-use vp_catalog::db::{artists, migrations, sort_info, trash};
+use vp_catalog::db::{PageRequest, artists, migrations, sort_info, trash};
 use vp_catalog::naming::Naming;
 use vp_catalog::projection::rebuild::rebuild;
 use vp_catalog::projection::{Outcome, apply};
@@ -339,6 +340,86 @@ fn trash_lifecycle_by_ulid() {
     let before = fx.dump();
     fx.put("trash.purged"); // schon wiederhergestellt: bleibt
     assert_eq!(fx.dump(), before);
+}
+
+const REJECT_PATH: &str = "rejected/01JD7W3K5Q8Z9X2M4N6P8R0T1V/original.mkv";
+
+fn reject_state(fx: &Fx) -> (Option<String>, String) {
+    let page = rejects::list(
+        &fx.conn,
+        &RejectFilter::default(),
+        PageRequest {
+            limit: 10,
+            offset: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(page.items.len(), 1);
+    (
+        page.items[0].resolved.clone(),
+        page.items[0].file_path.clone(),
+    )
+}
+
+fn trash_reject(fx: &mut Fx, original: &str) {
+    fx.send("trash.added", |d| {
+        d["kind"] = json!("reject");
+        d["original_path"] = json!(original);
+        d["path"] = json!("trash/01JD7W3K5Q8Z9X2M4N6P8R0T1V/reject/original.mkv");
+    });
+}
+
+#[test]
+fn trashed_reject_is_deleted_and_reopened_on_restore() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.put("video.rejected");
+    assert_eq!(reject_state(&fx), (None, REJECT_PATH.into()));
+    trash_reject(&mut fx, REJECT_PATH);
+    assert_eq!(
+        reject_state(&fx),
+        (Some("DELETED".into()), REJECT_PATH.into())
+    );
+    // Duplicate delivery changes nothing.
+    let before = fx.dump();
+    trash_reject(&mut fx, REJECT_PATH);
+    assert_eq!(fx.dump(), before);
+
+    fx.send("trash.restored", |d| {
+        d["path"] = json!("rejected/01JD7W3K5Q8Z9X2M4N6P8R0T1V/original (2).mkv");
+    });
+    assert_eq!(
+        reject_state(&fx),
+        (
+            None,
+            "rejected/01JD7W3K5Q8Z9X2M4N6P8R0T1V/original (2).mkv".into()
+        )
+    );
+    // Replayed restore must not touch a reject that was handled again in the meantime.
+    let id = rejects::list(
+        &fx.conn,
+        &RejectFilter::default(),
+        PageRequest {
+            limit: 1,
+            offset: 0,
+        },
+    )
+    .unwrap()
+    .items[0]
+        .id;
+    rejects::set_resolved(&fx.conn, id, rejects::RejectResolution::Retried).unwrap();
+    fx.put("trash.restored");
+    assert_eq!(reject_state(&fx).0.as_deref(), Some("RETRIED"));
+}
+
+#[test]
+fn trashed_reject_without_matching_reject_is_ignored() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.put("video.rejected");
+    trash_reject(&mut fx, "rejected/other/file.mkv");
+    assert_eq!(reject_state(&fx).0, None);
+    assert!(trash::get_by_ulid(&fx.conn, TRASH).unwrap().is_some());
 }
 
 #[test]
