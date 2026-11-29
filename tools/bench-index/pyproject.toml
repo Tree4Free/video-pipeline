@@ -1,0 +1,12 @@
+# Only tool configuration; the tool uses the installed `vp-hash-service`
+# (pip install -e 'python/hash-service[dev]').
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
