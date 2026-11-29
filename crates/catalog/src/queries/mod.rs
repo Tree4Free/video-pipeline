@@ -55,8 +55,11 @@ impl QueryError {
     /// Fehler-Header als Wertepaare (`Nats-Service-Error`, `Nats-Service-Error-Code`).
     pub fn headers(&self) -> [(&'static str, String); 2] {
         [
-            ("Nats-Service-Error", self.to_string()),
-            ("Nats-Service-Error-Code", self.code().to_string()),
+            (vp_common::nats::query::ERROR_HEADER, self.to_string()),
+            (
+                vp_common::nats::query::ERROR_CODE_HEADER,
+                self.code().to_string(),
+            ),
         ]
     }
 }
