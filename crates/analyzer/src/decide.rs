@@ -13,16 +13,16 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use vp_common::generated::{
-    AnalyzerConfigProfileRule, CatalogVideoGetRequestV1, EncodeProfile, EncodeRequestedV1,
-    Envelope, MatchCandidate, MatchCompletedV1, QualityComparison, VideoDuplicateDetectedV1,
-    VideoId, VideoUniqueV1,
+    AnalyzerConfigProfileRule, CatalogVideoGetRequestV1, DuplicateResolution, DuplicateResolveV1,
+    EncodeProfile, EncodeRequestedV1, Envelope, MatchCandidate, MatchCompletedV1,
+    QualityComparison, VideoDuplicateDetectedV1, VideoId, VideoUniqueV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{EventContext, NatsError, QueryClient, QueryError, Source, build_envelope};
 use vp_common::paths::StorageRoot;
 use vp_common::probe::{ProbeRunner, Prober};
 
-use crate::ingest::marker::{Decision, IngestMarker, Stage};
+use crate::ingest::marker::{Decision, IngestMarker, ResolutionInfo, Stage};
 use crate::ingest::{Emit, IngestError};
 use crate::profile::select_profile;
 use crate::quality::{QualityConfig, VideoQuality, compare, quality_from_media};
@@ -47,6 +47,22 @@ pub enum DecideOutcome {
     },
     /// Das Video war schon entschieden; nichts getan.
     AlreadyDecided { video_id: String },
+}
+
+/// Ergebnis von `vp.duplicate.resolve`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResolveOutcome {
+    /// Datei liegt wieder unter `work/<id>/`, `encode.requested.<profil>` gesendet.
+    Requeued {
+        video_id: String,
+        profile: String,
+        /// Nur bei `replace`: das ersetzte Bestandsvideo.
+        replaces: Option<String>,
+    },
+    /// `discard`/`defer`: nichts getan (Verwerfen erledigt der Sorter).
+    NoAction,
+    /// Das Duplikat wurde schon mit einem anderen Command aufgelöst; nichts getan.
+    AlreadyResolved,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -120,21 +136,7 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
     ) -> Result<DecideOutcome, DecideError> {
         let _serial = self.serial.lock().await;
         let id = ev.video_id.0.to_string();
-        let mut dir = self.dir("work", &id);
-        let mut m = match IngestMarker::load(&dir) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                dir = self.dir("duplicates", &id);
-                IngestMarker::load(&dir).map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::NotFound {
-                        DecideError::Permanent(format!("unbekanntes Video {id}"))
-                    } else {
-                        io_err(&dir)(e)
-                    }
-                })?
-            }
-            Err(e) => return Err(io_err(&dir)(e)),
-        };
+        let (mut dir, mut m) = self.load_marker(&id)?;
         loop {
             match m.stage {
                 Stage::Created | Stage::Moved | Stage::Ingested | Stage::Probed => {
@@ -145,7 +147,10 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
                 Stage::Rejecting | Stage::Rejected => {
                     return Err(DecideError::Permanent(format!("{id} wurde abgewiesen")));
                 }
-                Stage::EncodeRequested | Stage::DuplicateDetected => {
+                Stage::EncodeRequested
+                | Stage::DuplicateDetected
+                | Stage::Resolving
+                | Stage::Resolved => {
                     tracing::debug!(video_id = %id, stage = ?m.stage, "match.completed für bereits entschiedenes Video ignoriert");
                     return Ok(DecideOutcome::AlreadyDecided { video_id: id });
                 }
@@ -208,6 +213,145 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         }
     }
 
+    /// Marker des Videos unter `work/<id>/` bzw. `duplicates/<id>/`.
+    fn load_marker(&self, id: &str) -> Result<(PathBuf, IngestMarker), DecideError> {
+        let work = self.dir("work", id);
+        match IngestMarker::load(&work) {
+            Ok(m) => return Ok((work, m)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_err(&work)(e)),
+        }
+        let dup = self.dir("duplicates", id);
+        match IngestMarker::load(&dup) {
+            Ok(m) => Ok((dup, m)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(DecideError::Permanent(format!("unbekanntes Video {id}")))
+            }
+            Err(e) => Err(io_err(&dup)(e)),
+        }
+    }
+
+    /// Verarbeitet `vp.duplicate.resolve`; `env` ist der Umschlag des Commands.
+    ///
+    /// `replace`/`not_duplicate`: Ordner `duplicates/<id>/` → `work/<id>/` (ein atomarer `rename`),
+    /// danach `encode.requested.<profil>`. Der Umschlag steht vor dem Verschieben im Marker, so
+    /// erreicht jede Wiederholung desselben Commands denselben Endzustand mit derselben Event-ID.
+    pub async fn on_duplicate_resolve(
+        &self,
+        env: &Envelope,
+        cmd: &DuplicateResolveV1,
+        cfg: &DecideConfig,
+    ) -> Result<ResolveOutcome, DecideError> {
+        let _serial = self.serial.lock().await;
+        let id = cmd.video_id.0.to_string();
+        let (mut dir, mut m) = self.load_marker(&id)?;
+        let command_id = env.id.to_string();
+        match m.stage {
+            Stage::DuplicateDetected | Stage::Resolving | Stage::Resolved => {}
+            _ => {
+                return Err(invalid(format!(
+                    "{id}: Video wartet nicht auf eine Duplikat-Entscheidung"
+                )));
+            }
+        }
+        if let Some(res) = &m.resolution
+            && res.command_id != command_id
+        {
+            tracing::warn!(video_id = %id, command_id = %command_id, first = %res.command_id,
+                "Duplikat wurde schon aufgelöst; Command ignoriert");
+            return Ok(ResolveOutcome::AlreadyResolved);
+        }
+        self.check_pair(&m, &id, cmd)?;
+        let replaces = match cmd.action {
+            DuplicateResolution::Discard | DuplicateResolution::Defer => {
+                return Ok(ResolveOutcome::NoAction);
+            }
+            DuplicateResolution::Replace => Some(cmd.existing_video_id.0.to_string()),
+            DuplicateResolution::NotDuplicate => None,
+        };
+        if m.stage == Stage::DuplicateDetected {
+            let file = dir.join(m.file_name());
+            let probe = self.probe_of(&mut m, &file).await?;
+            let profile = select_profile(&probe, &cfg.rules, &cfg.default_profile);
+            let encode_profile = EncodeProfile::try_from(profile.as_str())
+                .map_err(|e| invalid(format!("ungültiges Profil {profile:?}: {e}")))?;
+            let mut data = json!({
+                "video_id": m.video_id,
+                "profile": encode_profile,
+                "path": format!("work/{}/{}", m.video_id, m.file_name()),
+                "original_name": m.original_name,
+                "inbox_relpath": m.inbox_relpath,
+                "source_probe": probe,
+            });
+            if let Some(r) = &replaces {
+                data["replaces_video_id"] = json!(r);
+            }
+            let encode_payload: EncodeRequestedV1 = payload(data)?;
+            let encode =
+                build_envelope(&encode_payload, &self.source, &EventContext::caused_by(env))?;
+            m.last_event_id = Some(encode.id.to_string());
+            m.resolution = Some(ResolutionInfo {
+                command_id,
+                action: cmd.action.to_string(),
+                existing_video_id: cmd.existing_video_id.0.to_string(),
+                profile,
+                encode: Box::new(encode),
+            });
+            // Marker zuerst speichern, dann verschieben: er wandert mit dem Ordner.
+            m.stage = Stage::Resolving;
+            m.save(&dir).map_err(io_err(&dir))?;
+        }
+        let Some(res) = m.resolution.clone() else {
+            return Err(invalid(format!("{id}: Resolving ohne Auflösung")));
+        };
+        if m.stage == Stage::Resolving {
+            let target = self.dir("work", &id);
+            if dir != target {
+                self.move_dir(&dir, &target)?;
+                dir = target;
+            }
+        }
+        self.emit
+            .emit_to::<EncodeRequestedV1>(&res.profile, &res.encode)
+            .await?;
+        if m.stage != Stage::Resolved {
+            m.stage = Stage::Resolved;
+            m.save(&dir).map_err(io_err(&dir))?;
+        }
+        Ok(ResolveOutcome::Requeued {
+            video_id: id,
+            profile: res.profile,
+            replaces,
+        })
+    }
+
+    /// Bestandsvideo des Commands gegen das gespeicherte `duplicate_detected` prüfen.
+    fn check_pair(
+        &self,
+        m: &IngestMarker,
+        id: &str,
+        cmd: &DuplicateResolveV1,
+    ) -> Result<(), DecideError> {
+        let stored = match &m.decision {
+            Some(Decision::Duplicate { detected }) => detected
+                .data
+                .get("existing_video_id")
+                .and_then(|v| v.as_str()),
+            _ => None,
+        };
+        match stored {
+            Some(s) if s != cmd.existing_video_id.0.as_str() => Err(invalid(format!(
+                "{id}: existing_video_id {} passt nicht zum erkannten Bestand {s}",
+                *cmd.existing_video_id.0
+            ))),
+            Some(_) => Ok(()),
+            None => {
+                tracing::warn!(video_id = %id, "kein gespeicherter Bestand im Marker; Command wird vertraut");
+                Ok(())
+            }
+        }
+    }
+
     /// Baut die Entscheidung samt Umschlägen (ohne Seiteneffekte auf Dateien/NATS).
     async fn decide(
         &self,
@@ -216,7 +360,11 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         ev: &MatchCompletedV1,
         cfg: &DecideConfig,
     ) -> Result<Decision, DecideError> {
-        let probe = self.probe_of(m).await?;
+        let file = self
+            .root
+            .to_physical(&format!("work/{}/{}", m.video_id, m.file_name()))
+            .map_err(invalid)?;
+        let probe = self.probe_of(m, &file).await?;
         let existing = match ev.candidates.first() {
             Some(candidate) => self.existing_quality(candidate).await?,
             None => None,
@@ -284,17 +432,14 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
     async fn probe_of(
         &self,
         m: &mut IngestMarker,
+        file: &Path,
     ) -> Result<vp_common::probe::ProbeInfo, DecideError> {
         if let Some(p) = &m.probe {
             return Ok(p.clone());
         }
-        let file = self
-            .root
-            .to_physical(&format!("work/{}/{}", m.video_id, m.file_name()))
-            .map_err(invalid)?;
         let probe = self
             .prober
-            .probe(&file)
+            .probe(file)
             .await
             .map_err(|e| DecideError::Retry(format!("Probe fehlgeschlagen: {e}")))?;
         m.probe = Some(probe.clone());

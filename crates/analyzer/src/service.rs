@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use tokio_util::sync::CancellationToken;
-use vp_common::generated::{AnalyzerConfig, EncoderConfig, FileAvailableV1, MatchCompletedV1};
+use vp_common::generated::{
+    AnalyzerConfig, DuplicateResolveV1, EncoderConfig, FileAvailableV1, MatchCompletedV1,
+};
 use vp_common::nats::{
     ConsumerSpec, DEFAULT_QUERY_TIMEOUT, HandlerError, MemoryProcessedStore, NatsQueryClient,
     get_or_create_consumer, run_consumer_gated,
@@ -229,7 +231,8 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     });
 
     // 4. vp.match.completed: Duplikat-Entscheidung (Parallelität 1).
-    let encoder_watch = runtime.config_watch::<EncoderConfig>().await?;
+    let encoder_watch = Arc::new(runtime.config_watch::<EncoderConfig>().await?);
+    let cfg_watch = Arc::new(cfg_watch);
     let decider = Arc::new(Decider::new(
         root.clone(),
         NatsEmit(runtime.publisher.clone()),
@@ -245,6 +248,8 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     let gate = runtime.pause_gate();
     let store = MemoryProcessedStore::default();
     let sd = shutdown.clone();
+    let (resolve_cfg, resolve_encoder, resolve_decider) =
+        (cfg_watch.clone(), encoder_watch.clone(), decider.clone());
     tokio::spawn(async move {
         // Beide Watches leben so lange wie der Consumer.
         let handler = |incoming: vp_common::nats::Incoming<MatchCompletedV1>, _d| {
@@ -269,6 +274,44 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         };
         if let Err(e) = run_consumer_gated(consumer, &store, handler, sd, 1, gate).await {
             tracing::error!(error = %e, "match.completed-Consumer beendet");
+        }
+    });
+
+    // 5. vp.duplicate.resolve: übernehmen / kein Duplikat (Parallelität 1, Design-Doc 5.8).
+    let consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("analyzer", "vp.duplicate.resolve"),
+    )
+    .await?;
+    let gate = runtime.pause_gate();
+    let store = MemoryProcessedStore::default();
+    let sd = shutdown.clone();
+    tokio::spawn(async move {
+        let handler = |incoming: vp_common::nats::Incoming<DuplicateResolveV1>, _d| {
+            let cfg = decide_config(
+                &resolve_cfg.current().value,
+                &resolve_encoder.current().value,
+            );
+            let decider = resolve_decider.clone();
+            async move {
+                let id = incoming.payload.video_id.0.to_string();
+                match decider
+                    .on_duplicate_resolve(&incoming.envelope, &incoming.payload, &cfg)
+                    .await
+                {
+                    Ok(outcome) => {
+                        tracing::info!(video_id = %id, ?outcome, "Duplikat-Auflösung abgeschlossen");
+                        Ok(())
+                    }
+                    Err(DecideError::Retry(e)) => Err(HandlerError::Retry(format!("{id}: {e}"))),
+                    Err(DecideError::Permanent(e)) => {
+                        Err(HandlerError::Permanent(format!("{id}: {e}")))
+                    }
+                }
+            }
+        };
+        if let Err(e) = run_consumer_gated(consumer, &store, handler, sd, 1, gate).await {
+            tracing::error!(error = %e, "duplicate.resolve-Consumer beendet");
         }
     });
 
