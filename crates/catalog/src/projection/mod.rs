@@ -1,9 +1,8 @@
 //! Projektion des Event-Logs auf die Fachtabellen (Design-Doc 8, 10).
 //!
 //! [`apply`] speichert ein Event unverändert in `events` und projiziert es in derselben
-//! Transaktion auf `videos`, `vpdq_frames` und `rejects`. Die Duplikat-Tabellen folgen in
-//! `duplicates` (eigenes Issue); `sorting`, `artists` und `trash` füllen `sort_info`, `artists`,
-//! `artist_aliases` und `trash`.
+//! Transaktion auf `videos`, `vpdq_frames` und `rejects`. `duplicates` füllt `duplicates` und `duplicate_exceptions`; `sorting`, `artists` und
+//! `trash` füllen `sort_info`, `artists`, `artist_aliases` und `trash`.
 
 mod artists;
 pub mod consumer;
@@ -120,7 +119,7 @@ pub fn project(tx: &Connection, env: &Envelope) -> Result<(), ProjectionError> {
     {
         videos::set_status(tx, v.id, status, &ctx.at)?;
     }
-    duplicates::project(tx, env)?;
+    duplicates::project(&ctx)?;
     sorting::project(&ctx)?;
     Ok(())
 }
