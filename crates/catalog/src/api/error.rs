@@ -31,6 +31,11 @@ pub enum ApiError {
     Unavailable { retry_after_s: u64 },
     #[error("too many requests, retry in {retry_after_s}s")]
     TooManyRequests { retry_after_s: u64 },
+    #[error("precondition failed: {0}")]
+    PreconditionFailed(String),
+    /// Validation errors as `errors: [{pointer, message}]` (422).
+    #[error("unprocessable: {0}")]
+    Unprocessable(String, Vec<(String, String)>),
     #[error("gateway timeout: {0}")]
     GatewayTimeout(String),
     #[error("internal error: {0}")]
@@ -87,6 +92,16 @@ impl ApiError {
                 "Too Many Requests",
                 format!("too many failed login attempts, retry in {retry_after_s} s"),
             ),
+            ApiError::PreconditionFailed(m) => (
+                StatusCode::PRECONDITION_FAILED,
+                "Precondition Failed",
+                m.clone(),
+            ),
+            ApiError::Unprocessable(m, _) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Unprocessable Entity",
+                m.clone(),
+            ),
             ApiError::GatewayTimeout(m) => {
                 (StatusCode::GATEWAY_TIMEOUT, "Gateway Timeout", m.clone())
             }
@@ -106,12 +121,18 @@ impl IntoResponse for ApiError {
             tracing::error!(error = %msg, "internal API error");
         }
         let (status, title, detail) = self.parts();
-        let body = json!({
+        let mut body = json!({
             "type": "about:blank",
             "title": title,
             "status": status.as_u16(),
             "detail": detail,
         });
+        if let ApiError::Unprocessable(_, errors) = &self {
+            body["errors"] = errors
+                .iter()
+                .map(|(pointer, message)| json!({ "pointer": pointer, "message": message }))
+                .collect();
+        }
         let mut resp = (status, Json(body)).into_response();
         resp.headers_mut().insert(
             header::CONTENT_TYPE,
