@@ -5,6 +5,7 @@
 //! Struct durch den generierten Typ ersetzt.
 
 use serde::{Deserialize, Serialize};
+use vp_common::naming::MatchConfig;
 
 /// Artikel, die bei `ignore_leading_articles: true` ignoriert werden.
 pub const DEFAULT_ARTICLES: [&str; 4] = ["The", "Die", "Der", "Das"];
@@ -73,25 +74,6 @@ impl LeadingArticles {
             Self::Enabled(false) => Vec::new(),
             Self::Enabled(true) => DEFAULT_ARTICLES.map(String::from).to_vec(),
             Self::List(list) => list.clone(),
-        }
-    }
-}
-
-/// `match`: Vergleichsregeln für die Künstlerliste.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MatchConfig {
-    pub case_insensitive: bool,
-    pub ignore_accents: bool,
-    pub word_boundary: bool,
-}
-
-impl Default for MatchConfig {
-    fn default() -> Self {
-        Self {
-            case_insensitive: true,
-            ignore_accents: true,
-            word_boundary: true,
         }
     }
 }

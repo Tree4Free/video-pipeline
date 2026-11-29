@@ -12,6 +12,7 @@ use vp_common::nats::{ConsumerSpec, consumer_name, get_or_create_consumer};
 
 use super::{Outcome, apply};
 use crate::db::Writer;
+use crate::naming::SharedNaming;
 
 pub const STREAM: &str = "VP_EVENTS";
 const NAK_DELAY: Duration = Duration::from_secs(5);
@@ -35,6 +36,7 @@ pub fn consumer_spec() -> ConsumerSpec {
 pub async fn run(
     js: jetstream::Context,
     writer: Writer,
+    naming: SharedNaming,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     let consumer = get_or_create_consumer(&js, &consumer_spec())
@@ -63,9 +65,10 @@ pub async fn run(
         };
         let w = writer.clone();
         let env_for_tx = env.clone();
+        let rules = naming.get();
         match w
             .transaction(move |tx| {
-                apply(tx, &env_for_tx).map_err(|e| match e {
+                apply(tx, &env_for_tx, &rules).map_err(|e| match e {
                     super::ProjectionError::Db(d) => d,
                     other => crate::db::DbError::Task(other.to_string()),
                 })

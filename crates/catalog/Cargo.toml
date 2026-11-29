@@ -9,7 +9,6 @@ rust-version.workspace = true
 
 [dependencies]
 vp-common = { workspace = true }
-vp-sorter = { workspace = true }
 anyhow = { workspace = true }
 async-nats = { workspace = true }
 argon2 = { workspace = true }

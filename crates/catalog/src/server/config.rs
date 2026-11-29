@@ -24,7 +24,12 @@ pub enum Command {
     /// (für `VP_CATALOG_PASSWORD_HASH`).
     HashPassword,
     /// Baut `videos`, `vpdq_frames`, `rejects` usw. aus der Tabelle `events` neu auf.
-    Rebuild,
+    Rebuild {
+        /// JSON file with the `sorter` config (as in the KV bucket); its `match`/letter-group
+        /// rules determine the alias keys. Default: the sorter defaults.
+        #[arg(long)]
+        sorter_config: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, Args)]

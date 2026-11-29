@@ -6,7 +6,6 @@ use axum::{Json, Router};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use vp_common::generated::ArtistPrerunCompletedV1;
-use vp_sorter::naming::{MatchConfig, SorterConfig, fold, letter_group};
 
 use super::AppState;
 use super::error::ApiError;
@@ -14,6 +13,7 @@ use super::paging::{ApiPage, PageParams};
 use super::query::QueryParams;
 use crate::db::artists::{self, Artist};
 use crate::db::{DbError, events};
+use crate::naming::Naming;
 
 pub fn routes() -> Router<AppState> {
     // `/artists/prerun` ist ein fester Pfad und hat in axum Vorrang vor `{artist_id}`.
@@ -46,14 +46,11 @@ fn parse_sort(q: &QueryParams) -> Result<Sort, ApiError> {
     })
 }
 
-fn group_of(name: &str) -> String {
-    letter_group(name, &SorterConfig::default())
-}
-
 /// `Artist` (OpenAPI). Der Anzeigename eines Alias wird nicht gespeichert, daher gilt der
 /// normalisierte Schlüssel für beide Felder.
 pub(crate) fn artist_json(
     conn: &Connection,
+    naming: &Naming,
     a: &Artist,
     video_count: u64,
 ) -> Result<Value, DbError> {
@@ -65,7 +62,7 @@ pub(crate) fn artist_json(
         "id": a.id,
         "name": a.name,
         "match_key": a.match_key,
-        "group": group_of(&a.name),
+        "group": naming.letter_group(&a.name),
         "aliases": aliases,
         "source": a.source,
         "video_count": video_count,
@@ -79,10 +76,8 @@ async fn list(
 ) -> Result<Json<ApiPage<Value>>, ApiError> {
     let page = PageParams::from_query(&q)?.to_page_request()?;
     let sort = parse_sort(&q)?;
-    let needle = q
-        .get("q")
-        .filter(|s| !s.is_empty())
-        .map(|s| fold(s, MatchConfig::default()));
+    let naming = state.naming.get();
+    let needle = q.get("q").filter(|s| !s.is_empty()).map(|s| naming.fold(s));
     let group = q.get("group").filter(|s| !s.is_empty()).map(str::to_owned);
     let (rows, total) = state
         .readers
@@ -90,15 +85,18 @@ async fn list(
             let counts = artists::video_counts(conn)?;
             let mut all: Vec<(Artist, u64)> = Vec::new();
             for a in artists::list(conn)? {
-                if group.as_deref().is_some_and(|g| group_of(&a.name) != g) {
+                if group
+                    .as_deref()
+                    .is_some_and(|g| naming.letter_group(&a.name) != g)
+                {
                     continue;
                 }
                 if let Some(n) = &needle {
-                    let mut hit = fold(&a.name, MatchConfig::default()).contains(n.as_str());
+                    let mut hit = naming.fold(&a.name).contains(n.as_str());
                     if !hit {
                         hit = artists::aliases(conn, a.id)?
                             .iter()
-                            .any(|k| fold(k, MatchConfig::default()).contains(n.as_str()));
+                            .any(|k| naming.fold(k).contains(n.as_str()));
                     }
                     if !hit {
                         continue;
@@ -122,7 +120,7 @@ async fn list(
                 .skip(usize::try_from(page.offset).unwrap_or(usize::MAX))
                 .take(page.limit as usize)
             {
-                items.push(artist_json(conn, &a, count)?);
+                items.push(artist_json(conn, &naming, &a, count)?);
             }
             Ok((items, total))
         })
@@ -144,6 +142,7 @@ async fn get_artist(
         .ok()
         .filter(|id| *id >= 1)
         .ok_or_else(|| ApiError::bad_request("invalid artist id"))?;
+    let naming = state.naming.get();
     let found = state
         .readers
         .read(move |conn| {
@@ -151,7 +150,7 @@ async fn get_artist(
                 return Ok(None);
             };
             let n = artists::video_count(conn, id)?;
-            Ok(Some(artist_json(conn, &a, n)?))
+            Ok(Some(artist_json(conn, &naming, &a, n)?))
         })
         .await?
         .ok_or(ApiError::NotFound)?;

@@ -20,6 +20,7 @@ use vp_common::generated::Envelope;
 use crate::db::DbError;
 use crate::db::events::{self, EventRecord};
 use crate::db::videos::{self, VideoStatus};
+use crate::naming::Naming;
 use state::{Transition, transition};
 
 #[derive(Debug, thiserror::Error)]
@@ -76,19 +77,20 @@ pub fn envelope_from(rec: &EventRecord) -> Result<Envelope, ProjectionError> {
     Ok(serde_json::from_value(v)?)
 }
 
-/// Speichert das Event und projiziert es. Idempotent über die Event-ID.
-pub fn apply(tx: &Connection, env: &Envelope) -> Result<Outcome, ProjectionError> {
+/// Speichert das Event und projiziert es. Idempotent über die Event-ID. `naming` liefert die
+/// Sorter-Regeln für Alias-Schlüssel.
+pub fn apply(tx: &Connection, env: &Envelope, naming: &Naming) -> Result<Outcome, ProjectionError> {
     if !events::insert(tx, &record_from(env)?)? {
         return Ok(Outcome::Duplicate);
     }
-    project(tx, env)?;
+    project(tx, env, naming)?;
     Ok(Outcome::Stored)
 }
 
 /// Projiziert ein bereits gespeichertes Event. Fehler im Payload oder im Ablauf (unbekanntes
 /// Video, ungültiger Übergang) werden protokolliert und verhindern nichts; nur Datenbankfehler
 /// werden gemeldet.
-pub fn project(tx: &Connection, env: &Envelope) -> Result<(), ProjectionError> {
+pub fn project(tx: &Connection, env: &Envelope, naming: &Naming) -> Result<(), ProjectionError> {
     let ty = env.type_.as_str();
     let data = Value::Object(env.data.clone());
     let video = match data.get("video_id").and_then(Value::as_str) {
@@ -103,6 +105,7 @@ pub fn project(tx: &Connection, env: &Envelope) -> Result<(), ProjectionError> {
         data: &data,
         video: video.as_ref(),
         at: time_of(env),
+        naming,
     };
     match tr {
         Transition::Invalid { from, to } => {

@@ -6,6 +6,7 @@
 //! - `envelope`: Event-Umschlag nach Design-Doc 4.2 (Logik; Typen siehe `generated`)
 //! - `nats`: Verbindung, JetStream-Streams, Umschlag, Publisher, idempotente Consumer (fertig)
 //! - `config`: typisierte Konfiguration und Beobachtung des KV-Buckets `vp-config`
+//! - `naming`: gemeinsame Namensfaltung (`fold`, `MatchConfig`) und Buchstabengruppe (`letter_group`)
 //! - `paths`: Abbildung logischer Pfade auf `storage_root`
 //! - `telemetry`: `tracing`-Initialisierung
 //! - `runtime`: gemeinsamer Start der Services (CLI/Env, NATS, Streams, Signale, Shutdown)
@@ -16,6 +17,7 @@ pub mod config;
 pub mod generated;
 pub mod heartbeat;
 pub mod message;
+pub mod naming;
 pub mod nats;
 pub mod paths;
 pub mod pause;

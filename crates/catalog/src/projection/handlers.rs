@@ -20,6 +20,8 @@ pub(super) struct Ctx<'a> {
     /// Video vor Anwendung des Events.
     pub video: Option<&'a Video>,
     pub at: String,
+    /// Sorter naming rules (alias keys).
+    pub naming: &'a crate::naming::Naming,
 }
 
 impl Ctx<'_> {

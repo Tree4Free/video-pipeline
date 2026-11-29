@@ -335,6 +335,34 @@ async fn artists_list_shape_and_sorts() {
 }
 
 #[tokio::test]
+async fn artists_group_follows_configured_naming() {
+    let app = test_app();
+    app.writer
+        .call(|conn| {
+            artists::insert(conn, &new_artist("The Beatles", "2026-01-01T00:00:00.000Z"))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let c = login(&app.router).await;
+    let group = |app: &TestApp, c: &str| {
+        let (app, c) = (app.router.clone(), c.to_owned());
+        async move {
+            let r = get(&app, "/api/v1/artists", Some(&c)).await;
+            check(&OpenApi::load(), "listArtists", &r, StatusCode::OK)["items"][0]["group"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    assert_eq!(group(&app, &c).await, "tuv");
+    let cfg: vp_common::generated::SorterConfig =
+        serde_json::from_value(serde_json::json!({ "ignore_leading_articles": true })).unwrap();
+    app.naming.set(vp_catalog::naming::Naming::from(&cfg));
+    assert_eq!(group(&app, &c).await, "abc");
+}
+
+#[tokio::test]
 async fn artists_filters_and_paging() {
     let (app, c, a) = artists_app().await;
     let list = |uri: String| {
