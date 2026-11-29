@@ -1,19 +1,11 @@
 name: macOS Encoder
 
-# Native Encoder für den Mac Mini (#34). Eigener Workflow, damit der paths-Filter nur für PRs gilt
-# und die teuren macOS-Minuten nur bei relevanten Änderungen, auf main und bei Tags anfallen.
+# Native Encoder für den Mac Mini (#34). Bewusst nicht bei Pull Requests (macOS-Minuten sparen);
+# läuft auf main, bei Tags `v*` und manuell per workflow_dispatch.
 on:
   push:
     branches: [main]
     tags: ["v*"]
-  pull_request:
-    paths:
-      - "crates/encoder/**"
-      - "crates/common/**"
-      - "deploy/macos/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/macos-encoder.yml"
   workflow_dispatch:
 
 concurrency:
