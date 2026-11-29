@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use vp_common::generated::{
-    ArtistSource, SortAssignV1, SortRule, TrashKind, Ulid, VerifyCompletedV1,
+    ArtistSource, LibraryMovedV1, LibraryMovedV1Reason, SortAssignV1, SortRule, TrashKind, Ulid,
+    VerifyCompletedV1,
 };
 use vp_common::paths::StorageRoot;
 
@@ -760,29 +761,7 @@ async fn assign_resumes_after_crash_between_rename_and_marker_update() {
 }
 
 #[tokio::test]
-async fn assign_of_sorted_or_unknown_video_is_rejected_without_moving() {
-    // bereits einsortiert
-    let fx = fixture();
-    fx.stage("mp4");
-    let em = MemoryEmitter::new();
-    let v = verify("Lena Muster - Lied.mkv", None, "mp4", false);
-    place(&input(v, None), &fx.env, &em).await.unwrap();
-    let files = fx.files();
-    let before = em.sent().len();
-    let out = assign(&cmd_id(CMD), &cmd("Bob", None), &fx.env, &em)
-        .await
-        .unwrap();
-    assert_eq!(out, AssignOutcome::Rejected);
-    assert_eq!(fx.files(), files);
-    let new = &em.sent()[before..];
-    assert_eq!(types_of(new), ["sort.failed"]);
-    let SortEvent::Failed(f) = &new[0].event else {
-        panic!()
-    };
-    assert_eq!(f.error.as_str(), "not_unorganized");
-    assert_valid(new);
-
-    // unbekanntes Video (kein Marker)
+async fn assign_of_unknown_video_is_rejected_without_moving() {
     let fx = fixture();
     let em = MemoryEmitter::new();
     let out = assign(&cmd_id(CMD), &cmd("Bob", None), &fx.env, &em)
@@ -869,4 +848,335 @@ fn suggestion_event_validates_against_schema() {
         video_id: s[0].video_id.clone(),
         event: SortEvent::Suggested(s[0].clone()),
     }]);
+}
+
+// ---- Bibliotheksdateien verschieben (#142) -----------------------------------------------
+
+const VID2: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T2W";
+const VID3: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T3X";
+const CAUSE: &str = "01JD7X0000000000000000005A";
+
+fn cause() -> Ulid {
+    cmd_id(CAUSE)
+}
+
+fn vid(s: &str) -> VideoId {
+    VideoId(Ulid::try_from(s).unwrap())
+}
+
+/// Legt eine fertig einsortierte Bibliotheksdatei samt Marker an.
+fn lib_file(fx: &Fx, id: &str, artist: &str, title: &str, content: &str) -> String {
+    let path = format!("library/x/{artist}/{title}.mp4");
+    fx.put(&path, content);
+    let marker = SortMarker {
+        source_event_id: EVENT.into(),
+        video_id: id.into(),
+        stage: Stage::Done,
+        emitted: 2,
+        staging_path: format!("staging/{id}/out.mp4"),
+        target: path.clone(),
+        result: SortResult::Sorted {
+            artist: artist.into(),
+            title: title.into(),
+            rule: SortRule::Separator,
+            add_artist_match_key: None,
+        },
+        artist_event_id: new_ulid(),
+        sort_event_id: new_ulid(),
+        replaced_video_id: None,
+        original: None,
+        replaced: None,
+        original_name: None,
+        inbox_relpath: None,
+        assign: None,
+        moves: Vec::new(),
+    };
+    let dir = fx.root.join(format!("staging/{id}"));
+    fs::create_dir_all(&dir).unwrap();
+    marker.save(&dir).unwrap();
+    path
+}
+
+fn moved_events(em: &MemoryEmitter) -> Vec<LibraryMovedV1> {
+    em.sent()
+        .iter()
+        .filter_map(|e| match &e.event {
+            SortEvent::Moved(m) => Some(m.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn rel_fixture() -> Fx {
+    fixture_with(
+        SorterConfig::default(),
+        &[Artist::new("Zappa"), Artist::new("Lena Muster")],
+    )
+}
+
+#[tokio::test]
+async fn rename_moves_all_files_across_letter_groups_with_one_event_each() {
+    let fx = rel_fixture();
+    lib_file(&fx, VID, "Abba", "Lied", "a1");
+    lib_file(&fx, VID2, "Abba", "Zweites", "a2");
+    lib_file(&fx, VID3, "Lena Muster", "Fremd", "other");
+    let em = MemoryEmitter::new();
+    let n = move_artist(
+        &cause(),
+        &["Abba".to_owned()],
+        "Zappa",
+        LibraryMovedV1Reason::ArtistRenamed,
+        &fx.env,
+        &em,
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, 2);
+    let moved = moved_events(&em);
+    assert_eq!(moved.len(), 2, "exactly one event per file");
+    for m in &moved {
+        assert_eq!(m.reason, LibraryMovedV1Reason::ArtistRenamed);
+        assert_eq!(m.artist.as_ref().unwrap().as_str(), "Zappa");
+    }
+    let tos: Vec<String> = moved.iter().map(|m| m.to.to_string()).collect();
+    assert!(
+        tos.iter().all(|t| t.starts_with("library/wxyz/Zappa/")),
+        "{tos:?}"
+    );
+    assert_eq!(fx.read(&tos[0]), "a1");
+    assert_eq!(fx.read(&tos[1]), "a2");
+    assert!(!fx.exists("library/x/Abba/Lied.mp4"));
+    // Alter Ordner bleibt, andere Künstler unberührt.
+    assert!(fx.root.join("library/x/Abba").is_dir());
+    assert_eq!(fx.read("library/x/Lena Muster/Fremd.mp4"), "other");
+    assert_valid(&em.sent());
+}
+
+#[tokio::test]
+async fn merge_with_title_collision_never_overwrites() {
+    let fx = rel_fixture();
+    lib_file(&fx, VID2, "Abba", "Lied", "source");
+    // Bestehende Datei des Ziel-Künstlers am Zielpfad.
+    let wanted = "library/wxyz/Zappa/Lied.mp4";
+    fx.put(wanted, "target");
+    let em = MemoryEmitter::new();
+    move_artist(
+        &cause(),
+        &["Abba".to_owned()],
+        "Zappa",
+        LibraryMovedV1Reason::ArtistMerged,
+        &fx.env,
+        &em,
+    )
+    .await
+    .unwrap();
+    let moved = moved_events(&em);
+    assert_eq!(moved.len(), 1);
+    let m = &moved[0];
+    assert_eq!(m.video_id, vid(VID2));
+    assert_eq!(m.to.as_str(), "library/wxyz/Zappa/Lied (2).mp4");
+    assert_eq!(m.reason, LibraryMovedV1Reason::ArtistMerged);
+    assert_eq!(fx.read(wanted), "target");
+    assert_eq!(fx.read("library/wxyz/Zappa/Lied (2).mp4"), "source");
+    assert_valid(&em.sent());
+}
+
+#[tokio::test]
+async fn assign_of_library_file_moves_it_and_adds_new_artist_first() {
+    let fx = rel_fixture();
+    let from = lib_file(&fx, VID, "Lena Muster", "Lied", "content");
+    let em = MemoryEmitter::new();
+    let out = assign(&cmd_id(CMD), &cmd("Neue Band", Some("Neu")), &fx.env, &em)
+        .await
+        .unwrap();
+    let path = assigned(out);
+    assert_eq!(fx.read(&path), "content");
+    assert!(!fx.exists(&from));
+    assert_eq!(types(&em), ["artist.added", "library.moved"]);
+    let m = &moved_events(&em)[0];
+    assert_eq!(m.reason, LibraryMovedV1Reason::SortAssign);
+    assert_eq!(m.from.as_str(), from);
+    assert_eq!(m.to.as_str(), path);
+    assert_eq!(m.title.as_ref().unwrap().as_str(), "Neu");
+    assert_valid(&em.sent());
+}
+
+#[tokio::test]
+async fn relocation_is_idempotent_with_same_event_ids() {
+    let fx = rel_fixture();
+    lib_file(&fx, VID, "Abba", "Lied", "a1");
+    let em = MemoryEmitter::new();
+    let (c, src) = (cause(), ["Abba".to_owned()]);
+    let run = || {
+        move_artist(
+            &c,
+            &src,
+            "Zappa",
+            LibraryMovedV1Reason::ArtistRenamed,
+            &fx.env,
+            &em,
+        )
+    };
+    run().await.unwrap();
+    let first = em.sent();
+    let files = fx.files();
+    run().await.unwrap();
+    assert_eq!(em.sent(), first, "no second move, no second event");
+    assert_eq!(fx.files(), files);
+    // Direktaufruf mit demselben Auslöser: gleiche Antwort, kein weiteres Event.
+    let out = move_video(
+        &cause(),
+        &vid(VID),
+        "Zappa",
+        None,
+        LibraryMovedV1Reason::ArtistRenamed,
+        &fx.env,
+        &em,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(out, MoveOutcome::Moved { .. }));
+    assert_eq!(em.sent(), first);
+}
+
+#[tokio::test]
+async fn relocation_resumes_after_emit_failure_and_after_crash_before_marker_update() {
+    let fx = rel_fixture();
+    lib_file(&fx, VID, "Abba", "Lied", "a1");
+    let em = MemoryEmitter::new();
+    em.fail_after(0);
+    let r = move_video(
+        &cause(),
+        &vid(VID),
+        "Zappa",
+        None,
+        LibraryMovedV1Reason::ArtistRenamed,
+        &fx.env,
+        &em,
+    )
+    .await;
+    assert!(r.is_err());
+    assert!(em.sent().is_empty());
+    assert!(fx.exists("library/wxyz/Zappa/Lied.mp4"), "already moved");
+    // Das Video ist weiter über den alten Künstler auffindbar (unfertiger Plan).
+    assert_eq!(
+        super::library_index::by_artist(&fx.env.storage, "Abba")
+            .unwrap()
+            .len(),
+        1
+    );
+    em.clear_failure();
+    let n = move_artist(
+        &cause(),
+        &["Abba".to_owned()],
+        "Zappa",
+        LibraryMovedV1Reason::ArtistRenamed,
+        &fx.env,
+        &em,
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(moved_events(&em).len(), 1, "sent exactly once");
+
+    // Absturz nach rename, vor Marker-Update: Datei liegt schon am Ziel, Plan noch `Planned`.
+    let fx = rel_fixture();
+    lib_file(&fx, VID, "Abba", "Lied", "a1");
+    let em = MemoryEmitter::new();
+    em.fail_after(0);
+    let _ = move_video(
+        &cause(),
+        &vid(VID),
+        "Zappa",
+        None,
+        LibraryMovedV1Reason::ArtistRenamed,
+        &fx.env,
+        &em,
+    )
+    .await;
+    let dir = fx.root.join(format!("staging/{VID}"));
+    let mut marker = SortMarker::load(&dir).unwrap().unwrap();
+    marker.moves[0].stage = MoveStage::Planned;
+    marker.save(&dir).unwrap();
+    em.clear_failure();
+    move_video(
+        &cause(),
+        &vid(VID),
+        "Zappa",
+        None,
+        LibraryMovedV1Reason::ArtistRenamed,
+        &fx.env,
+        &em,
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved_events(&em).len(), 1);
+    assert_eq!(fx.read("library/wxyz/Zappa/Lied.mp4"), "a1");
+}
+
+#[tokio::test]
+async fn target_equal_to_current_path_moves_nothing_and_sends_nothing() {
+    let fx = rel_fixture();
+    let path = "library/x/Lena Muster/Lied.mp4";
+    lib_file(&fx, VID, "Lena Muster", "Lied", "c");
+    // Aktueller Pfad entspricht dem Zielschema nur, wenn Gruppe stimmt: Datei dorthin legen.
+    let wanted = "library/jkl/Lena Muster/Lied.mp4";
+    fs::create_dir_all(fx.root.join("library/jkl/Lena Muster")).unwrap();
+    fs::rename(fx.root.join(path), fx.root.join(wanted)).unwrap();
+    let dir = fx.root.join(format!("staging/{VID}"));
+    let mut marker = SortMarker::load(&dir).unwrap().unwrap();
+    marker.target = wanted.into();
+    marker.save(&dir).unwrap();
+    let em = MemoryEmitter::new();
+    let out = move_video(
+        &cause(),
+        &vid(VID),
+        "Lena Muster",
+        None,
+        LibraryMovedV1Reason::ArtistRenamed,
+        &fx.env,
+        &em,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out,
+        MoveOutcome::Unchanged {
+            path: wanted.into()
+        }
+    );
+    assert!(em.sent().is_empty());
+}
+
+#[tokio::test]
+async fn unorganized_video_is_not_in_library_for_relocation() {
+    let fx = rel_fixture();
+    let em = unsorted(&fx, "Lied.mkv").await;
+    let before = em.sent().len();
+    let out = move_video(
+        &cause(),
+        &vid(VID),
+        "Zappa",
+        None,
+        LibraryMovedV1Reason::ArtistRenamed,
+        &fx.env,
+        &em,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, MoveOutcome::NotInLibrary);
+    assert_eq!(em.sent().len(), before);
+    assert!(fx.exists("library/_Unsortiert/Lied.mp4"));
+}
+
+#[tokio::test]
+async fn file_assigned_from_unsorted_follows_later_rename() {
+    let fx = fixture();
+    let em = unsorted(&fx, "Lied.mkv").await;
+    assign(&cmd_id(CMD), &cmd("Lena Muster", None), &fx.env, &em)
+        .await
+        .unwrap();
+    let list = super::library_index::by_artist(&fx.env.storage, "Lena Muster").unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].path, "library/jkl/Lena Muster/Lied.mp4");
 }

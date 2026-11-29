@@ -2,14 +2,15 @@
 //!
 //! Der Plan (Zielpfad, Event-IDs) steht im Marker `staging/<id>/sort.json` (`assign`). Ein
 //! doppelt zugestelltes Command setzt dort fort: verschoben wird höchstens einmal, Events
-//! werden mit denselben IDs gesendet. Bibliotheksdateien neu zuordnen: #142.
+//! werden mit denselben IDs gesendet. Bereits einsortierte Dateien: [`super::relocate`].
 
 use vp_common::generated::{
-    ArtistAddedV1, ArtistSource, SortAssignV1, SortCompletedV1, SortFailedV1, SortRule, Ulid,
-    VideoId,
+    ArtistAddedV1, ArtistSource, LibraryMovedV1Reason, SortAssignV1, SortCompletedV1, SortFailedV1,
+    SortRule, Ulid, VideoId,
 };
 
 use super::marker::{AssignPlan, AssignStage, SortMarker, SortResult, Stage};
+use super::relocate::{MoveOutcome, move_video};
 use super::{
     EmitError, LibraryEnv, LibraryError, SortEmitter, SortEnvelope, SortEvent, conv,
     move_no_overwrite, new_ulid, save, ulid,
@@ -52,6 +53,36 @@ pub async fn assign<E: SortEmitter>(
         )
         .await;
     };
+
+    // Bereits einsortierte Bibliotheksdatei: neu zuordnen (Verschiebung + `vp.library.moved`).
+    if marker.assign.is_none() && matches!(marker.result, SortResult::Sorted { .. }) {
+        let title = cmd.title.as_ref().map(|t| t.to_string());
+        let out = move_video(
+            cmd_id,
+            &video_id,
+            &cmd.artist.to_string(),
+            title.as_deref(),
+            LibraryMovedV1Reason::SortAssign,
+            env,
+            emitter,
+        )
+        .await?;
+        return match out {
+            MoveOutcome::Moved { path } | MoveOutcome::Unchanged { path } => {
+                Ok(AssignOutcome::Assigned { path })
+            }
+            MoveOutcome::NotInLibrary => {
+                reject(
+                    cmd_id,
+                    &video_id,
+                    emitter,
+                    "not_unorganized",
+                    "library file is missing",
+                )
+                .await
+            }
+        };
+    }
 
     if marker.assign.is_none() {
         let in_unorganized = marker.stage == Stage::Done
