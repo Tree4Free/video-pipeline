@@ -27,7 +27,5 @@ async fn main() -> anyhow::Result<()> {
         cli.runtime,
     )
     .await?;
-    // Fachlogik folgt in eigenen Issues.
-    runtime.run_until_shutdown().await?;
-    Ok(())
+    vp_sorter::service::run(runtime).await
 }
