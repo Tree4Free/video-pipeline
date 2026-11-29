@@ -102,3 +102,91 @@ impl Default for MatchConfig {
 pub enum CollisionPolicy {
     Suffix,
 }
+
+impl From<&vp_common::generated::SorterConfig> for SorterConfig {
+    /// Brücke vom generierten Konfigurationstyp (KV-Bucket `vp-config`) zur internen Darstellung.
+    fn from(cfg: &vp_common::generated::SorterConfig) -> Self {
+        let strings = |items: &mut dyn Iterator<Item = String>| items.collect::<Vec<_>>();
+        Self {
+            library_root: cfg.library_root.to_string(),
+            letter_groups: strings(&mut cfg.letter_groups.iter().map(|g| g.to_string())),
+            other_group: cfg.other_group.to_string(),
+            ignore_leading_articles: if cfg.ignore_leading_articles {
+                LeadingArticles::List(strings(
+                    &mut cfg.leading_articles.iter().map(|a| a.to_string()),
+                ))
+            } else {
+                LeadingArticles::Enabled(false)
+            },
+            separators: strings(&mut cfg.separators.iter().map(|s| s.to_string())),
+            unorganized_dir: cfg.unorganized_dir.to_string(),
+            inbox_parent_folder_as_artist_hint: cfg.inbox_parent_folder_as_artist_hint,
+            matching: cfg
+                .match_
+                .as_ref()
+                .map(|m| MatchConfig {
+                    case_insensitive: m.case_insensitive,
+                    ignore_accents: m.ignore_accents,
+                    word_boundary: m.word_boundary,
+                })
+                .unwrap_or_default(),
+            auto_add_artists_from_separator: cfg.auto_add_artists_from_separator,
+            suggest_on_new_artist: cfg.suggest_on_new_artist,
+            collision: match cfg.collision {
+                vp_common::generated::SorterConfigCollision::Suffix => CollisionPolicy::Suffix,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod bridge_tests {
+    use super::*;
+    use vp_common::generated::SorterConfig as Generated;
+
+    #[test]
+    fn generated_default_equals_local_default() {
+        assert_eq!(
+            SorterConfig::from(&Generated::default()),
+            SorterConfig::default()
+        );
+    }
+
+    #[test]
+    fn maps_leading_articles_and_match() {
+        let g: Generated = serde_json::from_value(serde_json::json!({
+            "ignore_leading_articles": true,
+            "leading_articles": ["The", "Les"],
+            "match": { "case_insensitive": false, "ignore_accents": true, "word_boundary": false },
+            "library_root": "lib",
+            "inbox_parent_folder_as_artist_hint": true
+        }))
+        .unwrap();
+        let c = SorterConfig::from(&g);
+        assert_eq!(c.ignore_leading_articles.articles(), ["The", "Les"]);
+        assert_eq!(
+            c.matching,
+            MatchConfig {
+                case_insensitive: false,
+                ignore_accents: true,
+                word_boundary: false
+            }
+        );
+        assert_eq!(c.library_root, "lib");
+        assert!(c.inbox_parent_folder_as_artist_hint);
+    }
+
+    #[test]
+    fn disabled_articles_ignore_the_list() {
+        let g: Generated = serde_json::from_value(serde_json::json!({
+            "ignore_leading_articles": false, "leading_articles": ["The"]
+        }))
+        .unwrap();
+        assert!(
+            SorterConfig::from(&g)
+                .ignore_leading_articles
+                .articles()
+                .is_empty()
+        );
+    }
+}

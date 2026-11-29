@@ -3201,6 +3201,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
  "ulid",
  "unicode-normalization",
