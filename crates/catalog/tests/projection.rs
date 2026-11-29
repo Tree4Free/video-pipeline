@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use vp_catalog::db::videos::{self, StuckPolicy, VideoStatus as S};
 use vp_catalog::db::{PageRequest, frames, migrations, rejects};
+use vp_catalog::naming::Naming;
 use vp_catalog::projection::rebuild::rebuild;
 use vp_catalog::projection::{Outcome, apply, project};
 use vp_common::generated::{CatalogConfig, Envelope};
@@ -49,7 +50,7 @@ impl Fx {
 
     fn send(&mut self, ty: &str, f: impl FnOnce(&mut Value)) -> Outcome {
         let e = self.env(ty, f);
-        apply(&self.conn, &e).unwrap()
+        apply(&self.conn, &e, &Naming::default()).unwrap()
     }
 
     fn put(&mut self, ty: &str) {
@@ -420,9 +421,15 @@ fn invalid_transition_keeps_status_and_warns() {
 fn duplicate_delivery_is_noop() {
     let mut fx = Fx::new();
     let e = fx.env("video.ingested", |_| {});
-    assert_eq!(apply(&fx.conn, &e).unwrap(), Outcome::Stored);
+    assert_eq!(
+        apply(&fx.conn, &e, &Naming::default()).unwrap(),
+        Outcome::Stored
+    );
     let before = fx.dump();
-    assert_eq!(apply(&fx.conn, &e).unwrap(), Outcome::Duplicate);
+    assert_eq!(
+        apply(&fx.conn, &e, &Naming::default()).unwrap(),
+        Outcome::Duplicate
+    );
     assert_eq!(fx.dump(), before);
     assert_eq!(fx.events(), 1);
 }
@@ -434,7 +441,10 @@ fn unknown_type_is_stored_only() {
     e["id"] = json!("01JE00000000000000000000ZZ");
     e["type"] = json!("something.new");
     let env: Envelope = serde_json::from_value(e).unwrap();
-    assert_eq!(apply(&fx.conn, &env).unwrap(), Outcome::Stored);
+    assert_eq!(
+        apply(&fx.conn, &env, &Naming::default()).unwrap(),
+        Outcome::Stored
+    );
     assert_eq!(fx.events(), 1);
     assert!(videos::get_by_correlation(&fx.conn, VID).unwrap().is_none());
     let _ = &mut fx;
@@ -463,7 +473,7 @@ fn rebuild_reproduces_tables() {
     fx.put("hash.requested");
     let before = fx.dump();
     assert!(before.iter().all(|t| !t.is_empty()));
-    let stats = rebuild(&mut fx.conn).unwrap();
+    let stats = rebuild(&mut fx.conn, &Naming::default()).unwrap();
     assert_eq!(stats.events as i64, fx.events());
     let after = fx.dump();
     for (b, a) in before.iter().zip(&after) {
@@ -479,7 +489,7 @@ fn rebuild_reproduces_tables() {
     }
     assert_eq!(after, before);
     // erneuter Lauf ändert nichts
-    rebuild(&mut fx.conn).unwrap();
+    rebuild(&mut fx.conn, &Naming::default()).unwrap();
     assert_eq!(fx.dump(), before);
 }
 
@@ -487,7 +497,7 @@ fn rebuild_reproduces_tables() {
 fn project_does_not_store() {
     let mut fx = Fx::new();
     let e = fx.env("video.ingested", |_| {});
-    project(&fx.conn, &e).unwrap();
+    project(&fx.conn, &e, &Naming::default()).unwrap();
     assert_eq!(fx.events(), 0);
     assert_eq!(fx.status(VID), S::Ingested);
 }

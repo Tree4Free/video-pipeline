@@ -1,7 +1,6 @@
 //! Projektion der Künstler-Events auf `artists` und `artist_aliases` (Design-Doc 7.3).
 
 use vp_common::generated::{ArtistAddedV1, ArtistMergedV1, ArtistRenamedV1};
-use vp_sorter::naming::{MatchConfig, fold};
 
 use super::ProjectionError;
 use super::handlers::Ctx;
@@ -15,10 +14,6 @@ pub(super) fn project(c: &Ctx<'_>) -> Result<(), ProjectionError> {
         // prerun_completed und die Commands werden nur gespeichert.
         _ => Ok(()),
     }
-}
-
-fn alias_key(name: &str) -> String {
-    fold(name, MatchConfig::default())
 }
 
 fn added(c: &Ctx<'_>) -> Result<(), ProjectionError> {
@@ -49,7 +44,7 @@ fn added(c: &Ctx<'_>) -> Result<(), ProjectionError> {
         }
     };
     for alias in p.aliases.iter().flatten() {
-        let key = alias_key(alias);
+        let key = c.naming.fold(alias);
         match artists::find_by_key(c.tx, &key)? {
             Some(o) if o.id != artist.id => {
                 tracing::warn!(event = %*c.env.id, alias = %**alias, owner = %o.name, "alias belongs to another artist");

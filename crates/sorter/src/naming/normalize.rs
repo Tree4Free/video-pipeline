@@ -1,9 +1,7 @@
 //! Schritt 1 (Design-Doc 7.2): Normalisieren und Text-Faltung für Vergleiche.
 
 use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_combining_mark;
-
-use super::config::MatchConfig;
+use vp_common::naming::{MatchConfig, fold_char};
 
 /// Längste Endung (ohne Punkt), die als Dateiendung erkannt wird.
 const MAX_EXTENSION_CHARS: usize = 5;
@@ -51,41 +49,6 @@ pub fn collapse_whitespace(s: &str) -> String {
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// Faltet ein einzelnes Zeichen für Vergleiche: optional ohne Akzente
-/// (NFD, Kombinationszeichen entfernen; ß → ss) und klein geschrieben.
-fn fold_char(c: char, cfg: MatchConfig, out: &mut String) {
-    let mut push = |c: char| {
-        if cfg.case_insensitive {
-            out.extend(c.to_lowercase());
-        } else {
-            out.push(c);
-        }
-    };
-    if cfg.ignore_accents {
-        if c == 'ß' || c == 'ẞ' {
-            push('s');
-            push('s');
-            return;
-        }
-        for d in std::iter::once(c).nfd() {
-            if !is_combining_mark(d) {
-                push(d);
-            }
-        }
-    } else {
-        push(c);
-    }
-}
-
-/// Faltet einen Text für Vergleiche (siehe [`fold_char`]).
-pub fn fold(s: &str, cfg: MatchConfig) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.nfc() {
-        fold_char(c, cfg, &mut out);
-    }
-    out
 }
 
 /// Gefalteter Text mit Rückabbildung auf die Originalpositionen.

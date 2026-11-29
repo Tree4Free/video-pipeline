@@ -49,6 +49,8 @@ pub struct AppState {
     pub progress: Arc<crate::live::progress::LiveProgress>,
     /// Service-Instanzen aus Heartbeats.
     pub services: Arc<crate::live::services::ServiceRegistry>,
+    /// Sorter naming rules (letter groups, search keys).
+    pub naming: crate::naming::SharedNaming,
 }
 
 /// Baut den kompletten Router: `/api/v1/*` (Rest-API) und die Web-UI für alle übrigen Pfade.

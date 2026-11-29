@@ -12,12 +12,13 @@ mod normalize;
 mod sanitize;
 
 pub use artists::{Artist, ArtistIndex};
-pub use config::{CollisionPolicy, DEFAULT_ARTICLES, LeadingArticles, MatchConfig, SorterConfig};
+pub use config::{CollisionPolicy, DEFAULT_ARTICLES, LeadingArticles, SorterConfig};
 pub use group::letter_group;
-pub use normalize::{fold, normalize_file_name, strip_extension};
+pub use normalize::{normalize_file_name, strip_extension};
 pub use sanitize::{
     EMPTY_PLACEHOLDER, FORBIDDEN_CHARS, MAX_COMPONENT_BYTES, sanitize_component, sanitize_file_name,
 };
+pub use vp_common::naming::{MatchConfig, fold};
 
 use normalize::{Folded, nfc_collapse};
 

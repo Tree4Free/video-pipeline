@@ -1,7 +1,7 @@
 //! Künstlerliste (Design-Doc 7.3) als Nachschlage-Index für die Namensregeln.
 
-use super::config::MatchConfig;
-use super::normalize::{fold, nfc_collapse};
+use super::normalize::nfc_collapse;
+use vp_common::naming::{MatchConfig, fold};
 
 /// Ein bekannter Künstler mit Hauptnamen und Aliassen.
 #[derive(Debug, Clone, PartialEq, Eq)]
