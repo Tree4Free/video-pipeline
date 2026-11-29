@@ -1,11 +1,13 @@
 //! Künstlerliste des Sorters: beim Start über `vp.catalog.artists.list` geladen, danach über
-//! `vp.artist.added`/`renamed`/`merged` aktuell gehalten (Design-Doc 7.3).
+//! `vp.artist.added`/`renamed`/`merged`/`removed`/`alias_added`/`alias_removed` aktuell gehalten (Design-Doc 7.3).
 
 use std::sync::{Arc, Mutex, RwLock};
 
 use vp_common::generated::{
-    ArtistAddedV1, ArtistMergedV1, ArtistRenamedV1, CatalogArtistsListRequestV1,
+    ArtistAddedV1, ArtistAliasAddedV1, ArtistAliasRemovedV1, ArtistMergedV1, ArtistRemovedV1,
+    ArtistRenamedV1, CatalogArtistsListRequestV1,
 };
+use vp_common::naming::fold;
 use vp_common::nats::{QueryClient, QueryError};
 
 use crate::naming::{Artist, ArtistIndex, MatchConfig};
@@ -16,6 +18,9 @@ pub enum ArtistEvent {
     Added(ArtistAddedV1),
     Renamed(ArtistRenamedV1),
     Merged(ArtistMergedV1),
+    Removed(ArtistRemovedV1),
+    AliasAdded(ArtistAliasAddedV1),
+    AliasRemoved(ArtistAliasRemovedV1),
 }
 
 /// Künstlerliste mit gebautem Suchindex. Lesen liefert einen unveränderlichen Snapshot.
@@ -74,6 +79,7 @@ impl ArtistCache {
 
     /// Wendet ein Künstler-Event an und baut den Index neu.
     pub fn apply(&self, ev: &ArtistEvent) {
+        let cfg = *lock(&self.cfg);
         {
             let mut list = lock(&self.list);
             match ev {
@@ -94,6 +100,28 @@ impl ArtistCache {
                         if r.keep_old_name_as_alias && !artist.aliases.contains(&old) {
                             artist.aliases.push(old);
                         }
+                    }
+                }
+                ArtistEvent::Removed(r) => {
+                    if let Some(i) = find(&list, &r.name) {
+                        list.remove(i);
+                    }
+                }
+                ArtistEvent::AliasAdded(a) => {
+                    let alias = a.alias.to_string();
+                    if let Some(i) = find(&list, &a.artist_name) {
+                        let key = fold(&alias, cfg);
+                        let known = list[i].aliases.iter().any(|x| fold(x, cfg) == key);
+                        if !known && list[i].name != alias {
+                            list[i].aliases.push(alias);
+                        }
+                    }
+                }
+                ArtistEvent::AliasRemoved(a) => {
+                    if let Some(i) = find(&list, &a.artist_name) {
+                        // The cache keeps display forms; compare folded keys.
+                        let key = a.alias_key.to_string();
+                        list[i].aliases.retain(|x| fold(x, cfg) != key);
                     }
                 }
                 ArtistEvent::Merged(m) => {
@@ -256,6 +284,71 @@ mod tests {
         let idx = cache.snapshot();
         assert_eq!(idx.resolve("L. Muster"), Some("Lena Muster"));
         assert_eq!(idx.resolve("Lena M"), Some("Lena Muster"));
+    }
+
+    fn removed(name: &str) -> ArtistEvent {
+        ArtistEvent::Removed(
+            serde_json::from_value(json!({ "name": name, "match_key": name.to_lowercase() }))
+                .unwrap(),
+        )
+    }
+
+    fn alias_added(artist: &str, alias: &str) -> ArtistEvent {
+        ArtistEvent::AliasAdded(
+            serde_json::from_value(json!({
+                "artist_name": artist, "alias": alias, "alias_key": alias.to_lowercase()
+            }))
+            .unwrap(),
+        )
+    }
+
+    fn alias_removed(artist: &str, alias: &str) -> ArtistEvent {
+        ArtistEvent::AliasRemoved(
+            serde_json::from_value(json!({
+                "artist_name": artist, "alias": alias, "alias_key": alias.to_lowercase()
+            }))
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn removed_forgets_artist_and_aliases_idempotently() {
+        let cache = ArtistCache::default();
+        cache.apply(&added("Lena Muster", &["LM"]));
+        cache.apply(&added("Bob", &[]));
+        for _ in 0..2 {
+            cache.apply(&removed("Lena Muster"));
+            let idx = cache.snapshot();
+            assert_eq!(idx.resolve("Lena Muster"), None);
+            assert_eq!(idx.resolve("LM"), None);
+            assert_eq!(idx.resolve("Bob"), Some("Bob"));
+        }
+    }
+
+    #[test]
+    fn alias_added_is_found_and_idempotent() {
+        let cache = ArtistCache::default();
+        cache.apply(&added("Lena Muster", &[]));
+        for _ in 0..2 {
+            cache.apply(&alias_added("Lena Muster", "L. Muster"));
+        }
+        assert_eq!(cache.snapshot().resolve("l. muster"), Some("Lena Muster"));
+        assert_eq!(lock(&cache.list)[0].aliases.len(), 1);
+        // Unknown artist: ignored.
+        cache.apply(&alias_added("Nobody", "X"));
+        assert_eq!(cache.snapshot().resolve("X"), None);
+    }
+
+    #[test]
+    fn alias_removed_matches_folded_key_and_is_idempotent() {
+        let cache = ArtistCache::default();
+        cache.apply(&added("Lena Muster", &["L. Muster", "LM"]));
+        for _ in 0..2 {
+            cache.apply(&alias_removed("Lena Muster", "L. Muster"));
+            let idx = cache.snapshot();
+            assert_eq!(idx.resolve("L. Muster"), None);
+            assert_eq!(idx.resolve("LM"), Some("Lena Muster"));
+        }
     }
 
     #[test]
