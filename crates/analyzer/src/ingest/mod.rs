@@ -287,6 +287,7 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
             probe: None,
             decision: None,
             resolution: None,
+            retries: Vec::new(),
             size_bytes: None,
             duration_s: None,
             last_event_id: None,

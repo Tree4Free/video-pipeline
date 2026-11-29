@@ -790,6 +790,7 @@ DISCOVERED → INGESTED → PROBED → HASH_QUEUED → HASHED ─┬─→ ENCOD
 
 - Der Catalog leitet den Status ausschließlich aus Events ab.
 - **Hängende Jobs:** Steht ein Video länger als eine einstellbare Zeit ohne Event in einem Zwischenzustand, markiert die UI es; ein Klick löst `vp.job.retry` aus.
+- **Abgewiesene Encodes wiederholen:** `vp.job.retry` mit `stage: encode` für ein `REJECTED`-Video (Reject des Encoders) beantwortet der Analyzer: Er sendet `vp.encode.requested.<profil>` neu (optional mit `profile` aus dem Command), der Catalog setzt das Video auf `ENCODE_QUEUED` und die offenen Rejects auf `RETRIED`. Der Encoder bleibt zustandslos; laufende Jobs bricht er wie bisher ab (Neuzustellung).
 - **Neustart:** Services setzen über ihre dauerhaften JetStream-Consumer dort fort, wo sie aufgehört haben. Jeder Schritt ist idempotent; Arbeitsdateien werden bei Wiederholung verworfen und neu erzeugt.
 
 ## 11. Deployment
