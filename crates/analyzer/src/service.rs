@@ -6,14 +6,17 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use tokio_util::sync::CancellationToken;
-use vp_common::generated::{AnalyzerConfig, FileAvailableV1};
+use vp_common::generated::{AnalyzerConfig, EncoderConfig, FileAvailableV1, MatchCompletedV1};
 use vp_common::nats::{
-    ConsumerSpec, HandlerError, MemoryProcessedStore, get_or_create_consumer, run_consumer_gated,
+    ConsumerSpec, DEFAULT_QUERY_TIMEOUT, HandlerError, MemoryProcessedStore, NatsQueryClient,
+    get_or_create_consumer, run_consumer_gated,
 };
 use vp_common::probe::{FfprobeRunner, Prober};
 use vp_common::runtime::{HealthHandle, Runtime};
 
+use crate::decide::{DecideConfig, DecideError, Decider};
 use crate::ingest::{IngestError, IngestInput, IngestOutcome, Ingestor, NatsEmit};
+use crate::quality::QualityConfig;
 use crate::rejects::RejectRules;
 use crate::watcher::{self, WatcherConfig};
 
@@ -33,6 +36,29 @@ fn rules_from(cfg: &AnalyzerConfig) -> RejectRules {
         inbox.extensions.iter().map(|e| e.as_str()),
         probe.min_duration_s,
     )
+}
+
+/// Entscheidungs-Konfiguration aus Analyzer- und Encoder-Konfiguration. Ungültige
+/// Qualitätskonfiguration fällt mit Warnung auf die Startwerte zurück.
+fn decide_config(analyzer: &AnalyzerConfig, encoder: &EncoderConfig) -> DecideConfig {
+    let quality = analyzer
+        .quality_comparison
+        .as_ref()
+        .and_then(|q| serde_json::to_value(q).ok())
+        .and_then(|v| serde_json::from_value::<QualityConfig>(v).ok())
+        .filter(|q| match q.validate() {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(error = %e, "quality_comparison ungültig, Startwerte gelten");
+                false
+            }
+        })
+        .unwrap_or_default();
+    DecideConfig {
+        rules: analyzer.profile_rules.clone(),
+        default_profile: encoder.default_profile.to_string(),
+        quality,
+    }
 }
 
 fn watcher_config(root: &std::path::Path, cfg: &AnalyzerConfig) -> WatcherConfig {
@@ -202,6 +228,50 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         }
     });
 
+    // 4. vp.match.completed: Duplikat-Entscheidung (Parallelität 1).
+    let encoder_watch = runtime.config_watch::<EncoderConfig>().await?;
+    let decider = Arc::new(Decider::new(
+        root.clone(),
+        NatsEmit(runtime.publisher.clone()),
+        NatsQueryClient::new(runtime.client.clone(), DEFAULT_QUERY_TIMEOUT),
+        Prober::new(FfprobeRunner::new()),
+        runtime.source.clone(),
+    ));
+    let consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("analyzer", "vp.match.completed"),
+    )
+    .await?;
+    let gate = runtime.pause_gate();
+    let store = MemoryProcessedStore::default();
+    let sd = shutdown.clone();
+    tokio::spawn(async move {
+        // Beide Watches leben so lange wie der Consumer.
+        let handler = |incoming: vp_common::nats::Incoming<MatchCompletedV1>, _d| {
+            let cfg = decide_config(&cfg_watch.current().value, &encoder_watch.current().value);
+            let decider = decider.clone();
+            async move {
+                let id = incoming.payload.video_id.0.to_string();
+                match decider
+                    .on_match_completed(&incoming.envelope, &incoming.payload, &cfg)
+                    .await
+                {
+                    Ok(outcome) => {
+                        tracing::info!(video_id = %id, ?outcome, "Duplikat-Entscheidung abgeschlossen");
+                        Ok(())
+                    }
+                    Err(DecideError::Retry(e)) => Err(HandlerError::Retry(format!("{id}: {e}"))),
+                    Err(DecideError::Permanent(e)) => {
+                        Err(HandlerError::Permanent(format!("{id}: {e}")))
+                    }
+                }
+            }
+        };
+        if let Err(e) = run_consumer_gated(consumer, &store, handler, sd, 1, gate).await {
+            tracing::error!(error = %e, "match.completed-Consumer beendet");
+        }
+    });
+
     runtime.run_until_shutdown().await?;
     Ok(())
 }
@@ -212,5 +282,23 @@ fn log_ingest_error(name: &str, e: &IngestError, tracker: &DeferTracker) {
         tracker.health.set_degraded(Some(format!(
             "{name}: Quelle liegt auf einem anderen Dateisystem als work/ (kein Kopieren)"
         )));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_generated_quality_config_equals_local_defaults() {
+        let analyzer: AnalyzerConfig = serde_json::from_value(serde_json::json!({
+            "quality_comparison": {}
+        }))
+        .unwrap();
+        let encoder: EncoderConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        let cfg = decide_config(&analyzer, &encoder);
+        assert_eq!(cfg.quality, QualityConfig::default());
+        assert_eq!(cfg.default_profile, encoder.default_profile.to_string());
+        assert!(cfg.rules.is_empty());
     }
 }
