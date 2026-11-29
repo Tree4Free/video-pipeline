@@ -38,7 +38,7 @@ Der NATS-Container läuft als 568: `tls/server-key.pem` muss für 568 lesbar sei
 
 Optional: `apps/vp/catalog` als eigenes Dataset mit `16K` und den Rest (`nats`, `matcher`) mit `128K`, da NATS-Daten und Index-Snapshot größere Records bevorzugen.
 
-`apps/vp` bevorzugt auf SSD-Pool legen und regelmäßig per ZFS-Snapshot sichern (*Data Protection → Periodic Snapshot Tasks*; ergänzt das SQLite-Backup, #48).
+`apps/vp` bevorzugt auf SSD-Pool legen und regelmäßig per ZFS-Snapshot sichern (*Data Protection → Periodic Snapshot Tasks*; ergänzt das SQLite-Backup, siehe [docs/backup.md](../../docs/backup.md)).
 **Keine Unter-Datasets** für `videos` anlegen: sonst wird jedes Verschieben zu Kopieren + Löschen.
 
 ## 3. Benutzer und Rechte
@@ -141,7 +141,7 @@ Konvention für alle Services (umgesetzt in `common::runtime` und der Python-Lau
 | `VP_INSTANCE` | Host-Teil des Instanznamens (Default: Hostname) | `nas-01` |
 | `RUST_LOG` | Log-Level | `info` |
 
-Catalog zusätzlich: `VP_CATALOG_BIND` (im Container `0.0.0.0:8080`; Freigabe begrenzt Compose auf die LAN-IP), `VP_CATALOG_DB`, `VP_CATALOG_WEB_DIR`, `VP_CATALOG_USER`, `VP_CATALOG_PASSWORD_HASH`.
+Catalog zusätzlich: `VP_CATALOG_BIND` (im Container `0.0.0.0:8080`; Freigabe begrenzt Compose auf die LAN-IP), `VP_CATALOG_DB`, `VP_CATALOG_WEB_DIR`, `VP_CATALOG_USER`, `VP_CATALOG_PASSWORD_HASH`, `VP_CATALOG_BACKUP_DIR` (Compose: `/var/lib/vp/backups`), `VP_CATALOG_BACKUP_KEEP` (7), `VP_CATALOG_BACKUP_INTERVAL_H` (24) – Details in [docs/backup.md](../../docs/backup.md).
 
 ## 13. Fehlerbehebung
 
