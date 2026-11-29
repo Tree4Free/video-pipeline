@@ -484,36 +484,373 @@ async fn merge_503_without_nats() {
     assert_eq!(g.status, StatusCode::OK, "source still exists");
 }
 
-// ───────────────────────────── 501 (wartet auf #62) ─────────────────────────────
+// ───────────────────────────── DELETE /artists/{id} ─────────────────────────────
+
+async fn seed_unavailable(names: &[&str]) -> (TestApp, String) {
+    let app = test_app_with_commands(Arc::new(UnavailableCommandPublisher::default()));
+    let cookie = login(&app.router).await;
+    for n in names.iter().map(|n| n.to_string()) {
+        app.writer
+            .call(move |conn| {
+                artists::insert(
+                    conn,
+                    &artists::NewArtist {
+                        match_key: n.to_lowercase(),
+                        name: n,
+                        source: "manual".into(),
+                        created_at: "2026-01-01T00:00:00.000Z".into(),
+                    },
+                )
+            })
+            .await
+            .unwrap();
+    }
+    (app, cookie)
+}
+
+fn add_video(conn: &rusqlite::Connection) -> i64 {
+    use vp_catalog::db::videos::{self, NewVideo, VideoStatus};
+    videos::insert(
+        conn,
+        &NewVideo {
+            correlation_id: "c1".into(),
+            original_name: "a.mkv".into(),
+            origin: "manual".into(),
+            origin_ref: None,
+            status: VideoStatus::Stored,
+            sha256_original: "a".repeat(64),
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+        },
+    )
+    .unwrap()
+}
+
+async fn assign_video(f: &Fx, artist_id: i64) {
+    f.app
+        .writer
+        .call(move |conn| {
+            let v = add_video(conn);
+            vp_catalog::db::sort_info::upsert(
+                conn,
+                &vp_catalog::db::sort_info::SortInfo {
+                    video_id: v,
+                    artist_id: Some(artist_id),
+                    title: "t".into(),
+                    rule: "manual".into(),
+                    suggested_artist_id: None,
+                },
+            )
+        })
+        .await
+        .unwrap();
+}
 
 #[tokio::test]
-async fn pending_endpoints_501_and_400() {
+async fn delete_publishes_one_event_and_projects() {
     let f = fx().await;
     let a = f.create("Alice").await;
-    let base = format!("/api/v1/artists/{}", id(&a));
-    let cases = [
-        (Method::DELETE, base.clone(), "deleteArtist", None),
-        (
+    let uri = format!("/api/v1/artists/{}", id(&a));
+    let r = f.req(Method::DELETE, &uri, None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+    assert!(r.body.is_empty());
+    let env = f.one_event("vp.artist.removed");
+    assert_eq!(env.data["name"], "Alice");
+    assert_eq!(env.data["match_key"], "alice");
+    let g = f.req(Method::GET, &uri, None).await;
+    check(&f.api, "getArtist", &g, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn delete_errors() {
+    let f = fx().await;
+    let a = f.create("Alice").await;
+    let uri = format!("/api/v1/artists/{}", id(&a));
+    let r = f.req(Method::DELETE, "/api/v1/artists/abc", None).await;
+    check(&f.api, "deleteArtist", &r, StatusCode::BAD_REQUEST);
+    let r = f.req(Method::DELETE, "/api/v1/artists/999", None).await;
+    check(&f.api, "deleteArtist", &r, StatusCode::NOT_FOUND);
+    let r = send(&f.app.router, Method::DELETE, &uri, None, None).await;
+    check(&f.api, "deleteArtist", &r, StatusCode::UNAUTHORIZED);
+    f.none_sent();
+}
+
+#[tokio::test]
+async fn delete_with_videos_conflicts() {
+    let f = fx().await;
+    let a = f.create("Alice").await;
+    assign_video(&f, id(&a)).await;
+    let uri = format!("/api/v1/artists/{}", id(&a));
+    let r = f.req(Method::DELETE, &uri, None).await;
+    check(&f.api, "deleteArtist", &r, StatusCode::CONFLICT);
+    f.none_sent();
+    let g = f.req(Method::GET, &uri, None).await;
+    check(&f.api, "getArtist", &g, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn delete_artist_that_is_only_suggested() {
+    let f = fx().await;
+    let a = f.create("Alice").await;
+    let aid = id(&a);
+    f.app
+        .writer
+        .call(move |conn| {
+            let v = add_video(conn);
+            vp_catalog::db::sort_info::upsert(
+                conn,
+                &vp_catalog::db::sort_info::SortInfo {
+                    video_id: v,
+                    artist_id: None,
+                    title: "t".into(),
+                    rule: "unorganized".into(),
+                    suggested_artist_id: Some(aid),
+                },
+            )
+        })
+        .await
+        .unwrap();
+    let r = f
+        .req(Method::DELETE, &format!("/api/v1/artists/{aid}"), None)
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+    f.one_event("vp.artist.removed");
+}
+
+#[tokio::test]
+async fn delete_503_without_nats() {
+    let (app, cookie) = seed_unavailable(&["Alice"]).await;
+    let api = OpenApi::load();
+    let r = send(
+        &app.router,
+        Method::DELETE,
+        "/api/v1/artists/1",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    check(&api, "deleteArtist", &r, StatusCode::SERVICE_UNAVAILABLE);
+    let g = get(&app.router, "/api/v1/artists/1", Some(&cookie)).await;
+    assert_eq!(g.status, StatusCode::OK, "artist still exists");
+}
+
+#[tokio::test]
+async fn delete_idempotent_key_publishes_once() {
+    let f = fx().await;
+    let a = f.create("Alice").await;
+    let uri = format!("/api/v1/artists/{}", id(&a));
+    for _ in 0..2 {
+        let r = f.req_key(Method::DELETE, &uri, "k", json!({})).await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+    }
+    f.one_event("vp.artist.removed");
+}
+
+// ───────────────────────────── POST /artists/{id}/aliases ─────────────────────────────
+
+#[tokio::test]
+async fn alias_add_publishes_one_event_and_projects() {
+    let f = fx().await;
+    let a = f.create("Alice").await;
+    let uri = format!("/api/v1/artists/{}/aliases", id(&a));
+    let r = f
+        .req(Method::POST, &uri, Some(json!({ "alias": " Ali  " })))
+        .await;
+    let b = check(&f.api, "addArtistAlias", &r, StatusCode::CREATED);
+    let env = f.one_event("vp.artist.alias_added");
+    assert_eq!(env.data["artist_name"], "Alice");
+    assert_eq!(env.data["alias"], "Ali");
+    assert_eq!(env.data["alias_key"], "ali");
+    assert_eq!(b["aliases"][0]["alias_key"], "ali");
+}
+
+#[tokio::test]
+async fn alias_add_existing_own_alias_is_noop() {
+    let f = fx().await;
+    let a = f.create("Alice").await;
+    let uri = format!("/api/v1/artists/{}/aliases", id(&a));
+    let body = json!({ "alias": "Ali" });
+    let r = f.req(Method::POST, &uri, Some(body.clone())).await;
+    let first = check(&f.api, "addArtistAlias", &r, StatusCode::CREATED);
+    f.app.publisher.sent.lock().unwrap().clear();
+    let r = f.req(Method::POST, &uri, Some(body)).await;
+    let again = check(&f.api, "addArtistAlias", &r, StatusCode::CREATED);
+    assert_eq!(first, again);
+    f.none_sent();
+}
+
+#[tokio::test]
+async fn alias_add_errors() {
+    let f = fx().await;
+    let a = f.create("Alice").await;
+    let uri = format!("/api/v1/artists/{}/aliases", id(&a));
+    for body in [
+        json!({ "alias": "  " }),
+        json!({ "alias": "a/b" }),
+        json!({}),
+    ] {
+        let r = f.req(Method::POST, &uri, Some(body)).await;
+        check(&f.api, "addArtistAlias", &r, StatusCode::BAD_REQUEST);
+    }
+    let r = f
+        .req(
             Method::POST,
-            format!("{base}/aliases"),
-            "addArtistAlias",
-            Some(json!({ "alias": "Al" })),
-        ),
-        (
-            Method::DELETE,
-            format!("{base}/aliases/Al"),
-            "removeArtistAlias",
-            None,
-        ),
-    ];
-    for (m, uri, op, body) in cases {
-        let r = f.req(m.clone(), &uri, body.clone()).await;
-        check(&f.api, op, &r, StatusCode::NOT_IMPLEMENTED);
-        let bad = uri.replacen(&format!("/{}", id(&a)), "/abc", 1);
-        let r = f.req(m.clone(), &bad, body).await;
-        check(&f.api, op, &r, StatusCode::BAD_REQUEST);
-        let r = send(&f.app.router, m, &uri, None, None).await;
-        check(&f.api, op, &r, StatusCode::UNAUTHORIZED);
+            "/api/v1/artists/abc/aliases",
+            Some(json!({ "alias": "x" })),
+        )
+        .await;
+    check(&f.api, "addArtistAlias", &r, StatusCode::BAD_REQUEST);
+    let r = f
+        .req(
+            Method::POST,
+            "/api/v1/artists/999/aliases",
+            Some(json!({ "alias": "x" })),
+        )
+        .await;
+    check(&f.api, "addArtistAlias", &r, StatusCode::NOT_FOUND);
+    let r = send(
+        &f.app.router,
+        Method::POST,
+        &uri,
+        None,
+        Some(json!({ "alias": "x" })),
+    )
+    .await;
+    check(&f.api, "addArtistAlias", &r, StatusCode::UNAUTHORIZED);
+    f.none_sent();
+}
+
+#[tokio::test]
+async fn alias_add_conflicts() {
+    let f = fx().await;
+    let a = f.create("Alice").await;
+    let b = f.create("Bob").await;
+    let uri_a = format!("/api/v1/artists/{}/aliases", id(&a));
+    let uri_b = format!("/api/v1/artists/{}/aliases", id(&b));
+    // Bob owns the alias "Bobby".
+    let r = f
+        .req(Method::POST, &uri_b, Some(json!({ "alias": "Bobby" })))
+        .await;
+    check(&f.api, "addArtistAlias", &r, StatusCode::CREATED);
+    f.app.publisher.sent.lock().unwrap().clear();
+    for alias in ["bob", "BOBBY", "alice"] {
+        let r = f
+            .req(Method::POST, &uri_a, Some(json!({ "alias": alias })))
+            .await;
+        check(&f.api, "addArtistAlias", &r, StatusCode::CONFLICT);
     }
     f.none_sent();
+}
+
+#[tokio::test]
+async fn alias_add_503_without_nats() {
+    let (app, cookie) = seed_unavailable(&["Alice"]).await;
+    let api = OpenApi::load();
+    let r = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/artists/1/aliases",
+        Some(&cookie),
+        Some(json!({ "alias": "Ali" })),
+    )
+    .await;
+    check(&api, "addArtistAlias", &r, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+// ───────────────────────────── DELETE /artists/{id}/aliases/{alias} ─────────────────────────────
+
+#[tokio::test]
+async fn alias_remove_by_display_form_and_key() {
+    let f = fx().await;
+    let a = f.create("Alice").await;
+    let base = format!("/api/v1/artists/{}/aliases", id(&a));
+    for alias in ["Ali Baba", "Lissy"] {
+        let r = f
+            .req(Method::POST, &base, Some(json!({ "alias": alias })))
+            .await;
+        check(&f.api, "addArtistAlias", &r, StatusCode::CREATED);
+    }
+    f.app.publisher.sent.lock().unwrap().clear();
+
+    let r = f
+        .req(Method::DELETE, &format!("{base}/Ali%20Baba"), None)
+        .await;
+    let b = check(&f.api, "removeArtistAlias", &r, StatusCode::OK);
+    let env = f.one_event("vp.artist.alias_removed");
+    assert_eq!(env.data["alias_key"], "ali baba");
+    assert_eq!(env.data["alias"], "Ali Baba");
+    assert_eq!(b["aliases"].as_array().unwrap().len(), 1);
+    f.app.publisher.sent.lock().unwrap().clear();
+
+    let r = f.req(Method::DELETE, &format!("{base}/lissy"), None).await;
+    let b = check(&f.api, "removeArtistAlias", &r, StatusCode::OK);
+    f.one_event("vp.artist.alias_removed");
+    assert!(b["aliases"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn alias_remove_errors() {
+    let f = fx().await;
+    let a = f.create("Alice").await;
+    let b = f.create("Bob").await;
+    let r = f
+        .req(
+            Method::POST,
+            &format!("/api/v1/artists/{}/aliases", id(&b)),
+            Some(json!({ "alias": "Bobby" })),
+        )
+        .await;
+    check(&f.api, "addArtistAlias", &r, StatusCode::CREATED);
+    f.app.publisher.sent.lock().unwrap().clear();
+    let base = format!("/api/v1/artists/{}/aliases", id(&a));
+    // unknown alias, alias of another artist
+    for alias in ["nope", "Bobby"] {
+        let r = f
+            .req(Method::DELETE, &format!("{base}/{alias}"), None)
+            .await;
+        check(&f.api, "removeArtistAlias", &r, StatusCode::NOT_FOUND);
+    }
+    let r = f
+        .req(Method::DELETE, "/api/v1/artists/999/aliases/x", None)
+        .await;
+    check(&f.api, "removeArtistAlias", &r, StatusCode::NOT_FOUND);
+    let r = f
+        .req(Method::DELETE, "/api/v1/artists/abc/aliases/x", None)
+        .await;
+    check(&f.api, "removeArtistAlias", &r, StatusCode::BAD_REQUEST);
+    let r = send(
+        &f.app.router,
+        Method::DELETE,
+        &format!("{base}/x"),
+        None,
+        None,
+    )
+    .await;
+    check(&f.api, "removeArtistAlias", &r, StatusCode::UNAUTHORIZED);
+    f.none_sent();
+}
+
+#[tokio::test]
+async fn alias_remove_503_without_nats() {
+    let (app, cookie) = seed_unavailable(&["Alice"]).await;
+    let api = OpenApi::load();
+    app.writer
+        .call(|conn| artists::add_alias(conn, "ali", 1))
+        .await
+        .unwrap();
+    let r = send(
+        &app.router,
+        Method::DELETE,
+        "/api/v1/artists/1/aliases/ali",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    check(
+        &api,
+        "removeArtistAlias",
+        &r,
+        StatusCode::SERVICE_UNAVAILABLE,
+    );
+    let g = get(&app.router, "/api/v1/artists/1", Some(&cookie)).await;
+    assert_eq!(g.json()["aliases"].as_array().unwrap().len(), 1);
 }

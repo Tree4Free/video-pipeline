@@ -165,6 +165,20 @@ pub fn merge(conn: &Connection, from: i64, into: i64) -> Result<bool> {
     Ok(true)
 }
 
+/// Deletes an artist. Aliases go with it (cascade); `sort_info.suggested_artist_id` has no
+/// `ON DELETE` rule, so suggestions are cleared first. Callers must ensure no video is
+/// assigned (`sort_info.artist_id`). Returns `false` if the artist does not exist.
+///
+/// Multiple statements: run inside a transaction.
+pub fn delete(conn: &Connection, id: i64) -> Result<bool> {
+    conn.execute(
+        "UPDATE sort_info SET suggested_artist_id = NULL WHERE suggested_artist_id = ?1",
+        [id],
+    )?;
+    let n = conn.execute("DELETE FROM artists WHERE id = ?1", [id])?;
+    Ok(n == 1)
+}
+
 /// Fügt einen Alias hinzu. Idempotent; gehört der Alias schon einem anderen Künstler,
 /// wird er umgehängt.
 pub fn add_alias(conn: &Connection, alias_key: &str, artist_id: i64) -> Result<()> {
@@ -290,6 +304,38 @@ pub(crate) mod tests {
         conn.execute("DELETE FROM artists WHERE id = ?1", [a])
             .unwrap();
         assert!(find_by_key(&conn, "alf").unwrap().is_none());
+    }
+
+    #[test]
+    fn delete_clears_suggestions_and_aliases() {
+        let mut conn = testutil::conn();
+        let a = insert(&conn, &new_artist("Alpha")).unwrap();
+        add_alias(&conn, "alf", a).unwrap();
+        let v = add(&conn, "v1");
+        sort_info::upsert(
+            &conn,
+            &SortInfo {
+                video_id: v,
+                artist_id: None,
+                title: "t".into(),
+                rule: "unorganized".into(),
+                suggested_artist_id: Some(a),
+            },
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        assert!(delete(&tx, a).unwrap());
+        tx.commit().unwrap();
+        assert!(get(&conn, a).unwrap().is_none());
+        assert!(find_by_key(&conn, "alf").unwrap().is_none());
+        assert_eq!(
+            sort_info::get(&conn, v)
+                .unwrap()
+                .unwrap()
+                .suggested_artist_id,
+            None
+        );
+        assert!(!delete(&conn, a).unwrap(), "already gone");
     }
 
     #[test]

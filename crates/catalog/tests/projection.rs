@@ -588,3 +588,133 @@ fn stalled_query() {
     // Frisches Event in einem Zwischenzustand
     assert!(!check(S::Verified, 1, &policy));
 }
+
+// ───────────────────────────── Künstler entfernen / Aliasse ─────────────────────────────
+
+fn artist_aliases(fx: &Fx, name: &str) -> Vec<String> {
+    use vp_catalog::db::artists;
+    let a = artists::get_by_name(&fx.conn, name).unwrap().unwrap();
+    artists::aliases(&fx.conn, a.id).unwrap()
+}
+
+#[test]
+fn alias_added_and_removed_are_idempotent() {
+    use vp_catalog::db::artists;
+    let mut fx = Fx::new();
+    fx.put("artist.added");
+    let name = "Lena Muster";
+    assert!(artists::get_by_name(&fx.conn, name).unwrap().is_some());
+
+    // Same event delivered twice: second apply is a duplicate no-op.
+    let e = fx.env("artist.alias_added", |_| {});
+    assert_eq!(
+        apply(&fx.conn, &e, &Naming::default()).unwrap(),
+        Outcome::Stored
+    );
+    assert_eq!(
+        apply(&fx.conn, &e, &Naming::default()).unwrap(),
+        Outcome::Duplicate
+    );
+    assert_eq!(artist_aliases(&fx, name), ["l muster"]);
+    // Re-delivery under a new event id changes nothing either.
+    fx.send("artist.alias_added", |_| {});
+    assert_eq!(artist_aliases(&fx, name), ["l muster"]);
+
+    let e = fx.env("artist.alias_removed", |d| {
+        d["alias_key"] = json!("l muster")
+    });
+    apply(&fx.conn, &e, &Naming::default()).unwrap();
+    apply(&fx.conn, &e, &Naming::default()).unwrap();
+    fx.send("artist.alias_removed", |d| {
+        d["alias_key"] = json!("l muster")
+    });
+    assert!(artist_aliases(&fx, name).is_empty());
+}
+
+#[test]
+fn alias_events_for_unknown_artist_or_foreign_alias_are_ignored() {
+    use vp_catalog::db::artists::{self, NewArtist};
+    let mut fx = Fx::new();
+    // Unknown artist: nothing to do, event is stored.
+    fx.put("artist.alias_added");
+    fx.put("artist.alias_removed");
+    assert!(artists::list(&fx.conn).unwrap().is_empty());
+
+    // Alias key owned by another artist is not stolen or removed.
+    fx.put("artist.added");
+    let other = artists::insert(
+        &fx.conn,
+        &NewArtist {
+            name: "Bob".into(),
+            match_key: "bob".into(),
+            source: "manual".into(),
+            created_at: "t".into(),
+        },
+    )
+    .unwrap();
+    artists::add_alias(&fx.conn, "l muster", other).unwrap();
+    fx.put("artist.alias_added");
+    fx.put("artist.alias_removed");
+    assert_eq!(artists::aliases(&fx.conn, other).unwrap(), ["l muster"]);
+}
+
+#[test]
+fn artist_removed_is_idempotent_and_skips_artists_with_videos() {
+    use vp_catalog::db::sort_info::{self, SortInfo};
+    use vp_catalog::db::{artists, videos::NewVideo};
+    let mut fx = Fx::new();
+    fx.put("artist.added");
+    let id = artists::get_by_name(&fx.conn, "Lena Muster")
+        .unwrap()
+        .unwrap()
+        .id;
+    let v = videos::insert(
+        &fx.conn,
+        &NewVideo {
+            correlation_id: "c1".into(),
+            original_name: "a.mkv".into(),
+            origin: "manual".into(),
+            origin_ref: None,
+            status: S::Stored,
+            sha256_original: "a".repeat(64),
+            created_at: "t".into(),
+        },
+    )
+    .unwrap();
+    sort_info::upsert(
+        &fx.conn,
+        &SortInfo {
+            video_id: v,
+            artist_id: Some(id),
+            title: "t".into(),
+            rule: "manual".into(),
+            suggested_artist_id: None,
+        },
+    )
+    .unwrap();
+    fx.put("artist.removed");
+    assert!(
+        artists::get(&fx.conn, id).unwrap().is_some(),
+        "artist with videos is kept"
+    );
+
+    sort_info::upsert(
+        &fx.conn,
+        &SortInfo {
+            video_id: v,
+            artist_id: None,
+            title: "t".into(),
+            rule: "manual".into(),
+            suggested_artist_id: Some(id),
+        },
+    )
+    .unwrap();
+    let e = fx.env("artist.removed", |_| {});
+    apply(&fx.conn, &e, &Naming::default()).unwrap();
+    assert_eq!(
+        apply(&fx.conn, &e, &Naming::default()).unwrap(),
+        Outcome::Duplicate
+    );
+    fx.put("artist.removed");
+    assert!(artists::get(&fx.conn, id).unwrap().is_none());
+}

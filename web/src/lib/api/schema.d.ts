@@ -557,7 +557,8 @@ export interface paths {
         /**
          * Künstler ohne Videos entfernen
          * @description Nur erlaubt, wenn dem Künstler keine Videos zugeordnet sind (sonst `409`;
-         *     dann zusammenführen). Es werden keine Dateien bewegt.
+         *     dann zusammenführen). Es werden keine Dateien bewegt. Aliasse des Künstlers
+         *     werden mit entfernt. `503`, wenn NATS nicht erreichbar ist.
          */
         delete: operations["deleteArtist"];
         options?: never;
@@ -586,7 +587,11 @@ export interface paths {
         put?: never;
         /**
          * Alias zuordnen
-         * @description `409`, wenn der normalisierte Alias bereits einem Künstler oder Alias gehört.
+         * @description `409`, wenn der normalisierte Alias dem Namen des Künstlers selbst, einem anderen
+         *     Künstler oder einem Alias eines anderen Künstlers gehört. Ist der Alias schon ein
+         *     Alias dieses Künstlers, antwortet die API ebenfalls mit `201` und dem unveränderten
+         *     Künstler, ohne ein Event zu veröffentlichen. `400` bei leerem oder ungültigem Alias,
+         *     `503`, wenn NATS nicht erreichbar ist.
          */
         post: operations["addArtistAlias"];
         delete?: never;
@@ -605,7 +610,11 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Alias entfernen */
+        /**
+         * Alias entfernen
+         * @description `404`, wenn der Künstler oder der Alias bei diesem Künstler unbekannt ist.
+         *     `503`, wenn NATS nicht erreichbar ist.
+         */
         delete: operations["removeArtistAlias"];
         options?: never;
         head?: never;
@@ -2422,7 +2431,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-            501: components["responses"]["NotImplemented"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     renameArtist: {
@@ -2488,7 +2497,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-            501: components["responses"]["NotImplemented"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     removeArtistAlias: {
@@ -2516,7 +2525,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
-            501: components["responses"]["NotImplemented"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     mergeArtist: {
