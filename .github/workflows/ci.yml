@@ -45,8 +45,10 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -e '.[dev]'
-      - run: ruff check .
-      - run: ruff format --check .
+      - run: ruff check . ../../tools/calibration
+      - run: ruff format --check . ../../tools/calibration
+      # Kalibrierungswerkzeug (#27), Tests ohne ffmpeg; `native` wird übersprungen.
+      - run: pytest ../../tools/calibration -m "not native"
       # Integrationstests der Runtime (#23) brauchen einen echten nats-server mit JetStream.
       - name: nats-server installieren
         working-directory: .
@@ -76,6 +78,7 @@ jobs:
             libswresample-dev libswscale-dev libavutil-dev
       - run: pip install -e '.[dev,hashing]'
       - run: pytest -m native -rs
+      - run: pytest ../../tools/calibration -m native -rs
 
   schemas:
     runs-on: ubuntu-latest
