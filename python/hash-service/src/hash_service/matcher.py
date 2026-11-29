@@ -208,6 +208,10 @@ class Matcher:
     def __contains__(self, video_id: object) -> bool:
         return video_id in self._videos
 
+    def video_ids(self) -> list[int]:
+        """Internal IDs of all indexed videos."""
+        return list(self._videos)
+
     @property
     def total_frames(self) -> int:
         """Einträge im FAISS-Index einschließlich Tombstones."""

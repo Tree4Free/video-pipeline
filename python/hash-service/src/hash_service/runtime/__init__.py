@@ -35,6 +35,7 @@ from hash_service.runtime.paths import PathError, StorageRoot, is_nfc, nfc, vali
 from hash_service.runtime.pause import command_applies, run_pause_control
 from hash_service.runtime.processed import MemoryProcessedStore, ProcessedStore
 from hash_service.runtime.publish import PayloadTooLarge, Publisher
+from hash_service.runtime.query import QueryError, request
 from hash_service.runtime.service import ServiceRuntime
 from hash_service.runtime.state import ServiceState
 from hash_service.runtime.streams import STREAMS, ensure_streams
@@ -58,6 +59,7 @@ __all__ = [
     "PayloadTooLarge",
     "Permanent",
     "ProcessedStore",
+    "QueryError",
     "Publisher",
     "Retry",
     "ServiceRuntime",
@@ -83,6 +85,7 @@ __all__ = [
     "new_ulid",
     "nfc",
     "parse_config",
+    "request",
     "run_consumer",
     "run_consumer_gated",
     "run_pause_control",
