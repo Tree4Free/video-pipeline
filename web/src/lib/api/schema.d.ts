@@ -898,7 +898,10 @@ export interface paths {
         /**
          * WebSocket-Live-Stream (Events, Heartbeats, Fortschritt)
          * @description WebSocket-Upgrade. Nachrichtenformat und Abo-Filter: siehe `docs/api/websocket.md`.
-         *     Die Sitzung wird über das Cookie geprüft; ohne Sitzung `401` vor dem Upgrade.
+         *     Die Sitzung wird über das Cookie geprüft; ohne Sitzung `401` vor dem Upgrade. Ein
+         *     `Origin`-Header, der nicht zum `Host` der Anfrage passt, wird mit `403` abgelehnt
+         *     (Schutz gegen Cross-Site-WebSocket-Hijacking); Anfragen ohne `Origin` sind erlaubt.
+         *     Ist die Anfrage kein WebSocket-Handshake, antwortet der Server mit `426`.
          */
         get: operations["openLiveStream"];
         put?: never;
@@ -2951,12 +2954,25 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["Unauthorized"];
-            /** @description Upgrade auf WebSocket erforderlich */
-            426: {
+            /** @description Fremder `Origin` */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Upgrade auf WebSocket erforderlich (Header `Upgrade: websocket`) */
+            426: {
+                headers: {
+                    /** @description Immer `websocket` */
+                    Upgrade?: "websocket";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
         };
     };

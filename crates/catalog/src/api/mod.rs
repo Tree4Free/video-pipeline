@@ -21,6 +21,7 @@ pub mod static_files;
 pub mod trash;
 pub mod unsorted;
 pub mod videos;
+pub mod ws;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,6 +54,10 @@ pub struct AppState {
     pub services: Arc<crate::live::services::ServiceRegistry>,
     /// Sorter naming rules (letter groups, search keys).
     pub naming: crate::naming::SharedNaming,
+    /// Newly stored events (projection → WebSocket).
+    pub events: crate::live::events::EventBus,
+    /// WebSocket timing and limits.
+    pub ws: ws::WsConfig,
 }
 
 /// Baut den kompletten Router: `/api/v1/*` (Rest-API) und die Web-UI für alle übrigen Pfade.
@@ -70,6 +75,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .merge(unsorted::routes())
         .merge(artists::routes())
         .merge(trash::routes())
+        .merge(ws::routes())
         .layer(from_fn_with_state(state.clone(), auth::require_session));
 
     let v1 = Router::new()

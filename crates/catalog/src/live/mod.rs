@@ -2,6 +2,7 @@
 //! Encode-Fortschritt. Die Quellen halten ihren Stand im Speicher und stellen ihn für die
 //! REST-Endpunkte und (später) den WebSocket bereit.
 
+pub mod events;
 pub mod progress;
 pub mod services;
 pub mod subscriber;
