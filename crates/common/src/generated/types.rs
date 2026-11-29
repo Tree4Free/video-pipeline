@@ -3606,10 +3606,65 @@ pub struct JobCancelV1 {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct JobRetryV1 {
+    ///Nur bei stage: encode: anderes Encoder-Profil für die Wiederholung.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<EncodeProfile>,
+    ///Optionaler Grund der Wiederholung (Freitext).
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<JobRetryV1Reason>,
     ///Benutzer, der den Command in der UI ausgelöst hat.
     pub requested_by: UserName,
     pub stage: JobStage,
     pub video_id: VideoId,
+}
+///Optionaler Grund der Wiederholung (Freitext).
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct JobRetryV1Reason(::std::string::String);
+impl ::std::ops::Deref for JobRetryV1Reason {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<JobRetryV1Reason> for ::std::string::String {
+    fn from(value: JobRetryV1Reason) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for JobRetryV1Reason {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for JobRetryV1Reason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 500usize {
+            return Err("longer than 500 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for JobRetryV1Reason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for JobRetryV1Reason {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 ///Stufe der Pipeline, auf die sich vp.job.retry / vp.job.cancel beziehen; bestimmt den betroffenen Service (ingest/probe/match-Entscheidung → Analyzer, hash → Hash-Worker, match → Matcher, encode/verify → Encoder, sort → Sorter).
 #[derive(

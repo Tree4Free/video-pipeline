@@ -486,6 +486,8 @@ paths:
       description: |
         Wiederholt die Stufe, in der das Video steht bzw. gescheitert ist (Design-Doc 10,
         „Hängende Jobs“). `409`, wenn das Video in einem Endzustand ohne Wiederholung steht.
+        `400` bei ungültigem `profile`, `profile` außerhalb der Stage `encode` oder zu langem `reason`.
+        `profile` und `reason` gehen unverändert ins Command `vp.job.retry`.
       x-ui-area: [Videos, Dashboard]
       x-nats-command:
         subject: vp.job.retry
@@ -2411,8 +2413,11 @@ components:
       additionalProperties: false
       properties:
         profile:
-          description: Optional anderes Encoder-Profil für die Wiederholung
+          description: >-
+            Optional anderes Encoder-Profil für die Wiederholung; nur bei Stage `encode`
+            (sonst `400`). Entspricht `schemas/defs/encode-profile`.
           type: string
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
         reason:
           type: string
           maxLength: 500

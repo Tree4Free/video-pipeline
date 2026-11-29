@@ -16,9 +16,9 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use vp_common::generated::{
     ArtistImportV1, ArtistImportV1ArtistsItem, ArtistName, ArtistPrerunV1, DuplicateResolution,
-    DuplicateResolveV1, JobCancelV1, JobRetryV1, JobStage, ServiceName, ServicePauseV1,
-    ServicePauseV1Instance, ServiceResumeV1, ServiceResumeV1Instance, SortAssignV1,
-    SortAssignV1Title, TrashPurgeV1, TrashRestoreV1, Ulid, UserName, VideoId,
+    DuplicateResolveV1, EncodeProfile, JobCancelV1, JobRetryV1, JobRetryV1Reason, JobStage,
+    ServiceName, ServicePauseV1, ServicePauseV1Instance, ServiceResumeV1, ServiceResumeV1Instance,
+    SortAssignV1, SortAssignV1Title, TrashPurgeV1, TrashRestoreV1, Ulid, UserName, VideoId,
 };
 use vp_common::nats::EventContext;
 
@@ -194,8 +194,7 @@ async fn resume_service(
 
 // ───────────────────────────── Jobs ─────────────────────────────
 
-/// `profile` und `reason` kennt das Command `vp.job.retry` (noch) nicht; sie werden nur
-/// geloggt (Folge-Issue: Schema um optionales Profil und Grund erweitern).
+/// Body of `POST /videos/{id}/jobs/retry`; both fields are passed through to `vp.job.retry`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JobRetryRequest {
@@ -238,15 +237,30 @@ async fn retry_video_job(
                 })())
             })
             .await??;
-        if req.profile.is_some() || req.reason.is_some() {
-            tracing::info!(video = id, profile = ?req.profile, reason = ?req.reason,
-                "retry options are not part of vp.job.retry yet");
-        }
+        let profile = match req.profile.as_deref() {
+            None => None,
+            Some(p) => {
+                let profile = EncodeProfile::from_str(p)
+                    .map_err(|_| ApiError::bad_request("`profile` is not a valid profile name"))?;
+                if stage != JobStage::Encode {
+                    return Err(ApiError::bad_request("profile only valid for stage encode"));
+                }
+                Some(profile)
+            }
+        };
+        let reason = req
+            .reason
+            .as_deref()
+            .map(JobRetryV1Reason::from_str)
+            .transpose()
+            .map_err(|_| ApiError::bad_request("`reason` too long"))?;
         let vid = video_id(&corr)?;
         let cmd = JobRetryV1 {
             video_id: vid.clone(),
             stage,
             requested_by: user(&ctx)?,
+            profile,
+            reason,
         };
         Ok(send(&state, cmd, video_ctx(&vid)).await?.into())
     })
@@ -392,6 +406,8 @@ async fn retry_reject(
             video_id: vid.clone(),
             stage,
             requested_by: user(&ctx)?,
+            profile: None,
+            reason: None,
         };
         Ok(send(&state, cmd, video_ctx(&vid)).await?.into())
     })

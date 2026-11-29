@@ -1376,6 +1376,13 @@ class JobRetryV1(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    profile: EncodeProfile | None = Field(
+        None,
+        description="Nur bei stage: encode: anderes Encoder-Profil für die Wiederholung.",
+    )
+    reason: constr(max_length=500) | None = Field(
+        None, description="Optionaler Grund der Wiederholung (Freitext)."
+    )
     requested_by: UserName = Field(
         ..., description="Benutzer, der den Command in der UI ausgelöst hat."
     )

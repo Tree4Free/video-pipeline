@@ -19,6 +19,15 @@
     "requested_by": {
       "$ref": "../defs/user-name.schema.json",
       "description": "Benutzer, der den Command in der UI ausgelöst hat."
+    },
+    "profile": {
+      "$ref": "../defs/encode-profile.schema.json",
+      "description": "Nur bei stage: encode: anderes Encoder-Profil für die Wiederholung."
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Optionaler Grund der Wiederholung (Freitext)."
     }
   }
 }

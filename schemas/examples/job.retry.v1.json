@@ -10,6 +10,8 @@
   "data": {
     "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
     "stage": "encode",
-    "requested_by": "admin"
+    "requested_by": "admin",
+    "profile": "av1-svt-essential",
+    "reason": "Qualität zu niedrig, mit anderem Profil neu versuchen"
   }
 }
