@@ -1,7 +1,9 @@
 use std::fs;
 
 use serde_json::json;
-use vp_common::generated::{DuplicateResolveV1, TrashKind, TrashPurgeV1, TrashRestoreV1, Ulid};
+use vp_common::generated::{
+    DuplicateResolveV1, RejectTrashV1, TrashKind, TrashPurgeV1, TrashRestoreV1, Ulid,
+};
 use vp_common::paths::StorageRoot;
 
 use super::*;
@@ -508,4 +510,126 @@ async fn migrate_legacy_rebuilds_index_from_sort_markers() {
     purge(&cmd_id(CMD), &purge_all(), &st, &em).await.unwrap();
     fs::remove_dir_all(fx.root.join("trash/.index")).unwrap();
     assert_eq!(migrate_legacy(&st).unwrap(), 0);
+}
+
+fn reject_cmd(path: &str) -> RejectTrashV1 {
+    serde_json::from_value(json!({ "path": path, "requested_by": "tester", "video_id": VID }))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn trash_reject_moves_file_and_restore_brings_it_back() {
+    for original in [
+        format!("rejected/{VID}/original.mkv"),
+        format!("work/{VID}/original.mkv"),
+    ] {
+        let fx = fixture();
+        fx.put(&original, "bad");
+        let (st, em) = (storage_of(&fx), MemoryEmitter::new());
+        let c = cmd_id(CMD);
+        let out = trash_reject(&c, &reject_cmd(&original), &st, &em)
+            .await
+            .unwrap();
+        assert!(matches!(out, RejectOutcome::Trashed { .. }));
+        assert!(!fx.exists(&original));
+        assert_eq!(fx.read(&format!("trash/{VID}/reject/original.mkv")), "bad");
+        assert_eq!(types(&em), ["trash.added"]);
+        let first = em.sent();
+        assert_valid(&first);
+        let SortEvent::TrashAdded(t) = &first[0].event else {
+            panic!()
+        };
+        assert_eq!(t.kind, TrashKind::Reject);
+        assert_eq!(t.original_path.as_str(), original);
+        assert_eq!(t.size_bytes, 3);
+        assert_eq!(first[0].causation_id, c);
+
+        let id = entries(&fx)[0].trash_id.clone();
+        restore(&cmd_id(CMD2), &restore_cmd(&id), &st, &em)
+            .await
+            .unwrap();
+        assert_eq!(fx.read(&original), "bad");
+        assert!(!fx.exists(&format!("trash/{VID}")));
+        assert_eq!(types(&em), ["trash.added", "trash.restored"]);
+    }
+}
+
+#[tokio::test]
+async fn trash_reject_twice_does_not_move_twice() {
+    let fx = fixture();
+    let path = format!("rejected/{VID}/original.mkv");
+    fx.put(&path, "bad");
+    let (st, em) = (storage_of(&fx), MemoryEmitter::new());
+    let c = cmd_id(CMD);
+    trash_reject(&c, &reject_cmd(&path), &st, &em)
+        .await
+        .unwrap();
+    let first = em.sent();
+    // Same command again, and a new command for the already trashed file: no-ops.
+    trash_reject(&c, &reject_cmd(&path), &st, &em)
+        .await
+        .unwrap();
+    let out = trash_reject(&cmd_id(CMD2), &reject_cmd(&path), &st, &em)
+        .await
+        .unwrap();
+    assert_eq!(out, RejectOutcome::Missing);
+    assert_eq!(em.sent(), first);
+    assert_eq!(entries(&fx).len(), 1);
+    assert_eq!(fx.read(&format!("trash/{VID}/reject/original.mkv")), "bad");
+}
+
+#[tokio::test]
+async fn trash_reject_resumes_with_same_event_id() {
+    let fx = fixture();
+    let path = format!("rejected/{VID}/original.mkv");
+    fx.put(&path, "bad");
+    let (st, em) = (storage_of(&fx), MemoryEmitter::new());
+    em.fail_after(0);
+    assert!(
+        trash_reject(&cmd_id(CMD), &reject_cmd(&path), &st, &em)
+            .await
+            .is_err()
+    );
+    // Moved and indexed, event not yet sent.
+    assert!(fx.exists(&format!("trash/{VID}/reject/original.mkv")));
+    let event_id = entries(&fx)[0].added_event_id.clone();
+    em.clear_failure();
+    // Redelivery under a different command id still resumes the pending entry.
+    trash_reject(&cmd_id(CMD2), &reject_cmd(&path), &st, &em)
+        .await
+        .unwrap();
+    let sent = em.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].id.to_string(), event_id);
+    assert_eq!(entries(&fx).len(), 1);
+}
+
+#[tokio::test]
+async fn trash_reject_outside_rejected_and_work_is_permanent() {
+    let fx = fixture();
+    let path = format!("library/jkl/{VID}.mp4");
+    fx.put(&path, "keep");
+    let (st, em) = (storage_of(&fx), MemoryEmitter::new());
+    let err = trash_reject(&cmd_id(CMD), &reject_cmd(&path), &st, &em)
+        .await
+        .unwrap_err();
+    assert!(err.is_permanent(), "{err:?}");
+    assert_eq!(fx.read(&path), "keep");
+    assert!(em.sent().is_empty() && entries(&fx).is_empty());
+}
+
+#[tokio::test]
+async fn trash_reject_missing_file_is_ignored() {
+    let fx = fixture();
+    let (st, em) = (storage_of(&fx), MemoryEmitter::new());
+    let out = trash_reject(
+        &cmd_id(CMD),
+        &reject_cmd(&format!("rejected/{VID}/original.mkv")),
+        &st,
+        &em,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, RejectOutcome::Missing);
+    assert!(em.sent().is_empty() && entries(&fx).is_empty());
 }

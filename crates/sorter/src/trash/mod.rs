@@ -19,8 +19,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use vp_common::generated::{
-    DuplicateResolution, DuplicateResolveV1, TrashAddedV1, TrashKind, TrashPurgeV1, TrashPurgedV1,
-    TrashRestoreV1, TrashRestoredV1, Ulid, VideoId,
+    DuplicateResolution, DuplicateResolveV1, RejectTrashV1, TrashAddedV1, TrashKind, TrashPurgeV1,
+    TrashPurgedV1, TrashRestoreV1, TrashRestoredV1, Ulid, VideoId,
 };
 use vp_common::paths::{PathError, StorageRoot};
 
@@ -68,6 +68,15 @@ pub enum DiscardOutcome {
     /// Die Aktion ist nicht `discard`.
     NotApplicable,
     /// Nichts zu verwerfen (Ordner und Eintrag fehlen).
+    Missing,
+}
+
+/// Ausgang von [`trash_reject`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RejectOutcome {
+    /// Die Datei liegt im Papierkorb (auch bei Wiederholung).
+    Trashed { trash_id: String },
+    /// Nichts zu verschieben (Datei und Eintrag fehlen).
     Missing,
 }
 
@@ -318,6 +327,99 @@ pub async fn discard_duplicate<E: SortEmitter>(
         save(&index, &entry)?;
     }
     Ok(DiscardOutcome::Discarded {
+        trash_id: entry.trash_id,
+    })
+}
+
+/// `vp.reject.trash`: `rejected/<id>/<datei>` (bzw. `work/<id>/<datei>` bei Encoder-Rejects)
+/// → `trash/<id>/reject/<datei>` per `rename`, dann `vp.trash.added` (Art `reject`). Der
+/// Index-Eintrag entsteht vor dem Verschieben; ein Wiederanlauf setzt dort fort. Wiederherstellen
+/// geht über [`restore`] zurück an `original_path`.
+pub async fn trash_reject<E: SortEmitter>(
+    cmd_id: &Ulid,
+    cmd: &RejectTrashV1,
+    storage: &StorageRoot,
+    emitter: &E,
+) -> Result<RejectOutcome, TrashError> {
+    let id = cmd.video_id.0.to_string();
+    let path = cmd.path.as_str().to_owned();
+    if !(path.starts_with("rejected/") || path.starts_with("work/")) {
+        return Err(TrashError::Permanent(format!(
+            "reject path {path:?} is neither under rejected/ nor work/"
+        )));
+    }
+    let Some(file) = path.rsplit('/').next().filter(|f| !f.is_empty()) else {
+        return Err(TrashError::Permanent(format!(
+            "reject path {path:?} has no file name"
+        )));
+    };
+    let index = TrashIndex::new(storage);
+    let (cmd_s, kind) = (cmd_id.to_string(), TrashKind::Reject);
+    let existing = load_all(&index)?.into_iter().find(|e| {
+        e.video_id == id
+            && e.kind == kind
+            && e.original_path == path
+            && (e.command_id.as_deref() == Some(cmd_s.as_str())
+                || (!e.added_emitted && e.state == TrashState::InTrash))
+    });
+    let mut entry = match existing {
+        Some(e) => e,
+        None => {
+            let phys = storage.to_physical(&path)?;
+            let meta = match std::fs::metadata(&phys) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    tracing::warn!(video_id = %id, %path, "no reject file to trash; ignored");
+                    return Ok(RejectOutcome::Missing);
+                }
+                Err(e) => return Err(TrashError::io(format!("stat {path}"), e)),
+            };
+            let entry = TrashEntry {
+                trash_id: new_ulid(),
+                video_id: id.clone(),
+                kind,
+                path: format!("trash/{id}/reject/{file}"),
+                original_path: path.clone(),
+                size_bytes: meta.len(),
+                added_at: now_secs(),
+                added_event_id: new_ulid(),
+                added_emitted: false,
+                command_id: Some(cmd_s),
+                state: TrashState::InTrash,
+            };
+            // Values must fit the generated types before anything moves.
+            added_event(&entry)?;
+            save(&index, &entry)?;
+            entry
+        }
+    };
+    if entry.state == TrashState::InTrash && !entry.added_emitted {
+        match rename_if_free(storage, &entry.original_path, &entry.path)? {
+            Moved::Done => {}
+            Moved::SourceMissing => {
+                return Err(TrashError::Permanent(format!(
+                    "reject file {} vanished before it could be trashed",
+                    entry.original_path
+                )));
+            }
+            Moved::TargetTaken => {
+                return Err(TrashError::Permanent(format!(
+                    "trash target {} already exists; reject {} not trashed",
+                    entry.path, entry.original_path
+                )));
+            }
+        }
+        let ev = envelope(
+            &entry,
+            &entry.added_event_id,
+            cmd_id,
+            SortEvent::TrashAdded(added_event(&entry)?),
+        )?;
+        emitter.emit(&ev).await?;
+        entry.added_emitted = true;
+        save(&index, &entry)?;
+    }
+    Ok(RejectOutcome::Trashed {
         trash_id: entry.trash_id,
     })
 }
