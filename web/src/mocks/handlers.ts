@@ -90,6 +90,25 @@ export const liveHandlers: WebSocketHandler[] = [
             })
           );
         }
+        if (channels.includes('events') && n % 5 === 0) {
+          client.send(
+            JSON.stringify({
+              type: 'event',
+              subscription: id,
+              event: {
+                id: `01JD7X3K9V5T2M8Q4R6W0Y${String(n).padStart(4, '0')}`,
+                type: n % 10 === 0 ? 'encode.completed' : 'video.hashed',
+                version: 1,
+                source: 'mock@localhost',
+                time: new Date().toISOString(),
+                subject: `video/${d.progress.video_id}`,
+                correlation_id: '01JD7X3K9V5T2M8Q4R6W0YB711',
+                causation_id: null,
+                data: { video_id: d.progress.video_id }
+              }
+            })
+          );
+        }
         if (channels.includes('progress')) {
           client.send(
             JSON.stringify({
