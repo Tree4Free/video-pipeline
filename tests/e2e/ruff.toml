@@ -5,4 +5,4 @@ target-version = "py312"
 select = ["E", "F", "I", "UP", "B"]
 
 [lint.isort]
-known-first-party = ["api", "inbox", "media", "scenarios"]
+known-first-party = ["api", "chaos", "conftest", "inbox", "media", "scenarios"]
