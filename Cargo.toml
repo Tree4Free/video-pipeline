@@ -39,7 +39,7 @@ notify = "9"
 sha2 = "0.11"
 fs4 = "1"
 unicode-normalization = "0.1"
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.7", features = ["fs", "trace"] }
 typify = "0.10"

@@ -92,6 +92,10 @@ services:
       VP_NATS_PASSWORD: ${VP_NATS_CATALOG_CLIENT_PASSWORD:?}
       VP_CATALOG_BIND: 0.0.0.0:8080
       VP_CATALOG_DB: /var/lib/vp/catalog.db
+      # Tägliches Online-Backup in dasselbe Dataset (apps/vp) -> in den ZFS-Snapshots enthalten
+      VP_CATALOG_BACKUP_DIR: /var/lib/vp/backups
+      VP_CATALOG_BACKUP_KEEP: ${VP_CATALOG_BACKUP_KEEP:-7}
+      VP_CATALOG_BACKUP_INTERVAL_H: ${VP_CATALOG_BACKUP_INTERVAL_H:-24}
       VP_CATALOG_WEB_DIR: /usr/share/vp/web
       VP_CATALOG_USER: ${VP_CATALOG_USER:-admin}
       VP_CATALOG_PASSWORD_HASH: ${VP_CATALOG_PASSWORD_HASH:?}

@@ -3,6 +3,7 @@
 //! Siehe docs/design-doc.md Abschnitt 8 und 9.
 
 pub mod api;
+pub mod backup;
 pub mod db;
 pub mod live;
 pub mod naming;

@@ -1,5 +1,7 @@
 # Deployment
 
+Einstieg für Installation, Erstbestand, Updates und Fehlerbehebung: [`docs/operations.md`](../docs/operations.md).
+
 - `docker/`   Dockerfiles (Multi-Arch `linux/amd64`, `linux/arm64`)
 - `truenas/`  Compose-Datei für die TrueNAS-Scale Custom App (Design-Doc 11.1), Anleitung: [`truenas/README.md`](truenas/README.md)
 - `macos/`    nativer Encoder und Erstbestand-Hash-Worker auf dem Mac Mini (launchd-Plists, `install.sh`, `build-svtav1-essential.sh`), Anleitung: [`macos/README.md`](macos/README.md)

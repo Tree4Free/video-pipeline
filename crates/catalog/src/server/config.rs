@@ -30,6 +30,12 @@ pub enum Command {
         #[arg(long)]
         sorter_config: Option<PathBuf>,
     },
+    /// Writes a one-off online backup of `catalog.db` to `--out` (no NATS needed).
+    Backup {
+        /// Target directory; receives `catalog-<timestamp>.db`.
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Args)]
@@ -63,6 +69,15 @@ pub struct ServerArgs {
     /// dieses Vielfache ihres Heartbeat-Intervalls.
     #[arg(long, env = "VP_SERVICE_OFFLINE_FACTOR", default_value_t = 3.0)]
     pub service_offline_factor: f64,
+    /// Directory for the daily backup (`catalog.db` copy, `vp-config` export); unset = off.
+    #[arg(long, env = "VP_CATALOG_BACKUP_DIR")]
+    pub backup_dir: Option<PathBuf>,
+    /// Number of backups kept per kind.
+    #[arg(long, env = "VP_CATALOG_BACKUP_KEEP", default_value_t = 7)]
+    pub backup_keep: usize,
+    /// Interval between backups in hours.
+    #[arg(long, env = "VP_CATALOG_BACKUP_INTERVAL_H", default_value_t = 24)]
+    pub backup_interval_h: u64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -75,6 +90,8 @@ pub enum ConfigError {
     InvalidTtl,
     #[error("service offline factor must be a finite number >= 1")]
     InvalidOfflineFactor,
+    #[error("backup keep and interval must be at least 1")]
+    InvalidBackup,
 }
 
 /// Geprüfte Konfiguration.
@@ -89,6 +106,7 @@ pub struct ServerConfig {
     pub session_ttl: Duration,
     pub secure_cookie: bool,
     pub service_offline_factor: f64,
+    pub backup: Option<crate::backup::BackupConfig>,
 }
 
 impl ServerArgs {
@@ -105,6 +123,14 @@ impl ServerArgs {
         if !self.service_offline_factor.is_finite() || self.service_offline_factor < 1.0 {
             return Err(ConfigError::InvalidOfflineFactor);
         }
+        if self.backup_keep == 0 || self.backup_interval_h == 0 {
+            return Err(ConfigError::InvalidBackup);
+        }
+        let backup = self.backup_dir.map(|dir| crate::backup::BackupConfig {
+            dir,
+            keep: self.backup_keep,
+            interval: Duration::from_secs(self.backup_interval_h * 3600),
+        });
         let thumb_dir = self.thumb_dir.unwrap_or_else(|| {
             self.db
                 .parent()
@@ -121,6 +147,7 @@ impl ServerArgs {
             session_ttl: Duration::from_secs(self.session_ttl_hours * 3600),
             secure_cookie: self.secure_cookie,
             service_offline_factor: self.service_offline_factor,
+            backup,
         })
     }
 }
@@ -153,6 +180,32 @@ mod tests {
         assert!(matches!(
             a.into_config(Some(hash.into())),
             Err(ConfigError::InvalidOfflineFactor)
+        ));
+    }
+
+    #[test]
+    fn backup_defaults_and_limits() {
+        let hash = "$argon2id$v=19$m=8,t=1,p=1$c29tZXNhbHQ$YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo";
+        assert!(
+            args()
+                .into_config(Some(hash.into()))
+                .unwrap()
+                .backup
+                .is_none()
+        );
+        let mut a = args();
+        a.backup_dir = Some("/b".into());
+        let b = a
+            .clone()
+            .into_config(Some(hash.into()))
+            .unwrap()
+            .backup
+            .unwrap();
+        assert_eq!((b.keep, b.interval), (7, Duration::from_secs(24 * 3600)));
+        a.backup_keep = 0;
+        assert!(matches!(
+            a.into_config(Some(hash.into())),
+            Err(ConfigError::InvalidBackup)
         ));
     }
 
