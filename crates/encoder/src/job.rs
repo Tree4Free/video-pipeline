@@ -61,6 +61,7 @@ pub struct JobInput {
 pub struct ToolVersions {
     pub ffmpeg: Option<String>,
     pub svtav1: Option<String>,
+    pub xav: Option<String>,
 }
 
 impl ToolVersions {
@@ -68,6 +69,7 @@ impl ToolVersions {
         Self {
             ffmpeg: caps.ffmpeg_version.clone(),
             svtav1: caps.svtav1_version.clone(),
+            xav: caps.xav_version.clone(),
         }
     }
 }
@@ -359,7 +361,7 @@ impl<E: JobEmitter> Job<'_, E> {
 fn settings_json(plan: &EncodePlan, backend: &Backend, versions: &ToolVersions) -> Value {
     let (tool, version) = match plan.backend {
         "svtav1-essential" => ("svtav1-essential", &versions.svtav1),
-        "xav" => ("xav", &versions.ffmpeg),
+        "xav" => ("xav", &versions.xav),
         _ => ("ffmpeg", &versions.ffmpeg),
     };
     let mut params = Map::new();

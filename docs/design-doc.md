@@ -447,7 +447,7 @@ xav ist in erster Linie ein Werkzeug zum **Parallelisieren** des AV1-Encodings:
 
 Beim Erstbestand von 10.000 Videos steht die Warteschlange über Wochen voll. Dann bringt das Aufteilen innerhalb eines Videos kaum mehr Durchsatz als mehrere Videos gleichzeitig. Im laufenden Betrieb, wenn einzelne Videos schnell fertig werden sollen, ist xav klar im Vorteil.
 
-**→ Bewertung:** Für Phase 1 reicht `parallel_jobs` (Startwert 3 auf dem M6, per Benchmark bestimmt). xav wird im Benchmark M4 als **eigenes Profil `av1-xav`** auf dem Mac getestet. Zu klären sind dort: Lässt es sich auf macOS/ARM bauen? Welche SVT-AV1-Variante nutzt es intern? Bringt es mehr Durchsatz oder bessere Dateigrößen als SvtAv1EncApp mit `parallel_jobs`? Wenn ja, wird es Standard. Das Encoder-Interface ist von Anfang an darauf ausgelegt, sodass außer der Profilwahl nichts geändert werden muss.
+**→ Bewertung:** Für Phase 1 reicht `parallel_jobs` (Startwert 3 auf dem M6, per Benchmark bestimmt). xav wird im Benchmark M4 als **eigenes Profil `av1-xav`** auf dem Mac getestet. Zu klären sind dort: Lässt es sich auf macOS/ARM bauen? (Stand der Prüfung und Build-Skripte: [`docs/encoder/xav.md`](encoder/xav.md); am Quelltext erwartbar problematisch, am Gerät noch offen.) Welche SVT-AV1-Variante nutzt es intern? Bringt es mehr Durchsatz oder bessere Dateigrößen als SvtAv1EncApp mit `parallel_jobs`? Wenn ja, wird es Standard. Das Encoder-Interface ist von Anfang an darauf ausgelegt, sodass außer der Profilwahl nichts geändert werden muss.
 
 ### 6.4 Encoder-Profile
 

@@ -24,6 +24,7 @@ use crate::probe_ext;
 pub enum Tool {
     Ffmpeg,
     SvtAv1EncApp,
+    Xav,
 }
 
 impl Tool {
@@ -31,6 +32,7 @@ impl Tool {
         match self {
             Self::Ffmpeg => "ffmpeg",
             Self::SvtAv1EncApp => "SvtAv1EncApp",
+            Self::Xav => "xav",
         }
     }
 }
@@ -216,7 +218,7 @@ pub struct PlanIo {
 /// Ergebnis von [`plan`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EncodePlan {
-    /// Verwendetes Backend (`svtav1-essential`, `ffmpeg`, `remux`).
+    /// Verwendetes Backend (`svtav1-essential`, `ffmpeg`, `remux`, `xav`).
     pub backend: &'static str,
     pub mode: PlanMode,
     pub container: Container,
@@ -435,10 +437,18 @@ mod tests {
     }
 
     #[test]
-    fn xav_is_not_supported_here() {
+    fn xav_plan_requires_xav_and_ffmpeg() {
         let xav = Backend::Xav(serde_json::from_value(serde_json::json!({"tool": "xav"})).unwrap());
-        let err = plan(&xav, &probe_with("h264", 1), &Default::default(), &io()).unwrap_err();
-        assert_eq!(err, PlanError::UnsupportedTool("xav"));
+        let p = plan(
+            &xav,
+            &probe_with("h264", 5_000_000),
+            &Default::default(),
+            &io(),
+        )
+        .unwrap();
+        assert_eq!(p.backend, "xav");
+        let tools: Vec<_> = p.requirements.tools.iter().copied().collect();
+        assert_eq!(tools, [Tool::Ffmpeg, Tool::Xav]);
     }
 
     #[test]
