@@ -39,11 +39,15 @@ from hash_service.models import (
     HashServiceConfig,
     MatchCandidate,
     MatchCompletedV1,
+    MatcherRecheckRequestV1,
+    MatcherRecheckResponseV1,
     MatchThresholds,
+    Result,
     SortCompletedV1,
     TrashAddedV1,
     TrashKind,
     VideoHashedV1,
+    VideoId,
 )
 from hash_service.runtime.config import ConfigWatch
 from hash_service.runtime.consumer import (
@@ -56,6 +60,7 @@ from hash_service.runtime.decode import Incoming
 from hash_service.runtime.envelope import EventContext
 from hash_service.runtime.processed import MemoryProcessedStore
 from hash_service.runtime.publish import Publisher
+from hash_service.runtime.query import QueryReplyError, serve
 from hash_service.runtime.service import ServiceRuntime
 from hash_service.types import FrameHash
 
@@ -84,6 +89,16 @@ def thresholds(hs: HashServiceConfig, analyzer: AnalyzerConfig) -> Thresholds:
         if dd.match_percent_partial is not None:
             values["match_percent_partial"] = dd.match_percent_partial
     return replace(d, **values)  # type: ignore[arg-type]
+
+
+def _match_thresholds(thr: Thresholds) -> MatchThresholds:
+    return MatchThresholds(
+        candidate_min_hits=thr.candidate_min_hits,
+        distance_tolerance=thr.distance_tolerance,
+        match_percent_duplicate=thr.match_percent_duplicate,
+        match_percent_partial=thr.match_percent_partial,
+        quality_tolerance=thr.quality_tolerance,
+    )
 
 
 def _frame(f: object) -> FrameHash:
@@ -135,13 +150,7 @@ class MatcherService:
             done = MatchCompletedV1(
                 video_id=ev.video_id,
                 sha256=ev.sha256,
-                thresholds=MatchThresholds(
-                    candidate_min_hits=thr.candidate_min_hits,
-                    distance_tolerance=thr.distance_tolerance,
-                    match_percent_duplicate=thr.match_percent_duplicate,
-                    match_percent_partial=thr.match_percent_partial,
-                    quality_tolerance=thr.quality_tolerance,
-                ),
+                thresholds=_match_thresholds(thr),
                 candidates=[self._candidate(m) for m in matches],
                 index_size_videos=len(self.matcher),
             )
@@ -163,6 +172,38 @@ class MatcherService:
             query_match_pct=m.query_match_pct,
             target_match_pct=m.target_match_pct,
             sample_hits=None if m.match_type == "exact" else m.candidate_hits,
+        )
+
+    async def on_recheck(self, req: MatcherRecheckRequestV1) -> MatcherRecheckResponseV1:
+        """Recomputes the candidates of indexed videos with overridden thresholds (read-only)."""
+        overrides: dict[str, float | int] = {}
+        if req.thresholds is not None:
+            overrides.update(req.thresholds.model_dump(exclude_none=True))
+        if req.sample_size is not None:
+            overrides["sample_size"] = req.sample_size
+        try:
+            thr = replace(self.thresholds(), **overrides)  # type: ignore[arg-type]
+        except ValueError as e:
+            raise QueryReplyError(400, f"invalid thresholds: {e}") from e
+        results: list[Result] = []
+        missing: list[VideoId] = []
+        async with self._lock:
+            for video in req.video_ids:
+                ulid = video.root.root
+                internal = self.ids.get(ulid)
+                matches = (
+                    None
+                    if internal is None
+                    else await asyncio.to_thread(self.matcher.query_indexed, internal, thr)
+                )
+                if matches is None:
+                    missing.append(video)
+                else:
+                    results.append(
+                        Result(video_id=video, candidates=[self._candidate(m) for m in matches])
+                    )
+        return MatcherRecheckResponseV1(
+            thresholds=_match_thresholds(thr), results=results, missing=missing
         )
 
     async def on_resolve(self, incoming: Incoming[DuplicateResolveV1], delivery: Delivery) -> None:
@@ -279,6 +320,15 @@ async def run_matcher(
             _consume(rt, "vp.duplicate.resolve", DuplicateResolveV1, service.on_resolve),
             _consume(rt, "vp.sort.completed", SortCompletedV1, service.on_sort_completed),
             _consume(rt, "vp.trash.added", TrashAddedV1, service.on_trash_added),
+            # Only once the index is ready; before that the catalog answers 503.
+            serve(
+                rt.nc,
+                "vp.matcher.recheck",
+                MatcherRecheckRequestV1,
+                service.on_recheck,
+                queue="matcher",
+                stop=rt.stop,
+            ),
         )
     finally:
         if saver is not None:

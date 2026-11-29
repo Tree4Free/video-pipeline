@@ -1,13 +1,18 @@
 mod support;
 
+use std::sync::Arc;
+
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use support::*;
 use ulid::Ulid;
+use vp_catalog::api::recheck::QueryRecheck;
 use vp_catalog::db::duplicates::{self, DuplicateStatus, NewDuplicate};
 use vp_catalog::db::events::{self, EventRecord};
 use vp_catalog::db::frames::{self, VpdqFrame};
 use vp_catalog::db::videos::{self, MediaInfo, NewVideo, VideoStatus};
+use vp_common::generated::{MatcherRecheckRequestV1, MatcherRecheckResponseV1};
+use vp_common::nats::query::{MockQueryClient, QueryError};
 
 fn frame(n: i64, t: f64) -> VpdqFrame {
     let mut h = [0u8; 32];
@@ -38,7 +43,10 @@ fn nd(video_id: i64, existing_id: i64, ty: &str) -> NewDuplicate {
 /// Videos 1 (neu), 2 (Bestand), 3; Fälle d1 (perceptual, OPEN, mit Details), d2 (exact, REPLACED),
 /// d3 (partial, OPEN).
 async fn seeded() -> (TestApp, String, Vec<i64>) {
-    let app = test_app();
+    seeded_with(test_app()).await
+}
+
+async fn seeded_with(app: TestApp) -> (TestApp, String, Vec<i64>) {
     let ids = app
         .writer
         .call(|conn| {
@@ -226,7 +234,41 @@ async fn unknown_400_401() {
     check(&api, "listDuplicates", &r, StatusCode::UNAUTHORIZED);
 }
 
-// ───────────────────────────── POST /duplicates/recheck (Stub bis #166) ─────────────────────────────
+// ───────────────────────────── POST /duplicates/recheck ─────────────────────────────
+
+const RECHECK_SUBJECT: &str = "vp.matcher.recheck";
+
+fn vid(i: u64) -> String {
+    Ulid::from_parts(1_600_000_000_000 + i, 0).to_string()
+}
+
+fn eff() -> Value {
+    json!({"distance_tolerance": 31, "quality_tolerance": 50, "match_percent_duplicate": 80.0,
+           "match_percent_partial": 80.0, "candidate_min_hits": 8})
+}
+
+fn cand(video: &str, ty: &str, q: f64, t: f64) -> Value {
+    json!({"video_id": video, "match_type": ty, "query_match_pct": q, "target_match_pct": t})
+}
+
+/// Matcher-Antwort: `results` = [(Video, Kandidaten)].
+fn matcher_reply(
+    results: Vec<(String, Vec<Value>)>,
+    missing: Vec<String>,
+) -> MatcherRecheckResponseV1 {
+    serde_json::from_value(json!({
+        "thresholds": eff(),
+        "results": results.into_iter()
+            .map(|(v, c)| json!({"video_id": v, "candidates": c}))
+            .collect::<Vec<_>>(),
+        "missing": missing,
+    }))
+    .unwrap()
+}
+
+fn recheck_app(mock: &MockQueryClient) -> TestApp {
+    test_app_with_recheck(Arc::new(QueryRecheck(mock.clone())))
+}
 
 async fn recheck(app: &TestApp, c: Option<&str>, body: Option<Value>, status: StatusCode) -> Value {
     let r = send(
@@ -240,16 +282,231 @@ async fn recheck(app: &TestApp, c: Option<&str>, body: Option<Value>, status: St
     check(&OpenApi::load(), "recheckDuplicates", &r, status)
 }
 
+fn find<'a>(b: &'a Value, duplicate_id: Option<i64>, other: &str) -> &'a Value {
+    b["pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| {
+            p["other_video_id"] == other
+                && p.get("duplicate_id").and_then(Value::as_i64) == duplicate_id
+        })
+        .unwrap_or_else(|| panic!("no pair {duplicate_id:?}/{other} in {b}"))
+}
+
 #[tokio::test]
-async fn recheck_valid_body_is_501() {
-    let (app, c, _) = seeded().await;
-    for body in [
-        json!({}),
-        json!({"thresholds": {"distance_tolerance": 24, "match_percent_duplicate": 85.5}}),
-        json!({"thresholds": {}, "duplicate_ids": [1, 2]}),
+async fn recheck_mixed_changes() {
+    // d1 = (v0 neu, v1), d2 = (v2, v1) REPLACED, d3 = (v2, v0). Offen: d1, d3.
+    let (x, mock) = (vid(9), MockQueryClient::new());
+    let mock = mock.with_response::<MatcherRecheckRequestV1>(matcher_reply(
+        vec![
+            (
+                vid(0),
+                vec![
+                    cand(&vid(1), "perceptual", 85.0, 80.0), // d1 geändert
+                    cand(&x, "partial", 90.0, 10.0),         // neu
+                    cand(&vid(2), "partial", 98.5, 80.0),    // Gegenseite von d3: nicht „neu“
+                ],
+            ),
+            (
+                vid(2),
+                vec![cand(&vid(1), "exact", 100.0, 100.0)], // d2 ist entschieden: nicht „neu“
+            ), // d3 entfällt
+        ],
+        vec![],
+    ));
+    let (app, c, i) = seeded_with(recheck_app(&mock)).await;
+
+    let b = recheck(&app, Some(&c), Some(json!({})), StatusCode::OK).await;
+
+    assert_eq!(b["truncated"], false);
+    assert_eq!(b["thresholds"], eff());
+    assert_eq!(b["pairs"].as_array().unwrap().len(), 3, "{b}");
+    let d1 = find(&b, Some(i[0]), &vid(1));
+    assert_eq!(d1["change"], "changed");
+    assert_eq!(d1["video_id"], vid(0));
+    assert_eq!(d1["before"]["query_match_pct"], 98.5);
+    assert_eq!(d1["after"]["query_match_pct"], 85.0);
+    let d3 = find(&b, Some(i[2]), &vid(0));
+    assert_eq!(d3["change"], "dropped");
+    assert!(d3.get("after").is_none());
+    let added = find(&b, None, &x);
+    assert_eq!(added["change"], "added");
+    assert!(added.get("before").is_none());
+    assert_eq!(mock.calls(RECHECK_SUBJECT), 1);
+}
+
+#[tokio::test]
+async fn recheck_unchanged_within_tolerance() {
+    let mock = MockQueryClient::new().with_response::<MatcherRecheckRequestV1>(matcher_reply(
+        vec![
+            (vid(0), vec![cand(&vid(1), "perceptual", 98.54, 80.0)]),
+            (vid(2), vec![cand(&vid(0), "partial", 98.5, 80.0)]),
+        ],
+        vec![],
+    ));
+    let (app, c, i) = seeded_with(recheck_app(&mock)).await;
+    let b = recheck(
+        &app,
+        Some(&c),
+        Some(json!({"thresholds": {"distance_tolerance": 24}, "duplicate_ids": [i[0], i[2]]})),
+        StatusCode::OK,
+    )
+    .await;
+    let changes: Vec<_> = b["pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["change"].clone())
+        .collect();
+    assert_eq!(changes, ["unchanged", "unchanged"], "{b}");
+}
+
+#[tokio::test]
+async fn recheck_missing_video_drops_its_pairs() {
+    let mock = MockQueryClient::new().with_response::<MatcherRecheckRequestV1>(matcher_reply(
+        vec![(vid(2), vec![cand(&vid(0), "partial", 98.5, 80.0)])],
+        vec![vid(0)],
+    ));
+    let (app, c, i) = seeded_with(recheck_app(&mock)).await;
+    let b = recheck(&app, Some(&c), Some(json!({})), StatusCode::OK).await;
+    assert_eq!(find(&b, Some(i[0]), &vid(1))["change"], "dropped");
+    assert_eq!(find(&b, Some(i[2]), &vid(0))["change"], "unchanged");
+}
+
+#[tokio::test]
+async fn recheck_unknown_duplicate_id_is_404() {
+    let mock = MockQueryClient::new();
+    let (app, c, _) = seeded_with(recheck_app(&mock)).await;
+    recheck(
+        &app,
+        Some(&c),
+        Some(json!({"duplicate_ids": [9999]})),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_eq!(mock.calls(RECHECK_SUBJECT), 0);
+}
+
+#[tokio::test]
+async fn recheck_matcher_errors_map_to_status() {
+    for (error, status) in [
+        (
+            QueryError::Timeout {
+                subject: RECHECK_SUBJECT.into(),
+            },
+            StatusCode::GATEWAY_TIMEOUT,
+        ),
+        (
+            QueryError::NoResponders {
+                subject: RECHECK_SUBJECT.into(),
+            },
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            QueryError::Service {
+                subject: RECHECK_SUBJECT.into(),
+                code: 400,
+                message: "bad thresholds".into(),
+            },
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            QueryError::Service {
+                subject: RECHECK_SUBJECT.into(),
+                code: 500,
+                message: "boom".into(),
+            },
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
     ] {
-        recheck(&app, Some(&c), Some(body), StatusCode::NOT_IMPLEMENTED).await;
+        let mock = MockQueryClient::new().with_error(RECHECK_SUBJECT, error);
+        let (app, c, _) = seeded_with(recheck_app(&mock)).await;
+        recheck_status(&app, &c, status).await;
     }
+}
+
+async fn recheck_status(app: &TestApp, c: &str, status: StatusCode) {
+    let r = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/duplicates/recheck",
+        Some(c),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.status, status, "{}", r.text());
+    // 400/503/504 sind dokumentiert; 500 steht nicht im Vertrag, ist aber problem+json.
+    assert_problem(&r, status);
+    if status != StatusCode::INTERNAL_SERVER_ERROR {
+        OpenApi::load().validate_response("recheckDuplicates", status.as_u16(), &r.json());
+    }
+}
+
+#[tokio::test]
+async fn recheck_without_nats_is_503() {
+    let (app, c, _) = seeded().await;
+    recheck_status(&app, &c, StatusCode::SERVICE_UNAVAILABLE).await;
+}
+
+#[tokio::test]
+async fn recheck_without_open_pairs_skips_the_query() {
+    let mock = MockQueryClient::new();
+    let app = recheck_app(&mock);
+    let c = login(&app.router).await;
+    let b = recheck(
+        &app,
+        Some(&c),
+        Some(json!({"thresholds": {"distance_tolerance": 10}})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(b["pairs"], json!([]));
+    assert_eq!(b["truncated"], false);
+    assert_eq!(b["thresholds"]["distance_tolerance"], 10);
+    assert_eq!(mock.calls(RECHECK_SUBJECT), 0);
+}
+
+#[tokio::test]
+async fn recheck_truncates_at_100_videos() {
+    let mock = MockQueryClient::new();
+    let app = recheck_app(&mock);
+    let ulids: Vec<String> = app
+        .writer
+        .call(|conn| {
+            let mut v = Vec::new();
+            for i in 0..102u64 {
+                let corr = Ulid::from_parts(1_700_000_000_000 + i, 0).to_string();
+                let id = videos::insert(
+                    conn,
+                    &NewVideo {
+                        correlation_id: corr.clone(),
+                        original_name: format!("{i}.mkv"),
+                        origin: "manual".into(),
+                        origin_ref: None,
+                        status: VideoStatus::Duplicate,
+                        sha256_original: format!("sha-{i}"),
+                        created_at: "2026-01-01T00:00:00.000Z".into(),
+                    },
+                )?;
+                v.push((id, corr));
+            }
+            // 101 neue Videos, alle gegen Video 101 als Bestand.
+            for (id, _) in &v[..101] {
+                duplicates::insert(conn, &nd(*id, v[101].0, "perceptual"))?;
+            }
+            Ok(v.into_iter().map(|(_, c)| c).collect())
+        })
+        .await
+        .unwrap();
+    let results = ulids[..100].iter().map(|v| (v.clone(), vec![])).collect();
+    // Der Mock ist geteilt: die Antwort gilt auch für die bereits gebaute App.
+    let mock = mock.with_response::<MatcherRecheckRequestV1>(matcher_reply(results, vec![]));
+    let c = login(&app.router).await;
+    let b = recheck(&app, Some(&c), Some(json!({})), StatusCode::OK).await;
+    assert_eq!(b["truncated"], true);
+    assert_eq!(b["pairs"].as_array().unwrap().len(), 100);
+    assert_eq!(mock.calls(RECHECK_SUBJECT), 1);
 }
 
 #[tokio::test]

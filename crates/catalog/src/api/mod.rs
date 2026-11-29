@@ -15,6 +15,7 @@ pub mod health;
 pub mod model;
 pub mod paging;
 pub mod query;
+pub mod recheck;
 pub mod rejects;
 pub mod services;
 pub mod static_files;
@@ -50,6 +51,8 @@ pub struct AppState {
     pub stuck_policy: Arc<StuckPolicy>,
     /// Live-Fortschritt laufender Encodes (Dashboard).
     pub progress: Arc<crate::live::progress::LiveProgress>,
+    /// Query `vp.matcher.recheck` („Erneut prüfen“); ohne NATS antwortet der Endpunkt mit `503`.
+    pub recheck: Arc<dyn recheck::RecheckClient>,
     /// Service-Instanzen aus Heartbeats.
     pub services: Arc<crate::live::services::ServiceRegistry>,
     /// Sorter naming rules (letter groups, search keys).

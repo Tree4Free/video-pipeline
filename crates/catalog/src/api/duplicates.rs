@@ -1,20 +1,18 @@
-//! Duplikate: `GET /duplicates`, `GET /duplicates/{duplicate_id}` (lesend) und der Vertrag von
-//! `POST /duplicates/recheck` (Stub, `501` bis #166).
+//! Duplikate: `GET /duplicates` und `GET /duplicates/{duplicate_id}` (lesend).
+//! `POST /duplicates/recheck` steht in [`super::recheck`].
 
 use std::collections::HashMap;
 use std::str::FromStr;
 
-use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::AppState;
-use super::actions::body;
 use super::error::ApiError;
 use super::model::video_summary;
 use super::paging::{ApiPage, PageParams, api_page};
@@ -35,79 +33,8 @@ const MAX_QUERY_FRAMES: usize = 512;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/duplicates", get(list))
-        .route("/duplicates/recheck", post(recheck))
+        .route("/duplicates/recheck", post(super::recheck::recheck))
         .route("/duplicates/{duplicate_id}", get(get_duplicate))
-}
-
-/// Schwellwerte für „Erneut prüfen“ (Design-Doc 5.5); fehlend = aktuelle Konfiguration.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RecheckThresholds {
-    distance_tolerance: Option<u32>,
-    quality_tolerance: Option<u32>,
-    match_percent_duplicate: Option<f64>,
-    match_percent_partial: Option<f64>,
-    candidate_min_hits: Option<u32>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RecheckRequest {
-    thresholds: Option<RecheckThresholds>,
-    duplicate_ids: Option<Vec<i64>>,
-}
-
-impl RecheckRequest {
-    /// Grenzen wie im OpenAPI-Vertrag (`RecheckRequest`).
-    fn validate(&self) -> Result<(), ApiError> {
-        if let Some(t) = &self.thresholds {
-            if t.distance_tolerance.is_some_and(|v| v > 256) {
-                return Err(ApiError::bad_request(
-                    "`distance_tolerance` must be 0..=256",
-                ));
-            }
-            if t.quality_tolerance.is_some_and(|v| v > 100) {
-                return Err(ApiError::bad_request("`quality_tolerance` must be 0..=100"));
-            }
-            for (name, v) in [
-                ("match_percent_duplicate", t.match_percent_duplicate),
-                ("match_percent_partial", t.match_percent_partial),
-            ] {
-                if v.is_some_and(|v| !(0.0..=100.0).contains(&v)) {
-                    return Err(ApiError::bad_request(format!("`{name}` must be 0..=100")));
-                }
-            }
-            if t.candidate_min_hits.is_some_and(|v| v < 1) {
-                return Err(ApiError::bad_request("`candidate_min_hits` must be >= 1"));
-            }
-        }
-        if let Some(ids) = &self.duplicate_ids {
-            if ids.is_empty() || ids.len() > 100 {
-                return Err(ApiError::bad_request(
-                    "`duplicate_ids` must hold 1..=100 ids",
-                ));
-            }
-            if ids.iter().any(|id| *id < 1) {
-                return Err(ApiError::bad_request("`duplicate_ids` must be >= 1"));
-            }
-            let mut sorted = ids.clone();
-            sorted.sort_unstable();
-            sorted.dedup();
-            if sorted.len() != ids.len() {
-                return Err(ApiError::bad_request("`duplicate_ids` must be unique"));
-            }
-        }
-        Ok(())
-    }
-}
-
-/// `POST /duplicates/recheck`: Vertrag steht, Umsetzung folgt in #166 (Query `vp.matcher.recheck`).
-async fn recheck(b: Bytes) -> Result<Json<Value>, ApiError> {
-    let req: RecheckRequest = body(&b)?;
-    req.validate()?;
-    Err(ApiError::NotImplemented(
-        "recheck: the matcher query `vp.matcher.recheck` is not wired yet (#166)".into(),
-    ))
 }
 
 fn parse_filter(q: &QueryParams) -> Result<DuplicateFilter, ApiError> {
