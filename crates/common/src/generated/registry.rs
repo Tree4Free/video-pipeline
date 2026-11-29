@@ -210,6 +210,30 @@ impl Message for ArtistMergedV1 {
     const STREAM: Option<&'static str> = Some("VP_EVENTS");
 }
 
+impl Message for ArtistRemovedV1 {
+    const TYPE: &'static str = "artist.removed";
+    const VERSION: u32 = 1;
+    const SUBJECT: &'static str = "vp.artist.removed";
+    const KIND: MessageKind = MessageKind::Event;
+    const STREAM: Option<&'static str> = Some("VP_EVENTS");
+}
+
+impl Message for ArtistAliasAddedV1 {
+    const TYPE: &'static str = "artist.alias_added";
+    const VERSION: u32 = 1;
+    const SUBJECT: &'static str = "vp.artist.alias_added";
+    const KIND: MessageKind = MessageKind::Event;
+    const STREAM: Option<&'static str> = Some("VP_EVENTS");
+}
+
+impl Message for ArtistAliasRemovedV1 {
+    const TYPE: &'static str = "artist.alias_removed";
+    const VERSION: u32 = 1;
+    const SUBJECT: &'static str = "vp.artist.alias_removed";
+    const KIND: MessageKind = MessageKind::Event;
+    const STREAM: Option<&'static str> = Some("VP_EVENTS");
+}
+
 impl Message for ArtistPrerunV1 {
     const TYPE: &'static str = "artist.prerun";
     const VERSION: u32 = 1;
@@ -633,6 +657,36 @@ pub const CATALOG: &[CatalogEntry] = &[
         example: "examples/artist.merged.v1.json",
     },
     CatalogEntry {
+        subject: "vp.artist.removed",
+        r#type: "artist.removed",
+        version: 1,
+        kind: MessageKind::Event,
+        stream: Some("VP_EVENTS"),
+        persistent: true,
+        schema: "events/artist.removed.v1.schema.json",
+        example: "examples/artist.removed.v1.json",
+    },
+    CatalogEntry {
+        subject: "vp.artist.alias_added",
+        r#type: "artist.alias_added",
+        version: 1,
+        kind: MessageKind::Event,
+        stream: Some("VP_EVENTS"),
+        persistent: true,
+        schema: "events/artist.alias_added.v1.schema.json",
+        example: "examples/artist.alias_added.v1.json",
+    },
+    CatalogEntry {
+        subject: "vp.artist.alias_removed",
+        r#type: "artist.alias_removed",
+        version: 1,
+        kind: MessageKind::Event,
+        stream: Some("VP_EVENTS"),
+        persistent: true,
+        schema: "events/artist.alias_removed.v1.schema.json",
+        example: "examples/artist.alias_removed.v1.json",
+    },
+    CatalogEntry {
         subject: "vp.artist.prerun",
         r#type: "artist.prerun",
         version: 1,
@@ -865,6 +919,15 @@ pub fn roundtrip_payload(
         }
         ("artist.merged", 1) => {
             serde_json::to_value(serde_json::from_value::<ArtistMergedV1>(data)?)
+        }
+        ("artist.removed", 1) => {
+            serde_json::to_value(serde_json::from_value::<ArtistRemovedV1>(data)?)
+        }
+        ("artist.alias_added", 1) => {
+            serde_json::to_value(serde_json::from_value::<ArtistAliasAddedV1>(data)?)
+        }
+        ("artist.alias_removed", 1) => {
+            serde_json::to_value(serde_json::from_value::<ArtistAliasRemovedV1>(data)?)
         }
         ("artist.prerun", 1) => {
             serde_json::to_value(serde_json::from_value::<ArtistPrerunV1>(data)?)

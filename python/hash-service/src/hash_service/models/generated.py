@@ -991,6 +991,29 @@ class ArtistAddedV1(SchemaModel):
     source: ArtistSource
 
 
+class ArtistAliasAddedV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    alias: ArtistName
+    alias_key: MatchKey = Field(
+        ...,
+        description="Match-Key des Alias, vom Catalog mit der konfigurierten Normalisierung berechnet.",
+    )
+    artist_name: ArtistName
+
+
+class ArtistAliasRemovedV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    alias: ArtistName | None = Field(
+        None, description="Anzeigeform des entfernten Alias (optional, für Logs)."
+    )
+    alias_key: MatchKey = Field(..., description="Match-Key des entfernten Alias.")
+    artist_name: ArtistName
+
+
 class Artist(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1055,6 +1078,14 @@ class ArtistPrerunV1(SchemaModel):
     requested_by: UserName = Field(
         ..., description="Benutzer, der den Command in der UI ausgelöst hat."
     )
+
+
+class ArtistRemovedV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    match_key: MatchKey = Field(..., description="Match-Key des entfernten Künstlers.")
+    name: ArtistName
 
 
 class ArtistRenamedV1(SchemaModel):

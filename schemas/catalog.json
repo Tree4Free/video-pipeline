@@ -438,6 +438,57 @@
       ]
     },
     {
+      "subject": "vp.artist.removed",
+      "type": "artist.removed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/artist.removed.v1.schema.json",
+      "example": "examples/artist.removed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "catalog",
+        "sorter"
+      ]
+    },
+    {
+      "subject": "vp.artist.alias_added",
+      "type": "artist.alias_added",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/artist.alias_added.v1.schema.json",
+      "example": "examples/artist.alias_added.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "catalog",
+        "sorter"
+      ]
+    },
+    {
+      "subject": "vp.artist.alias_removed",
+      "type": "artist.alias_removed",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/artist.alias_removed.v1.schema.json",
+      "example": "examples/artist.alias_removed.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "catalog",
+        "sorter"
+      ]
+    },
+    {
       "subject": "vp.artist.prerun",
       "type": "artist.prerun",
       "version": 1,

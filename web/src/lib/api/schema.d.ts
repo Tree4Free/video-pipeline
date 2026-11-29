@@ -1525,7 +1525,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description Noch nicht verfügbar (wartet auf ein fehlendes NATS-Subject, */
+        /** @description Noch nicht verfügbar (Umsetzung steht aus, z. B. */
         NotImplemented: {
             headers: {
                 [name: string]: unknown;
@@ -2189,7 +2189,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-            /** @description Subject `vp.reject.trash` ist noch nicht verfügbar (#62) */
+            /** @description Subject `vp.reject.trash` ist noch nicht verfügbar (#149) */
             501: {
                 headers: {
                     [name: string]: unknown;
