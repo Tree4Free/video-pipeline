@@ -11,7 +11,7 @@ pub struct SortInfo {
     /// `None` bei `_Unsortiert`.
     pub artist_id: Option<i64>,
     pub title: String,
-    /// `separator` | `artist_list` | `manual` | `unorganized`
+    /// `separator` | `artist_list` | `parent_folder` | `manual` | `unorganized`
     pub rule: String,
     /// Vorschlag beim Nachsortieren.
     pub suggested_artist_id: Option<i64>,

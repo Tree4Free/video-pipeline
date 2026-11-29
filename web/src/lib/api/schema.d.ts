@@ -958,7 +958,7 @@ export interface components {
         /** @enum {string} */
         TrashKind: "original" | "replaced" | "discarded_duplicate" | "reject";
         /** @enum {string} */
-        SortRule: "separator" | "artist_list" | "manual" | "unorganized";
+        SortRule: "separator" | "artist_list" | "parent_folder" | "manual" | "unorganized";
         /** @enum {string} */
         ArtistSource: "separator" | "import" | "manual";
         /** @description RFC 9457 Problem Details */

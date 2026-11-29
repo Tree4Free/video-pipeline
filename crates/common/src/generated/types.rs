@@ -5268,7 +5268,7 @@ impl<'de> ::serde::Deserialize<'de> for SortFailedV1Error {
             })
     }
 }
-///Angewandte Sortierregel (Design-Doc 7.2, 8.2 sort_info.rule).
+///Angewandte Sortierregel (Design-Doc 7.2, 8.2 sort_info.rule). parent_folder: Elternordner in der Inbox ist ein bekannter Künstler (inbox_parent_folder_as_artist_hint).
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -5286,6 +5286,8 @@ pub enum SortRule {
     Separator,
     #[serde(rename = "artist_list")]
     ArtistList,
+    #[serde(rename = "parent_folder")]
+    ParentFolder,
     #[serde(rename = "manual")]
     Manual,
     #[serde(rename = "unorganized")]
@@ -5296,6 +5298,7 @@ impl ::std::fmt::Display for SortRule {
         match *self {
             Self::Separator => f.write_str("separator"),
             Self::ArtistList => f.write_str("artist_list"),
+            Self::ParentFolder => f.write_str("parent_folder"),
             Self::Manual => f.write_str("manual"),
             Self::Unorganized => f.write_str("unorganized"),
         }
@@ -5307,6 +5310,7 @@ impl ::std::str::FromStr for SortRule {
         match value {
             "separator" => Ok(Self::Separator),
             "artist_list" => Ok(Self::ArtistList),
+            "parent_folder" => Ok(Self::ParentFolder),
             "manual" => Ok(Self::Manual),
             "unorganized" => Ok(Self::Unorganized),
             _ => Err("invalid value".into()),
