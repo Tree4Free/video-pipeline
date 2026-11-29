@@ -84,6 +84,7 @@ pub async fn run(
             shutdown.clone(),
         );
     }
+    let events = crate::live::events::EventBus::default();
     let state = AppState {
         readers: readers.clone(),
         writer: writer.clone(),
@@ -103,15 +104,22 @@ pub async fn run(
         progress: progress.clone(),
         services: services.clone(),
         naming: naming.clone(),
+        events: events.clone(),
+        ws: crate::api::ws::WsConfig::default(),
     };
     if !config.web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %config.web_dir.display(), "web UI not found; serving API only");
     }
     // Event-Konsum und Projektion (ohne NATS bleibt die HTTP-API nutzbar).
     let consumer = js.map(|js| {
-        let (w, n, t) = (writer.clone(), naming.clone(), shutdown.clone());
+        let (w, n, e, t) = (
+            writer.clone(),
+            naming.clone(),
+            events.clone(),
+            shutdown.clone(),
+        );
         tokio::spawn(async move {
-            if let Err(e) = crate::projection::consumer::run(js, w, n, t).await {
+            if let Err(e) = crate::projection::consumer::run(js, w, n, e, t).await {
                 tracing::error!(error = %e, "event consumer stopped");
             }
         })

@@ -432,8 +432,9 @@ export interface paths {
         /**
          * In den Papierkorb
          * @description Verschiebt die Datei aus `rejected/<id>/` nach `trash/<id>/` (Art `reject`,
-         *     Design-Doc 7.4); der Reject wird als `DELETED` markiert. Endgültig gelöscht wird
-         *     nur über den Papierkorb. `409`, wenn bereits bearbeitet.
+         *     Design-Doc 7.4); der Reject wird als `DELETED` markiert und bei `vp.trash.restored`
+         *     wieder geöffnet. Endgültig gelöscht wird nur über den Papierkorb. `409`, wenn bereits
+         *     bearbeitet oder ohne Video (nie ingestierte Dateien bleiben unter `rejected/`).
          */
         post: operations["trashReject"];
         delete?: never;
@@ -907,7 +908,10 @@ export interface paths {
         /**
          * WebSocket-Live-Stream (Events, Heartbeats, Fortschritt)
          * @description WebSocket-Upgrade. Nachrichtenformat und Abo-Filter: siehe `docs/api/websocket.md`.
-         *     Die Sitzung wird über das Cookie geprüft; ohne Sitzung `401` vor dem Upgrade.
+         *     Die Sitzung wird über das Cookie geprüft; ohne Sitzung `401` vor dem Upgrade. Ein
+         *     `Origin`-Header, der nicht zum `Host` der Anfrage passt, wird mit `403` abgelehnt
+         *     (Schutz gegen Cross-Site-WebSocket-Hijacking); Anfragen ohne `Origin` sind erlaubt.
+         *     Ist die Anfrage kein WebSocket-Handshake, antwortet der Server mit `426`.
          */
         get: operations["openLiveStream"];
         put?: never;
@@ -2198,15 +2202,6 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-            /** @description Subject `vp.reject.trash` ist noch nicht verfügbar (#149) */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             503: components["responses"]["ServiceUnavailable"];
         };
     };
@@ -2960,12 +2955,25 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["Unauthorized"];
-            /** @description Upgrade auf WebSocket erforderlich */
-            426: {
+            /** @description Fremder `Origin` */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Upgrade auf WebSocket erforderlich (Header `Upgrade: websocket`) */
+            426: {
+                headers: {
+                    /** @description Immer `websocket` */
+                    Upgrade?: "websocket";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
         };
     };

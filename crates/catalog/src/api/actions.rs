@@ -17,8 +17,9 @@ use serde::de::DeserializeOwned;
 use vp_common::generated::{
     ArtistImportV1, ArtistImportV1ArtistsItem, ArtistName, ArtistPrerunV1, DuplicateResolution,
     DuplicateResolveV1, EncodeProfile, JobCancelV1, JobRetryV1, JobRetryV1Reason, JobStage,
-    ServiceName, ServicePauseV1, ServicePauseV1Instance, ServiceResumeV1, ServiceResumeV1Instance,
-    SortAssignV1, SortAssignV1Title, TrashPurgeV1, TrashRestoreV1, Ulid, UserName, VideoId,
+    LogicalPath, RejectTrashV1, ServiceName, ServicePauseV1, ServicePauseV1Instance,
+    ServiceResumeV1, ServiceResumeV1Instance, SortAssignV1, SortAssignV1Title, TrashPurgeV1,
+    TrashRestoreV1, Ulid, UserName, VideoId,
 };
 use vp_common::nats::EventContext;
 
@@ -414,11 +415,41 @@ async fn retry_reject(
     .await
 }
 
-/// Das Subject `vp.reject.trash` gibt es noch nicht (#62/#64).
-async fn trash_reject(Path(_): Path<String>) -> Result<Accepted, ApiError> {
-    Err(ApiError::NotImplemented(
-        "subject vp.reject.trash is not available yet (#62)".into(),
-    ))
+/// `vp.reject.trash`: Reject in den Papierkorb. Rejects ohne Video (nie ingestiert) bleiben
+/// unter `rejected/`, weil das Command eine Video-ID verlangt.
+async fn trash_reject(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    Path(id): Path<String>,
+) -> Result<Accepted, ApiError> {
+    idempotent(&state, &ctx, &format!("trash-reject:{id}"), || async {
+        let id = parse_id(&id)?;
+        let (corr, path) = state
+            .readers
+            .read(move |conn| {
+                Ok((|| {
+                    let r = rejects::get(conn, id)?.ok_or(ApiError::NotFound)?;
+                    if let Some(done) = &r.resolved {
+                        return conflict(format!("reject already handled ({done})"));
+                    }
+                    let Some(video) = r.video_id else {
+                        return conflict("reject has no video to move to the trash");
+                    };
+                    Ok((load_video(conn, video)?.correlation_id, r.file_path))
+                })())
+            })
+            .await??;
+        let vid = video_id(&corr)?;
+        let path = LogicalPath::try_from(path.as_str())
+            .map_err(|e| ApiError::Internal(format!("reject path not valid for commands: {e}")))?;
+        let cmd = RejectTrashV1 {
+            video_id: vid.clone(),
+            path,
+            requested_by: user(&ctx)?,
+        };
+        Ok(send(&state, cmd, video_ctx(&vid)).await?.into())
+    })
+    .await
 }
 
 // ───────────────────────────── Sortierung ─────────────────────────────

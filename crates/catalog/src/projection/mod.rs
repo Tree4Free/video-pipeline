@@ -20,6 +20,7 @@ use vp_common::generated::Envelope;
 use crate::db::DbError;
 use crate::db::events::{self, EventRecord};
 use crate::db::videos::{self, VideoStatus};
+use crate::live::events::VideoShort;
 use crate::naming::Naming;
 use state::{Transition, transition};
 
@@ -85,6 +86,37 @@ pub fn apply(tx: &Connection, env: &Envelope, naming: &Naming) -> Result<Outcome
     }
     project(tx, env, naming)?;
     Ok(Outcome::Stored)
+}
+
+/// Like [`apply`], but also describes the affected video (status before/after) for the live
+/// stream. Returns the `video` projection only when the event refers to a known video.
+pub fn apply_described(
+    tx: &Connection,
+    env: &Envelope,
+    naming: &Naming,
+) -> Result<(Outcome, Option<VideoShort>), ProjectionError> {
+    let ulid = env
+        .data
+        .get("video_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let before = match &ulid {
+        Some(u) => videos::get_by_correlation(tx, u)?.map(|v| v.status),
+        None => None,
+    };
+    let outcome = apply(tx, env, naming)?;
+    if outcome == Outcome::Duplicate {
+        return Ok((outcome, None));
+    }
+    let video = match &ulid {
+        Some(u) => videos::get_by_correlation(tx, u)?.map(|v| VideoShort {
+            id: v.id,
+            status: v.status.as_str().to_owned(),
+            status_changed: before != Some(v.status),
+        }),
+        None => None,
+    };
+    Ok((outcome, video))
 }
 
 /// Projiziert ein bereits gespeichertes Event. Fehler im Payload oder im Ablauf (unbekanntes

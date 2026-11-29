@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 use vp_common::generated::{
     ArtistAddedV1, ArtistAliasAddedV1, ArtistAliasRemovedV1, ArtistMergedV1, ArtistRemovedV1,
     ArtistRenamedV1, CatalogVideoGetRequestV1, DuplicateResolveV1, Envelope, LibraryMovedV1Reason,
-    SortAssignV1, SorterConfig as GeneratedConfig, TrashPurgeV1, TrashRestoreV1, Ulid,
-    VerifyCompletedV1,
+    RejectTrashV1, SortAssignV1, SorterConfig as GeneratedConfig, TrashPurgeV1, TrashRestoreV1,
+    Ulid, VerifyCompletedV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{
@@ -159,6 +159,20 @@ pub async fn handle_duplicate_resolve<E: SortEmitter>(
         .await
         .map_err(|e| trash_failure("duplicate.resolve", e))?;
     tracing::info!(video_id = %cmd.video_id.0.as_str(), ?outcome, "duplicate.resolve handled");
+    Ok(())
+}
+
+/// `vp.reject.trash`: Reject in den Papierkorb.
+pub async fn handle_reject_trash<E: SortEmitter>(
+    envelope: &Envelope,
+    cmd: RejectTrashV1,
+    emitter: &E,
+    storage: &StorageRoot,
+) -> Result<(), HandlerError> {
+    let outcome = trash::trash_reject(&envelope.id, &cmd, storage, emitter)
+        .await
+        .map_err(|e| trash_failure("reject.trash", e))?;
+    tracing::info!(video_id = %cmd.video_id.0.as_str(), requested_by = %*cmd.requested_by, ?outcome, "reject.trash handled");
     Ok(())
 }
 
@@ -440,6 +454,11 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         &ConsumerSpec::durable("sorter", DuplicateResolveV1::SUBJECT),
     )
     .await?;
+    let reject_trash_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("sorter", RejectTrashV1::SUBJECT),
+    )
+    .await?;
     let restore_consumer = get_or_create_consumer(
         &runtime.js,
         &ConsumerSpec::durable("sorter", TrashRestoreV1::SUBJECT),
@@ -654,6 +673,22 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         1,
         runtime.pause_gate(),
     );
+    let reject_trash_store = MemoryProcessedStore::default();
+    let reject_trash_handler = |incoming: Incoming<RejectTrashV1>, _d| {
+        let (emitter, storage, serial) = (&emitter, &storage, &serial);
+        async move {
+            let _guard = serial.lock().await;
+            handle_reject_trash(&incoming.envelope, incoming.payload, emitter, storage).await
+        }
+    };
+    let consume_reject_trash = run_consumer_gated(
+        reject_trash_consumer,
+        &reject_trash_store,
+        reject_trash_handler,
+        shutdown.clone(),
+        1,
+        runtime.pause_gate(),
+    );
     let restore_store = MemoryProcessedStore::default();
     let restore_handler = |incoming: Incoming<TrashRestoreV1>, _d| {
         let (emitter, storage, serial) = (&emitter, &storage, &serial);
@@ -710,10 +745,11 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         Err(e) => tracing::warn!(error = %e, "trash index migration failed"),
     }
 
-    let (res, res_assign, res_resolve, res_restore, res_purge, (), shut) = tokio::join!(
+    let (res, res_assign, res_resolve, res_reject_trash, res_restore, res_purge, (), shut) = tokio::join!(
         consume,
         consume_assign,
         consume_resolve,
+        consume_reject_trash,
         consume_restore,
         consume_purge,
         auto_purge,
@@ -723,6 +759,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         ("verify.completed", res),
         ("sort.assign", res_assign),
         ("duplicate.resolve", res_resolve),
+        ("reject.trash", res_reject_trash),
         ("trash.restore", res_restore),
         ("trash.purge", res_purge),
     ] {

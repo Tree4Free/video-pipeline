@@ -98,6 +98,21 @@ impl MockPublisher {
     }
 }
 
+trait DefaultWs {
+    fn unwrap_or_default_ws(self) -> (api::ws::WsConfig, usize);
+}
+
+impl DefaultWs for Option<(api::ws::WsConfig, usize)> {
+    fn unwrap_or_default_ws(self) -> (api::ws::WsConfig, usize) {
+        self.unwrap_or_else(|| {
+            (
+                api::ws::WsConfig::default(),
+                vp_catalog::live::events::DEFAULT_CAPACITY,
+            )
+        })
+    }
+}
+
 pub struct TestApp {
     pub router: Router,
     pub writer: Writer,
@@ -107,20 +122,26 @@ pub struct TestApp {
     pub services: Arc<vp_catalog::live::services::ServiceRegistry>,
     pub progress: Arc<vp_catalog::live::progress::LiveProgress>,
     pub naming: vp_catalog::naming::SharedNaming,
+    pub events: vp_catalog::live::events::EventBus,
     _thumb_dir: tempfile::TempDir,
 }
 
 pub fn test_app() -> TestApp {
-    build_app(None, None, None, None)
+    build_app(None, None, None, None, None)
+}
+
+/// App with custom WebSocket timing and an event bus of `bus_capacity` messages.
+pub fn test_app_with_ws(ws: api::ws::WsConfig, bus_capacity: usize) -> TestApp {
+    build_app(None, None, None, None, Some((ws, bus_capacity)))
 }
 
 pub fn test_app_with_web(web_dir: Option<std::path::PathBuf>) -> TestApp {
-    build_app(web_dir, None, None, None)
+    build_app(web_dir, None, None, None, None)
 }
 
 /// App mit eigenem Command-Publisher (z. B. echtes NATS); `TestApp::publisher` bleibt leer.
 pub fn test_app_with_commands(commands: Arc<dyn CommandPublisher>) -> TestApp {
-    build_app(None, None, None, Some(commands))
+    build_app(None, None, None, Some(commands), None)
 }
 
 /// App mit Medienwurzel `storage_root` für die Vorschaubilder.
@@ -128,6 +149,7 @@ pub fn test_app_with_storage(storage_root: &std::path::Path) -> TestApp {
     build_app(
         None,
         Some(StorageRoot::new(storage_root).unwrap()),
+        None,
         None,
         None,
     )
@@ -143,6 +165,7 @@ pub fn test_app_with_storage_extractor(
         Some(StorageRoot::new(storage_root).unwrap()),
         Some(extractor),
         None,
+        None,
     )
 }
 
@@ -151,7 +174,9 @@ fn build_app(
     storage_root: Option<StorageRoot>,
     custom: Option<Arc<dyn FrameExtractor>>,
     commands: Option<Arc<dyn CommandPublisher>>,
+    ws: Option<(api::ws::WsConfig, usize)>,
 ) -> TestApp {
+    let (ws, bus_capacity) = ws.unwrap_or_default_ws();
     let (writer, readers) = db::open_in_memory(2).unwrap();
     // Schwache Parameter, damit die Tests schnell bleiben; der Hash enthält sie selbst.
     let salt = SaltString::encode_b64(b"0123456789abcdef").unwrap();
@@ -199,6 +224,7 @@ fn build_app(
         live_clock,
     ));
     let naming = vp_catalog::naming::SharedNaming::default();
+    let events = vp_catalog::live::events::EventBus::new(bus_capacity);
     let state = AppState {
         readers,
         writer: writer.clone(),
@@ -215,6 +241,8 @@ fn build_app(
         commands: commands.unwrap_or_else(|| publisher.clone()),
         idempotency: Arc::default(),
         naming: naming.clone(),
+        events: events.clone(),
+        ws,
     };
     TestApp {
         router: api::router(state, web_dir),
@@ -225,6 +253,7 @@ fn build_app(
         services,
         progress,
         naming,
+        events,
         _thumb_dir: thumb_dir,
     }
 }

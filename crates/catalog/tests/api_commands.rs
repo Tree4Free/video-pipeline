@@ -497,12 +497,60 @@ async fn reject_retry_errors() {
 }
 
 #[tokio::test]
-async fn reject_trash_501() {
+async fn reject_trash_publishes_one_valid_command() {
     let f = fx().await;
     let id = reject(&f, true, "analyzer").await;
     let r = f.post(&format!("/api/v1/rejects/{id}/trash"), None).await;
-    check(&f.api, "trashReject", &r, StatusCode::NOT_IMPLEMENTED);
+    accepted(&f, "trashReject", &r);
+    let (subject, env) = f.one_command();
+    assert_eq!(subject, "vp.reject.trash");
+    assert_eq!(env["data"]["path"], "rejected/x");
+}
+
+#[tokio::test]
+async fn reject_trash_errors() {
+    let f = fx().await;
+    let r = f.post("/api/v1/rejects/999/trash", None).await;
+    check(&f.api, "trashReject", &r, StatusCode::NOT_FOUND);
+    let r = f.post("/api/v1/rejects/abc/trash", None).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let no_video = reject(&f, false, "analyzer").await;
+    let r = f
+        .post(&format!("/api/v1/rejects/{no_video}/trash"), None)
+        .await;
+    check(&f.api, "trashReject", &r, StatusCode::CONFLICT);
+    let done = reject(&f, true, "analyzer").await;
+    f.app
+        .writer
+        .call(move |conn| rejects::set_resolved(conn, done, rejects::RejectResolution::Deleted))
+        .await
+        .unwrap();
+    let r = f.post(&format!("/api/v1/rejects/{done}/trash"), None).await;
+    check(&f.api, "trashReject", &r, StatusCode::CONFLICT);
     f.none_sent();
+}
+
+#[tokio::test]
+async fn reject_trash_invalid_idempotency_key_400() {
+    let f = fx().await;
+    let id = reject(&f, true, "analyzer").await;
+    let r = f
+        .post_key(&format!("/api/v1/rejects/{id}/trash"), "", None)
+        .await;
+    check(&f.api, "trashReject", &r, StatusCode::BAD_REQUEST);
+    f.none_sent();
+}
+
+#[tokio::test]
+async fn reject_trash_publish_failure_503() {
+    let f = fx().await;
+    let id = reject(&f, true, "analyzer").await;
+    f.app
+        .publisher
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let r = f.post(&format!("/api/v1/rejects/{id}/trash"), None).await;
+    check(&f.api, "trashReject", &r, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 // ───────────────────────────── Sortierung ─────────────────────────────
@@ -856,6 +904,7 @@ async fn commands_require_login_401() {
     for uri in [
         "/api/v1/trash/purge",
         "/api/v1/artists/prerun",
+        "/api/v1/rejects/1/trash",
         "/api/v1/services/encoder@macmini/pause",
     ] {
         let r = send(&f.app.router, Method::POST, uri, None, None).await;
