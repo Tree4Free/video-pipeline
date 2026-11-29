@@ -206,6 +206,7 @@ jobs:
       - run: shellcheck deploy/truenas/init-storage.sh
       - run: docker compose -f deploy/truenas/compose.yml --env-file deploy/truenas/vp.env.example --profile qsv config -q
       - run: ruff check deploy/truenas/tests && ruff format --check deploy/truenas/tests
+      - run: ruff check tests/e2e && ruff format --check tests/e2e
       - run: pytest deploy/truenas/tests
         env:
           VP_REQUIRE_DOCKER: "1"

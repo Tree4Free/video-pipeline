@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import shutil
 import subprocess
 from pathlib import Path
@@ -81,3 +82,62 @@ def probe_duration(path: Path) -> float:
         text=True,
     ).stdout
     return float(out.strip())
+
+
+def _run(args: list[str]) -> None:
+    if FFMPEG is None:
+        raise RuntimeError("ffmpeg not found")
+    subprocess.run([FFMPEG, "-v", "error", "-y", *args], check=True, capture_output=True, text=True)
+
+
+def reencode(src: Path, dst: Path, *, size: str = "256x192", crf: int = 30) -> Path:
+    """Re-encode ``src`` at another resolution and quality (perceptual duplicate)."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    width, height = size.split("x")
+    _run(
+        [
+            *("-i", str(src)),
+            *("-vf", f"scale={width}:{height}"),
+            *("-c:v", "libx264", "-preset", "ultrafast", "-crf", str(crf)),
+            *("-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k"),
+            *("-movflags", "+faststart"),
+            str(dst),
+        ]
+    )
+    return dst
+
+
+def trim(src: Path, dst: Path, fraction: float = 0.5) -> Path:
+    """Cut a segment of ``fraction`` of the duration from the middle (partial duplicate)."""
+    duration = probe_duration(src)
+    length = duration * fraction
+    start = (duration - length) / 2
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    _run(
+        [
+            *("-ss", f"{start:.3f}", "-i", str(src), "-t", f"{length:.3f}"),
+            *("-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"),
+            *("-c:a", "aac", "-movflags", "+faststart"),
+            str(dst),
+        ]
+    )
+    return dst
+
+
+# `ftyp` box of an MP4 (isom): the file looks like a video for the first 24 bytes only.
+_FTYP = bytes.fromhex("0000001866747970") + b"isom" + bytes.fromhex("00000200") + b"isom"
+
+
+def corrupt(dst: Path, *, size: int = 64 * 1024, seed: int = 7) -> Path:
+    """Write a file with a valid MP4 header followed by random bytes (ffprobe fails)."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(seed)
+    dst.write_bytes(_FTYP + rng.randbytes(size))
+    return dst
+
+
+def with_extension(src: Path, extension: str, dst_dir: Path | None = None) -> Path:
+    """Copy ``src`` with another extension (e.g. ``.txt`` for UNSUPPORTED_EXTENSION)."""
+    target = (dst_dir or src.parent) / (src.stem + extension)
+    shutil.copyfile(src, target)
+    return target
