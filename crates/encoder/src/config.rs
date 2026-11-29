@@ -214,6 +214,12 @@ impl Backend {
             tool: "unbekannt",
             message: e.to_string(),
         })?;
+        Self::from_json(value)
+    }
+
+    /// Wie [`Backend::from_profile`], aber aus dem JSON-Objekt eines Profils
+    /// (z. B. mit überschriebenen Feldern, siehe `bench`).
+    pub fn from_json(value: Value) -> Result<Self, BackendError> {
         let tool = value
             .get("tool")
             .and_then(Value::as_str)
@@ -226,6 +232,16 @@ impl Backend {
             "xav" => typed("xav", value, XAV_KEYS).map(Self::Xav),
             "ffmpeg" => typed("ffmpeg", value, FFMPEG_KEYS).map(Self::Ffmpeg),
             other => Err(BackendError::UnknownTool(other.to_string())),
+        }
+    }
+
+    /// Erlaubte Felder eines Profils für das Werkzeug `tool` (Wert des `tool`-Feldes).
+    pub fn profile_keys(tool: &str) -> Option<&'static [&'static str]> {
+        match tool {
+            "svtav1-essential" => Some(SVT_KEYS),
+            "xav" => Some(XAV_KEYS),
+            "ffmpeg" => Some(FFMPEG_KEYS),
+            _ => None,
         }
     }
 

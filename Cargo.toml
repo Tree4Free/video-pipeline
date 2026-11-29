@@ -58,6 +58,7 @@ tower = { version = "0.5", features = ["util"] }
 tokio-tungstenite = "0.29"
 http-body-util = "0.1"
 serde_yaml = "0.9"
+toml = "0.8"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
