@@ -37,6 +37,8 @@ use crate::thumbnails::ThumbnailService;
 #[derive(Clone)]
 pub struct AppState {
     pub readers: Arc<Readers>,
+    /// Writer for projecting self-published events (artist endpoints).
+    pub writer: crate::db::Writer,
     pub auth: Arc<auth::Auth>,
     pub started_at: Instant,
     /// Veröffentlicht Commands auf NATS (ohne Verbindung: `503`).

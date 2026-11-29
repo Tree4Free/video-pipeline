@@ -1,13 +1,31 @@
-//! Künstler: `GET /artists`, `GET /artists/{artist_id}`, `GET /artists/prerun` (lesend).
+//! Künstler: lesend (`GET /artists`, `/artists/{artist_id}`, `/artists/prerun`) und schreibend
+//! (anlegen, umbenennen, zusammenführen).
+//!
+//! Die Schreib-Endpunkte veröffentlichen ein *Event* (kein Command): Der Catalog prüft selbst,
+//! veröffentlicht `vp.artist.added`/`renamed`/`merged` und projiziert es sofort selbst
+//! (`projection::apply`, idempotent über die Event-ID), damit die Antwort den neuen Zustand
+//! zeigt. Die reguläre Zustellung über den Consumer findet das Event danach als Duplikat vor.
+//! `DELETE` und die Alias-Endpunkte liefern `501`, bis #62 die Subjects bereitstellt.
 
+use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::routing::get;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use rusqlite::Connection;
+use serde::Deserialize;
 use serde_json::{Value, json};
-use vp_common::generated::ArtistPrerunCompletedV1;
+use vp_common::generated::{
+    ArtistAddedV1, ArtistMergedV1, ArtistName, ArtistPrerunCompletedV1, ArtistRenamedV1,
+    ArtistSource, MatchKey,
+};
+use vp_common::nats::EventContext;
+use vp_common::paths::nfc;
 
 use super::AppState;
+use super::actions::{body, user};
+use super::commands::{CommandContext, idempotent_value, publish_event};
 use super::error::ApiError;
 use super::paging::{ApiPage, PageParams};
 use super::query::QueryParams;
@@ -18,9 +36,15 @@ use crate::naming::Naming;
 pub fn routes() -> Router<AppState> {
     // `/artists/prerun` ist ein fester Pfad und hat in axum Vorrang vor `{artist_id}`.
     Router::new()
-        .route("/artists", get(list))
+        .route("/artists", get(list).post(create_artist))
         .route("/artists/prerun", get(prerun))
-        .route("/artists/{artist_id}", get(get_artist))
+        .route(
+            "/artists/{artist_id}",
+            get(get_artist).patch(rename_artist).delete(delete_artist),
+        )
+        .route("/artists/{artist_id}/merge", post(merge_artist))
+        .route("/artists/{artist_id}/aliases", post(add_alias))
+        .route("/artists/{artist_id}/aliases/{alias}", delete(remove_alias))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -133,15 +157,18 @@ async fn list(
     }))
 }
 
+fn parse_artist_id(raw: &str) -> Result<i64, ApiError> {
+    raw.parse::<i64>()
+        .ok()
+        .filter(|id| *id >= 1)
+        .ok_or_else(|| ApiError::bad_request("invalid artist id"))
+}
+
 async fn get_artist(
     State(state): State<AppState>,
     Path(artist_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let id = artist_id
-        .parse::<i64>()
-        .ok()
-        .filter(|id| *id >= 1)
-        .ok_or_else(|| ApiError::bad_request("invalid artist id"))?;
+    let id = parse_artist_id(&artist_id)?;
     let naming = state.naming.get();
     let found = state
         .readers
@@ -223,4 +250,287 @@ fn completed_json(
         obj.insert("started_at".into(), json!(c.time));
     }
     Ok(out)
+}
+
+// ───────────────────────────── Schreiben ─────────────────────────────
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateRequest {
+    name: String,
+    aliases: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameRequest {
+    name: String,
+    #[serde(default = "default_true")]
+    keep_old_name_as_alias: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MergeRequest {
+    into_artist_id: i64,
+}
+
+/// Name (oder Alias) wie ihn Sorter und Ordnername erwarten: NFC, getrimmt, nicht leer, ohne
+/// Pfadtrenner und Steuerzeichen (der Name wird zum Ordnernamen).
+fn clean_name(raw: &str, what: &str) -> Result<ArtistName, ApiError> {
+    let name = nfc(raw.trim());
+    if name.is_empty() {
+        return Err(ApiError::bad_request(format!("{what} must not be empty")));
+    }
+    if name == "."
+        || name == ".."
+        || name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control())
+    {
+        return Err(ApiError::bad_request(format!(
+            "{what} must not contain path separators or control characters"
+        )));
+    }
+    ArtistName::try_from(name.as_str()).map_err(|e| ApiError::bad_request(format!("{what}: {e}")))
+}
+
+fn match_key(naming: &Naming, name: &str) -> Result<MatchKey, ApiError> {
+    let key = naming.fold(name);
+    MatchKey::try_from(key.as_str())
+        .map_err(|_| ApiError::bad_request("name yields an empty comparison key"))
+}
+
+/// Veröffentlicht `payload`, projiziert den Umschlag sofort und liefert `Artist` zu `id_of`.
+async fn publish_and_project<M: vp_common::message::Message>(
+    state: &AppState,
+    payload: M,
+    requested_by: &str,
+    id_of: impl FnOnce(&Connection) -> Result<i64, DbError> + Send + 'static,
+) -> Result<Value, ApiError> {
+    let env = publish_event(state, payload, EventContext::origin()).await?;
+    tracing::info!(event = %*env.id, subject = M::SUBJECT, requested_by, "artist event published");
+    let naming = state.naming.get();
+    let env_id = env.id.to_string();
+    state
+        .writer
+        .transaction(move |tx| {
+            crate::projection::apply(tx, &env, &naming).map_err(|e| match e {
+                crate::projection::ProjectionError::Db(d) => d,
+                other => DbError::Task(other.to_string()),
+            })?;
+            let id = id_of(tx)?;
+            let Some(a) = artists::get(tx, id)? else {
+                return Err(DbError::Task(format!(
+                    "artist {id} missing after projection"
+                )));
+            };
+            let n = artists::video_count(tx, id)?;
+            artist_json(tx, &naming, &a, n)
+        })
+        .await
+        .map_err(|e| {
+            // The event is in the stream; the regular consumer projects it later.
+            ApiError::Internal(format!(
+                "event {env_id} published but projection failed: {e}"
+            ))
+        })
+}
+
+fn json_response(status: StatusCode, location: Option<String>, value: Value) -> Response {
+    let mut resp = (status, Json(value)).into_response();
+    if let Some(l) = location
+        && let Ok(v) = header::HeaderValue::from_str(&l)
+    {
+        resp.headers_mut().insert(header::LOCATION, v);
+    }
+    resp
+}
+
+async fn create_artist(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    b: Bytes,
+) -> Result<Response, ApiError> {
+    let value = idempotent_value(&state, &ctx, "artist-create", || async {
+        let req: CreateRequest = body(&b)?;
+        let name = clean_name(&req.name, "name")?;
+        let naming = state.naming.get();
+        let key = match_key(&naming, &name)?;
+        let mut aliases: Vec<ArtistName> = Vec::new();
+        for raw in req.aliases.iter().flatten() {
+            let alias = clean_name(raw, "alias")?;
+            if !aliases.contains(&alias) {
+                aliases.push(alias);
+            }
+        }
+        let (n, k) = (name.to_string(), key.to_string());
+        let alias_keys: Vec<String> = aliases.iter().map(|a| naming.fold(a)).collect();
+        let clash = state
+            .readers
+            .read(move |conn| {
+                if artists::get_by_name(conn, &n)?.is_some() {
+                    return Ok(Some(format!("artist `{n}` already exists")));
+                }
+                if let Some(o) = artists::find_by_key(conn, &k)? {
+                    return Ok(Some(format!("name collides with artist `{}`", o.name)));
+                }
+                for ak in &alias_keys {
+                    if let Some(o) = artists::find_by_key(conn, ak)? {
+                        return Ok(Some(format!("alias belongs to artist `{}`", o.name)));
+                    }
+                }
+                Ok(None)
+            })
+            .await?;
+        if let Some(msg) = clash {
+            return Err(ApiError::Conflict(msg));
+        }
+        let payload = ArtistAddedV1 {
+            aliases: (!aliases.is_empty()).then_some(aliases),
+            match_key: key.clone(),
+            name: name.clone(),
+            source: ArtistSource::Manual,
+        };
+        let by = user(&ctx)?;
+        let name_s = name.to_string();
+        publish_and_project(&state, payload, &by, move |tx| {
+            artists::get_by_name(tx, &name_s)?
+                .map(|a| a.id)
+                .ok_or_else(|| DbError::Task(format!("artist `{name_s}` not projected")))
+        })
+        .await
+    })
+    .await?;
+    let location = value["id"]
+        .as_i64()
+        .map(|id| format!("/api/v1/artists/{id}"));
+    Ok(json_response(StatusCode::CREATED, location, value))
+}
+
+async fn rename_artist(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    Path(artist_id): Path<String>,
+    b: Bytes,
+) -> Result<Response, ApiError> {
+    let id = parse_artist_id(&artist_id)?;
+    let value = idempotent_value(&state, &ctx, &format!("artist-rename-{id}"), || async {
+        let req: RenameRequest = body(&b)?;
+        let new_name = clean_name(&req.name, "name")?;
+        if !req.keep_old_name_as_alias {
+            return Err(ApiError::bad_request(
+                "`keep_old_name_as_alias: false` is not supported yet; the old name always remains an alias",
+            ));
+        }
+        let naming = state.naming.get();
+        let key = match_key(&naming, &new_name)?;
+        let (n, k, nm) = (new_name.to_string(), key.to_string(), naming.clone());
+        let found = state
+            .readers
+            .read(move |conn| {
+                let Some(a) = artists::get(conn, id)? else {
+                    return Ok(None);
+                };
+                let clash = match artists::get_by_name(conn, &n)? {
+                    Some(o) if o.id != id => Some(o.name),
+                    _ => match artists::find_by_key(conn, &k)? {
+                        Some(o) if o.id != id => Some(o.name),
+                        _ => None,
+                    },
+                };
+                let current = if a.name == n {
+                    let count = artists::video_count(conn, id)?;
+                    Some(artist_json(conn, &nm, &a, count)?)
+                } else {
+                    None
+                };
+                Ok(Some((a, clash, current)))
+            })
+            .await?
+            .ok_or(ApiError::NotFound)?;
+        let (old, clash, unchanged) = found;
+        if let Some(other) = clash {
+            return Err(ApiError::Conflict(format!("name collides with artist `{other}`")));
+        }
+        if let Some(v) = unchanged {
+            return Ok(v);
+        }
+        let old_name = ArtistName::try_from(old.name.as_str())
+            .map_err(|e| ApiError::Internal(format!("stored artist name invalid: {e}")))?;
+        let payload = ArtistRenamedV1 {
+            moves: Vec::new(),
+            match_key: key,
+            new_name,
+            old_name,
+        };
+        let by = user(&ctx)?;
+        publish_and_project(&state, payload, &by, move |_| Ok(id)).await
+    })
+    .await?;
+    Ok(json_response(StatusCode::OK, None, value))
+}
+
+async fn merge_artist(
+    State(state): State<AppState>,
+    ctx: CommandContext,
+    Path(artist_id): Path<String>,
+    b: Bytes,
+) -> Result<Response, ApiError> {
+    let id = parse_artist_id(&artist_id)?;
+    let value = idempotent_value(&state, &ctx, &format!("artist-merge-{id}"), || async {
+        let req: MergeRequest = body(&b)?;
+        let into = req.into_artist_id;
+        if into < 1 {
+            return Err(ApiError::bad_request("invalid `into_artist_id`"));
+        }
+        if into == id {
+            return Err(ApiError::bad_request("cannot merge an artist into itself"));
+        }
+        let (source, target) = state
+            .readers
+            .read(move |conn| Ok((artists::get(conn, id)?, artists::get(conn, into)?)))
+            .await?;
+        let (Some(source), Some(target)) = (source, target) else {
+            return Err(ApiError::NotFound);
+        };
+        let name = |n: &str| {
+            ArtistName::try_from(n)
+                .map_err(|e| ApiError::Internal(format!("stored artist name invalid: {e}")))
+        };
+        let payload = ArtistMergedV1 {
+            moves: Vec::new(),
+            source_names: vec![name(&source.name)?],
+            target_name: name(&target.name)?,
+        };
+        let by = user(&ctx)?;
+        publish_and_project(&state, payload, &by, move |_| Ok(into)).await
+    })
+    .await?;
+    Ok(json_response(StatusCode::OK, None, value))
+}
+
+fn pending(what: &str) -> ApiError {
+    ApiError::NotImplemented(format!("{what}: the subject is not available yet (#62)"))
+}
+
+async fn delete_artist(Path(artist_id): Path<String>) -> Result<Response, ApiError> {
+    parse_artist_id(&artist_id)?;
+    Err(pending("vp.artist.removed"))
+}
+
+async fn add_alias(Path(artist_id): Path<String>) -> Result<Response, ApiError> {
+    parse_artist_id(&artist_id)?;
+    Err(pending("vp.artist.alias_added"))
+}
+
+async fn remove_alias(
+    Path((artist_id, _alias)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    parse_artist_id(&artist_id)?;
+    Err(pending("vp.artist.alias_removed"))
 }
