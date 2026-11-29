@@ -286,6 +286,7 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
             sha256: None,
             probe: None,
             decision: None,
+            resolution: None,
             size_bytes: None,
             duration_s: None,
             last_event_id: None,
@@ -396,7 +397,9 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
                 | Stage::Deciding
                 | Stage::EncodeRequested
                 | Stage::DuplicateMoving
-                | Stage::DuplicateDetected => {
+                | Stage::DuplicateDetected
+                | Stage::Resolving
+                | Stage::Resolved => {
                     return Ok(IngestOutcome::Done {
                         video_id: m.video_id,
                     });

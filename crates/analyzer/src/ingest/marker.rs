@@ -42,6 +42,11 @@ pub enum Stage {
     DuplicateMoving,
     /// `video.duplicate_detected` gesendet; Datei liegt unter `duplicates/<id>/`.
     DuplicateDetected,
+    /// `duplicate.resolve` (replace/not_duplicate) angenommen; `encode.requested` samt Umschlag in
+    /// `resolution` gespeichert, Ordner wird nach `work/<id>/` zurückverschoben.
+    Resolving,
+    /// `encode.requested.<profil>` nach der Auflösung gesendet; Datei liegt unter `work/<id>/`.
+    Resolved,
 }
 
 impl Stage {
@@ -56,6 +61,8 @@ impl Stage {
                 | Stage::EncodeRequested
                 | Stage::DuplicateMoving
                 | Stage::DuplicateDetected
+                | Stage::Resolving
+                | Stage::Resolved
         )
     }
 }
@@ -94,6 +101,19 @@ pub enum Decision {
     Duplicate { detected: Box<Envelope> },
 }
 
+/// Aufgelöstes Duplikat (`vp.duplicate.resolve` mit `replace`/`not_duplicate`): Command und der
+/// fertig gebaute `encode.requested`-Umschlag (Event-ID bleibt bei Wiederholungen gleich).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolutionInfo {
+    /// Event-ID des Commands, der das Duplikat aufgelöst hat.
+    pub command_id: String,
+    /// `replace` oder `not_duplicate`.
+    pub action: String,
+    pub existing_video_id: String,
+    pub profile: String,
+    pub encode: Box<Envelope>,
+}
+
 /// Beschlossene Abweisung.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RejectInfo {
@@ -125,6 +145,9 @@ pub struct IngestMarker {
     /// Duplikat-Entscheidung (ab Stufe `Deciding`).
     #[serde(default)]
     pub decision: Option<Decision>,
+    /// Auflösung eines Duplikats (ab Stufe `Resolving`).
+    #[serde(default)]
+    pub resolution: Option<ResolutionInfo>,
     pub size_bytes: Option<u64>,
     pub duration_s: Option<f64>,
     /// ID des zuletzt gebauten Events (Verursacher des nächsten).
@@ -177,6 +200,7 @@ mod tests {
             sha256: None,
             probe: None,
             decision: None,
+            resolution: None,
             size_bytes: None,
             duration_s: None,
             last_event_id: None,
@@ -204,13 +228,14 @@ mod tests {
         let obj = v.as_object_mut().unwrap();
         obj.remove("probe");
         obj.remove("decision");
+        obj.remove("resolution");
         std::fs::write(
             dir.path().join(MARKER_FILE),
             serde_json::to_vec(&v).unwrap(),
         )
         .unwrap();
         let m = IngestMarker::load(dir.path()).unwrap();
-        assert!(m.probe.is_none() && m.decision.is_none());
+        assert!(m.probe.is_none() && m.decision.is_none() && m.resolution.is_none());
     }
 
     #[test]
@@ -218,6 +243,8 @@ mod tests {
         assert!(Stage::Done < Stage::Deciding && Stage::Deciding < Stage::EncodeRequested);
         assert!(Stage::EncodeRequested < Stage::DuplicateMoving);
         assert!(Stage::DuplicateMoving < Stage::DuplicateDetected);
+        assert!(Stage::DuplicateDetected < Stage::Resolving && Stage::Resolving < Stage::Resolved);
+        assert!(Stage::Resolving.is_final() && Stage::Resolved.is_final());
         assert!(Stage::Deciding.is_final() && Stage::DuplicateDetected.is_final());
         assert!(Stage::Created < Stage::Moved && Stage::Moved < Stage::Ingested);
         assert!(Stage::Ingested < Stage::Probed && Stage::Probed < Stage::Done);
