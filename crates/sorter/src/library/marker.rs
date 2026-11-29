@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use vp_common::generated::SortRule;
+use vp_common::generated::{LibraryMovedV1Reason, SortRule};
 
 /// Dateiname des Markers im Staging-Ordner.
 pub const MARKER_FILE: &str = "sort.json";
@@ -95,6 +95,43 @@ pub struct AssignPlan {
     pub emitted: usize,
 }
 
+/// Fortschritt einer Verschiebung innerhalb der Bibliothek.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveStage {
+    /// Geplant, noch nichts verschoben.
+    Planned,
+    /// Datei liegt am neuen Ort.
+    Moved,
+    /// Alle Events gesendet.
+    Done,
+}
+
+/// Plan einer Verschiebung einer Bibliotheksdatei (Umbenennen/Zusammenführen/Zuordnen);
+/// hält Zielpfad und Event-IDs fest. Die Pläne bleiben als Historie im Marker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovePlan {
+    /// Event-ID des auslösenden Events/Commands (Idempotenzschlüssel je Video).
+    pub cause_event_id: String,
+    pub reason: LibraryMovedV1Reason,
+    /// Logischer Pfad vor dem Verschieben.
+    pub from: String,
+    /// Logischer Zielpfad (nach dem Verschieben der tatsächliche Pfad).
+    pub to: String,
+    pub artist: String,
+    pub title: String,
+    /// Künstler ist neu und wird über `vp.artist.added` (`source: manual`) angelegt.
+    #[serde(default)]
+    pub add_artist_match_key: Option<String>,
+    pub artist_event_id: String,
+    /// ID des `vp.library.moved`.
+    pub event_id: String,
+    pub stage: MoveStage,
+    /// Anzahl bereits gesendeter Events (Künstler zuerst, dann `library.moved`).
+    #[serde(default)]
+    pub emitted: usize,
+}
+
 /// Inhalt von `staging/<id>/sort.json`.
 ///
 /// Die Marker sind zugleich der Index der Videos in `_Unsortiert` (siehe
@@ -126,6 +163,10 @@ pub struct SortMarker {
     /// Manuelle Zuordnung, falls eine begonnen wurde.
     #[serde(default)]
     pub assign: Option<AssignPlan>,
+    /// Verschiebungen innerhalb der Bibliothek, älteste zuerst (`target`/`result` bleiben
+    /// unverändert; den aktuellen Stand liefert `relocate::current`).
+    #[serde(default)]
+    pub moves: Vec<MovePlan>,
 }
 
 impl SortMarker {
@@ -177,6 +218,7 @@ mod tests {
             original_name: Some("Lena - Lied.mkv".into()),
             inbox_relpath: None,
             assign: None,
+            moves: Vec::new(),
         }
     }
 
@@ -194,7 +236,7 @@ mod tests {
     fn old_marker_without_new_fields_loads() {
         let dir = tempfile::tempdir().unwrap();
         let mut v = serde_json::to_value(sample()).unwrap();
-        for k in ["original_name", "inbox_relpath", "assign"] {
+        for k in ["original_name", "inbox_relpath", "assign", "moves"] {
             v.as_object_mut().unwrap().remove(k);
         }
         std::fs::write(dir.path().join(MARKER_FILE), v.to_string()).unwrap();

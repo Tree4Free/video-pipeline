@@ -7,8 +7,8 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use vp_common::generated::{
     ArtistAddedV1, ArtistMergedV1, ArtistRenamedV1, CatalogVideoGetRequestV1, DuplicateResolveV1,
-    Envelope, SortAssignV1, SorterConfig as GeneratedConfig, TrashPurgeV1, TrashRestoreV1, Ulid,
-    VerifyCompletedV1,
+    Envelope, LibraryMovedV1Reason, SortAssignV1, SorterConfig as GeneratedConfig, TrashPurgeV1,
+    TrashRestoreV1, Ulid, VerifyCompletedV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{
@@ -22,7 +22,7 @@ use crate::artists_cache::{ArtistCache, ArtistEvent};
 use crate::emit::NatsSortEmitter;
 use crate::library::{
     EmitError, LibraryEnv, LibraryError, PlaceInput, ReplacedFile, SortEmitter, SortEnvelope,
-    SortEvent, assign, place, unorganized,
+    SortEvent, assign, move_artist, place, unorganized,
 };
 use crate::naming::SorterConfig;
 use crate::resort;
@@ -220,6 +220,84 @@ pub async fn handle_assign<E: SortEmitter>(
     }
 }
 
+/// Behandelt ein `vp.artist.renamed`: Liste aktualisieren und alle Dateien des Künstlers an den
+/// neuen Ordner verschieben (je Datei ein `vp.library.moved`). Aufrufer serialisiert (Mutex).
+pub async fn handle_artist_renamed<E: SortEmitter>(
+    envelope: &Envelope,
+    ev: ArtistRenamedV1,
+    emitter: &E,
+    storage: &StorageRoot,
+    config: &GeneratedConfig,
+    cache: &ArtistCache,
+) -> Result<(), HandlerError> {
+    let (old, new) = (ev.old_name.to_string(), ev.new_name.to_string());
+    cache.apply(&ArtistEvent::Renamed(ev));
+    relocate_artists(
+        envelope,
+        &[old],
+        &new,
+        LibraryMovedV1Reason::ArtistRenamed,
+        emitter,
+        storage,
+        config,
+        cache,
+    )
+    .await
+}
+
+/// Behandelt ein `vp.artist.merged`: wie [`handle_artist_renamed`] für alle Quellen.
+pub async fn handle_artist_merged<E: SortEmitter>(
+    envelope: &Envelope,
+    ev: ArtistMergedV1,
+    emitter: &E,
+    storage: &StorageRoot,
+    config: &GeneratedConfig,
+    cache: &ArtistCache,
+) -> Result<(), HandlerError> {
+    let sources: Vec<String> = ev.source_names.iter().map(|n| n.to_string()).collect();
+    let target = ev.target_name.to_string();
+    cache.apply(&ArtistEvent::Merged(ev));
+    relocate_artists(
+        envelope,
+        &sources,
+        &target,
+        LibraryMovedV1Reason::ArtistMerged,
+        emitter,
+        storage,
+        config,
+        cache,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn relocate_artists<E: SortEmitter>(
+    envelope: &Envelope,
+    sources: &[String],
+    target: &str,
+    reason: LibraryMovedV1Reason,
+    emitter: &E,
+    storage: &StorageRoot,
+    config: &GeneratedConfig,
+    cache: &ArtistCache,
+) -> Result<(), HandlerError> {
+    let env = LibraryEnv {
+        storage: storage.clone(),
+        config: Arc::new(SorterConfig::from(config)),
+        artists: cache.snapshot(),
+    };
+    match move_artist(&envelope.id, sources, target, reason, &env, emitter).await {
+        Ok(n) => {
+            tracing::info!(%reason, target, moved = n, "artist folders relocated");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!(%reason, target, error = %e, "relocation failed temporarily; will retry");
+            Err(HandlerError::Retry(format!("{target}: {e}")))
+        }
+    }
+}
+
 /// Behandelt ein `vp.artist.added`: Künstlerliste aktualisieren und Nachsortier-Vorschläge für
 /// `_Unsortiert` melden (nichts wird verschoben). Doppelte Vorschläge sind unschädlich.
 pub async fn handle_artist_added<E: SortEmitter>(
@@ -283,35 +361,6 @@ async fn load_artists<Q: QueryClient>(
     }
 }
 
-/// Broadcast-Consumer für ein Künstler-Event; jede Instanz bekommt eine eigene Kopie.
-async fn spawn_artist_consumer<M>(
-    runtime: &Runtime,
-    cache: &Arc<ArtistCache>,
-    wrap: fn(M) -> ArtistEvent,
-) -> anyhow::Result<impl std::future::Future<Output = ()> + use<M>>
-where
-    M: Message,
-{
-    let consumer = get_or_create_consumer(
-        &runtime.js,
-        &ConsumerSpec::broadcast("sorter", runtime.instance(), M::SUBJECT),
-    )
-    .await?;
-    let cache = cache.clone();
-    let shutdown = runtime.shutdown.clone();
-    let gate = runtime.pause_gate();
-    Ok(async move {
-        let store = MemoryProcessedStore::default();
-        let handler = |incoming: Incoming<M>, _d| {
-            cache.apply(&wrap(incoming.payload));
-            async { Ok(()) }
-        };
-        if let Err(e) = run_consumer_gated(consumer, &store, handler, shutdown, 1, gate).await {
-            tracing::error!(subject = M::SUBJECT, error = %e, "artist consumer ended");
-        }
-    })
-}
-
 /// Startet Künstlerliste und Consumer und läuft bis zum Shutdown.
 pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     let storage = runtime.require_storage_root()?.clone();
@@ -327,10 +376,16 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistAddedV1::SUBJECT),
     )
     .await?;
-    let renamed =
-        spawn_artist_consumer::<ArtistRenamedV1>(&runtime, &cache, ArtistEvent::Renamed).await?;
-    let merged =
-        spawn_artist_consumer::<ArtistMergedV1>(&runtime, &cache, ArtistEvent::Merged).await?;
+    let renamed_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistRenamedV1::SUBJECT),
+    )
+    .await?;
+    let merged_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistMergedV1::SUBJECT),
+    )
+    .await?;
     let verify_consumer = get_or_create_consumer(
         &runtime.js,
         &ConsumerSpec::durable("sorter", VerifyCompletedV1::SUBJECT),
@@ -395,6 +450,65 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         }
     };
     tokio::spawn(added);
+    let serial: SerialLock = SerialLock::default();
+    let renamed = {
+        let (cache, storage, serial) = (cache.clone(), storage.clone(), serial.clone());
+        let (emitter, shutdown) = (NatsSortEmitter(runtime.publisher.clone()), shutdown.clone());
+        let (cfg_rx, gate) = (cfg_watch.subscribe(), runtime.pause_gate());
+        async move {
+            let store = MemoryProcessedStore::default();
+            let handler = |incoming: Incoming<ArtistRenamedV1>, _d| {
+                let cfg = cfg_rx.borrow().value.clone();
+                let (cache, storage, emitter, serial) = (&cache, &storage, &emitter, &serial);
+                async move {
+                    let _guard = serial.lock().await;
+                    handle_artist_renamed(
+                        &incoming.envelope,
+                        incoming.payload,
+                        emitter,
+                        storage,
+                        &cfg,
+                        cache,
+                    )
+                    .await
+                }
+            };
+            if let Err(e) =
+                run_consumer_gated(renamed_consumer, &store, handler, shutdown, 1, gate).await
+            {
+                tracing::error!(subject = ArtistRenamedV1::SUBJECT, error = %e, "artist consumer ended");
+            }
+        }
+    };
+    let merged = {
+        let (cache, storage, serial) = (cache.clone(), storage.clone(), serial.clone());
+        let (emitter, shutdown) = (NatsSortEmitter(runtime.publisher.clone()), shutdown.clone());
+        let (cfg_rx, gate) = (cfg_watch.subscribe(), runtime.pause_gate());
+        async move {
+            let store = MemoryProcessedStore::default();
+            let handler = |incoming: Incoming<ArtistMergedV1>, _d| {
+                let cfg = cfg_rx.borrow().value.clone();
+                let (cache, storage, emitter, serial) = (&cache, &storage, &emitter, &serial);
+                async move {
+                    let _guard = serial.lock().await;
+                    handle_artist_merged(
+                        &incoming.envelope,
+                        incoming.payload,
+                        emitter,
+                        storage,
+                        &cfg,
+                        cache,
+                    )
+                    .await
+                }
+            };
+            if let Err(e) =
+                run_consumer_gated(merged_consumer, &store, handler, shutdown, 1, gate).await
+            {
+                tracing::error!(subject = ArtistMergedV1::SUBJECT, error = %e, "artist consumer ended");
+            }
+        }
+    };
     tokio::spawn(renamed);
     tokio::spawn(merged);
 
@@ -415,7 +529,6 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     });
 
     let emitter = NatsSortEmitter(runtime.publisher.clone());
-    let serial: SerialLock = SerialLock::default();
     let store = MemoryProcessedStore::default();
     let handler = |incoming: Incoming<VerifyCompletedV1>, _d| {
         let (cfg, cache) = (cfg_watch.current().value, cache.clone());
