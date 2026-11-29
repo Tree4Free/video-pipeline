@@ -30,3 +30,8 @@ Tests mit echtem FFmpeg tragen den Marker `native` und werden ohne `ffmpeg` bzw.
 NATS-Grundlagen, die Hash-Worker und Matcher gemeinsam nutzen und die sich wie das Rust-Gegenstück (`vp-common`) verhalten: `connect` (Env `VP_NATS_URL`, `VP_NATS_USER`, `VP_NATS_PASSWORD`, `VP_NATS_CA_FILE`), `build_envelope`/`Publisher` (generierte Modelle, `Nats-Msg-Id` = Event-ID), `decode`, `ensure_streams` (nur anlegen, nie ändern), `ConsumerSpec`/`ensure_consumer`/`run_consumer` (Ack/Nak/`in_progress`, Doppel-Schutz über `ProcessedStore`), `StorageRoot` (logische ↔ physische Pfade), `ConfigWatch` (KV `vp-config` → `hash-service`). Heartbeat, Pause/Resume, Shutdown und CLI folgen in #86.
 
 Die Integrationstests (Marker `nats`) starten einen echten `nats-server` (`NATS_SERVER_BIN` oder `PATH`; ohne Binary übersprungen, mit `VP_REQUIRE_NATS_SERVER=1` Fehler).
+
+## Matcher: Snapshot und Neuaufbau
+
+- Snapshot (`matcher.snapshot` + `idmap.json`) liegt in `VP_STATE_DIR` (Standard `/state`), wird alle `VP_MATCHER_SNAPSHOT_INTERVAL_S` Sekunden (Standard 300, nur bei Änderung) und beim Shutdown geschrieben (atomar über `.part`/Rename).
+- Beim Start wird der Snapshot geladen und **immer** mit dem Catalog abgeglichen (`vp.catalog.hashes.export`, seitenweise). Fehlender oder defekter Snapshot = vollständiger Neuaufbau. Bis dahin meldet der Heartbeat `degraded`, und `vp.video.hashed` wird nicht verarbeitet.

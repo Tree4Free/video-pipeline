@@ -264,3 +264,15 @@ def test_thresholds_merge_defaults_and_config() -> None:
         {"duplicate_decision": {"match_percent_duplicate": 90, "match_percent_partial": 70}}
     )
     assert thresholds(hs, an) == Thresholds(12, 40, 90.0, 70.0, 3, 16)
+
+
+async def test_save_snapshot_only_when_changed(pub: FakePublisher, tmp_path: Path) -> None:
+    from hash_service import snapshot
+
+    svc = MatcherService(pub, lambda: Thresholds())  # type: ignore[arg-type]
+    assert await svc.save_snapshot(tmp_path) is True  # first write (nothing saved yet)
+    assert await svc.save_snapshot(tmp_path) is False
+    await svc.on_hashed(hashed(A, random_codes(1), sha(1)), None)  # type: ignore[arg-type]
+    assert await svc.save_snapshot(tmp_path) is True
+    loaded = snapshot.load(tmp_path)
+    assert loaded is not None and len(loaded[0]) == 1 and loaded[1].get(A) is not None

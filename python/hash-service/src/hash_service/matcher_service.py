@@ -1,14 +1,15 @@
 """Role `matcher`: `vp.video.hashed` -> index query -> `vp.match.completed` (design doc 5.4/5.8).
 
 All handlers run under one `asyncio.Lock`, so messages are processed strictly one after another,
-also across the four consumers. The index lives in memory only; snapshot and rebuild from the
-catalog are #143 (until then the index starts empty after every restart).
+also across the four consumers. The index lives in memory; it is written to a snapshot in the
+state directory periodically and on shutdown, loaded on start and then always reconciled with the
+catalog (`vp.catalog.hashes.export`), so a missing or broken snapshot means a full rebuild (#143).
+No `vp.video.hashed` is consumed before that has finished; the service reports `degraded`.
 
 Design decisions:
 
 * **Ack of partial chunks:** parts are acknowledged right after they were collected. If the
-  process restarts in between, the collected parts are lost; the rebuild from the catalog (#143)
-  restores the index and the video is requested again.
+  process restarts in between, the collected parts are lost; the video is requested again.
 * **Idempotence:** a second complete `video.hashed` for an indexed video (same SHA-256 and frame
   count) is queried again without the video itself and `match.completed` is sent again; the
   analyzer is idempotent from stage `Deciding` on (#24).
@@ -19,12 +20,17 @@ Design decisions:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 
+from hash_service import rebuild, snapshot
 from hash_service.chunks import ChunkAssembler
 from hash_service.idmap import IdMap
+from hash_service.lock import DEFAULT_STATE_DIR
 from hash_service.matcher import Match, Matcher, Thresholds
 from hash_service.models import (
     AnalyzerConfig,
@@ -113,6 +119,7 @@ class MatcherService:
         self.ids = ids if ids is not None else IdMap()
         self.assembler = assembler if assembler is not None else ChunkAssembler()
         self._lock = asyncio.Lock()
+        self._saved_revision: int | None = None
 
     async def on_hashed(self, incoming: Incoming[VideoHashedV1], delivery: Delivery) -> None:
         ev = incoming.payload
@@ -188,20 +195,85 @@ class MatcherService:
         async with self._lock:
             self._remove(ev.video_id.root.root)
 
+    async def save_snapshot(self, state_dir: Path, *, force: bool = False) -> bool:
+        """Writes a snapshot if the index changed since the last one; returns whether it wrote."""
+        async with self._lock:
+            if not force and self.matcher.revision == self._saved_revision:
+                return False
+            revision = self.matcher.revision
+            # Under the lock so index and id map are consistent; the I/O runs off the loop.
+            await asyncio.to_thread(snapshot.save, state_dir, self.matcher, self.ids)
+            self._saved_revision = revision
+        return True
+
     def _remove(self, video_id: str) -> None:
         internal = self.ids.get(video_id)
         if internal is not None:
             self.matcher.remove(internal)
 
 
-async def run_matcher(rt: ServiceRuntime) -> None:
-    """Runs the matcher role until `rt.stop` is set."""
+DEFAULT_SNAPSHOT_INTERVAL_S = 300.0
+DEGRADED_REBUILD = "index is being built from the catalog"
+
+
+def snapshot_interval_s(env: Mapping[str, str]) -> float:
+    try:
+        v = float(env.get("VP_MATCHER_SNAPSHOT_INTERVAL_S") or DEFAULT_SNAPSHOT_INTERVAL_S)
+    except ValueError:
+        return DEFAULT_SNAPSHOT_INTERVAL_S
+    return v if v > 0 else DEFAULT_SNAPSHOT_INTERVAL_S
+
+
+async def _snapshot_loop(
+    service: MatcherService, state_dir: Path, interval_s: float, stop: asyncio.Event
+) -> None:
+    while True:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), interval_s)
+        if stop.is_set():
+            return
+        try:
+            await service.save_snapshot(state_dir)
+        except Exception:
+            logger.exception("periodic snapshot failed")
+
+
+async def run_matcher(
+    rt: ServiceRuntime,
+    *,
+    state_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Runs the matcher role until `rt.stop` is set.
+
+    Start: load snapshot -> reconcile with the catalog (`degraded`) -> consumers. On shutdown a
+    final snapshot is written after the consumers have stopped.
+    """
+    env = os.environ if env is None else env
+    state_dir = state_dir or Path(env.get("VP_STATE_DIR") or DEFAULT_STATE_DIR)
     hs_watch = await ConfigWatch.start(rt.js)
     an_watch = await ConfigWatch.start(rt.js, key="analyzer", model=AnalyzerConfig)
     service = MatcherService(
         rt.publisher, lambda: thresholds(hs_watch.current().value, an_watch.current().value)
     )
+    saver: asyncio.Task[None] | None = None
+    ready = False
     try:
+        rt.state.set_degraded(DEGRADED_REBUILD)
+        loaded = await asyncio.to_thread(snapshot.load, state_dir)
+        if loaded is not None:
+            service.matcher, service.ids = loaded
+            service._saved_revision = loaded[0].revision
+            logger.info("snapshot loaded", extra={"index_size": len(loaded[0])})
+        stats = await rebuild.reconcile(service.matcher, service.ids, rt.nc, rt.stop)
+        if stats is None:  # stopped while waiting for the catalog
+            return
+        ready = True
+        rt.state.set_degraded(None)
+        saver = asyncio.create_task(
+            _snapshot_loop(service, state_dir, snapshot_interval_s(env), rt.stop),
+            name="matcher-snapshot",
+        )
         await asyncio.gather(
             _consume(rt, "vp.video.hashed", VideoHashedV1, service.on_hashed),
             _consume(rt, "vp.duplicate.resolve", DuplicateResolveV1, service.on_resolve),
@@ -209,6 +281,14 @@ async def run_matcher(rt: ServiceRuntime) -> None:
             _consume(rt, "vp.trash.added", TrashAddedV1, service.on_trash_added),
         )
     finally:
+        if saver is not None:
+            rt.stop.set()
+            await saver
+        if ready:
+            try:
+                await service.save_snapshot(state_dir)
+            except Exception:
+                logger.exception("final snapshot failed")
         await hs_watch.stop()
         await an_watch.stop()
 
