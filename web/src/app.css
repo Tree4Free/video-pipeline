@@ -70,3 +70,28 @@ pre {
 .error {
     color: var(--bad);
 }
+table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--panel);
+}
+th,
+td {
+    padding: 0.4rem 0.6rem;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    vertical-align: top;
+}
+th {
+    color: var(--muted);
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+.notice {
+    color: var(--warn);
+}
+.tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+    gap: 0.6rem;
+}

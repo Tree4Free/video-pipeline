@@ -69,6 +69,29 @@ export const services: Schemas['ServiceInstance'][] = [
     status_detail: 'SMB-Freigabe nicht erreichbar',
     paused: false,
     last_heartbeat_at: now
+  },
+  {
+    instance: 'hash-worker@nas-01',
+    service: 'hash-worker',
+    host: 'nas-01',
+    version: '0.1.0',
+    status: 'offline',
+    status_detail: 'Heartbeat ausgeblieben',
+    paused: false,
+    last_heartbeat_at: '2026-11-23T18:55:00Z',
+    started_at: '2026-11-22T08:00:00Z'
+  },
+  {
+    instance: 'sorter@nas-01',
+    service: 'sorter',
+    host: 'nas-01',
+    version: '0.1.0',
+    status: 'online',
+    status_detail: null,
+    paused: true,
+    last_heartbeat_at: now,
+    started_at: '2026-11-22T08:00:00Z',
+    load: { active_jobs: 0, max_jobs: 1 }
   }
 ];
 
