@@ -30,29 +30,21 @@ class Api:
         return r.json()
 
     def login(self, user: str = DEFAULT_USER, password: str = DEFAULT_PASSWORD) -> None:
-        r = self.client.post(
-            "/auth/login", json={"username": user, "password": password}
-        )
+        r = self.client.post("/auth/login", json={"username": user, "password": password})
         r.raise_for_status()
 
     def get(self, path: str, **params: Any) -> Any:
-        r = self.client.get(
-            path, params={k: v for k, v in params.items() if v is not None}
-        )
+        r = self.client.get(path, params={k: v for k, v in params.items() if v is not None})
         r.raise_for_status()
         return r.json()
 
     def post(self, path: str, body: dict[str, Any]) -> Any:
-        r = self.client.post(
-            path, json=body, headers={"Idempotency-Key": uuid.uuid4().hex}
-        )
+        r = self.client.post(path, json=body, headers={"Idempotency-Key": uuid.uuid4().hex})
         r.raise_for_status()
         return r.json() if r.content else None
 
     # -- domain -------------------------------------------------------------------------
-    def create_artist(
-        self, name: str, aliases: list[str] | None = None
-    ) -> dict[str, Any]:
+    def create_artist(self, name: str, aliases: list[str] | None = None) -> dict[str, Any]:
         return self.post("/artists", {"name": name, "aliases": aliases or []})
 
     def get_video(self, video_id: int) -> dict[str, Any]:
@@ -98,8 +90,8 @@ class Api:
                     return video
                 if video["status"] in TERMINAL:
                     raise AssertionError(
-                        f"{original_name!r} ended in {video['status']}, expected {sorted(statuses)}\n"
-                        + self.describe(video)
+                        f"{original_name!r} ended in {video['status']}, "
+                        f"expected {sorted(statuses)}\n" + self.describe(video)
                     )
             time.sleep(interval)
         raise AssertionError(
@@ -108,10 +100,5 @@ class Api:
         )
 
     def describe(self, video: dict[str, Any]) -> str:
-        events = [
-            f"  {e['time']} {e['source']} {e['type']}"
-            for e in self.timeline(video["id"])
-        ]
-        return f"video: {json.dumps(video, ensure_ascii=False)}\nevents:\n" + "\n".join(
-            events
-        )
+        events = [f"  {e['time']} {e['source']} {e['type']}" for e in self.timeline(video["id"])]
+        return f"video: {json.dumps(video, ensure_ascii=False)}\nevents:\n" + "\n".join(events)

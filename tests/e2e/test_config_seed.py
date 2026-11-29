@@ -25,9 +25,7 @@ def test_seed_matches_schema(seed: Path) -> None:
     assert schema_path.exists(), f"no schema for key {seed.stem!r}"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     Draft202012Validator.check_schema(schema)
-    errors = list(
-        Draft202012Validator(schema).iter_errors(json.loads(seed.read_text()))
-    )
+    errors = list(Draft202012Validator(schema).iter_errors(json.loads(seed.read_text())))
     assert not errors, "\n".join(f"{list(e.path)}: {e.message}" for e in errors)
 
 

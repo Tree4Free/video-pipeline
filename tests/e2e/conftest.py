@@ -39,7 +39,7 @@ _failed = False
 
 
 @pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_makereport(item, call):  # noqa: ARG001
+def pytest_runtest_makereport(item, call):
     global _failed
     outcome = yield
     if outcome.get_result().failed:
@@ -51,9 +51,7 @@ def docker_usable() -> bool:
     if shutil.which("docker") is None:
         return False
     for args in (["compose", "version"], ["info"]):
-        if subprocess.run(
-            ["docker", *args], capture_output=True, check=False
-        ).returncode:
+        if subprocess.run(["docker", *args], capture_output=True, check=False).returncode:
             return False
     return True
 
@@ -118,9 +116,7 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
     if url:
         data = os.environ.get("VP_E2E_DATA_DIR")
         if not data:
-            pytest.fail(
-                "VP_E2E_URL requires VP_E2E_DATA_DIR (data directory of the stack)"
-            )
+            pytest.fail("VP_E2E_URL requires VP_E2E_DATA_DIR (data directory of the stack)")
         _wait_healthy(url)
         yield Stack(url.rstrip("/"), Path(data))
         return

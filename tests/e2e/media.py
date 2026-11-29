@@ -14,9 +14,7 @@ def ffmpeg_usable() -> bool:
     return FFMPEG is not None and FFPROBE is not None
 
 
-def make_video(
-    path: Path, *, seconds: int = 6, size: str = "320x240", seed: int = 1
-) -> Path:
+def make_video(path: Path, *, seconds: int = 6, size: str = "320x240", seed: int = 1) -> Path:
     """Create a small H.264 video whose content depends on ``seed``.
 
     Two different seeds yield perceptually different videos (different pattern
