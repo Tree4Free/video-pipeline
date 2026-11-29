@@ -188,27 +188,39 @@ wiederherzustellen (`POST …/history/{revision}/restore`). Die Dienste überneh
 
 ## 7. Backup und Restore
 
-Zu sichern (Design-Doc 11.1, „Backups“):
+Vollständige Anleitung mit Protokoll des Restore-Tests: [`backup.md`](backup.md). Kurzfassung:
 
-| Was | Wo | Hinweis |
+| Was | Wie | Wo |
 |---|---|---|
-| `catalog.db` | `<pool>/apps/vp/catalog/` | SQLite-Online-Backup, nicht die Datei im Betrieb kopieren (WAL) |
-| NATS-JetStream-Daten | `<pool>/apps/vp/nats/` | Streams `VP_EVENTS`, `VP_HASH`, `VP_ENCODE` und KV `vp-config` |
-| Konfigurations-Bucket `vp-config` | im NATS-Verzeichnis | alle Dienstkonfigurationen mit Versionen |
-| Matcher-Snapshot | `<pool>/apps/vp/matcher/` (`/state`) | Beschleunigung für den Neustart des Matchers |
-| `vp.env`, TLS-Schlüssel | NAS-Ordner mit `compose.yml` bzw. `apps/vp/tls/` | getrennt und verschlüsselt aufbewahren, nie ins Repository |
+| `catalog.db` | täglicher SQLite-Online-Backup-Lauf im Catalog (`catalog-<ts>.db`, mit `integrity_check` geprüft) | `apps/vp/catalog/backups` |
+| KV-Bucket `vp-config` | JSON-Export im selben Lauf (`vp-config-<ts>.json`) | dasselbe Verzeichnis |
+| NATS-Datenverzeichnis | ZFS-Snapshot von `apps/vp` (absturzkonsistent) | TrueNAS |
+| Medien (`videos`) | ZFS-Snapshot, Replikation nach Wunsch | TrueNAS |
+| Matcher-Snapshot (`apps/vp/matcher`) | nicht gesondert gesichert; aus `vpdq_frames` neu aufbaubar (#143) | – |
+| `vp.env`, TLS-Schlüssel | von Hand, getrennt und verschlüsselt, nie ins Repository | außerhalb des Repositories |
 
-> **Die Werkzeuge für Backup und Restore kommen mit Issue #48** (PR #172) und werden dann hier ergänzt. Bis
-> dahin der manuelle Weg, **[Nutzerschritt]**, nicht erprobt:
-
-1. **ZFS-Snapshots** von `apps/vp` per *Data Protection → Periodic Snapshot Tasks*
-   ([`deploy/truenas/README.md`](../deploy/truenas/README.md) Abschnitt 2). Die Videos in `videos` brauchen
-   ein eigenes Backup-Konzept (z. B. Replikation).
-2. **SQLite-Online-Backup:**
-   `sqlite3 <pool>/apps/vp/catalog/catalog.db ".backup '<pool>/apps/vp/backup/catalog-<datum>.db'"`.
-3. **Restore `catalog.db`:** Catalog stoppen, Datei zurückkopieren, Catalog starten. Passt die Datenbank nicht
-   zum Stand der Dateien, siehe „Datenbank neu aufbauen“ in Abschnitt 8; Quelle ist der Event-Log (`events`).
-4. **Restore NATS:** Dataset-Snapshot zurückspielen, NATS vor allen anderen Diensten starten.
+- **Rotation:** je Art bleiben die `VP_CATALOG_BACKUP_KEEP` (Standard 7) neuesten Dateien; der Abstand beträgt
+  `VP_CATALOG_BACKUP_INTERVAL_H` (Standard 24 h), der erste Lauf folgt 5 Minuten nach dem Start. Fehler werden
+  als `ERROR` geloggt, der Dienst läuft weiter. Ohne `VP_CATALOG_BACKUP_DIR` ist das Backup aus; die TrueNAS-
+  Compose-Datei setzt es.
+- **Einmalig vor einem Update:** `docker compose exec catalog vp-catalog backup --out /var/lib/vp/backups`.
+- **ZFS-Snapshots einrichten (Empfehlung):** `apps/vp` stündlich (48 Stunden, dazu täglich 14 Tage), `videos`
+  täglich (14 Tage, dazu wöchentlich 8 Wochen); **[Nutzerschritt]** unter *Data Protection → Periodic Snapshot
+  Tasks*. Gegen Pool-Verlust zusätzlich auf ein zweites System replizieren (nicht Teil der Pipeline).
+- **Restore:** vor jedem Restore `docker compose stop catalog`.
+  (a) `catalog.db` aus einer Sicherung zurückkopieren (alte Datei und `-wal`/`-shm` beiseitelegen, Besitzer
+  568:568), (b) `vp-config` aus dem JSON mit `nats kv put` zurückspielen, (c) Fachtabellen bei Bedarf mit
+  `docker compose run --rm --no-deps catalog rebuild --sorter-config <sorter.json>` aus dem Event-Log neu
+  aufbauen. Die genauen Befehle stehen in [`backup.md`](backup.md) Abschnitt 3.
+- **Bekannte Lücke:** Ohne jede Datenbanksicherung spielt eine neue leere Datenbank die Historie nicht von
+  selbst aus `VP_EVENTS` ein; der Weg über das Zurücksetzen des Catalog-Consumers ist nicht getestet
+  ([`backup.md`](backup.md) Abschnitt 3 (c)). Darum die Sicherungen regelmäßig prüfen.
+- **Geprüft:** Backup und Neuaufbau lokal (Test `cargo test -p vp-catalog --test backup`, Protokoll in
+  [`backup.md`](backup.md) Abschnitt 4). **Nicht geprüft:** `vp-config`-Export gegen echtes NATS sowie der
+  gesamte Ablauf auf dem NAS (ZFS-Snapshots, Compose-Variablen); diese Schritte sind **[Nutzerschritt]**.
+- **Restore-Probe auf dem NAS:** einmal nach der Installation eine Sicherung in ein Testverzeichnis
+  zurückspielen und die Zeilenzahlen von `events` und `videos` mit der laufenden Datenbank vergleichen
+  (**[Nutzerschritt]**).
 
 ## 8. Fehlerbehebung
 
@@ -222,7 +234,7 @@ Zu sichern (Design-Doc 11.1, „Backups“):
 | Matcher startet nicht (Sperre `matcher.lock`) | Eine zweite Matcher-Instanz hält die Sperre in `/state` | Genau **eine** Matcher-Instanz betreiben (Design-Doc 5.4); die andere stoppen. `matcher.lock` nicht löschen, solange ein Prozess läuft |
 | Videos hängen in einem Zustand | Job verloren oder Dienst während des Jobs abgestürzt | Erneut anstoßen mit `POST /api/v1/videos/{video_id}/jobs/retry`, abbrechen mit `…/jobs/cancel` (Commands `vp.job.retry`/`vp.job.cancel`, **UI folgt**) |
 | Live-Ansicht lückenhaft, Fehler `replay_truncated` | Nachholen nach einem Verbindungsabbruch umfasst mehr als 1000 Events | Die UI lädt per REST nach (`GET /api/v1/events`), siehe [Live-Stream](api/websocket.md) |
-| Datenbank fehlt, ist beschädigt oder passt nicht zu den Dateien | Dateisystemfehler, falscher Restore | Catalog stoppen, `vp-catalog rebuild` ausführen (baut `videos`, `vpdq_frames`, `rejects` usw. aus der Tabelle `events` neu auf; Datenbankpfad `VP_CATALOG_DB`, siehe [`crates/catalog/README.md`](../crates/catalog/README.md)), danach Catalog starten |
+| Datenbank fehlt, ist beschädigt oder passt nicht zu den Dateien | Dateisystemfehler, falscher Restore | Zuerst die letzte Sicherung zurückspielen, danach bei Bedarf `rebuild` (Catalog gestoppt, aus dem Event-Log); Befehle in [`backup.md`](backup.md) Abschnitt 3 |
 | `storage-init` bricht ab („anderen Dateisystem“) | Unter-Datasets in `videos` | Ein Dataset verwenden |
 | `permission denied` unter `/data`, Mac-Dateien nicht lesbar | UID/GID, Modus oder SMB-Gruppe falsch | `apps:apps`, Modus `2775`, SMB-Benutzer in Gruppe `apps` |
 | Platte voll (`videos`) | `trash/`, `work/` oder `staging/` wachsen | `trash/` über die UI leeren (endgültig nur dort). Wächst `staging/`, läuft der Sorter nicht: Sorter-Log prüfen. Nie von Hand in `work/` oder `staging/` löschen |
@@ -238,4 +250,4 @@ Zu sichern (Design-Doc 11.1, „Backups“):
 Lokal geprüft: alle relativen Links und Überschriften-Anker in `docs/**/*.md` und `deploy/**/README.md`
 (`python tools/check_docs.py`). Befehle und Abläufe auf echter Hardware sind **nicht** geprüft; die
 Teil-Anleitungen sammeln das Ergebnis des ersten echten Laufs. Als **[Nutzerschritt]** gelten: Installation
-NAS und Mac (Abschnitte 2 und 3), Messung der Speed-Stufe (4.3), manuelles Backup und Restore (7).
+NAS und Mac (Abschnitte 2 und 3), Messung der Speed-Stufe (4.3), ZFS-Snapshots und Restore-Probe (7).
