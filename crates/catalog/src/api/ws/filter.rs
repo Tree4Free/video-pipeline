@@ -107,7 +107,7 @@ impl Filter {
 
     /// Channel `heartbeats`: only `services` applies.
     pub fn matches_heartbeat(&self, i: &ServiceInstance) -> bool {
-        self.services.is_empty() || self.services.iter().any(|s| *s == i.service)
+        self.services.is_empty() || self.services.contains(&i.service)
     }
 
     /// Channel `progress`: type (`encode.progress`), video, correlation (`correlation` is the
@@ -170,7 +170,7 @@ mod tests {
         assert!(flt.matches_event(&ev("video.hashed")));
         assert!(flt.matches_event(&ev("encode.completed")));
         assert!(!flt.matches_event(&ev("encode.failed")));
-        assert!(!flt.matches_event(&ev("videox")));
+        assert!(!flt.matches_event(&ev("videox.y")));
     }
 
     #[test]
@@ -178,7 +178,7 @@ mod tests {
         let e = event("video.hashed", "hash-worker@nas", C1, Some(4711));
         assert!(f(&[], &[1, 4711], &[], &[]).matches_event(&e));
         assert!(!f(&[], &[1], &[], &[]).matches_event(&e));
-        assert!(!f(&[], &[4711], &[], &[]).matches_event(&event("a.b", "x@y", C1, None)));
+        assert!(!f(&[], &[4711], &[], &[]).matches_event(&event("a.b", "analyzer@nas", C1, None)));
         assert!(f(&[], &[], &[C2, C1], &[]).matches_event(&e));
         assert!(!f(&[], &[], &[C2], &[]).matches_event(&e));
         assert!(f(&[], &[], &[], &["hash-worker"]).matches_event(&e));

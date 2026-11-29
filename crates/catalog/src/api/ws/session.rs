@@ -178,7 +178,7 @@ impl Conn {
         let last = self
             .state
             .readers
-            .read(|c| Ok(events::last_id(c)?))
+            .read(events::last_id)
             .await
             .map_err(|e| {
                 tracing::error!(error = %e, "websocket hello failed");
