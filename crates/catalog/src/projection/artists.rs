@@ -80,8 +80,13 @@ fn renamed(c: &Ctx<'_>) -> Result<(), ProjectionError> {
     let old_key = artist.match_key.clone();
     artists::rename(c.tx, artist.id, &p.new_name, &p.match_key)?;
     if old_key != *p.match_key {
-        // Alte Schreibweise bleibt auffindbar (Design-Doc 7.3).
-        artists::add_alias(c.tx, &old_key, artist.id)?;
+        if p.keep_old_name_as_alias {
+            // Old spelling stays findable (design doc 7.3).
+            artists::add_alias(c.tx, &old_key, artist.id)?;
+        } else {
+            // Drop the old key if an earlier event left it as this artist's alias.
+            artists::remove_alias(c.tx, &old_key)?;
+        }
     }
     Ok(())
 }

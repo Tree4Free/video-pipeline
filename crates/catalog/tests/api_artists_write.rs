@@ -265,6 +265,25 @@ async fn rename_publishes_one_event_and_keeps_alias() {
         b["aliases"][0]["alias_key"], "alice",
         "old key stays an alias"
     );
+    assert_eq!(env.data["keep_old_name_as_alias"], true);
+}
+
+#[tokio::test]
+async fn rename_without_alias_drops_old_name() {
+    let f = fx().await;
+    let a = f.create("Alice").await;
+    let r = f
+        .req(
+            Method::PATCH,
+            &format!("/api/v1/artists/{}", id(&a)),
+            Some(json!({ "name": "Alicia", "keep_old_name_as_alias": false })),
+        )
+        .await;
+    let b = check(&f.api, "renameArtist", &r, StatusCode::OK);
+    let env = f.one_event("vp.artist.renamed");
+    assert_eq!(env.data["keep_old_name_as_alias"], false);
+    assert_eq!(b["name"], "Alicia");
+    assert_eq!(b["aliases"], json!([]), "old key is not kept");
 }
 
 #[tokio::test]
@@ -290,10 +309,6 @@ async fn rename_errors() {
     let uri = format!("/api/v1/artists/{}", id(&a));
     for (u, body) in [
         (uri.clone(), json!({ "name": "" })),
-        (
-            uri.clone(),
-            json!({ "name": "X", "keep_old_name_as_alias": false }),
-        ),
         (uri.clone(), json!({})),
         ("/api/v1/artists/abc".to_owned(), json!({ "name": "X" })),
     ] {

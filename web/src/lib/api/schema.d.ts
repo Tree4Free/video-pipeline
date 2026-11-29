@@ -566,8 +566,9 @@ export interface paths {
          * Künstler umbenennen
          * @description Der Catalog veröffentlicht `vp.artist.renamed`; der Sorter verschiebt daraufhin den
          *     Künstlerordner (ggf. in eine andere Buchstabengruppe). Der alte Name wird
-         *     automatisch als Alias behalten. `keep_old_name_as_alias: false` wird vorerst mit `400`
-         *     abgelehnt (die Projektion behält den alten Schlüssel immer als Alias).
+         *     standardmäßig als Alias behalten; mit `keep_old_name_as_alias: false` wird er nicht
+         *     als Alias behalten (ein vorhandener Alias mit diesem Schlüssel wird entfernt).
+         *     `400` bei ungültigem Body oder Namen.
          *     `409` bei Namenskonflikt, `503`, wenn NATS nicht erreichbar ist. Gleicher Name: `200`
          *     ohne Event.
          */

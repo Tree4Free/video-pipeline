@@ -432,11 +432,6 @@ async fn rename_artist(
     let value = idempotent_value(&state, &ctx, &format!("artist-rename-{id}"), || async {
         let req: RenameRequest = body(&b)?;
         let new_name = clean_name(&req.name, "name")?;
-        if !req.keep_old_name_as_alias {
-            return Err(ApiError::bad_request(
-                "`keep_old_name_as_alias: false` is not supported yet; the old name always remains an alias",
-            ));
-        }
         let naming = state.naming.get();
         let key = match_key(&naming, &new_name)?;
         let (n, k, nm) = (new_name.to_string(), key.to_string(), naming.clone());
@@ -465,7 +460,9 @@ async fn rename_artist(
             .ok_or(ApiError::NotFound)?;
         let (old, clash, unchanged) = found;
         if let Some(other) = clash {
-            return Err(ApiError::Conflict(format!("name collides with artist `{other}`")));
+            return Err(ApiError::Conflict(format!(
+                "name collides with artist `{other}`"
+            )));
         }
         if let Some(v) = unchanged {
             return Ok(v);
@@ -473,6 +470,7 @@ async fn rename_artist(
         let old_name = ArtistName::try_from(old.name.as_str())
             .map_err(|e| ApiError::Internal(format!("stored artist name invalid: {e}")))?;
         let payload = ArtistRenamedV1 {
+            keep_old_name_as_alias: req.keep_old_name_as_alias,
             moves: Vec::new(),
             match_key: key,
             new_name,
