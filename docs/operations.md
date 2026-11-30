@@ -8,8 +8,9 @@ Anleitungen in `deploy/` und wiederholt sie nicht.
 > erprobt**. Compose-Datei, Skripte und Plists sind nur lokal validiert (siehe die Hinweise zur
 > Verifikation in den Teil-Anleitungen). Schritte, die echte Hardware brauchen, sind mit
 > **[Nutzerschritt]** markiert; Abweichungen und Ergebnisse bitte in die jeweilige Teil-Anleitung
-> eintragen. Stellen, deren Oberfläche noch fehlt, tragen den Hinweis **UI folgt**; dort ist die API
-> genannt, die schon vorhanden ist.
+> eintragen. Stellen, deren Oberfläche noch fehlt, tragen den Hinweis **UI folgt** mit Issue-Verweis; dort ist
+> die API genannt, die schon vorhanden ist. Wo eine Oberfläche existiert, steht der Bedienweg dort; die
+> API-Aufrufe bleiben als Alternative für Skripte.
 
 ## 1. Überblick
 
@@ -43,7 +44,19 @@ Ausführliche Befehle: [`deploy/truenas/README.md`](../deploy/truenas/README.md)
    „Zugangsdaten“ und „TLS“). `vp.env` ist von Git ausgeschlossen und bleibt auf dem NAS.
 4. **Custom App:** NATS-Konfiguration und Web-UI-Build auf das Dataset kopieren, `compose.yml` als Custom App
    installieren (Abschnitt 7 der Teil-Anleitung).
-5. **Prüfen:**
+5. **Netzwerkzugriff** (Design-Doc 9 „Zugriff“, 11.1 „Netzwerk“):
+   - NATS (4222) und Web-UI (`VP_UI_PORT`) sind nur an die LAN-IP des NAS gebunden (`VP_LAN_IP` in `vp.env`,
+     nie `0.0.0.0`) und nur im lokalen Netz erreichbar. **Keine** Portfreigabe im Router.
+   - Zugriff von außen ausschließlich über ein VPN auf Netzwerkebene, z. B. das VPN des Routers oder WireGuard
+     auf TrueNAS. Die Anwendung braucht dafür nichts Eigenes und wird nie direkt ins Internet freigegeben.
+     Die Einrichtung eines VPN ist nicht Teil dieses Handbuchs.
+   - NATS läuft mit Benutzer und Passwort und, wo möglich, mit TLS (`nats-tls.conf`;
+     [`deploy/nats/README.md`](../deploy/nats/README.md), Abschnitt „TLS“). Der Mac Mini verbindet sich im LAN
+     oder über das VPN mit NATS.
+   - **[Nutzerschritt] Prüfen:** Von außerhalb des LANs ohne VPN sind `http://<öffentliche IP>:<VP_UI_PORT>`
+     und `<öffentliche IP>:4222` nicht erreichbar; mit VPN ist die Web-UI unter `http://<VP_LAN_IP>:<VP_UI_PORT>`
+     erreichbar.
+6. **Prüfen:**
    - `docker compose ps`: alle Dienste laufen, `storage-init` ist mit 0 beendet.
    - `curl -s http://127.0.0.1:8222/healthz` auf dem NAS liefert `{"status":"ok"}`.
    - Web-UI unter `http://<VP_LAN_IP>:<VP_UI_PORT>` erreichbar, Anmeldung mit `VP_CATALOG_USER`.
@@ -82,9 +95,10 @@ Vor dem Erstbestand die Künstlerliste aufbauen, damit der Sorter nicht alles na
 1. Dateien des Erstbestands nach `inbox/` legen (Unterordner sind erlaubt) und die Verarbeitung so lange
    anhalten, wie der Vorlauf dauert: Dienste pausieren (Abschnitt 4.5).
 2. Vorlauf auslösen: `POST /api/v1/artists/prerun`. Der Sorter liest die Dateinamen in der Inbox und sammelt
-   Kandidaten; das Ergebnis liefert `GET /api/v1/artists/prerun`. **UI folgt** (Bereich Künstler).
-3. Kandidaten prüfen, Aliasse pflegen und zusammenführen (`POST /artists/{artist_id}/merge`,
-   `POST /artists/{artist_id}/aliases`), dann die geprüfte Liste übernehmen (`POST /artists/import`).
+   Kandidaten; das Ergebnis liefert `GET /api/v1/artists/prerun`. **UI folgt** (Issue #185); die Seite **Künstler** bietet
+   bisher nur Anlegen, Umbenennen, Aliasse und Zusammenführen.
+3. Kandidaten prüfen, Aliasse pflegen und zusammenführen (Seite **Künstler**; per API
+   `POST /artists/{artist_id}/merge`, `POST /artists/{artist_id}/aliases`), dann die geprüfte Liste übernehmen (`POST /artists/import`).
 4. Namensregeln testen: `POST /api/v1/settings/sorter/test` zeigt, wie ein Dateiname zerlegt würde.
 
 Pfade, Rollen und Antworten stehen in [`api/openapi.yaml`](api/openapi.yaml) und
@@ -109,7 +123,7 @@ Entscheidungsgrundlage ist das Messprotokoll [`measurements/encoder.md`](measure
 `vp-encoder bench`, Anleitung [`tools/bench-encoder/README.md`](../tools/bench-encoder/README.md)). **Die
 Messung steht aus** (**[Nutzerschritt]**, Issue #167); bis dahin gilt der Standard aus dem Schema.
 Möglich ist, den Erstbestand mit einer schnelleren Stufe zu kodieren und danach auf die langsamere
-umzustellen. Die Änderung läuft über die Einstellungen (`PUT /api/v1/settings/{key}`, **UI folgt**,
+umzustellen. Die Änderung läuft über die Seite **Einstellungen** (per API `PUT /api/v1/settings/{key}`,
 Versionsverlauf siehe Abschnitt 6.4).
 
 ### 4.4 Beobachtung unter Volllast
@@ -130,8 +144,9 @@ Der Speicher des NAS (8 GB) ist die knappste Ressource (Design-Doc 11.1/13). In 
 
 ### 4.5 Pausieren und Fortsetzen
 
-Dienste einzeln anhalten: `POST /api/v1/services/{instance}/pause` und `…/resume` (Command
-`vp.service.pause`/`resume`, im Heartbeat als `paused` sichtbar; **UI folgt**). Die Pipeline soll Neustarts,
+Dienste einzeln anhalten: Seite **Services**, Schaltfläche **Pausieren** bzw. **Fortsetzen** je Instanz;
+pausierte Instanzen tragen die Kennzeichnung `paused`. Per API: `POST /api/v1/services/{instance}/pause` und
+`…/resume` (Command `vp.service.pause`/`resume`). Die Pipeline soll Neustarts,
 Updates und Ruhezustand des Mac ohne Datenverlust überstehen (Design-Doc 13); ein nicht abgeschlossener Job
 bleibt in der Queue. Das ist auf echter Hardware noch nicht getestet (M7, Fehlertests).
 
@@ -139,16 +154,18 @@ bleibt in der Queue. Das ist auf echter Hardware noch nicht getestet (M7, Fehler
 
 - **Inbox befüllen:** Dateien nach `inbox/` legen (SMB oder lokal auf dem NAS). Der Watcher läuft nur auf dem
   NAS (Design-Doc 5.1).
-- **Duplikate:** Treffer erscheinen im Bereich Duplikate; Entscheidung per
-  `POST /api/v1/duplicates/{duplicate_id}/resolve` (**UI folgt**). Nichts wird automatisch gelöscht. Ein
+- **Duplikate:** Treffer erscheinen auf der Seite **Duplikate**; Fall öffnen, Vergleich ansehen und unter
+  **Entscheidung** eine Aktion wählen (per API `POST /api/v1/duplicates/{duplicate_id}/resolve`). Nichts wird automatisch gelöscht. Ein
   verworfenes Duplikat oder eine ersetzte Bestandsdatei geht nach `trash/`.
-- **Rejects:** Abgewiesene Dateien liegen unter `rejected/<id>/`; erneut versuchen
-  (`POST /rejects/{reject_id}/retry`) oder in den Papierkorb legen (`…/trash`).
-- **Unsortiert:** Dateien ohne eindeutigen Künstler liegen in `library/_Unsortiert/`. Zuordnung per
-  `POST /unsorted/{video_id}/assign` bzw. Vorschläge bestätigen (`POST /unsorted/suggestions/confirm`).
-- **Papierkorb:** Originale und verworfene Dateien liegen in `trash/<id>/`. Wiederherstellen:
-  `POST /trash/{trash_id}/restore`. **Endgültig gelöscht wird nur über `POST /trash/{trash_id}/purge` bzw.
-  `POST /trash/purge`** (Command `vp.trash.purge`, Design-Doc 7.4). Ein automatisches Leeren ist standardmäßig aus.
+- **Rejects:** Abgewiesene Dateien liegen unter `rejected/<id>/`; auf der Seite **Rejects** erneut versuchen
+  (**Erneut versuchen**, API `POST /rejects/{reject_id}/retry`) oder in den Papierkorb legen (API `…/trash`).
+- **Unsortiert:** Dateien ohne eindeutigen Künstler liegen in `library/_Unsortiert/`. Zuordnung auf der Seite
+  **Unsortiert** (**Zuordnen**, Vorschläge je Künstler bestätigen; API `POST /unsorted/{video_id}/assign` bzw.
+  `POST /unsorted/suggestions/confirm`).
+- **Papierkorb:** Originale und verworfene Dateien liegen in `trash/<id>/`. Wiederherstellen auf der
+  Seite **Papierkorb** (**Wiederherstellen**, API `POST /trash/{trash_id}/restore`). **Endgültig gelöscht wird nur
+  dort bzw. über `POST /trash/{trash_id}/purge` und `POST /trash/purge`** (Command `vp.trash.purge`, Design-Doc 7.4). Ein automatisches Leeren ist standardmäßig aus.
+- **Event-Log:** Seite **Event-Log** (API `GET /api/v1/events`); Event-Log, Dashboard und Services aktualisieren sich live über den [Live-Stream](api/websocket.md).
 - **Konfiguration** nur über die Einstellungen ändern (Abschnitt 6.4), nicht in den Containern.
 
 ## 6. Updates
@@ -181,9 +198,9 @@ TrueNAS-Updates können Kernel und GPU-Treiber ändern (Design-Doc 11.1, 13):
 
 ### 6.4 Konfigurationsänderungen
 
-Die Konfiguration liegt im KV-Bucket `vp-config` und wird nur vom Catalog geschrieben. Änderungen laufen über
-`PUT /api/v1/settings/{key}`; der Versionsverlauf (`GET …/history`) erlaubt, einen früheren Stand
-wiederherzustellen (`POST …/history/{revision}/restore`). Die Dienste übernehmen neue Werte per Event
+Die Konfiguration liegt im KV-Bucket `vp-config` und wird nur vom Catalog geschrieben. Änderungen laufen über die
+Seite **Einstellungen** (API `PUT /api/v1/settings/{key}`); der **Verlauf** (API `GET …/history`) erlaubt, einen
+früheren Stand mit **Wiederherstellen** zurückzuholen (API `POST …/history/{revision}/restore`). Die Dienste übernehmen neue Werte per Event
 `vp.config.changed`. Die Schemas stehen unter [`schemas/config/`](../schemas/config).
 
 ## 7. Backup und Restore
@@ -232,7 +249,7 @@ Vollständige Anleitung mit Protokoll des Restore-Tests: [`backup.md`](backup.md
 | Hash-Worker langsam, `vainfo` ohne Profile | `/dev/dri` fehlt, falsche `VP_RENDER_GID`, Treiber nach Update | Abschnitt 6.3; Rückfall ist Software-Dekodierung |
 | Start scheitert an `/dev/dri/renderD128` | iGPU im BIOS aus | iGPU aktivieren oder Geräteeintrag bei `hash-worker` entfernen ([`deploy/truenas/README.md`](../deploy/truenas/README.md) Abschnitt 13) |
 | Matcher startet nicht (Sperre `matcher.lock`) | Eine zweite Matcher-Instanz hält die Sperre in `/state` | Genau **eine** Matcher-Instanz betreiben (Design-Doc 5.4); die andere stoppen. `matcher.lock` nicht löschen, solange ein Prozess läuft |
-| Videos hängen in einem Zustand | Job verloren oder Dienst während des Jobs abgestürzt | Erneut anstoßen mit `POST /api/v1/videos/{video_id}/jobs/retry`, abbrechen mit `…/jobs/cancel` (Commands `vp.job.retry`/`vp.job.cancel`, **UI folgt**) |
+| Videos hängen in einem Zustand | Job verloren oder Dienst während des Jobs abgestürzt | Erneut anstoßen: Seite **Videos** → Video öffnen → **Erneut versuchen** (API `POST /api/v1/videos/{video_id}/jobs/retry`, Command `vp.job.retry`). Abbrechen nur per API `…/jobs/cancel` (Command `vp.job.cancel`); **UI folgt** (Issue #202) |
 | Live-Ansicht lückenhaft, Fehler `replay_truncated` | Nachholen nach einem Verbindungsabbruch umfasst mehr als 1000 Events | Die UI lädt per REST nach (`GET /api/v1/events`), siehe [Live-Stream](api/websocket.md) |
 | Datenbank fehlt, ist beschädigt oder passt nicht zu den Dateien | Dateisystemfehler, falscher Restore | Zuerst die letzte Sicherung zurückspielen, danach bei Bedarf `rebuild` (Catalog gestoppt, aus dem Event-Log); Befehle in [`backup.md`](backup.md) Abschnitt 3 |
 | `storage-init` bricht ab („anderen Dateisystem“) | Unter-Datasets in `videos` | Ein Dataset verwenden |
@@ -250,4 +267,4 @@ Vollständige Anleitung mit Protokoll des Restore-Tests: [`backup.md`](backup.md
 Lokal geprüft: alle relativen Links und Überschriften-Anker in `docs/**/*.md` und `deploy/**/README.md`
 (`python tools/check_docs.py`). Befehle und Abläufe auf echter Hardware sind **nicht** geprüft; die
 Teil-Anleitungen sammeln das Ergebnis des ersten echten Laufs. Als **[Nutzerschritt]** gelten: Installation
-NAS und Mac (Abschnitte 2 und 3), Messung der Speed-Stufe (4.3), ZFS-Snapshots und Restore-Probe (7).
+NAS und Mac (Abschnitte 2 und 3), Messung der Speed-Stufe (4.3), ZFS-Snapshots und Restore-Probe (7), VPN-Prüfung des Netzwerkzugriffs (2, Punkt 5).
