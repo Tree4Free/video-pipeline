@@ -40,8 +40,9 @@ jobs:
           done
           exit "$rc"
       - name: shellcheck
-        # Im Container, wie hadolint: nichts auf dem Runner installieren (self-hosted ohne apt/sudo).
-        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.10.0 deploy/docker/test-image.sh
+        # Im Container, wie hadolint, und per stdin: kein Volume-Mount. Läuft der Runner selbst in einem
+        # Container mit Docker-Socket des Hosts, existiert $PWD für den Docker-Daemon nicht.
+        run: docker run --rm -i koalaman/shellcheck:v0.10.0 - < deploy/docker/test-image.sh
 
   build:
     needs: lint
