@@ -2,7 +2,8 @@
 import type { Schemas } from '../lib/api/types';
 
 const now = '2026-11-23T19:44:12Z';
-const ulid = (n: number) => `01JD7X3K9V5T2M8Q4R6W0YB${String(n).padStart(3, '0')}`.slice(0, 26);
+export const ulid = (n: number) =>
+  `01JD7X3K9V5T2M8Q4R6W0YB${String(n).padStart(3, '0')}`.slice(0, 26);
 
 export const session: Schemas['SessionInfo'] = {
   username: 'admin',
