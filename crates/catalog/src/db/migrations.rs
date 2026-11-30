@@ -200,9 +200,7 @@ mod tests {
     /// Acceptance criterion: the end schema (all migrations) equals design doc 8.2.
     ///
     /// Compares tables with their columns (order irrelevant) and index names, not the SQL text,
-    /// because later migrations add columns with `ALTER TABLE`. The doc does not yet list the
-    /// objects of migrations 2 and 3 (`trash.trash_ulid`, `idx_trash_ulid`, `config_revisions`);
-    /// they are removed from the migrated schema below until the doc catches up.
+    /// because later migrations add columns with `ALTER TABLE`. Compares the full end schema.
     #[test]
     fn schema_matches_design_doc() {
         let doc = include_str!("../../../../docs/design-doc.md");
@@ -221,13 +219,7 @@ mod tests {
 
         let mut conn = fresh();
         migrate(&mut conn).unwrap();
-        let (mut tables, mut indexes) = schema_of(&conn);
-        tables.remove("config_revisions");
-        indexes.remove("idx_trash_ulid");
-        tables
-            .get_mut("trash")
-            .unwrap()
-            .retain(|c| c.0 != "trash_ulid");
+        let (tables, indexes) = schema_of(&conn);
 
         assert_eq!(tables, doc_tables);
         assert_eq!(indexes, doc_indexes);
