@@ -123,6 +123,8 @@ pub struct TestApp {
     pub progress: Arc<vp_catalog::live::progress::LiveProgress>,
     pub naming: vp_catalog::naming::SharedNaming,
     pub events: vp_catalog::live::events::EventBus,
+    /// KV bucket `vp-config` (in memory) behind the settings API.
+    pub config_store: Arc<vp_catalog::settings::MemoryConfigStore>,
     _thumb_dir: tempfile::TempDir,
 }
 
@@ -176,6 +178,19 @@ pub fn test_app_with_storage_extractor(
     )
 }
 
+/// App whose settings store fails every access (no NATS): `503`.
+pub fn test_app_without_config_store() -> TestApp {
+    build_app_with_store(
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(Arc::new(vp_catalog::settings::UnavailableStore)),
+    )
+}
+
 fn build_app(
     web_dir: Option<std::path::PathBuf>,
     storage_root: Option<StorageRoot>,
@@ -184,6 +199,21 @@ fn build_app(
     ws: Option<(api::ws::WsConfig, usize)>,
     recheck: Option<Arc<dyn api::recheck::RecheckClient>>,
 ) -> TestApp {
+    build_app_with_store(web_dir, storage_root, custom, commands, ws, recheck, None)
+}
+
+fn build_app_with_store(
+    web_dir: Option<std::path::PathBuf>,
+    storage_root: Option<StorageRoot>,
+    custom: Option<Arc<dyn FrameExtractor>>,
+    commands: Option<Arc<dyn CommandPublisher>>,
+    ws: Option<(api::ws::WsConfig, usize)>,
+    recheck: Option<Arc<dyn api::recheck::RecheckClient>>,
+    store: Option<Arc<dyn vp_catalog::settings::ConfigStore>>,
+) -> TestApp {
+    let memory_store = Arc::new(vp_catalog::settings::MemoryConfigStore::default());
+    let config_store: Arc<dyn vp_catalog::settings::ConfigStore> =
+        store.unwrap_or_else(|| memory_store.clone());
     let (ws, bus_capacity) = ws.unwrap_or_default_ws();
     let (writer, readers) = db::open_in_memory(2).unwrap();
     // Schwache Parameter, damit die Tests schnell bleiben; der Hash enthält sie selbst.
@@ -248,6 +278,7 @@ fn build_app(
         progress: progress.clone(),
         services: services.clone(),
         commands: commands.unwrap_or_else(|| publisher.clone()),
+        config_store: config_store.clone(),
         idempotency: Arc::default(),
         naming: naming.clone(),
         events: events.clone(),
@@ -263,6 +294,7 @@ fn build_app(
         progress,
         naming,
         events,
+        config_store: memory_store,
         _thumb_dir: thumb_dir,
     }
 }

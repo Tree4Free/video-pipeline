@@ -1,5 +1,6 @@
 import { http, HttpResponse, ws, type RequestHandler, type WebSocketHandler } from 'msw';
 import * as d from './data';
+import { artistHandlers, bindMockSession } from './artists';
 import type { Schemas } from '../lib/api/types';
 import { validateConfig } from '../lib/settings/validate';
 import { CONFIG_KEYS } from '../lib/settings/schemas';
@@ -8,6 +9,8 @@ const BASE = '/api/v1';
 export const MOCK_PASSWORD = 'mock';
 
 let loggedIn = false;
+bindMockSession(() => loggedIn);
+
 export function resetMockSession(value = false): void {
   loggedIn = value;
 }
@@ -530,6 +533,7 @@ export const liveHandlers: WebSocketHandler[] = [
 export const handlers: (RequestHandler | WebSocketHandler)[] = [
   ...authHandlers,
   ...duplicateHandlers,
+  ...artistHandlers,
   ...rejectTrashHandlers,
   ...settingsHandlers,
   ...readHandlers,

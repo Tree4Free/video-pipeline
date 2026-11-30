@@ -847,7 +847,10 @@ export interface paths {
          * @description Der Catalog prüft `value` gegen `schemas/config/<key>.schema.json`, schreibt in den
          *     KV-Bucket `vp-config` und veröffentlicht `vp.config.changed` (Design-Doc 4.5).
          *     Optimistische Sperre: `If-Match` mit der Revision aus `ETag`; bei veraltetem Stand `412`.
-         *     Ungültige Werte → `422` mit den Validierungsfehlern.
+         *     Existiert für den Schlüssel noch kein Wert (`GET` → `404`), wird ohne `If-Match` neu
+         *     angelegt; mit `If-Match` antwortet der Server dann `412`. Ungültige Werte → `422` mit den
+         *     Validierungsfehlern. Gespeichert wird die Überlagerung der Defaults, nicht der
+         *     zusammengeführte Stand. Ist der KV-Bucket nicht erreichbar → `503`.
          */
         put: operations["putSettings"];
         post?: never;
@@ -2876,6 +2879,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     getSettings: {
@@ -2903,13 +2907,15 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     putSettings: {
         parameters: {
             query?: never;
-            header: {
-                "If-Match": string;
+            header?: {
+                /** @description Revision aus `ETag`; nur beim ersten Schreiben eines Schlüssels darf sie fehlen */
+                "If-Match"?: string;
             };
             path: {
                 /** @description Schlüssel im KV-Bucket `vp-config` (je Service einer) */
@@ -2933,10 +2939,12 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigEntry"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             412: components["responses"]["PreconditionFailed"];
             422: components["responses"]["ValidationFailed"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listSettingsHistory: {
@@ -2964,6 +2972,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigRevisionPage"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
@@ -3019,10 +3028,12 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigEntry"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             412: components["responses"]["PreconditionFailed"];
             422: components["responses"]["ValidationFailed"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     testSortRules: {
