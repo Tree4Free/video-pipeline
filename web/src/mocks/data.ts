@@ -467,16 +467,68 @@ export const trashPage: Schemas['TrashPage'] = {
   items: trashEntries
 };
 
-export const settings: Schemas['ConfigEntry'][] = [
-  {
-    key: 'encoder',
-    revision: 3,
-    value: {}, // Schema generiert `Record<string, never>`; Bereichs-Issue #47 ergänzt Inhalte
-    updated_at: now,
-    updated_by: 'admin',
-    comment: null
-  }
-];
+/** Seed revisions (oldest first); keys without an entry have no stored value (→ 404). */
+export interface MockConfigRevision {
+  revision: number;
+  value: Record<string, unknown>;
+  updated_at: string;
+  updated_by: string | null;
+  comment: string | null;
+  operation: 'put' | 'restore';
+  restored_from: number | null;
+}
+
+export const settingsRevisions: Record<string, MockConfigRevision[]> = {
+  sorter: [
+    {
+      revision: 1,
+      value: { ignore_leading_articles: true },
+      updated_at: '2026-11-20T09:00:00Z',
+      updated_by: 'admin',
+      comment: 'Initial',
+      operation: 'put',
+      restored_from: null
+    },
+    {
+      revision: 2,
+      value: { ignore_leading_articles: true, separators: [' - ', ' – '] },
+      updated_at: '2026-11-21T10:30:00Z',
+      updated_by: 'admin',
+      comment: 'Nur Bindestriche',
+      operation: 'put',
+      restored_from: null
+    },
+    {
+      revision: 3,
+      value: { ignore_leading_articles: true, trash: { auto_purge_after_days: 30 } },
+      updated_at: now,
+      updated_by: 'admin',
+      comment: null,
+      operation: 'put',
+      restored_from: null
+    }
+  ],
+  'hash-service': [
+    {
+      revision: 1,
+      value: { matching: { distance_tolerance: 31 } },
+      updated_at: '2026-11-19T08:00:00Z',
+      updated_by: 'admin',
+      comment: null,
+      operation: 'put',
+      restored_from: null
+    },
+    {
+      revision: 2,
+      value: { matching: { distance_tolerance: 24 }, hashing: { sample_interval_s: 2 } },
+      updated_at: '2026-11-22T12:00:00Z',
+      updated_by: 'admin',
+      comment: 'Strenger',
+      operation: 'put',
+      restored_from: null
+    }
+  ]
+};
 
 /** All mock events of all videos, newest first (ties by id). Gives the event log ~30 rows. */
 export const allEvents: Schemas['EventEnvelope'][] = videos

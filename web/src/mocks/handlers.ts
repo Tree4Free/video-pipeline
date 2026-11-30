@@ -2,6 +2,8 @@ import { http, HttpResponse, ws, type RequestHandler, type WebSocketHandler } fr
 import * as d from './data';
 import { artistHandlers, bindMockSession } from './artists';
 import type { Schemas } from '../lib/api/types';
+import { validateConfig } from '../lib/settings/validate';
+import { CONFIG_KEYS } from '../lib/settings/schemas';
 
 const BASE = '/api/v1';
 export const MOCK_PASSWORD = 'mock';
@@ -27,8 +29,7 @@ const lists: Record<string, unknown> = {
   '/dashboard': d.dashboard,
   '/services': { items: d.services },
   '/unsorted': d.unsortedPage,
-  '/artists': d.artistPage,
-  '/settings': { items: d.settings }
+  '/artists': d.artistPage
 };
 
 export const authHandlers: RequestHandler[] = [
@@ -148,6 +149,122 @@ export const eventHandlers: RequestHandler[] = [
     if (!loggedIn) return unauthorized();
     const e = d.allEvents.find((x) => x.id === params.id);
     return e ? HttpResponse.json(e) : notFound('Event nicht gefunden');
+  })
+];
+
+/** Mutable config store with revision history; `resetMockSettings` restores the seed. */
+let settingsStore = structuredClone(d.settingsRevisions);
+export function resetMockSettings(): void {
+  settingsStore = structuredClone(d.settingsRevisions);
+}
+
+const configEntry = (key: string, r: d.MockConfigRevision): Schemas['ConfigEntry'] => ({
+  key: key as Schemas['ConfigKey'],
+  revision: r.revision,
+  value: r.value as never,
+  schema_ref: `schemas/config/${key}.schema.json`,
+  updated_at: r.updated_at,
+  updated_by: r.updated_by,
+  comment: r.comment
+});
+
+const etagged = (key: string, r: d.MockConfigRevision) =>
+  HttpResponse.json(configEntry(key, r), { headers: { ETag: `"${r.revision}"` } });
+
+const validationFailed = (errors: { pointer: string; message: string }[]) =>
+  HttpResponse.json(
+    { title: 'Unprocessable Entity', status: 422, detail: 'Ungültige Konfiguration', errors },
+    { status: 422, headers: { 'Content-Type': 'application/problem+json' } }
+  );
+
+/** Same semantics as the catalog: first write needs no `If-Match`, later ones the current revision. */
+function writeConfig(
+  key: string,
+  value: unknown,
+  ifMatch: string | null,
+  extra: { comment: string | null; operation: 'put' | 'restore'; restored_from: number | null }
+): Response {
+  const issues = validateConfig(key as Schemas['ConfigKey'], value);
+  if (issues.length > 0) return validationFailed(issues);
+  const list = (settingsStore[key] ??= []);
+  const current = list[list.length - 1];
+  const expected = ifMatch === null ? null : Number(ifMatch.replace(/^W\//, '').replace(/"/g, ''));
+  if ((current?.revision ?? null) !== expected) {
+    return problem(412, 'Precondition Failed', 'Die Einstellungen wurden inzwischen geändert');
+  }
+  const next: d.MockConfigRevision = {
+    revision: (current?.revision ?? 0) + 1,
+    value: structuredClone(value) as Record<string, unknown>,
+    updated_at: new Date().toISOString(),
+    updated_by: 'admin',
+    ...extra
+  };
+  list.push(next);
+  return etagged(key, next);
+}
+
+export const settingsHandlers: RequestHandler[] = [
+  http.get(`${BASE}/settings`, () => {
+    if (!loggedIn) return unauthorized();
+    const items = CONFIG_KEYS.flatMap((k) => {
+      const cur = settingsStore[k]?.at(-1);
+      return cur ? [configEntry(k, cur)] : [];
+    });
+    return HttpResponse.json({ items });
+  }),
+  http.get(`${BASE}/settings/:key`, ({ params }) => {
+    if (!loggedIn) return unauthorized();
+    const key = String(params.key);
+    const cur = settingsStore[key]?.at(-1);
+    if (!CONFIG_KEYS.includes(key as never) || !cur) {
+      return problem(404, 'Not Found', 'Noch keine Konfiguration gespeichert');
+    }
+    return etagged(key, cur);
+  }),
+  http.put(`${BASE}/settings/:key`, async ({ params, request }) => {
+    if (!loggedIn) return unauthorized();
+    const key = String(params.key);
+    if (!CONFIG_KEYS.includes(key as never))
+      return problem(404, 'Not Found', 'Unbekannter Schlüssel');
+    const body = (await request.json()) as { value?: unknown; comment?: string };
+    return writeConfig(key, body.value, request.headers.get('If-Match'), {
+      comment: body.comment ?? null,
+      operation: 'put',
+      restored_from: null
+    });
+  }),
+  http.get(`${BASE}/settings/:key/history`, ({ params }) => {
+    if (!loggedIn) return unauthorized();
+    const list = settingsStore[String(params.key)] ?? [];
+    const items = [...list].reverse().map((r) => ({
+      revision: r.revision,
+      updated_at: r.updated_at,
+      updated_by: r.updated_by,
+      comment: r.comment,
+      operation: r.operation,
+      restored_from: r.restored_from
+    }));
+    return HttpResponse.json({ items, total: items.length, next_cursor: null });
+  }),
+  http.get(`${BASE}/settings/:key/history/:revision`, ({ params }) => {
+    if (!loggedIn) return unauthorized();
+    const key = String(params.key);
+    const r = settingsStore[key]?.find((x) => x.revision === Number(params.revision));
+    return r
+      ? HttpResponse.json(configEntry(key, r))
+      : problem(404, 'Not Found', 'Revision nicht gefunden');
+  }),
+  http.post(`${BASE}/settings/:key/history/:revision/restore`, ({ params, request }) => {
+    if (!loggedIn) return unauthorized();
+    const key = String(params.key);
+    const rev = Number(params.revision);
+    const r = settingsStore[key]?.find((x) => x.revision === rev);
+    if (!r) return problem(404, 'Not Found', 'Revision nicht gefunden');
+    return writeConfig(key, r.value, request.headers.get('If-Match'), {
+      comment: `Restored revision ${rev}`,
+      operation: 'restore',
+      restored_from: rev
+    });
   })
 ];
 
@@ -418,6 +535,7 @@ export const handlers: (RequestHandler | WebSocketHandler)[] = [
   ...duplicateHandlers,
   ...artistHandlers,
   ...rejectTrashHandlers,
+  ...settingsHandlers,
   ...readHandlers,
   ...videoHandlers,
   ...eventHandlers,
