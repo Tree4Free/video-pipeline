@@ -1,7 +1,7 @@
 //! JetStream-Consumer des Catalogs: alle persistenten Events aus `VP_EVENTS`, streng der
 //! Reihenfolge nach (`max_ack_pending: 1`), jeweils in einer Transaktion gespeichert und projiziert.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use async_nats::jetstream::{self, AckKind, consumer::DeliverPolicy};
@@ -9,7 +9,9 @@ use futures::StreamExt;
 use tokio_util::sync::CancellationToken;
 use vp_common::generated::Envelope;
 use vp_common::nats::{ConsumerSpec, consumer_name, get_or_create_consumer};
+use vp_common::runtime::HealthHandle;
 
+use super::stall::{StallTracker, handle_result};
 use super::{Outcome, apply_described};
 use crate::db::Writer;
 use crate::live::events::{EventBus, StoredEvent};
@@ -40,7 +42,14 @@ pub async fn run(
     naming: SharedNaming,
     events: EventBus,
     shutdown: CancellationToken,
+    health: Option<HealthHandle>,
 ) -> anyhow::Result<()> {
+    let mut tracker = StallTracker::default();
+    let mut report = |reason: Option<String>| {
+        if let Some(h) = &health {
+            h.set_degraded(reason);
+        }
+    };
     let consumer = get_or_create_consumer(&js, &consumer_spec())
         .await
         .context("cannot create catalog consumer")?;
@@ -91,10 +100,26 @@ pub async fn run(
                 if let Err(e) = msg.ack().await {
                     tracing::warn!(error = %e, "ack failed");
                 }
+                handle_result(
+                    &mut tracker,
+                    &env.id,
+                    &msg.subject,
+                    Ok(()),
+                    Instant::now(),
+                    &mut report,
+                );
             }
             Err(e) => {
                 tracing::error!(event = %*env.id, error = %e, "projection failed; will retry");
                 let _ = msg.ack_with(AckKind::Nak(Some(NAK_DELAY))).await;
+                handle_result(
+                    &mut tracker,
+                    &env.id,
+                    &msg.subject,
+                    Err(&e.to_string()),
+                    Instant::now(),
+                    &mut report,
+                );
             }
         }
     }

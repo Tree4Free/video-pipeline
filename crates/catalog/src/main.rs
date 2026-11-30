@@ -48,6 +48,7 @@ async fn main() -> anyhow::Result<()> {
         Some(runtime.js.clone()),
         Some(runtime.publisher.clone()),
         Some(runtime.client.clone()),
+        Some(runtime.health()),
     )
     .await;
     token.cancel();

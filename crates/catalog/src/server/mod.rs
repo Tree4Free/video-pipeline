@@ -54,6 +54,7 @@ pub async fn run(
     js: Option<async_nats::jetstream::Context>,
     publisher: Option<vp_common::nats::Publisher>,
     nats: Option<async_nats::Client>,
+    health: Option<vp_common::runtime::HealthHandle>,
 ) -> anyhow::Result<()> {
     if let Some(parent) = config.db.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
@@ -144,7 +145,7 @@ pub async fn run(
             shutdown.clone(),
         );
         tokio::spawn(async move {
-            if let Err(e) = crate::projection::consumer::run(js, w, n, e, t).await {
+            if let Err(e) = crate::projection::consumer::run(js, w, n, e, t, health).await {
                 tracing::error!(error = %e, "event consumer stopped");
             }
         })
