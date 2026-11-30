@@ -62,6 +62,8 @@ Ausführliche Befehle: [`deploy/truenas/README.md`](../deploy/truenas/README.md)
    - Web-UI unter `http://<VP_LAN_IP>:<VP_UI_PORT>` erreichbar, Anmeldung mit `VP_CATALOG_USER`.
    - Die NAS-Dienste erscheinen mit Heartbeat (`GET /api/v1/services`, live über [Live-Stream](api/websocket.md)).
    - Quick Sync: `docker exec <hash-worker-container> vainfo` meldet HEVC-Profile mit `VAEntrypointVLD`.
+     Durchsatz und Abweichung zu `vpdq` misst `python -m hash_service.measure`, Anleitung in
+     [`measurements/hashing.md`](measurements/hashing.md).
      Fehlt es, dekodiert der Hash-Worker in Software (siehe Abschnitt 8).
 
 ## 3. Installation Mac Mini
