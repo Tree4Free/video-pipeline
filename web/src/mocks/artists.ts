@@ -130,7 +130,60 @@ export function resetMockArtists(): void {
   storedVideos = seedStored();
   unsorted = seedUnsorted();
   nextId = 100;
+  prerun = null;
 }
+
+// ── Prerun (#185): 404 → POST → running for two polls → completed ──
+type Prerun = Schemas['PrerunResult'];
+type PrerunCandidate = Prerun['candidates'][number];
+let prerun: { polls: number } | null = null;
+const PRERUN_POLLS = 2;
+
+const cand = (
+  name: string,
+  file_count: number,
+  extra: Partial<PrerunCandidate> = {}
+): PrerunCandidate => ({
+  name,
+  file_count,
+  examples: [`${name} - Beispiel.mkv`, `${name} - Live.mp4`].slice(0, Math.min(file_count, 2)),
+  known: false,
+  ...extra
+});
+
+export const prerunCandidates = (): PrerunCandidate[] => [
+  cand('Sonnenfeld', 412),
+  cand('Lena Muster', 25, { known: true }),
+  cand('Max Beispiel', 18, { known: true }),
+  cand('Lena Mustr', 4, { similar_to: [{ id: 1, name: 'Lena Muster' }] }),
+  cand('Max Beispeil', 3, { similar_to: [{ id: 2, name: 'Max Beispiel' }] }),
+  cand('Three Doors Up', 9, { known: true }),
+  cand('Nachtschicht', 31),
+  cand('Die Wellen', 22),
+  cand('Rotes Haus', 17),
+  cand('Zoe Leer', 6, { similar_to: [{ id: 4, name: 'Zoë Leer' }] }),
+  cand('Kaffeesatz', 12),
+  cand('DJ Nebel', 8),
+  cand('Waldlicht', 5),
+  cand('Eisvogel', 2),
+  cand('Mitschnitt', 1)
+];
+
+const prerunResult = (): Prerun => {
+  const candidates = prerunCandidates();
+  const running = (prerun?.polls ?? 0) < PRERUN_POLLS;
+  const base = { command_id: d.ulid(901), started_at: NOW, candidates: [] };
+  if (running) return { ...base, status: 'running' };
+  return {
+    ...base,
+    status: 'completed',
+    completed_at: NOW,
+    files_scanned: 1450,
+    unorganized_forecast: 37,
+    unorganized_examples: ['clip_final_v2.avi', 'Mitschnitt 2026-11-20.ts', 'IMG_0042.mov'],
+    candidates
+  };
+};
 
 const problem = (status: number, title: string, detail: string) =>
   HttpResponse.json(
@@ -173,6 +226,49 @@ const guard =
     isLoggedIn() ? fn(ctx) : unauthorized();
 
 export const artistHandlers: RequestHandler[] = [
+  // Registered first: `/artists/:id` would otherwise swallow `/artists/prerun`.
+  http.get(
+    `${BASE}/artists/prerun`,
+    guard(() => {
+      if (!prerun) return problem(404, 'Not Found', 'Noch kein Vorlauf');
+      const res = prerunResult();
+      if (res.status === 'running') prerun.polls++;
+      return HttpResponse.json(res);
+    })
+  ),
+  http.post(
+    `${BASE}/artists/prerun`,
+    guard(() => {
+      if (prerun && prerun.polls < PRERUN_POLLS) {
+        return problem(409, 'Conflict', 'Vorlauf läuft bereits');
+      }
+      prerun = { polls: 0 };
+      return HttpResponse.json(d.commandAccepted('vp.artist.prerun'), { status: 202 });
+    })
+  ),
+  http.post(
+    `${BASE}/artists/import`,
+    guard(async ({ request }) => {
+      const body = (await request.json()) as {
+        artists?: { name: string; alias_of?: number }[];
+      };
+      const list = body.artists ?? [];
+      if (list.some((x) => !x.name?.trim())) return problem(400, 'Bad Request', 'Name fehlt');
+      for (const x of list) {
+        const name = x.name.trim();
+        if (x.alias_of !== undefined) {
+          const target = find(x.alias_of);
+          if (!target) return problem(400, 'Bad Request', `Künstler ${x.alias_of} unbekannt`);
+          if (!conflictingKey(matchKey(name))) {
+            target.aliases.push({ alias: name, alias_key: matchKey(name) });
+          }
+        } else if (!conflictingKey(matchKey(name))) {
+          artists.push(artist(nextId++, name, [], 0, 'import'));
+        }
+      }
+      return HttpResponse.json(d.commandAccepted('vp.artist.import'), { status: 202 });
+    })
+  ),
   http.get(
     `${BASE}/artists`,
     guard(({ request }) => {

@@ -192,6 +192,7 @@
 </script>
 
 <h1>Künstler</h1>
+<p><a href="/artists/prerun">Vorlauf vor dem Erstbestand</a></p>
 
 <div class="filters">
   <label>

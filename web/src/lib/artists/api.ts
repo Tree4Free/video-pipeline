@@ -117,3 +117,27 @@ export async function assignUnsorted(
     })
   );
 }
+
+export type PrerunResult = Schemas['PrerunResult'];
+export type ArtistImportRequest = Schemas['ArtistImportRequest'];
+
+/** `POST /artists/prerun` (202, 400, 401, 409 = already running, 503). */
+export async function startPrerun(): Promise<Schemas['CommandAccepted']> {
+  return unwrap(await api.POST('/artists/prerun', { headers: idempotencyHeaders() }));
+}
+
+/** `GET /artists/prerun`; 404 means "no run yet" and yields `null`. */
+export async function getPrerun(): Promise<PrerunResult | null> {
+  const res = await api.GET('/artists/prerun');
+  if (res.response.status === 404) return null;
+  return unwrap(res);
+}
+
+/** `POST /artists/import` (202, 400, 401, 503). */
+export async function importArtists(
+  artists: ArtistImportRequest['artists']
+): Promise<Schemas['CommandAccepted']> {
+  return unwrap(
+    await api.POST('/artists/import', { body: { artists }, headers: idempotencyHeaders() })
+  );
+}
