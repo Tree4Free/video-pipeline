@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 use vp_common::generated::{
-    ArtistAddedV1, ArtistAliasAddedV1, ArtistAliasRemovedV1, ArtistMergedV1, ArtistRemovedV1,
-    ArtistRenamedV1, CatalogVideoGetRequestV1, DuplicateResolveV1, Envelope, LibraryMovedV1Reason,
-    RejectTrashV1, SortAssignV1, SorterConfig as GeneratedConfig, TrashPurgeV1, TrashRestoreV1,
-    Ulid, VerifyCompletedV1,
+    ArtistAddedV1, ArtistAliasAddedV1, ArtistAliasRemovedV1, ArtistImportV1, ArtistMergedV1,
+    ArtistPrerunV1, ArtistRemovedV1, ArtistRenamedV1, ArtistSource, CatalogVideoGetRequestV1,
+    DuplicateResolveV1, Envelope, LibraryMovedV1Reason, RejectTrashV1, SortAssignV1,
+    SorterConfig as GeneratedConfig, TrashPurgeV1, TrashRestoreV1, Ulid, VerifyCompletedV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{
@@ -26,7 +26,8 @@ use crate::library::{
     EmitError, LibraryEnv, LibraryError, PlaceInput, ReplacedFile, SortEmitter, SortEnvelope,
     SortEvent, assign, move_artist, place, unorganized,
 };
-use crate::naming::SorterConfig;
+use crate::naming::{SorterConfig, fold};
+use crate::prerun::{self, ScannedFile};
 use crate::resort;
 use crate::trash::{self, TrashError};
 
@@ -339,7 +340,7 @@ pub async fn handle_artist_added<E: SortEmitter>(
             id: Ulid::try_from(ulid::Ulid::generate().to_string().as_str())
                 .expect("generated ulid is valid"),
             causation_id: envelope.id.clone(),
-            video_id: s.video_id.clone(),
+            video_id: Some(s.video_id.clone()),
             event: SortEvent::Suggested(s),
         };
         emitter
@@ -347,6 +348,126 @@ pub async fn handle_artist_added<E: SortEmitter>(
             .await
             .map_err(|e| HandlerError::Retry(e.to_string()))?;
     }
+    Ok(())
+}
+
+/// Event ID derived from the command ID, so a redelivered command republishes under the same ID
+/// (JetStream drops the duplicate). `n` must differ per event of one command.
+fn derived_id(command: &Ulid, n: u128) -> Result<Ulid, HandlerError> {
+    let base = ulid::Ulid::from_string(command.as_str())
+        .map_err(|e| HandlerError::Permanent(format!("invalid command id {}: {e}", **command)))?;
+    let id = ulid::Ulid::from(u128::from(base) ^ n);
+    Ulid::try_from(id.to_string().as_str())
+        .map_err(|e| HandlerError::Permanent(format!("derived id invalid: {e}")))
+}
+
+/// Behandelt ein `vp.artist.prerun`: Namen der Inbox lesen (nichts wird verschoben) und das
+/// Ergebnis als `vp.artist.prerun_completed` melden, `causation_id` = Command-ID. Bei erneuter
+/// Zustellung wird neu gerechnet und mit derselben Event-ID gesendet.
+pub async fn handle_artist_prerun<E: SortEmitter>(
+    envelope: &Envelope,
+    cmd: ArtistPrerunV1,
+    emitter: &E,
+    storage: &StorageRoot,
+    config: &GeneratedConfig,
+    cache: &ArtistCache,
+) -> Result<(), HandlerError> {
+    let rel = cmd.path.as_ref().map_or("inbox", |p| p.as_str());
+    let dir = match storage.resolve_existing(rel) {
+        Ok(dir) => dir,
+        Err(vp_common::paths::PathError::Io(e)) => {
+            tracing::warn!(path = rel, error = %e, "prerun folder not readable; will retry");
+            return Err(HandlerError::Retry(format!("{rel}: {e}")));
+        }
+        Err(e) => {
+            tracing::error!(path = rel, error = %e, "prerun path rejected");
+            return Err(HandlerError::Permanent(format!("{rel}: {e}")));
+        }
+    };
+    let (cfg, known) = (SorterConfig::from(config), cache.artists());
+    let report = tokio::task::spawn_blocking(move || {
+        let files: Vec<ScannedFile> = prerun::scan(&dir)?;
+        Ok::<_, std::io::Error>(prerun::analyze_prerun(&files, &cfg, &known))
+    })
+    .await
+    .map_err(|e| HandlerError::Retry(format!("prerun task: {e}")))?
+    .map_err(|e| HandlerError::Retry(format!("scan {rel}: {e}")))?;
+    if report.dropped_candidates > 0 {
+        tracing::warn!(
+            dropped = report.dropped_candidates,
+            "too many prerun candidates; least frequent ones left out"
+        );
+    }
+    tracing::info!(
+        files = report.files_scanned,
+        candidates = report.candidates.len(),
+        forecast = report.unorganized_forecast,
+        "prerun finished"
+    );
+    let ev = SortEnvelope {
+        id: derived_id(&envelope.id, 1)?,
+        causation_id: envelope.id.clone(),
+        video_id: None,
+        event: SortEvent::PrerunCompleted(report.to_event()),
+    };
+    emitter
+        .emit(&ev)
+        .await
+        .map_err(|e| HandlerError::Retry(e.to_string()))
+}
+
+/// Behandelt ein `vp.artist.import`: je neuem Künstler ein `vp.artist.added` mit `source: import`.
+/// Bekannte Künstler werden übersprungen: Aliasse zu Bestandskünstlern veröffentlicht der Catalog
+/// selbst (`alias_added`), der Sorter darf das nicht.
+pub async fn handle_artist_import<E: SortEmitter>(
+    envelope: &Envelope,
+    cmd: ArtistImportV1,
+    emitter: &E,
+    config: &GeneratedConfig,
+    cache: &ArtistCache,
+) -> Result<(), HandlerError> {
+    let matching = SorterConfig::from(config).matching;
+    let emitter = CachingEmitter {
+        inner: emitter,
+        cache,
+    };
+    let (mut added, mut skipped) = (0usize, 0usize);
+    for (i, item) in cmd.artists.iter().enumerate() {
+        let name = vp_common::paths::nfc(item.name.trim());
+        let key = fold(&name, matching);
+        let (Ok(name), Ok(match_key)) = (
+            vp_common::generated::ArtistName::try_from(name.as_str()),
+            vp_common::generated::MatchKey::try_from(key.as_str()),
+        ) else {
+            tracing::warn!(name = %*item.name, "import entry has an invalid name; skipped");
+            skipped += 1;
+            continue;
+        };
+        if cache.snapshot().resolve(&name).is_some() {
+            if item.aliases.as_ref().is_some_and(|a| !a.is_empty()) {
+                tracing::warn!(name = %*name, "artist already known; its aliases are not added by the sorter");
+            }
+            skipped += 1;
+            continue;
+        }
+        let ev = SortEnvelope {
+            id: derived_id(&envelope.id, i as u128 + 1)?,
+            causation_id: envelope.id.clone(),
+            video_id: None,
+            event: SortEvent::ArtistAdded(ArtistAddedV1 {
+                aliases: item.aliases.clone().filter(|a| !a.is_empty()),
+                match_key,
+                name,
+                source: ArtistSource::Import,
+            }),
+        };
+        emitter
+            .emit(&ev)
+            .await
+            .map_err(|e| HandlerError::Retry(e.to_string()))?;
+        added += 1;
+    }
+    tracing::info!(added, skipped, requested_by = %*cmd.requested_by, "artist import handled");
     Ok(())
 }
 
@@ -451,6 +572,16 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     let purge_consumer = get_or_create_consumer(
         &runtime.js,
         &ConsumerSpec::durable("sorter", TrashPurgeV1::SUBJECT),
+    )
+    .await?;
+    let prerun_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("sorter", ArtistPrerunV1::SUBJECT),
+    )
+    .await?;
+    let import_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("sorter", ArtistImportV1::SUBJECT),
     )
     .await?;
 
@@ -721,6 +852,49 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         1,
         runtime.pause_gate(),
     );
+    // Prerun only reads names, so it does not take the serial lock (a long scan must not block
+    // placements). Import changes the artist list and is serialized with them.
+    let prerun_store = MemoryProcessedStore::default();
+    let prerun_handler = |incoming: Incoming<ArtistPrerunV1>, _d| {
+        let (cfg, cache) = (cfg_watch.current().value, cache.clone());
+        let (emitter, storage) = (&emitter, &storage);
+        async move {
+            handle_artist_prerun(
+                &incoming.envelope,
+                incoming.payload,
+                emitter,
+                storage,
+                &cfg,
+                &cache,
+            )
+            .await
+        }
+    };
+    let consume_prerun = run_consumer_gated(
+        prerun_consumer,
+        &prerun_store,
+        prerun_handler,
+        shutdown.clone(),
+        1,
+        runtime.pause_gate(),
+    );
+    let import_store = MemoryProcessedStore::default();
+    let import_handler = |incoming: Incoming<ArtistImportV1>, _d| {
+        let (cfg, cache) = (cfg_watch.current().value, cache.clone());
+        let (emitter, serial) = (&emitter, &serial);
+        async move {
+            let _guard = serial.lock().await;
+            handle_artist_import(&incoming.envelope, incoming.payload, emitter, &cfg, &cache).await
+        }
+    };
+    let consume_import = run_consumer_gated(
+        import_consumer,
+        &import_store,
+        import_handler,
+        shutdown.clone(),
+        1,
+        runtime.pause_gate(),
+    );
     let auto_purge = async {
         let mut tick = tokio::time::interval(AUTO_PURGE_INTERVAL);
         loop {
@@ -745,13 +919,26 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         Err(e) => tracing::warn!(error = %e, "trash index migration failed"),
     }
 
-    let (res, res_assign, res_resolve, res_reject_trash, res_restore, res_purge, (), shut) = tokio::join!(
+    let (
+        res,
+        res_assign,
+        res_resolve,
+        res_reject_trash,
+        res_restore,
+        res_purge,
+        res_prerun,
+        res_import,
+        (),
+        shut,
+    ) = tokio::join!(
         consume,
         consume_assign,
         consume_resolve,
         consume_reject_trash,
         consume_restore,
         consume_purge,
+        consume_prerun,
+        consume_import,
         auto_purge,
         runtime.run_until_shutdown()
     );
@@ -762,6 +949,8 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         ("reject.trash", res_reject_trash),
         ("trash.restore", res_restore),
         ("trash.purge", res_purge),
+        ("artist.prerun", res_prerun),
+        ("artist.import", res_import),
     ] {
         if let Err(e) = res {
             tracing::error!(consumer = name, error = %e, "consumer ended");
@@ -1099,5 +1288,192 @@ mod tests {
         assert!(!fx.exists("library/_Unsortiert/Irgendwas.mp4"));
         assert_eq!(fx.cache.snapshot().resolve("neue band"), Some("Neue Band"));
         assert_eq!(&types(&em)[2..], ["artist.added", "sort.completed"]);
+    }
+
+    fn command_env<M: Message>(cmd: &M) -> Envelope {
+        build_envelope(
+            cmd,
+            &Source::new("catalog", "test").unwrap(),
+            &EventContext::default(),
+        )
+        .unwrap()
+    }
+
+    fn put_inbox(fx: &Fx, names: &[&str]) {
+        for n in names {
+            fx.put(&format!("inbox/{n}"), "x");
+        }
+    }
+
+    #[tokio::test]
+    async fn prerun_emits_exactly_one_result_with_causation_and_is_idempotent() {
+        let fx = fixture();
+        put_inbox(
+            &fx,
+            &[
+                "Lena Muster - Sommerlied.mkv",
+                "Neue Band - Lied.mp4",
+                "Neue Band Zwei.mp4",
+                "VID_0001.mp4",
+                "._Neue Band - Lied.mp4",
+                "readme.txt",
+            ],
+        );
+        let cmd: ArtistPrerunV1 = serde_json::from_value(json!({"requested_by": "admin"})).unwrap();
+        let env = command_env(&cmd);
+        let em = MemoryEmitter::new();
+        handle_artist_prerun(&env, cmd.clone(), &em, &fx.storage, &fx.cfg, &fx.cache)
+            .await
+            .unwrap();
+        let sent = em.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].causation_id, env.id);
+        assert_eq!(sent[0].video_id, None);
+        crate::library::tests::assert_valid(&sent);
+        let SortEvent::PrerunCompleted(r) = &sent[0].event else {
+            panic!("{:?}", sent[0])
+        };
+        assert_eq!(r.files_scanned, 4);
+        let cands: Vec<_> = r
+            .candidates
+            .iter()
+            .map(|c| (c.name.to_string(), c.count.get(), c.known))
+            .collect();
+        assert_eq!(
+            cands,
+            [
+                ("Lena Muster".to_string(), 1, true),
+                ("Neue Band".to_string(), 1, false)
+            ]
+        );
+        // "Neue Band Zwei" starts with the candidate, only VID_0001 stays over.
+        assert_eq!(r.unorganized_forecast, 1);
+
+        // Redelivery: same event ID, so JetStream drops the duplicate.
+        handle_artist_prerun(&env, cmd, &em, &fx.storage, &fx.cfg, &fx.cache)
+            .await
+            .unwrap();
+        let sent = em.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].id, sent[1].id);
+        assert_ne!(*sent[0].id, *env.id);
+        // Nothing was moved.
+        assert!(fx.exists("inbox/Neue Band - Lied.mp4"));
+    }
+
+    #[tokio::test]
+    async fn prerun_path_outside_storage_is_permanent_and_missing_folder_retries() {
+        let fx = fixture();
+        let em = MemoryEmitter::new();
+        // A symlink inside the root that points out of it (`..` itself cannot be expressed).
+        let outside = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), fx.root.join("escape")).unwrap();
+        for (path, permanent) in [("escape", cfg!(unix)), ("nope", false)] {
+            let cmd: ArtistPrerunV1 =
+                serde_json::from_value(json!({"requested_by": "admin", "path": path})).unwrap();
+            let env = command_env(&cmd);
+            let err = handle_artist_prerun(&env, cmd, &em, &fx.storage, &fx.cfg, &fx.cache)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                matches!(err, HandlerError::Permanent(_)),
+                permanent,
+                "{path}: {err}"
+            );
+        }
+        assert!(em.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn prerun_emit_failure_is_retried() {
+        let fx = fixture();
+        fs::create_dir_all(fx.root.join("inbox")).unwrap();
+        let cmd: ArtistPrerunV1 = serde_json::from_value(json!({"requested_by": "admin"})).unwrap();
+        let env = command_env(&cmd);
+        let em = MemoryEmitter::new();
+        em.fail_after(0);
+        let err = handle_artist_prerun(&env, cmd, &em, &fx.storage, &fx.cfg, &fx.cache)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HandlerError::Retry(_)));
+    }
+
+    #[tokio::test]
+    async fn import_adds_new_artists_with_source_import_and_skips_known() {
+        let fx = fixture();
+        let cmd: ArtistImportV1 = serde_json::from_value(json!({
+            "requested_by": "admin",
+            "artists": [
+                {"name": "Neue Band", "aliases": ["NB"]},
+                {"name": "lena muster", "aliases": ["LM"]},
+                {"name": "Zweite Band"},
+                {"name": "NEUE BAND"}
+            ]
+        }))
+        .unwrap();
+        let env = command_env(&cmd);
+        let em = MemoryEmitter::new();
+        handle_artist_import(&env, cmd.clone(), &em, &fx.cfg, &fx.cache)
+            .await
+            .unwrap();
+        let sent = em.sent();
+        crate::library::tests::assert_valid(&sent);
+        let added: Vec<_> = sent
+            .iter()
+            .map(|e| {
+                let SortEvent::ArtistAdded(a) = &e.event else {
+                    panic!("{:?}", e)
+                };
+                assert_eq!(a.source, ArtistSource::Import);
+                assert_eq!(e.causation_id, env.id);
+                assert_eq!(e.video_id, None);
+                (
+                    a.name.to_string(),
+                    a.match_key.to_string(),
+                    a.aliases.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            added,
+            [
+                ("Neue Band".to_string(), "neue band".to_string(), true),
+                ("Zweite Band".to_string(), "zweite band".to_string(), false)
+            ]
+        );
+        // The sorter never sends alias_added.
+        assert!(sent.iter().all(|e| e.event.event_type() == "artist.added"));
+        assert!(fx.cache.snapshot().resolve("zweite band").is_some());
+
+        // Redelivery after the cache saw the artists: nothing new is emitted.
+        handle_artist_import(&env, cmd, &em, &fx.cfg, &fx.cache)
+            .await
+            .unwrap();
+        assert_eq!(em.sent().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn import_redelivery_after_restart_reuses_event_ids() {
+        let fx = fixture();
+        let cmd: ArtistImportV1 = serde_json::from_value(json!({
+            "requested_by": "admin", "artists": [{"name": "Neue Band"}, {"name": "Zweite Band"}]
+        }))
+        .unwrap();
+        let env = command_env(&cmd);
+        let em = MemoryEmitter::new();
+        handle_artist_import(&env, cmd.clone(), &em, &fx.cfg, &fx.cache)
+            .await
+            .unwrap();
+        // Fresh cache (service restarted before the catalog projected the events).
+        let fresh = ArtistCache::default();
+        let em2 = MemoryEmitter::new();
+        handle_artist_import(&env, cmd, &em2, &fx.cfg, &fresh)
+            .await
+            .unwrap();
+        let ids = |e: &MemoryEmitter| e.sent().iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&em), ids(&em2));
+        assert_eq!(ids(&em).len(), 2);
+        assert_ne!(ids(&em)[0], ids(&em)[1]);
     }
 }

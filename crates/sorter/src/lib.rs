@@ -7,9 +7,11 @@
 pub mod naming;
 
 pub mod library;
+pub mod prerun;
 pub mod resort;
 
 pub mod artists_cache;
+pub mod cli;
 pub mod emit;
 pub mod service;
 pub mod trash;

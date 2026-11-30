@@ -76,18 +76,7 @@ pub enum WatcherError {
     Thread(#[source] io::Error),
 }
 
-/// Wird der Name ignoriert (nie gemeldet, nie als Reject behandelt)?
-///
-/// Ignoriert werden alle versteckten Dateien (also auch `._*` und `.DS_Store`),
-/// `Thumbs.db`, `desktop.ini` sowie unfertige Kopien mit `.part`/`.tmp`.
-pub fn is_ignored_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    name.starts_with('.')
-        || lower == "thumbs.db"
-        || lower == "desktop.ini"
-        || lower.ends_with(".part")
-        || lower.ends_with(".tmp")
-}
+pub use vp_common::paths::is_ignored_name;
 
 /// Systemdateien, die beim Aufräumen eines leeren Unterordners mit entfernt werden dürfen.
 ///

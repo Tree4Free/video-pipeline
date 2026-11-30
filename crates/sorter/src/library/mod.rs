@@ -32,9 +32,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use vp_common::generated::{
-    ArtistAddedV1, ArtistSource, LibraryMovedV1, RejectReason, ServiceName, SortCompletedV1,
-    SortFailedV1, SortRule, SortSuggestedV1, SortUnorganizedV1, TrashAddedV1, TrashKind,
-    TrashPurgedV1, TrashRestoredV1, Ulid, VerifyCompletedV1, VideoId, VideoRejectedV1,
+    ArtistAddedV1, ArtistPrerunCompletedV1, ArtistSource, LibraryMovedV1, RejectReason,
+    ServiceName, SortCompletedV1, SortFailedV1, SortRule, SortSuggestedV1, SortUnorganizedV1,
+    TrashAddedV1, TrashKind, TrashPurgedV1, TrashRestoredV1, Ulid, VerifyCompletedV1, VideoId,
+    VideoRejectedV1,
 };
 use vp_common::paths::{PathError, StorageRoot};
 
@@ -91,6 +92,8 @@ pub enum PlaceOutcome {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SortEvent {
     ArtistAdded(ArtistAddedV1),
+    /// Ergebnis des Vorlaufs (kein Video; siehe [`crate::prerun`]).
+    PrerunCompleted(ArtistPrerunCompletedV1),
     Completed(SortCompletedV1),
     Unorganized(SortUnorganizedV1),
     Rejected(VideoRejectedV1),
@@ -108,6 +111,7 @@ impl SortEvent {
     pub fn event_type(&self) -> &'static str {
         match self {
             Self::ArtistAdded(_) => "artist.added",
+            Self::PrerunCompleted(_) => "artist.prerun_completed",
             Self::Completed(_) => "sort.completed",
             Self::Unorganized(_) => "sort.unorganized",
             Self::Rejected(_) => "video.rejected",
@@ -124,6 +128,7 @@ impl SortEvent {
     pub fn to_value(&self) -> serde_json::Value {
         let v = match self {
             Self::ArtistAdded(e) => serde_json::to_value(e),
+            Self::PrerunCompleted(e) => serde_json::to_value(e),
             Self::Completed(e) => serde_json::to_value(e),
             Self::Unorganized(e) => serde_json::to_value(e),
             Self::Rejected(e) => serde_json::to_value(e),
@@ -142,9 +147,10 @@ impl SortEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SortEnvelope {
     pub id: Ulid,
-    /// `verify.completed`, das die Ablage ausgelöst hat.
+    /// Command oder Event, das die Sendung ausgelöst hat (`verify.completed`, `artist.prerun`, …).
     pub causation_id: Ulid,
-    pub video_id: VideoId,
+    /// `None` bei Events ohne Video (Vorlauf, Import).
+    pub video_id: Option<VideoId>,
     pub event: SortEvent,
 }
 
@@ -264,7 +270,7 @@ impl SortMarker {
             Ok(SortEnvelope {
                 id: ulid(id)?,
                 causation_id: causation_id.clone(),
-                video_id: video_id.clone(),
+                video_id: Some(video_id.clone()),
                 event,
             })
         };
@@ -490,7 +496,7 @@ async fn fail<E: SortEmitter>(
         .emit(&SortEnvelope {
             id: ulid(&new_ulid()).expect("generated ulid is valid"),
             causation_id: input.event_id.clone(),
-            video_id,
+            video_id: Some(video_id),
             event: SortEvent::Failed(event),
         })
         .await?;

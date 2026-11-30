@@ -214,7 +214,7 @@ fn events(
         Ok(SortEnvelope {
             id: ulid(id)?,
             causation_id: cmd_id.clone(),
-            video_id: video_id.clone(),
+            video_id: Some(video_id.clone()),
             event,
         })
     };
@@ -263,7 +263,7 @@ async fn reject<E: SortEmitter>(
         .emit(&SortEnvelope {
             id: ulid(&new_ulid()).map_err(EmitError)?,
             causation_id: cmd_id.clone(),
-            video_id: video_id.clone(),
+            video_id: Some(video_id.clone()),
             event: SortEvent::Failed(event),
         })
         .await?;

@@ -12,3 +12,10 @@ Design-Doc Abschnitt 7: leitet Künstler/Titel aus dem Dateinamen ab, legt in `l
 - `letter_group`, `sanitize_component`, `sanitize_file_name` als Bausteine
 
 Kollisionen (Schritt 6) und das Verschieben (Schritt 7) übernimmt der Service, nicht diese Bibliothek.
+
+## Vorlauf `prerun` (Design-Doc 7.2, 15)
+
+- `vp.artist.prerun` → `vp.artist.prerun_completed`: rekursiver Namensscan der Inbox (Pfad aus dem Command, Standard `inbox`; nur Namen, nichts wird verschoben, Endungen wie `inbox.extensions`, versteckte Dateien ignoriert). Ergebnis: Kandidaten (Trennzeichen-Regel) mit Anzahl, `known` und Beispielen sowie `unorganized_forecast`, die Zahl der Dateien, die nach Import aller Kandidaten in `_Unsortiert` landen. `causation_id` = Command-ID; die Event-ID ist daraus abgeleitet, eine erneute Zustellung erzeugt daher kein zweites Event. Höchstens `MAX_CANDIDATES` (20 000) Kandidaten, die häufigsten bleiben.
+- `vp.artist.import` → je neuem Künstler `vp.artist.added` mit `source: import` (Event-ID je Eintrag aus der Command-ID abgeleitet). Bekannte Künstler werden übersprungen. Aliasse zu Bestandskünstlern veröffentlicht der Catalog selbst als `vp.artist.alias_added` (der Sorter ist dafür kein Producer).
+- Bibliothek: `vp_sorter::prerun::{scan, analyze_prerun, PrerunReport}`; die Prognose nutzt `naming::analyze` und stimmt deshalb mit der echten Sortierung überein.
+- CLI ohne NATS: `vp-sorter prerun (--dir <DIR> | --names <DATEI>) [--artists <txt|json>] [--config <sorter.json>] [--json]`.

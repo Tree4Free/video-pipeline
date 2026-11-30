@@ -243,7 +243,7 @@ fn events(plan: &MovePlan, video_id: &VideoId, cause: &Ulid) -> Result<Vec<SortE
         Ok(SortEnvelope {
             id: ulid(id)?,
             causation_id: cause.clone(),
-            video_id: video_id.clone(),
+            video_id: Some(video_id.clone()),
             event,
         })
     };

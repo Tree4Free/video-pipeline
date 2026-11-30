@@ -156,6 +156,11 @@ impl ArtistCache {
         self.rebuild();
     }
 
+    /// Aktuelle Liste (Hauptnamen mit Aliassen), z. B. für den Vorlauf.
+    pub fn artists(&self) -> Vec<Artist> {
+        lock(&self.list).clone()
+    }
+
     pub fn snapshot(&self) -> Arc<ArtistIndex> {
         self.index.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
