@@ -2358,7 +2358,7 @@ pub struct EncoderConfigFfmpegProfile {
     ///`-tag:v`; `hvc1` ist für H.265 in MP4 auf Apple-Geräten nötig.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tag: ::std::option::Option<EncoderConfigFfmpegProfileTag>,
-    pub tool: ::serde_json::Value,
+    pub tool: EncoderConfigFfmpegProfileTool,
     ///`-c:v`
     pub vcodec: EncoderConfigFfmpegProfileVcodec,
 }
@@ -2486,6 +2486,53 @@ impl<'de> ::serde::Deserialize<'de> for EncoderConfigFfmpegProfileTag {
             .map_err(|e: self::error::ConversionError| {
                 <D::Error as ::serde::de::Error>::custom(e.to_string())
             })
+    }
+}
+///`EncoderConfigFfmpegProfileTool`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum EncoderConfigFfmpegProfileTool {
+    #[serde(rename = "ffmpeg")]
+    Ffmpeg,
+}
+impl ::std::fmt::Display for EncoderConfigFfmpegProfileTool {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Ffmpeg => f.write_str("ffmpeg"),
+        }
+    }
+}
+impl ::std::str::FromStr for EncoderConfigFfmpegProfileTool {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "ffmpeg" => Ok(Self::Ffmpeg),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for EncoderConfigFfmpegProfileTool {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for EncoderConfigFfmpegProfileTool {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///`-c:v`
@@ -2672,7 +2719,7 @@ pub struct EncoderConfigSvtAv1EssentialProfile {
     ///`--speed`; passt sich automatisch an die Auflösung an.
     #[serde(default = "defaults::encoder_config_svt_av1_essential_profile_speed")]
     pub speed: EncoderConfigSvtAv1EssentialProfileSpeed,
-    pub tool: ::serde_json::Value,
+    pub tool: EncoderConfigSvtAv1EssentialProfileTool,
 }
 ///`--quality`; passt sich automatisch an die Auflösung an.
 #[derive(
@@ -2810,6 +2857,53 @@ impl ::std::default::Default for EncoderConfigSvtAv1EssentialProfileSpeed {
         EncoderConfigSvtAv1EssentialProfileSpeed::Slow
     }
 }
+///`EncoderConfigSvtAv1EssentialProfileTool`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum EncoderConfigSvtAv1EssentialProfileTool {
+    #[serde(rename = "svtav1-essential")]
+    Svtav1Essential,
+}
+impl ::std::fmt::Display for EncoderConfigSvtAv1EssentialProfileTool {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Svtav1Essential => f.write_str("svtav1-essential"),
+        }
+    }
+}
+impl ::std::str::FromStr for EncoderConfigSvtAv1EssentialProfileTool {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "svtav1-essential" => Ok(Self::Svtav1Essential),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for EncoderConfigSvtAv1EssentialProfileTool {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for EncoderConfigSvtAv1EssentialProfileTool {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///Lokales Arbeitsverzeichnis auf der SSD (physischer Pfad der Encoder-Instanz).
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
@@ -2873,7 +2967,7 @@ pub struct EncoderConfigXavProfile {
     ///Optionale Zielqualität (nur mit unterstützter GPU über vship); null = aus.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub target_quality: ::std::option::Option<EncoderConfigXavProfileTargetQuality>,
-    pub tool: ::serde_json::Value,
+    pub tool: EncoderConfigXavProfileTool,
     ///Anzahl gleichzeitiger Chunk-Encoder oder `auto`.
     #[serde(default = "defaults::encoder_config_xav_profile_workers")]
     pub workers: EncoderConfigXavProfileWorkers,
@@ -2933,6 +3027,53 @@ impl ::std::convert::TryFrom<&str> for EncoderConfigXavProfileTargetQualityMetri
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for EncoderConfigXavProfileTargetQualityMetric {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`EncoderConfigXavProfileTool`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum EncoderConfigXavProfileTool {
+    #[serde(rename = "xav")]
+    Xav,
+}
+impl ::std::fmt::Display for EncoderConfigXavProfileTool {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Xav => f.write_str("xav"),
+        }
+    }
+}
+impl ::std::str::FromStr for EncoderConfigXavProfileTool {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "xav" => Ok(Self::Xav),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for EncoderConfigXavProfileTool {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for EncoderConfigXavProfileTool {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -7506,7 +7647,7 @@ pub mod defaults {
                         quality: super::EncoderConfigSvtAv1EssentialProfileQuality::Medium,
                         scd: true,
                         speed: super::EncoderConfigSvtAv1EssentialProfileSpeed::Slow,
-                        tool: ::serde_json::Value::String("svtav1-essential".to_string()),
+                        tool: super::EncoderConfigSvtAv1EssentialProfileTool::Svtav1Essential,
                     },
                 ),
             ),
@@ -7524,7 +7665,7 @@ pub mod defaults {
                     ),
                     quality: Default::default(),
                     tag: Default::default(),
-                    tool: ::serde_json::Value::String("ffmpeg".to_string()),
+                    tool: super::EncoderConfigFfmpegProfileTool::Ffmpeg,
                     vcodec: super::EncoderConfigFfmpegProfileVcodec("libsvtav1".to_string()),
                 }),
             ),
@@ -7537,7 +7678,7 @@ pub mod defaults {
                         ),
                     ),
                     target_quality: ::std::option::Option::None,
-                    tool: ::serde_json::Value::String("xav".to_string()),
+                    tool: super::EncoderConfigXavProfileTool::Xav,
                     workers: super::EncoderConfigXavProfileWorkers::String("auto".to_string()),
                 }),
             ),
@@ -7555,7 +7696,7 @@ pub mod defaults {
                     tag: ::std::option::Option::Some(super::EncoderConfigFfmpegProfileTag(
                         "hvc1".to_string(),
                     )),
-                    tool: ::serde_json::Value::String("ffmpeg".to_string()),
+                    tool: super::EncoderConfigFfmpegProfileTool::Ffmpeg,
                     vcodec: super::EncoderConfigFfmpegProfileVcodec("hevc_qsv".to_string()),
                 }),
             ),
@@ -7571,7 +7712,7 @@ pub mod defaults {
                     tag: ::std::option::Option::Some(super::EncoderConfigFfmpegProfileTag(
                         "hvc1".to_string(),
                     )),
-                    tool: ::serde_json::Value::String("ffmpeg".to_string()),
+                    tool: super::EncoderConfigFfmpegProfileTool::Ffmpeg,
                     vcodec: super::EncoderConfigFfmpegProfileVcodec(
                         "hevc_videotoolbox".to_string(),
                     ),
@@ -7591,7 +7732,7 @@ pub mod defaults {
                     tag: ::std::option::Option::Some(super::EncoderConfigFfmpegProfileTag(
                         "hvc1".to_string(),
                     )),
-                    tool: ::serde_json::Value::String("ffmpeg".to_string()),
+                    tool: super::EncoderConfigFfmpegProfileTool::Ffmpeg,
                     vcodec: super::EncoderConfigFfmpegProfileVcodec("libx265".to_string()),
                 }),
             ),

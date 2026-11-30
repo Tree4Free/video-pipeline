@@ -205,7 +205,7 @@
       "additionalProperties": false,
       "required": ["tool"],
       "properties": {
-        "tool": { "const": "svtav1-essential" },
+        "tool": { "type": "string", "enum": ["svtav1-essential"] },
         "parallel_jobs": { "$ref": "#/$defs/ProfileParallelJobs" },
         "speed": {
           "description": "`--speed`; passt sich automatisch an die Auflösung an.",
@@ -245,7 +245,7 @@
       "additionalProperties": false,
       "required": ["tool"],
       "properties": {
-        "tool": { "const": "xav" },
+        "tool": { "type": "string", "enum": ["xav"] },
         "parallel_jobs": { "$ref": "#/$defs/ProfileParallelJobs" },
         "workers": {
           "description": "Anzahl gleichzeitiger Chunk-Encoder oder `auto`.",
@@ -283,7 +283,7 @@
       "additionalProperties": false,
       "required": ["tool", "vcodec"],
       "properties": {
-        "tool": { "const": "ffmpeg" },
+        "tool": { "type": "string", "enum": ["ffmpeg"] },
         "parallel_jobs": { "$ref": "#/$defs/ProfileParallelJobs" },
         "vcodec": {
           "description": "`-c:v`",
