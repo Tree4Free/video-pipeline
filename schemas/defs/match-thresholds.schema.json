@@ -15,8 +15,8 @@
     "distance_tolerance": {
       "type": "integer",
       "minimum": 0,
-      "maximum": 256,
-      "description": "Max. Hamming-Distanz zweier Frame-Hashes."
+      "maximum": 255,
+      "description": "Max. Hamming-Distanz zweier Frame-Hashes (höchstens 255; 256-Bit-Hash, der Suchradius ist exklusiv)."
     },
     "quality_tolerance": {
       "type": "integer",

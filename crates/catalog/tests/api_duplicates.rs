@@ -363,6 +363,22 @@ async fn recheck_unchanged_within_tolerance() {
 }
 
 #[tokio::test]
+async fn recheck_accepts_distance_tolerance_upper_bound() {
+    let mock = MockQueryClient::new().with_response::<MatcherRecheckRequestV1>(matcher_reply(
+        vec![(vid(0), vec![cand(&vid(1), "perceptual", 98.54, 80.0)])],
+        vec![],
+    ));
+    let (app, c, i) = seeded_with(recheck_app(&mock)).await;
+    recheck(
+        &app,
+        Some(&c),
+        Some(json!({"thresholds": {"distance_tolerance": 255}, "duplicate_ids": [i[0]]})),
+        StatusCode::OK,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn recheck_missing_video_drops_its_pairs() {
     let mock = MockQueryClient::new().with_response::<MatcherRecheckRequestV1>(matcher_reply(
         vec![(vid(2), vec![cand(&vid(0), "partial", 98.5, 80.0)])],
@@ -514,7 +530,7 @@ async fn recheck_invalid_body_is_400() {
     let (app, c, _) = seeded().await;
     let too_many: Vec<i64> = (1..=101).collect();
     for body in [
-        json!({"thresholds": {"distance_tolerance": 257}}),
+        json!({"thresholds": {"distance_tolerance": 256}}),
         json!({"thresholds": {"quality_tolerance": 101}}),
         json!({"thresholds": {"match_percent_duplicate": 100.5}}),
         json!({"thresholds": {"match_percent_partial": -1}}),

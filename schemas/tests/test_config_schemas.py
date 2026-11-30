@@ -167,6 +167,7 @@ INVALID = [
     ("analyzer", {"profile_rules": [{"when": {"min_height": 2161}, "profile": "AV1 XAV"}]}),
     ("analyzer", {"unknown": 1}),
     ("hash-service", {"matching": {"distance_tolerance": -1}}),
+    ("hash-service", {"matching": {"distance_tolerance": 256}}),
     ("hash-service", {"hashing": {"sample_interval_s": 0}}),
     ("hash-service", {"hashing": {"hwaccel": "cuda"}}),
     ("encoder", {"parallel_jobs": 0}),

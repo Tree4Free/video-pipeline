@@ -402,6 +402,7 @@ def test_hash_formats() -> None:
 
 
 def test_threshold_validation() -> None:
+    assert Thresholds(distance_tolerance=255).distance_tolerance == 255
     with pytest.raises(ValueError):
         Thresholds(distance_tolerance=256)
     with pytest.raises(ValueError):

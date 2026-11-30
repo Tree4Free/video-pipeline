@@ -512,8 +512,9 @@ class MatchingConfig(SchemaModel):
         64,
         description="Anzahl gleichmäßig verteilter Frames des neuen Videos, die im FAISS-Index abgefragt werden.",
     )
-    distance_tolerance: conint(ge=0, le=256) | None = Field(
-        31, description="Maximale Hamming-Distanz zweier Frame-Hashes."
+    distance_tolerance: conint(ge=0, le=255) | None = Field(
+        31,
+        description="Maximale Hamming-Distanz zweier Frame-Hashes (höchstens 255; 256-Bit-Hash, der Suchradius ist exklusiv).",
     )
     quality_tolerance: conint(ge=0, le=100) | None = Field(
         50,
@@ -1465,8 +1466,9 @@ class MatchThresholds(SchemaModel):
     candidate_min_hits: conint(ge=1) = Field(
         ..., description="Mindesttreffer in der Stichprobe für einen Kandidaten."
     )
-    distance_tolerance: conint(ge=0, le=256) = Field(
-        ..., description="Max. Hamming-Distanz zweier Frame-Hashes."
+    distance_tolerance: conint(ge=0, le=255) = Field(
+        ...,
+        description="Max. Hamming-Distanz zweier Frame-Hashes (höchstens 255; 256-Bit-Hash, der Suchradius ist exklusiv).",
     )
     match_percent_duplicate: Percent = Field(
         ..., description="Übereinstimmung in beide Richtungen ≥ Wert → Duplikat."
@@ -1486,8 +1488,9 @@ class Thresholds(SchemaModel):
     candidate_min_hits: conint(ge=1) | None = Field(
         None, description="Mindesttreffer in der Stichprobe für einen Kandidaten."
     )
-    distance_tolerance: conint(ge=0, le=256) | None = Field(
-        None, description="Max. Hamming-Distanz zweier Frame-Hashes."
+    distance_tolerance: conint(ge=0, le=255) | None = Field(
+        None,
+        description="Max. Hamming-Distanz zweier Frame-Hashes (höchstens 255; 256-Bit-Hash, der Suchradius ist exklusiv).",
     )
     match_percent_duplicate: Percent | None = Field(
         None, description="Übereinstimmung in beide Richtungen ≥ Wert → Duplikat."

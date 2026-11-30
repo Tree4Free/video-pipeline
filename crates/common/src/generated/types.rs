@@ -4045,8 +4045,8 @@ impl<'de> ::serde::Deserialize<'de> for MatchKey {
 pub struct MatchThresholds {
     ///Mindesttreffer in der Stichprobe für einen Kandidaten.
     pub candidate_min_hits: ::std::num::NonZeroU64,
-    ///Max. Hamming-Distanz zweier Frame-Hashes.
-    pub distance_tolerance: i64,
+    ///Max. Hamming-Distanz zweier Frame-Hashes (höchstens 255; 256-Bit-Hash, der Suchradius ist exklusiv).
+    pub distance_tolerance: u8,
     ///Übereinstimmung in beide Richtungen ≥ Wert → Duplikat.
     pub match_percent_duplicate: Percent,
     ///Übereinstimmung nur in eine Richtung ≥ Wert → Ausschnitt.
@@ -4127,9 +4127,9 @@ pub struct MatcherRecheckRequestV1Thresholds {
     ///Mindesttreffer in der Stichprobe für einen Kandidaten.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub candidate_min_hits: ::std::option::Option<::std::num::NonZeroU64>,
-    ///Max. Hamming-Distanz zweier Frame-Hashes.
+    ///Max. Hamming-Distanz zweier Frame-Hashes (höchstens 255; 256-Bit-Hash, der Suchradius ist exklusiv).
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub distance_tolerance: ::std::option::Option<i64>,
+    pub distance_tolerance: ::std::option::Option<u8>,
     ///Übereinstimmung in beide Richtungen ≥ Wert → Duplikat.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub match_percent_duplicate: ::std::option::Option<Percent>,
@@ -4167,9 +4167,9 @@ pub struct MatchingConfig {
     ///Anzahl gleichmäßig verteilter Frames des neuen Videos, die im FAISS-Index abgefragt werden.
     #[serde(default = "defaults::default_nzu64::<::std::num::NonZeroU64, 64>")]
     pub candidate_sample_frames: ::std::num::NonZeroU64,
-    ///Maximale Hamming-Distanz zweier Frame-Hashes.
-    #[serde(default = "defaults::default_u64::<i64, 31>")]
-    pub distance_tolerance: i64,
+    ///Maximale Hamming-Distanz zweier Frame-Hashes (höchstens 255; 256-Bit-Hash, der Suchradius ist exklusiv).
+    #[serde(default = "defaults::default_u64::<u8, 31>")]
+    pub distance_tolerance: u8,
     ///Frames mit geringerer PDQ-Qualität werden ignoriert (z. B. Schwarzbilder).
     #[serde(default = "defaults::default_u64::<i64, 50>")]
     pub quality_tolerance: i64,
@@ -4179,7 +4179,7 @@ impl ::std::default::Default for MatchingConfig {
         MatchingConfig {
             candidate_min_hits: ::std::num::NonZeroU64::new(8).unwrap(),
             candidate_sample_frames: ::std::num::NonZeroU64::new(64).unwrap(),
-            distance_tolerance: 31_i64,
+            distance_tolerance: 31_u8,
             quality_tolerance: 50_i64,
         }
     }
