@@ -350,6 +350,56 @@ def test_defs_reject_invalid_values(rel: str, data) -> None:
     assert errors(validator_for(rel), data)
 
 
+MASTERING_DISPLAY = {
+    "red_x": 0.708,
+    "red_y": 0.292,
+    "green_x": 0.17,
+    "green_y": 0.797,
+    "blue_x": 0.131,
+    "blue_y": 0.046,
+    "white_x": 0.3127,
+    "white_y": 0.329,
+    "min_luminance": 0.0,
+    "max_luminance": 1000,
+}
+
+
+def _probe_info_example() -> dict:
+    return load(SCHEMAS / "examples/video.probed.v1.json")["data"]["probe"]
+
+
+def test_probe_info_hdr_fields_accept_valid_and_old_probes() -> None:
+    v = validator_for("defs/probe-info.schema.json")
+    probe = _probe_info_example()
+    assert errors(v, probe) == []
+    # Old events without the new fields stay valid.
+    for key in ("color", "mastering_display", "content_light", "vfr"):
+        old = {k: x for k, x in probe.items() if k != key}
+        assert errors(v, old) == [], key
+    assert errors(v, {**probe, "color": {"range": "pc"}}) == []
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("mastering_display", {**MASTERING_DISPLAY, "red_x": 1.5}),
+        ("mastering_display", {**MASTERING_DISPLAY, "white_y": -0.1}),
+        ("mastering_display", {**MASTERING_DISPLAY, "max_luminance": -1}),
+        ("mastering_display", {k: x for k, x in MASTERING_DISPLAY.items() if k != "white_y"}),
+        ("mastering_display", {**MASTERING_DISPLAY, "extra": 1}),
+        ("content_light", {"max_cll": -1, "max_fall": 400}),
+        ("content_light", {"max_cll": 1000.5, "max_fall": 400}),
+        ("content_light", {"max_cll": 1000}),
+        ("color", {"primaries": "bt2020", "unknown_field": "x"}),
+        ("color", {"primaries": ""}),
+        ("vfr", "yes"),
+    ],
+)
+def test_probe_info_hdr_fields_reject_invalid_values(field: str, value) -> None:
+    v = validator_for("defs/probe-info.schema.json")
+    assert errors(v, {**_probe_info_example(), field: value})
+
+
 def test_reject_reasons_match_design_doc() -> None:
     assert load(SCHEMAS / "defs/reject-reason.schema.json")["enum"] == [
         "UNSUPPORTED_EXTENSION",

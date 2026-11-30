@@ -510,6 +510,7 @@ Alle Zahlenwerte sind Startwerte für den Benchmark in Meilenstein M4. Ein AV1-Q
 - **Audio:** AAC und Opus werden kopiert; andere Formate (z. B. DTS, TrueHD, PCM) werden nach AAC oder Opus umgewandelt (einstellbar).
 - **Untertitel:** Text-Untertitel werden nach `mov_text` umgewandelt. Bild-Untertitel (PGS, VobSub) passen nicht in MP4; sie werden je nach Einstellung verworfen oder als Begleitdatei abgelegt. In beiden Fällen wird eine Warnung in der DB vermerkt.
 - **Cover, Zusatzvideo, Anhänge:** Die Probe (`probe-info`) meldet optional `cover_art`, `extra_video_streams` und `attachment_count`. Gemappt wird nur das Hauptvideo (`0:V:0`); in MP4 erzeugen Coverbild und Anhänge (z. B. Schriften), in jedem Container zusätzliche Videostreams eine Warnung. Fehlen die Felder (ältere Events), entfällt die Warnung.
+- **Farb- und HDR-Metadaten, VFR:** Die Probe meldet optional `color` (`primaries`, `transfer`, `matrix`, `range`; `unknown` entfällt), `mastering_display` (nur vollständig), `content_light` und `vfr` (`r_frame_rate` und `avg_frame_rate` weichen um mehr als 1 % ab). Der Encoder gibt sie an Encoder-Werkzeuge weiter, die sie nicht über das Pipe-Format erhalten (y4m kennt weder Farbraum noch HDR-Daten; IVF nur eine feste Bildrate). Fehlen die Felder (ältere Events), gilt „unbekannt“.
 - Ist ein Video nur mit MKV verlustfrei abbildbar, kann eine Regel automatisch auf MKV ausweichen (einstellbar, Standard: aus).
 
 ### 6.6 Verifikation nach dem Encoding

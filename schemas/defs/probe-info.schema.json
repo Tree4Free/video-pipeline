@@ -94,6 +94,135 @@
       "type": "integer",
       "minimum": 0,
       "description": "Anzahl der Anhang-Streams (codec_type 'attachment', z. B. Schriften in MKV). Fehlt bei älteren Events (unbekannt)."
+    },
+    "color": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Farbangaben des Hauptvideos aus ffprobe (Namen wie von ffprobe geliefert). Nur vorhandene Felder; 'unknown' wird weggelassen. Fehlt bei älteren Events oder ohne Angaben.",
+      "properties": {
+        "primaries": {
+          "type": "string",
+          "minLength": 1,
+          "description": "ffprobe color_primaries (z. B. 'bt709', 'bt2020'). 'unknown' wird weggelassen."
+        },
+        "transfer": {
+          "type": "string",
+          "minLength": 1,
+          "description": "ffprobe color_transfer (z. B. 'bt709', 'smpte2084', 'arib-std-b67'). 'unknown' wird weggelassen."
+        },
+        "matrix": {
+          "type": "string",
+          "minLength": 1,
+          "description": "ffprobe color_space (z. B. 'bt709', 'bt2020nc'). 'unknown' wird weggelassen."
+        },
+        "range": {
+          "type": "string",
+          "minLength": 1,
+          "description": "ffprobe color_range (z. B. 'tv', 'pc'). 'unknown' wird weggelassen."
+        }
+      }
+    },
+    "mastering_display": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Mastering-Display-Metadaten (SMPTE ST 2086) aus den Stream-Seitendaten. Chromatizitäten als CIE-1931-xy-Koordinaten, Leuchtdichte in cd/m². Das Objekt entfällt, wenn ffprobe keine vollständigen Daten liefert.",
+      "required": [
+        "red_x",
+        "red_y",
+        "green_x",
+        "green_y",
+        "blue_x",
+        "blue_y",
+        "white_x",
+        "white_y",
+        "min_luminance",
+        "max_luminance"
+      ],
+      "properties": {
+        "red_x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Rot, x-Koordinate (0–1)."
+        },
+        "red_y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Rot, y-Koordinate (0–1)."
+        },
+        "green_x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Grün, x-Koordinate (0–1)."
+        },
+        "green_y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Grün, y-Koordinate (0–1)."
+        },
+        "blue_x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Blau, x-Koordinate (0–1)."
+        },
+        "blue_y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Blau, y-Koordinate (0–1)."
+        },
+        "white_x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Weißpunkt, x-Koordinate (0–1)."
+        },
+        "white_y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Weißpunkt, y-Koordinate (0–1)."
+        },
+        "min_luminance": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Minimale Leuchtdichte in cd/m²."
+        },
+        "max_luminance": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Maximale Leuchtdichte in cd/m²."
+        }
+      }
+    },
+    "content_light": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Content-Light-Level-Metadaten (CTA-861.3) aus den Stream-Seitendaten.",
+      "required": [
+        "max_cll",
+        "max_fall"
+      ],
+      "properties": {
+        "max_cll": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "MaxCLL in cd/m²."
+        },
+        "max_fall": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "MaxFALL in cd/m²."
+        }
+      }
+    },
+    "vfr": {
+      "type": "boolean",
+      "description": "r_frame_rate und avg_frame_rate sind beide gültig und weichen um mehr als 1 % voneinander ab (Heuristik für variable Bildrate). Fehlt bei älteren Events oder wenn eine der Raten fehlt (unbekannt)."
     }
   }
 }

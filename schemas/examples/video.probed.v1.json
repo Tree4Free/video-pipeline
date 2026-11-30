@@ -11,12 +11,12 @@
     "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
     "probe": {
       "container": "matroska,webm",
-      "video_codec": "h264",
-      "width": 1920,
-      "height": 1080,
-      "fps": 25.0,
-      "bit_depth": 8,
-      "hdr": "sdr",
+      "video_codec": "hevc",
+      "width": 3840,
+      "height": 2160,
+      "fps": 23.976,
+      "bit_depth": 10,
+      "hdr": "hdr10",
       "duration_s": 912.48,
       "size_bytes": 1843200000,
       "bitrate": 16160000,
@@ -42,7 +42,30 @@
       ],
       "cover_art": true,
       "extra_video_streams": 0,
-      "attachment_count": 2
+      "attachment_count": 2,
+      "color": {
+        "primaries": "bt2020",
+        "transfer": "smpte2084",
+        "matrix": "bt2020nc",
+        "range": "tv"
+      },
+      "mastering_display": {
+        "red_x": 0.708,
+        "red_y": 0.292,
+        "green_x": 0.17,
+        "green_y": 0.797,
+        "blue_x": 0.131,
+        "blue_y": 0.046,
+        "white_x": 0.3127,
+        "white_y": 0.329,
+        "min_luminance": 0.005,
+        "max_luminance": 1000.0
+      },
+      "content_light": {
+        "max_cll": 1000,
+        "max_fall": 400
+      },
+      "vfr": false
     }
   }
 }

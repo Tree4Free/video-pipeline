@@ -270,6 +270,63 @@ pub struct ProbeInfo {
     /// Anhang-Streams (z. B. Schriften). `None` = unbekannt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_count: Option<u64>,
+    /// Farbraum, Transfer, Matrix und Range des Hauptvideos. `None` = unbekannt/keine Angaben.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<ColorInfo>,
+    /// Mastering-Display-Metadaten. `None` = nicht vorhanden oder unvollständig.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mastering_display: Option<MasteringDisplay>,
+    /// Content-Light-Level. `None` = nicht vorhanden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_light: Option<ContentLight>,
+    /// `r_frame_rate` und `avg_frame_rate` weichen um mehr als 1 % ab (Heuristik).
+    /// `None` = unbekannt (ältere Events oder eine Rate fehlt).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vfr: Option<bool>,
+}
+
+/// Farbangaben des Hauptvideos (`probe-info.color`), ffprobe-Namen; `unknown` entfällt.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColorInfo {
+    /// `color_primaries`, z. B. `bt2020`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primaries: Option<String>,
+    /// `color_transfer`, z. B. `smpte2084`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<String>,
+    /// `color_space`, z. B. `bt2020nc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matrix: Option<String>,
+    /// `color_range`, `tv` oder `pc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+}
+
+/// Mastering-Display-Metadaten (SMPTE ST 2086, `probe-info.mastering_display`).
+///
+/// Chromatizitäten als CIE-1931-xy (0–1), Leuchtdichte in cd/m².
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MasteringDisplay {
+    pub red_x: f64,
+    pub red_y: f64,
+    pub green_x: f64,
+    pub green_y: f64,
+    pub blue_x: f64,
+    pub blue_y: f64,
+    pub white_x: f64,
+    pub white_y: f64,
+    pub min_luminance: f64,
+    pub max_luminance: f64,
+}
+
+/// Content-Light-Level (CTA-861.3, `probe-info.content_light`), cd/m².
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContentLight {
+    pub max_cll: u32,
+    pub max_fall: u32,
 }
 
 impl ProbeInfo {
@@ -335,6 +392,13 @@ impl ProbeInfo {
 
         let fps = parse_rate(video.avg_frame_rate.as_deref())
             .or_else(|| parse_rate(video.r_frame_rate.as_deref()));
+        let vfr = match (
+            parse_rate(video.r_frame_rate.as_deref()),
+            parse_rate(video.avg_frame_rate.as_deref()),
+        ) {
+            (Some(r), Some(a)) => Some((r - a).abs() / r.max(a) > 0.01),
+            _ => None,
+        };
         let bit_depth = video
             .pix_fmt
             .as_deref()
@@ -372,8 +436,80 @@ impl ProbeInfo {
             cover_art: Some(cover_art),
             extra_video_streams: Some(video_count.saturating_sub(1) as u64),
             attachment_count: Some(attachment_count as u64),
+            color: color_info(video),
+            mastering_display: mastering_display(video),
+            content_light: content_light(video),
+            vfr,
         })
     }
+}
+
+/// ffprobe-Farbname; leer und `unknown` entfallen.
+fn color_name(value: &Option<String>) -> Option<String> {
+    let v = value.as_deref()?.trim();
+    (!v.is_empty() && !v.eq_ignore_ascii_case("unknown")).then(|| v.to_owned())
+}
+
+fn color_info(video: &ffprobe_json::Stream) -> Option<ColorInfo> {
+    let info = ColorInfo {
+        primaries: color_name(&video.color_primaries),
+        transfer: color_name(&video.color_transfer),
+        matrix: color_name(&video.color_space),
+        range: color_name(&video.color_range),
+    };
+    (info != ColorInfo::default()).then_some(info)
+}
+
+const MASTERING_DISPLAY: &str = "Mastering display metadata";
+const CONTENT_LIGHT: &str = "Content light level metadata";
+
+fn side_data<'a>(
+    video: &'a ffprobe_json::Stream,
+    kind: &str,
+) -> Option<&'a ffprobe_json::SideData> {
+    video
+        .side_data_list
+        .iter()
+        .find(|s| s.side_data_type.as_deref() == Some(kind))
+}
+
+/// All ten values must be present and inside the schema ranges, otherwise `None`.
+fn mastering_display(video: &ffprobe_json::Stream) -> Option<MasteringDisplay> {
+    let sd = side_data(video, MASTERING_DISPLAY)?;
+    let chroma = |v: &Option<ffprobe_json::Number>| {
+        parse_fraction(v.as_ref()?).filter(|x| (0.0..=1.0).contains(x))
+    };
+    let luminance = |v: &Option<ffprobe_json::Number>| parse_fraction(v.as_ref()?);
+    let parsed = (|| {
+        Some(MasteringDisplay {
+            red_x: chroma(&sd.red_x)?,
+            red_y: chroma(&sd.red_y)?,
+            green_x: chroma(&sd.green_x)?,
+            green_y: chroma(&sd.green_y)?,
+            blue_x: chroma(&sd.blue_x)?,
+            blue_y: chroma(&sd.blue_y)?,
+            white_x: chroma(&sd.white_point_x)?,
+            white_y: chroma(&sd.white_point_y)?,
+            min_luminance: luminance(&sd.min_luminance)?,
+            max_luminance: luminance(&sd.max_luminance)?,
+        })
+    })();
+    if parsed.is_none() {
+        tracing::debug!("incomplete or invalid mastering display metadata ignored");
+    }
+    parsed
+}
+
+fn content_light(video: &ffprobe_json::Stream) -> Option<ContentLight> {
+    let sd = side_data(video, CONTENT_LIGHT)?;
+    let level = |v: &Option<ffprobe_json::Number>| {
+        let v = parse_fraction(v.as_ref()?)?;
+        (v.fract() == 0.0 && v <= f64::from(u32::MAX)).then_some(v as u32)
+    };
+    Some(ContentLight {
+        max_cll: level(&sd.max_content)?,
+        max_fall: level(&sd.max_average)?,
+    })
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -410,6 +546,9 @@ mod ffprobe_json {
         pub pix_fmt: Option<String>,
         pub bits_per_raw_sample: Option<String>,
         pub color_transfer: Option<String>,
+        pub color_primaries: Option<String>,
+        pub color_space: Option<String>,
+        pub color_range: Option<String>,
         pub r_frame_rate: Option<String>,
         pub avg_frame_rate: Option<String>,
         pub duration: Option<String>,
@@ -459,6 +598,28 @@ mod ffprobe_json {
     #[derive(Debug, Deserialize)]
     pub struct SideData {
         pub side_data_type: Option<String>,
+        // Mastering display: fractions like "34000/50000" (ffprobe >= 4.x).
+        pub red_x: Option<Number>,
+        pub red_y: Option<Number>,
+        pub green_x: Option<Number>,
+        pub green_y: Option<Number>,
+        pub blue_x: Option<Number>,
+        pub blue_y: Option<Number>,
+        pub white_point_x: Option<Number>,
+        pub white_point_y: Option<Number>,
+        pub min_luminance: Option<Number>,
+        pub max_luminance: Option<Number>,
+        // Content light level: plain numbers.
+        pub max_content: Option<Number>,
+        pub max_average: Option<Number>,
+    }
+
+    /// Side-data value: ffprobe prints fractions as strings and levels as numbers.
+    #[derive(Debug, Deserialize)]
+    #[serde(untagged)]
+    pub enum Number {
+        Text(String),
+        Value(f64),
     }
 }
 
@@ -472,6 +633,19 @@ fn parse_f64(value: Option<&str>) -> Option<f64> {
         .parse()
         .ok()
         .filter(|v: &f64| v.is_finite() && *v >= 0.0)
+}
+
+/// `"34000/50000"` → 0.68, `"5/10000"`, plain `"1000"` or a JSON number; zero is allowed.
+/// Negative, non-finite or zero-denominator values → `None`.
+fn parse_fraction(value: &ffprobe_json::Number) -> Option<f64> {
+    let v = match value {
+        ffprobe_json::Number::Value(v) => *v,
+        ffprobe_json::Number::Text(t) => match t.split_once('/') {
+            Some((n, d)) => n.trim().parse::<f64>().ok()? / d.trim().parse::<f64>().ok()?,
+            None => t.trim().parse::<f64>().ok()?,
+        },
+    };
+    (v.is_finite() && v >= 0.0).then_some(v)
 }
 
 /// `"30000/1001"` → 29.97; `"0/0"` → `None`.
@@ -602,15 +776,18 @@ mod tests {
 
     const H264_MP4: &str = include_str!("../tests/fixtures/probe/h264_mp4.json");
     const HEVC_HDR_MKV: &str = include_str!("../tests/fixtures/probe/hevc_10bit_hdr_mkv.json");
+    const HEVC_HDR10_MASTERING_MKV: &str =
+        include_str!("../tests/fixtures/probe/hevc_hdr10_mastering_mkv.json");
     const AV1_MP4: &str = include_str!("../tests/fixtures/probe/av1_mp4.json");
     const VP9_WEBM: &str = include_str!("../tests/fixtures/probe/vp9_webm.json");
     const AUDIO_ONLY: &str = include_str!("../tests/fixtures/probe/audio_only_m4a.json");
     const BROKEN_STDOUT: &str = include_str!("../tests/fixtures/probe/broken_mp4.stdout.json");
     const BROKEN_STDERR: &str = include_str!("../tests/fixtures/probe/broken_mp4.stderr.txt");
 
-    const VIDEO_FIXTURES: [(&str, &str); 4] = [
+    const VIDEO_FIXTURES: [(&str, &str); 5] = [
         ("h264_mp4", H264_MP4),
         ("hevc_10bit_hdr_mkv", HEVC_HDR_MKV),
+        ("hevc_hdr10_mastering_mkv", HEVC_HDR10_MASTERING_MKV),
         ("av1_mp4", AV1_MP4),
         ("vp9_webm", VP9_WEBM),
     ];
@@ -1014,17 +1191,164 @@ mod tests {
         assert_eq!(info.cover_art, Some(false));
     }
 
+    fn approx(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-9, "{a} != {b}");
+    }
+
+    #[test]
+    fn hdr10_mastering_and_content_light() {
+        let info = parse(HEVC_HDR10_MASTERING_MKV).unwrap();
+        assert_eq!(info.hdr, HdrFormat::Hdr10);
+        assert_eq!(
+            info.color,
+            Some(ColorInfo {
+                primaries: Some("bt2020".into()),
+                transfer: Some("smpte2084".into()),
+                matrix: Some("bt2020nc".into()),
+                range: Some("tv".into()),
+            })
+        );
+        let md = info.mastering_display.expect("mastering display");
+        approx(md.red_x, 0.708);
+        approx(md.red_y, 0.292);
+        approx(md.green_x, 0.17);
+        approx(md.green_y, 0.797);
+        approx(md.blue_x, 0.131);
+        approx(md.blue_y, 0.046);
+        approx(md.white_x, 0.3127);
+        approx(md.white_y, 0.329);
+        approx(md.min_luminance, 0.005);
+        approx(md.max_luminance, 1000.0);
+        assert_eq!(
+            info.content_light,
+            Some(ContentLight {
+                max_cll: 1000,
+                max_fall: 400
+            })
+        );
+        assert_eq!(info.vfr, Some(false));
+    }
+
+    #[test]
+    fn hdr_without_side_data_has_color_but_no_mastering() {
+        let info = parse(HEVC_HDR_MKV).unwrap();
+        assert_eq!(info.color.unwrap().primaries.as_deref(), Some("bt2020"));
+        assert_eq!(info.mastering_display, None);
+        assert_eq!(info.content_light, None);
+    }
+
+    #[test]
+    fn sdr_without_color_metadata() {
+        // The H.264 fixture carries no color_* fields.
+        let info = parse(H264_MP4).unwrap();
+        assert_eq!(info.color, None);
+        assert_eq!(info.mastering_display, None);
+        assert_eq!(info.content_light, None);
+
+        // `unknown` values are dropped; if nothing is left, `color` is `None`.
+        let all_unknown = parse_modified(HEVC_HDR_MKV, |v| {
+            for k in [
+                "color_primaries",
+                "color_transfer",
+                "color_space",
+                "color_range",
+            ] {
+                v["streams"][0][k] = "unknown".into();
+            }
+        })
+        .unwrap();
+        assert_eq!(all_unknown.color, None);
+
+        let partial = parse_modified(HEVC_HDR_MKV, |v| {
+            v["streams"][0]["color_primaries"] = "unknown".into();
+            v["streams"][0]["color_space"] = "".into();
+        })
+        .unwrap();
+        let color = partial.color.unwrap();
+        assert_eq!(color.primaries, None);
+        assert_eq!(color.matrix, None);
+        assert_eq!(color.transfer.as_deref(), Some("smpte2084"));
+        assert_eq!(color.range.as_deref(), Some("tv"));
+    }
+
+    #[test]
+    fn incomplete_mastering_display_is_none() {
+        let cases: [(&str, serde_json::Value); 4] = [
+            ("missing", serde_json::Value::Null),
+            ("bad fraction", "abc/def".into()),
+            ("zero denominator", "1/0".into()),
+            ("out of range", "60000/50000".into()),
+        ];
+        for (name, value) in cases {
+            let info = parse_modified(HEVC_HDR10_MASTERING_MKV, |v| {
+                let md = &mut v["streams"][0]["side_data_list"][0];
+                if value.is_null() {
+                    md.as_object_mut().unwrap().remove("white_point_y");
+                } else {
+                    md["white_point_y"] = value.clone();
+                }
+            })
+            .unwrap();
+            assert_eq!(info.mastering_display, None, "{name}");
+            // Content light is independent of the mastering display.
+            assert!(info.content_light.is_some(), "{name}");
+        }
+        // Zero is a valid luminance.
+        let zero = parse_modified(HEVC_HDR10_MASTERING_MKV, |v| {
+            v["streams"][0]["side_data_list"][0]["min_luminance"] = "0/10000".into();
+        })
+        .unwrap();
+        assert_eq!(zero.mastering_display.unwrap().min_luminance, 0.0);
+    }
+
+    #[test]
+    fn vfr_detection() {
+        let vfr = |r: Option<&str>, a: Option<&str>| {
+            parse_modified(H264_MP4, |v| {
+                let s = &mut v["streams"][0];
+                for (k, val) in [("r_frame_rate", r), ("avg_frame_rate", a)] {
+                    match val {
+                        Some(x) => s[k] = x.into(),
+                        None => {
+                            s.as_object_mut().unwrap().remove(k);
+                        }
+                    }
+                }
+            })
+            .unwrap()
+            .vfr
+        };
+        assert_eq!(vfr(Some("30/1"), Some("24000/1001")), Some(true));
+        assert_eq!(vfr(Some("30000/1001"), Some("30000/1001")), Some(false));
+        // 25 vs 24.975: deviation below 1 %.
+        assert_eq!(vfr(Some("25/1"), Some("2997/120")), Some(false));
+        assert_eq!(vfr(Some("30/1"), None), None);
+        assert_eq!(vfr(Some("30/1"), Some("0/0")), None);
+    }
+
     #[test]
     fn old_events_without_new_fields_deserialize_to_none() {
         let info = parse(H264_MP4).unwrap();
         let mut v = serde_json::to_value(&info).unwrap();
-        for k in ["cover_art", "extra_video_streams", "attachment_count"] {
+        for k in [
+            "cover_art",
+            "extra_video_streams",
+            "attachment_count",
+            "color",
+            "mastering_display",
+            "content_light",
+            "vfr",
+        ] {
             v.as_object_mut().unwrap().remove(k);
         }
         let old: ProbeInfo = serde_json::from_value(v).unwrap();
         assert_eq!(old.cover_art, None);
         assert_eq!(old.extra_video_streams, None);
         assert_eq!(old.attachment_count, None);
+        assert_eq!(old.color, None);
+        assert_eq!(old.mastering_display, None);
+        assert_eq!(old.content_light, None);
+        assert_eq!(old.vfr, None);
     }
 
     #[test]
