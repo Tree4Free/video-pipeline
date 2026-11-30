@@ -1,8 +1,14 @@
 import asyncio
+import contextlib
 import json
+import logging
 
+import nats
+from nats.errors import NoServersError
 from nats.js.api import KeyValueConfig
+from nats.js.errors import BucketNotFoundError
 
+from hash_service.models import AnalyzerConfig
 from hash_service.runtime import ConfigWatch
 
 
@@ -74,3 +80,108 @@ async def test_delete_falls_back_to_defaults(nc):
         assert watch.current().revision is None
     finally:
         await watch.stop()
+
+
+# --- Fehlerbehandlung ohne Server: Fake-JetStream-Kontext -------------------------------------
+
+
+class _FakeJs:
+    """`key_value` liefert nacheinander die Einträge von `script` (Exception → raise)."""
+
+    def __init__(self, script):
+        self.script = list(script)
+
+    async def key_value(self, bucket):
+        item = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+async def test_transient_error_keeps_loaded_config(caplog):
+    watch = ConfigWatch(_FakeJs([TimeoutError()]), 0.01)
+    watch._apply(b'{"matching": {"distance_tolerance": 12}}', 5, False)
+    good = watch.current()
+    with caplog.at_level(logging.WARNING):
+        watch._on_error(TimeoutError())
+        watch._on_error(NoServersError())
+        watch._on_error(BucketNotFoundError())
+    assert watch.current() == good
+    msgs = [r.getMessage() for r in caplog.records]
+    assert msgs == [
+        "KV temporarily unavailable, keeping current config",
+        "KV temporarily unavailable, keeping current config",
+        "KV bucket missing, keeping last config",
+    ]
+
+
+async def test_missing_bucket_without_load_uses_defaults(caplog):
+    watch = ConfigWatch(_FakeJs([BucketNotFoundError()]), 0.01)
+    with caplog.at_level(logging.WARNING):
+        watch._on_error(BucketNotFoundError())
+    assert watch.current().revision is None
+    assert [r.getMessage() for r in caplog.records] == ["KV bucket missing, using defaults"]
+
+
+async def test_transient_error_before_load_keeps_defaults(caplog):
+    watch = ConfigWatch(_FakeJs([TimeoutError()]), 0.01)
+    with caplog.at_level(logging.WARNING):
+        watch._on_error(TimeoutError())
+    assert watch.current().revision is None
+    assert [r.getMessage() for r in caplog.records] == [
+        "KV temporarily unavailable, keeping current config"
+    ]
+
+
+async def test_run_loop_keeps_config_when_key_value_fails():
+    watch = ConfigWatch(_FakeJs([TimeoutError()]), 0.01)
+    watch._apply(b'{"matching": {"distance_tolerance": 12}}', 5, False)
+    good = watch.current()
+    task = asyncio.create_task(watch._run())
+    await asyncio.sleep(0.15)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    assert watch.current() == good
+
+
+async def test_delete_uses_defaults_of_the_given_model():
+    watch = ConfigWatch(_FakeJs([TimeoutError()]), 0.01, key="analyzer", model=AnalyzerConfig)
+    watch._apply(b'{"probe": {"min_duration_s": 5}}', 3, False)
+    assert watch.current().value.probe.min_duration_s == 5
+    watch._apply(None, 4, True)
+    assert isinstance(watch.current().value, AnalyzerConfig)
+    assert watch.current().value == AnalyzerConfig()
+    assert watch.current().revision is None
+
+
+# --- Integration: Server-Ausfall -------------------------------------------------------------
+
+
+async def test_outage_keeps_snapshot_and_recovers(nats_server):
+    nc = await nats.connect(
+        nats_server.url, max_reconnect_attempts=-1, reconnect_time_wait=0.1, allow_reconnect=True
+    )
+    try:
+        js = nc.jetstream()
+        kv = await js.create_key_value(KeyValueConfig(bucket=ConfigWatch.BUCKET, history=8))
+        watch = await ConfigWatch.start(js, retry_interval=0.2)
+        try:
+            await _put(kv, {"matching": {"distance_tolerance": 12}})
+            await _until(lambda: watch.current().value.matching.distance_tolerance == 12)
+            good = watch.current()
+            nats_server.stop()
+            await asyncio.sleep(1.0)  # mehr als 2 Retry-Intervalle
+            assert watch.current() == good
+            nats_server.start()
+            for _ in range(100):
+                try:
+                    await _put(kv, {"matching": {"distance_tolerance": 7}})
+                    break
+                except Exception:  # noqa: BLE001
+                    await asyncio.sleep(0.2)
+            await _until(lambda: watch.current().value.matching.distance_tolerance == 7, 15)
+        finally:
+            await watch.stop()
+    finally:
+        await nc.close()

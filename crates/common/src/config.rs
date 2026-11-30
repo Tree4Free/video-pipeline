@@ -9,7 +9,11 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use async_nats::jetstream::{self, kv::Operation};
+use async_nats::jetstream::{
+    self,
+    context::{GetStreamError, GetStreamErrorKind, KeyValueError},
+    kv::Operation,
+};
 use futures::StreamExt;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -180,6 +184,11 @@ fn apply<C: ServiceConfig>(
     value: &[u8],
     revision: u64,
 ) {
+    if matches!(op, Operation::Put) && tx.borrow().revision == Some(revision) {
+        // Replay of the current value after a watcher rebuild: nothing to notify.
+        tracing::debug!(key = C::KEY, revision, "config unchanged after re-watch");
+        return;
+    }
     let snapshot = match op {
         Operation::Put => match effective_config::<C>(Some(value)) {
             Ok(c) => ConfigSnapshot {
@@ -200,14 +209,57 @@ fn apply<C: ServiceConfig>(
     tx.send_replace(snapshot);
 }
 
+/// What to do with the snapshot when the KV bucket cannot be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FallbackAction {
+    UseDefaults,
+    Keep,
+}
+
+/// Defaults only while nothing was ever loaded and the bucket is verifiably missing;
+/// everything else (transient errors, bucket vanished after a load) keeps the current snapshot.
+fn on_bucket_error(loaded: bool, missing: bool) -> FallbackAction {
+    if !loaded && missing {
+        FallbackAction::UseDefaults
+    } else {
+        FallbackAction::Keep
+    }
+}
+
+/// True only if the server answered "stream not found" (10059) for the KV stream.
+/// Connection errors and timeouts are not "missing".
+fn is_bucket_missing(e: &KeyValueError) -> bool {
+    std::error::Error::source(e)
+        .and_then(|s| s.downcast_ref::<GetStreamError>())
+        .is_some_and(|g| match g.kind() {
+            GetStreamErrorKind::JetStream(err) => {
+                err.error_code() == jetstream::ErrorCode::STREAM_NOT_FOUND
+            }
+            _ => false,
+        })
+}
+
 async fn run<C: ServiceConfig>(js: jetstream::Context, tx: watch::Sender<ConfigSnapshot<C>>) {
     loop {
         let store = match js.get_key_value(BUCKET).await {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!(bucket = BUCKET, error = %e, "KV bucket not available, using defaults");
-                tx.send_replace(defaults_snapshot::<C>());
-                tokio::time::sleep(BUCKET_RETRY).await;
+                let missing = is_bucket_missing(&e);
+                let loaded = tx.borrow().revision.is_some();
+                match (on_bucket_error(loaded, missing), missing) {
+                    (FallbackAction::UseDefaults, _) => {
+                        tracing::warn!(bucket = BUCKET, key = C::KEY, error = %e, "KV bucket missing, using defaults");
+                        tx.send_replace(defaults_snapshot::<C>());
+                    }
+                    (FallbackAction::Keep, true) => {
+                        tracing::warn!(bucket = BUCKET, key = C::KEY, error = %e, "KV bucket missing, keeping last config");
+                    }
+                    (FallbackAction::Keep, false) => {
+                        tracing::warn!(bucket = BUCKET, key = C::KEY, error = %e, "KV temporarily unavailable, keeping current config");
+                    }
+                }
+                // A missing bucket is searched slowly; a transient error is retried quickly.
+                tokio::time::sleep(if missing { BUCKET_RETRY } else { WATCH_RETRY }).await;
                 continue;
             }
         };
@@ -318,6 +370,33 @@ mod tests {
     #[test]
     fn unknown_field_rejected() {
         assert!(effective_config::<AnalyzerConfig>(Some(br#"{"bogus": 1}"#)).is_err());
+    }
+
+    #[test]
+    fn bucket_error_fallback_decision() {
+        use FallbackAction::{Keep, UseDefaults};
+        assert_eq!(on_bucket_error(false, true), UseDefaults);
+        assert_eq!(on_bucket_error(false, false), Keep);
+        assert_eq!(on_bucket_error(true, true), Keep);
+        assert_eq!(on_bucket_error(true, false), Keep);
+    }
+
+    #[test]
+    fn transient_error_is_not_missing_bucket() {
+        use async_nats::jetstream::context::KeyValueErrorKind;
+        assert!(!is_bucket_missing(&KeyValueError::new(
+            KeyValueErrorKind::GetBucket
+        )));
+        let io = std::io::Error::other("connection reset");
+        assert!(!is_bucket_missing(&KeyValueError::with_source(
+            KeyValueErrorKind::GetBucket,
+            io
+        )));
+        let get = GetStreamError::with_source(GetStreamErrorKind::Request, "timeout");
+        assert!(!is_bucket_missing(&KeyValueError::with_source(
+            KeyValueErrorKind::GetBucket,
+            get
+        )));
     }
 
     #[test]
