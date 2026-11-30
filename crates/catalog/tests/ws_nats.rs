@@ -64,6 +64,7 @@ async fn nats_event_reaches_the_websocket_client() {
         app.naming.clone(),
         app.events.clone(),
         token.clone(),
+        None,
     ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

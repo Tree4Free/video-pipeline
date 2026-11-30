@@ -10,6 +10,7 @@ mod duplicates;
 mod handlers;
 pub mod rebuild;
 mod sorting;
+pub mod stall;
 pub mod state;
 mod trash;
 
