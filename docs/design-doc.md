@@ -370,7 +370,7 @@ Die Standardgewichte 16/8/4/2/1 ergeben die folgende Rangfolge strikt, weil jede
 4. höhere effektive Qualität, geschätzt über die Bitrate pro Pixel und Frame, gewichtet nach Codec-Effizienz (2),
 5. mehr Audio-Kanäle bzw. höhere Audio-Bitrate (1).
 
-Wichtig: Das Bestandsvideo ist bereits neu kodiert. Verglichen wird darum mit den **Quell-Metadaten des Bestandsvideos** aus der DB (`src_*`-Felder), nicht mit der kodierten Datei.
+Wichtig: Das Bestandsvideo ist bereits neu kodiert. Verglichen wird darum mit den **Quell-Metadaten des Bestandsvideos** aus der DB (`src_*`-Felder, darunter `src_audio_channels`, `src_audio_bitrate` und `src_video_bitrate`, siehe 8.2), nicht mit der kodierten Datei. Die effektive Qualität (Punkt 4) rechnet mit der Video-Bitrate, wenn sie für beide Videos bekannt ist, sonst mit der Gesamtbitrate. Das Audio-Kriterium (Punkt 5) ist nur dann 0 (unbekannt), wenn die Audiowerte eines der beiden Videos fehlen. Umsetzung: #234 (Catalog) und #235 (Analyzer).
 
 ### 5.8 Duplikat-Workflow in der UI
 
@@ -667,7 +667,10 @@ CREATE TABLE videos (
     sha256_stored     TEXT,
     -- Quelle
     src_container TEXT, src_video_codec TEXT, src_audio_codecs TEXT,
-    src_size_bytes INTEGER, src_bitrate INTEGER,
+    src_size_bytes INTEGER, src_bitrate INTEGER,  -- src_bitrate = Gesamtbitrate
+    src_video_bitrate INTEGER,               -- Gesamtbitrate minus bekannte Audiobitraten; NULL, wenn unbekannt oder <= 0
+    src_audio_channels INTEGER,              -- beste Audiospur: meiste Kanäle, dann höchste Bitrate
+    src_audio_bitrate INTEGER,               -- Bitrate derselben Audiospur
     src_width INTEGER, src_height INTEGER, src_fps REAL,
     src_bit_depth INTEGER, src_hdr TEXT,
     -- Ergebnis
@@ -760,6 +763,8 @@ CREATE TABLE trash (
     restored_at   TEXT
 );
 ```
+
+Die `src_*`-Werte der Tabelle `videos` stammen aus `vp.video.probed`. Die Berechnungsregeln für beste Audiospur und Video-Bitrate liegen gemeinsam in `vp_common::probe` (siehe #234), damit Analyzer, Encoder und Catalog gleich rechnen. Ältere Zeilen bleiben `NULL`, bis ein Rebuild läuft (`vp-catalog rebuild`). Eine eigene JSON-Spalte mit der vollständigen Probe wurde bewusst nicht gewählt: Einzelspalten passen zu den übrigen `src_*`-Feldern und sind filterbar, die vollständige Probe liegt ohnehin im Event-Log.
 
 ### 8.3 Datenmenge
 
