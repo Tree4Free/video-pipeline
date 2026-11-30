@@ -6,10 +6,13 @@
 //! zählen nie als hängend.
 
 use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::Connection;
 use rusqlite::types::Value;
+use tokio_util::sync::CancellationToken;
+use vp_common::config::ConfigWatch;
 use vp_common::generated::{CatalogConfig, CatalogConfigIntermediateState as Cfg, StuckJobsConfig};
 
 use super::videos::{COLUMNS, Video, VideoStatus, map_row};
@@ -81,6 +84,65 @@ impl StuckPolicy {
 impl Default for StuckPolicy {
     fn default() -> Self {
         Self::from_config(&CatalogConfig { stuck_jobs: None })
+    }
+}
+
+/// Current stuck-job rules, updated when the `catalog` config changes.
+///
+/// Readers take one snapshot per request via [`SharedStuckPolicy::get`].
+#[derive(Debug, Clone, Default)]
+pub struct SharedStuckPolicy(Arc<RwLock<Arc<StuckPolicy>>>);
+
+impl SharedStuckPolicy {
+    pub fn new(policy: StuckPolicy) -> Self {
+        Self(Arc::new(RwLock::new(Arc::new(policy))))
+    }
+
+    /// Cheap snapshot of the current rules.
+    pub fn get(&self) -> Arc<StuckPolicy> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set(&self, policy: StuckPolicy) {
+        *self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(policy);
+    }
+
+    /// Rebuilds the rules from a catalog config.
+    pub fn apply_config(&self, cfg: &CatalogConfig) {
+        self.set(StuckPolicy::from_config(cfg));
+    }
+
+    /// Follows the `catalog` config until `shutdown`.
+    pub fn follow(&self, watch: ConfigWatch<CatalogConfig>, shutdown: CancellationToken) {
+        let shared = self.clone();
+        tokio::spawn(async move {
+            let mut rx = watch.subscribe();
+            shared.apply_config(&rx.borrow().value);
+            loop {
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    changed = rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let policy = StuckPolicy::from_config(&rx.borrow_and_update().value);
+                        tracing::info!(
+                            default_timeout_s = policy.default_timeout_s,
+                            ignored = policy.ignored.len(),
+                            "stuck job rules updated"
+                        );
+                        shared.set(policy);
+                    }
+                }
+            }
+            drop(watch);
+        });
     }
 }
 
@@ -169,4 +231,36 @@ pub fn is_stalled(
         |r| r.get(0),
     )?;
     Ok(n > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(v: serde_json::Value) -> CatalogConfig {
+        serde_json::from_value(serde_json::json!({ "stuck_jobs": v })).unwrap()
+    }
+
+    #[test]
+    fn shared_policy_set_get_and_apply_config() {
+        let shared = SharedStuckPolicy::default();
+        assert_eq!(*shared.get(), StuckPolicy::default());
+        let before = shared.get();
+
+        shared.apply_config(&cfg(serde_json::json!({
+            "default_timeout_s": 42,
+            "ignored_states": ["PROBED"],
+            "state_timeouts_s": {"HASHED": 7}
+        })));
+        let now = shared.get();
+        assert_eq!(now.default_timeout_s, 42);
+        assert_eq!(now.ignored, [VideoStatus::Probed]);
+        assert_eq!(now.state_timeouts_s[&VideoStatus::Hashed], 7);
+        // Earlier snapshots stay unchanged.
+        assert_eq!(*before, StuckPolicy::default());
+
+        let other = shared.clone();
+        other.set(StuckPolicy::default());
+        assert_eq!(*shared.get(), StuckPolicy::default());
+    }
 }

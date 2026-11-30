@@ -119,7 +119,7 @@ fn parse_filter(q: &QueryParams, state: &AppState) -> Result<VideoFilter, ApiErr
         stalled: parse_bool(q, "stalled")?.map(|want| StalledFilter {
             want,
             now: Utc::now(),
-            policy: (*state.stuck_policy).clone(),
+            policy: (*state.stuck_policy.get()).clone(),
         }),
         sha256: None,
         sort,
@@ -178,7 +178,7 @@ async fn list(
     let page = PageParams::from_query(&q)?.to_page_request()?;
     let filter = parse_filter(&q, &state)?;
     let policy = filter.stalled.as_ref().map(|s| s.policy.clone());
-    let policy = policy.unwrap_or_else(|| (*state.stuck_policy).clone());
+    let policy = policy.unwrap_or_else(|| (*state.stuck_policy.get()).clone());
     let found = state
         .readers
         .read(move |conn| {
@@ -436,7 +436,7 @@ async fn detail(
     Path(video_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let id = parse_video_id(&video_id)?;
-    let policy = state.stuck_policy.clone();
+    let policy = state.stuck_policy.get();
     let data = state
         .readers
         .read(move |conn| load_detail(conn, id, &policy))

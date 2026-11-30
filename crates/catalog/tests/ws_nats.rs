@@ -63,6 +63,7 @@ async fn nats_event_reaches_the_websocket_client() {
         app.writer.clone(),
         app.naming.clone(),
         app.events.clone(),
+        app.progress.clone(),
         token.clone(),
         None,
     ));

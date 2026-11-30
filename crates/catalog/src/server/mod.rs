@@ -13,7 +13,7 @@ use argon2::password_hash::{PasswordHasher, SaltString};
 use crate::api::auth::{Auth, AuthConfig};
 use crate::api::{self, AppState};
 use crate::db;
-use crate::db::videos::StuckPolicy;
+use crate::db::videos::SharedStuckPolicy;
 use crate::live::progress::LiveProgress;
 use crate::live::services::ServiceRegistry;
 use crate::naming::{Naming, SharedNaming};
@@ -21,7 +21,7 @@ use crate::thumbnails::{FfmpegExtractor, ThumbnailService};
 use config::ServerConfig;
 use tokio_util::sync::CancellationToken;
 use vp_common::config::ConfigWatch;
-use vp_common::generated::SorterConfig;
+use vp_common::generated::{CatalogConfig, SorterConfig};
 use vp_common::nats::query::NatsQueryClient;
 use vp_common::paths::StorageRoot;
 
@@ -90,6 +90,14 @@ pub async fn run(
             shutdown.clone(),
         );
     }
+    // Stuck-job rules: defaults, then `CatalogConfig.stuck_jobs` (live updates).
+    let stuck = SharedStuckPolicy::default();
+    if let Some(js) = &js {
+        stuck.follow(
+            ConfigWatch::<CatalogConfig>::start(js.clone()).await?,
+            shutdown.clone(),
+        );
+    }
     let js_for_backup = js.clone();
     let events = crate::live::events::EventBus::default();
     let state = AppState {
@@ -107,7 +115,7 @@ pub async fn run(
             config.thumb_dir.clone(),
             storage_root,
         )),
-        stuck_policy: Arc::new(StuckPolicy::default()),
+        stuck_policy: stuck,
         recheck: match &nats {
             Some(c) => Arc::new(api::recheck::QueryRecheck(NatsQueryClient::new(
                 c.clone(),
@@ -130,14 +138,15 @@ pub async fn run(
     }
     // Event-Konsum und Projektion (ohne NATS bleibt die HTTP-API nutzbar).
     let consumer = js.map(|js| {
-        let (w, n, e, t) = (
+        let (w, n, e, p, t) = (
             writer.clone(),
             naming.clone(),
             events.clone(),
+            progress.clone(),
             shutdown.clone(),
         );
         tokio::spawn(async move {
-            if let Err(e) = crate::projection::consumer::run(js, w, n, e, t, health).await {
+            if let Err(e) = crate::projection::consumer::run(js, w, n, e, p, t, health).await {
                 tracing::error!(error = %e, "event consumer stopped");
             }
         })
