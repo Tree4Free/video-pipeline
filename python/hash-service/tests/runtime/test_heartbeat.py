@@ -25,6 +25,14 @@ def hb(state: ServiceState):
 
 async def test_status_priority():
     s = ServiceState()
+    assert s.status is Status.starting
+    s.set_degraded("x")
+    s.set_paused(True)
+    assert s.status is Status.starting  # starting beats paused and degraded
+    s.set_stopping()
+    assert s.status is Status.stopping  # stopping beats starting
+    s = ServiceState()
+    s.set_running()
     assert s.status is Status.running
     s.set_degraded("storage weg")
     assert s.status is Status.degraded
@@ -33,6 +41,7 @@ async def test_status_priority():
     s.set_stopping()
     assert s.status is Status.stopping
     s2 = ServiceState()
+    s2.set_running()
     s2.set_paused(True)
     s2.set_paused(False)
     assert s2.status is Status.running and s2.running_event.is_set()
@@ -40,6 +49,7 @@ async def test_status_priority():
 
 async def test_detail_only_when_degraded():
     s = ServiceState()
+    s.set_running()
     s.set_degraded("storage weg")
     assert hb(s).status_detail == "storage weg"
     s.set_paused(True)

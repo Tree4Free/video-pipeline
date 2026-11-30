@@ -139,7 +139,8 @@ Konvention für alle Services (umgesetzt in `common::runtime` und der Python-Lau
 | `VP_NATS_CA_FILE` | CA für TLS | `/etc/nats-tls/ca.pem` |
 | `VP_STORAGE_ROOT` | physische Wurzel der logischen Pfade | `/data` |
 | `VP_INSTANCE` | Host-Teil des Instanznamens (Default: Hostname) | `nas-01` |
-| `RUST_LOG` | Log-Level | `info` |
+| `RUST_LOG` | Log-Level der Rust-Dienste (analyzer, encoder, sorter, catalog) | `info` |
+| `VP_LOG_LEVEL` | Log-Level der Python-Dienste (`hash-worker`, `matcher`; Default `INFO`) | `INFO` |
 
 Catalog zusätzlich: `VP_CATALOG_BIND` (im Container `0.0.0.0:8080`; Freigabe begrenzt Compose auf die LAN-IP), `VP_CATALOG_DB`, `VP_CATALOG_WEB_DIR`, `VP_CATALOG_USER`, `VP_CATALOG_PASSWORD_HASH`, `VP_CATALOG_BACKUP_DIR` (Compose: `/var/lib/vp/backups`), `VP_CATALOG_BACKUP_KEEP` (7), `VP_CATALOG_BACKUP_INTERVAL_H` (24) – Details in [docs/backup.md](../../docs/backup.md).
 

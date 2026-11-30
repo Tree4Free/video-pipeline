@@ -95,6 +95,7 @@ launchctl print $D/com.tree4free.vp.encoder | head   # Status
 launchctl kickstart -k $D/com.tree4free.vp.encoder   # (Neu-)Start nach Änderung von vp.env
 launchctl bootout $D/com.tree4free.vp.encoder        # Stopp
 tail -f ~/Library/Logs/vp/encoder.err.log            # Logs (JSON; VP_LOG_FORMAT=pretty zum Lesen)
+# Log-Level: Encoder liest RUST_LOG, der Hash-Worker (Python) VP_LOG_LEVEL
 ```
 
 Bei Absturz startet launchd den Dienst neu (`KeepAlive`, `ThrottleInterval` 10 s). Der Encoder erscheint in der UI
