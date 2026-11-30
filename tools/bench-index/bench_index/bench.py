@@ -16,7 +16,7 @@ import numpy as np
 from hash_service.matcher import Thresholds
 
 from . import synth
-from .indexes import TYPES, MultiHashIndex
+from .indexes import MatcherIndex, resolve
 
 OOM = "OOM"
 
@@ -64,7 +64,7 @@ def build_case(params: dict[str, Any]) -> dict[str, Any]:
     size, kind, n_queries = int(params["size"]), params["type"], int(params["queries"])
     work = Path(params["work"])
     rng = np.random.default_rng(params["seed"])
-    index = TYPES[kind](**({"capacity": size} if kind == "hash" else {}))
+    index = MatcherIndex(resolve(kind))
     n_videos_est = max(1, size // synth.MEAN_FRAMES_PER_VIDEO)
     stride = max(1, n_videos_est // max(1, n_queries // 2))
     originals: dict[int, tuple[np.ndarray, np.ndarray]] = {}
@@ -76,8 +76,7 @@ def build_case(params: dict[str, Any]) -> dict[str, Any]:
         index.add_video(video_id, codes, qualities)
         build_s += time.perf_counter() - start
         n_videos += 1
-    if isinstance(index, MultiHashIndex):
-        build_s = index.add_seconds  # only `Matcher.add`, without building frame objects
+    build_s = index.add_seconds  # only `Matcher.add_arrays`, without generating the data
     rss, peak = current_rss_bytes(), peak_rss_bytes()
     _save_queries(work / "queries.npz", synth.queries(rng, originals, n_queries))
     start = time.perf_counter()
@@ -98,7 +97,7 @@ def load_case(params: dict[str, Any]) -> dict[str, Any]:
     work = Path(params["work"])
     t = Thresholds()
     start = time.perf_counter()
-    index = TYPES[params["type"]].load(work / "snapshot")
+    index = MatcherIndex.load(work / "snapshot", resolve(params["type"]))
     load_s = time.perf_counter() - start
     rss, peak = current_rss_bytes(), peak_rss_bytes()
     candidate_ms: list[float] = []
@@ -114,10 +113,9 @@ def load_case(params: dict[str, Any]) -> dict[str, Any]:
         else:
             miss_total += 1
             false_pos += bool(found)
-        if isinstance(index, MultiHashIndex):
-            start = time.perf_counter()
-            index.full_query(codes, qualities, t)
-            full_ms.append((time.perf_counter() - start) * 1000)
+        start = time.perf_counter()
+        index.full_query(codes, qualities, t)
+        full_ms.append((time.perf_counter() - start) * 1000)
     out: dict[str, Any] = {
         "load_s": load_s,
         "rss_loaded_bytes": rss,
@@ -176,7 +174,7 @@ def run_in_child(fn: Callable[[dict], dict], params: dict) -> dict[str, Any]:
 
 def run_case(size: int, kind: str, queries: int, seed: int, workdir: Path) -> dict[str, Any]:
     """Build and load for one size and type; returns the merged measurements or a status."""
-    work = workdir / f"{kind}-{size}"
+    work = workdir / f"{kind.replace(':', '_')}-{size}"
     work.mkdir(parents=True, exist_ok=True)
     params = {"size": size, "type": kind, "queries": queries, "seed": seed, "work": str(work)}
     try:

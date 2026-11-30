@@ -12,8 +12,10 @@ FAISS-Index für Hamming-Distanzen und beantwortet Abfragen in zwei Stufen:
 
 Der Radius ist ein reiner Abfrageparameter; geänderte Schwellwerte wirken ohne Neuaufbau.
 
-**Index-Typ:** ``IndexBinaryMultiHash`` (``nhash`` Teil-Hashes zu je ``b`` Bit). Ein Frame wird
-gefunden, wenn mindestens ein Teil-Hash exakt übereinstimmt. Bis zur Distanz ``nhash - 1`` ist das
+**Index-Typ:** austauschbar über :class:`~hash_service.index.IndexSpec` (``multihash`` oder
+``hash``, siehe ``hash_service.index``). Standard ist ``IndexBinaryMultiHash`` (``nhash``
+Teil-Hashes zu je ``b`` Bit). Ein Frame wird gefunden, wenn mindestens ein Teil-Hash exakt
+übereinstimmt. Bis zur Distanz ``nhash - 1`` ist das
 nach dem Schubfachprinzip garantiert, darüber nur wahrscheinlich. Für die Kandidatensuche genügt
 das, weil nur ``candidate_min_hits`` von ``sample_size`` Frames treffen müssen; der vollständige
 Vergleich ist danach exakt (``IndexBinaryFlat``).
@@ -30,9 +32,9 @@ zwei direkt nacheinander eingelieferte Kopien als Duplikat erkannt.
 
 from __future__ import annotations
 
-import io
 import json
 import os
+import shutil
 import tempfile
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -42,12 +44,16 @@ from typing import Literal, Protocol
 import faiss
 import numpy as np
 
-HASH_BITS = 256
-HASH_BYTES = HASH_BITS // 8
+from hash_service import index as index_mod
+from hash_service.index import HASH_BITS, HASH_BYTES, CandidateIndex, IndexSpec
 
 #: Format-Version des Snapshots. Bei inkompatiblen Änderungen erhöhen; ältere Snapshots werden
 #: dann mit :class:`SnapshotError` abgelehnt und der Index aus ``catalog.db`` neu aufgebaut.
-SNAPSHOT_VERSION = 1
+#: v2: Verzeichnis mit ``meta.json`` und einzelnen ``.npy``-Dateien statt npz mit FAISS-Index.
+SNAPSHOT_VERSION = 2
+
+#: Number of frames added to the index per block when loading a snapshot.
+LOAD_BLOCK = 1_000_000
 
 MatchType = Literal["exact", "perceptual", "partial"]
 
@@ -202,13 +208,26 @@ class _GrowableArray:
 class Matcher:
     """Hält den Frame-Hash-Index aller Bestandsvideos und beantwortet Duplikat-Abfragen."""
 
-    def __init__(self, nhash: int = 16, bits_per_hash: int = 16, compact_ratio: float = 0.25):
-        if nhash * bits_per_hash > HASH_BITS:
-            raise ValueError("nhash * bits_per_hash darf 256 nicht überschreiten")
-        self.nhash = nhash
-        self.bits_per_hash = bits_per_hash
+    def __init__(
+        self,
+        index: IndexSpec | None = None,
+        compact_ratio: float = 0.25,
+        *,
+        nhash: int | None = None,
+        bits_per_hash: int | None = None,
+    ):
+        """``nhash``/``bits_per_hash`` are deprecated; they select ``multihash`` like before."""
+        if index is None:
+            index = (
+                IndexSpec("multihash", nhash=nhash or 16, bits_per_hash=bits_per_hash or 16)
+                if nhash is not None or bits_per_hash is not None
+                else IndexSpec.default()
+            )
+        elif nhash is not None or bits_per_hash is not None:
+            raise ValueError("pass either index or nhash/bits_per_hash, not both")
+        self.spec = index
         self.compact_ratio = compact_ratio
-        self._index = faiss.IndexBinaryMultiHash(HASH_BITS, nhash, bits_per_hash)
+        self._index: CandidateIndex = index_mod.build(index)
         # ID-Array: Index-Eintrag (fortlaufend) -> Video-ID, -1 = Tombstone.
         self._labels = _GrowableArray(np.int64)
         self._qualities = _GrowableArray(np.uint8)
@@ -236,7 +255,7 @@ class Matcher:
     @property
     def total_frames(self) -> int:
         """Einträge im FAISS-Index einschließlich Tombstones."""
-        return int(self._index.ntotal)
+        return self._index.ntotal
 
     @property
     def tombstone_ratio(self) -> float:
@@ -304,17 +323,17 @@ class Matcher:
         """Baut den FAISS-Index ohne Tombstones neu auf. Abfrageergebnisse bleiben gleich."""
         if self._dead == 0:
             return
-        storage = faiss.downcast_IndexBinary(self._index.storage)
+        old = self._index
         labels = self._labels.view
         qualities = self._qualities.view
-        index = faiss.IndexBinaryMultiHash(HASH_BITS, self.nhash, self.bits_per_hash)
+        index = index_mod.build(self.spec)
         new_labels = _GrowableArray(np.int64)
         new_qualities = _GrowableArray(np.uint8)
         videos: dict[int, tuple[int, int, str]] = {}
         for video_id, (start, count, sha256) in sorted(self._videos.items(), key=lambda v: v[1]):
-            new_start = int(index.ntotal)
+            new_start = index.ntotal
             if count:
-                index.add(storage.reconstruct_n(start, count))
+                index.add(old.codes(start, count))
                 new_labels.extend(labels[start : start + count])
                 new_qualities.extend(qualities[start : start + count])
             videos[video_id] = (new_start, count, sha256)
@@ -437,7 +456,7 @@ class Matcher:
 
     def _candidate_hits(self, sample: np.ndarray, tolerance: int) -> dict[int, int]:
         """Pro Bestandsvideo: Anzahl Stichproben-Frames mit mindestens einem Treffer."""
-        lims, _, ids = self._index.range_search(sample, tolerance + 1)
+        lims, ids = self._index.range_search(sample, tolerance + 1)
         lims = lims.astype(np.int64)
         labels = self._labels.view
         hits: dict[int, int] = {}
@@ -451,8 +470,7 @@ class Matcher:
         start, count, _ = self._videos[video_id]
         if count == 0:
             return np.empty((0, HASH_BYTES), dtype=np.uint8)
-        storage = faiss.downcast_IndexBinary(self._index.storage)
-        codes = storage.reconstruct_n(start, count)
+        codes = self._index.codes(start, count)
         keep = self._qualities.view[start : start + count] >= quality_tolerance
         return np.ascontiguousarray(codes[keep])
 
@@ -467,53 +485,82 @@ class Matcher:
     # ------------------------------------------------------------------ Snapshot
 
     def save_snapshot(self, path: str | os.PathLike[str]) -> None:
-        """Speichert Index, ID-Array, Qualitäten, SHA-Map, Ausnahmen und Version atomar."""
+        """Writes the snapshot (v2) as a directory with ``meta.json`` and one ``.npy`` per array.
+
+        The directory is written next to ``path`` under a temporary name and then moved into
+        place, so a crash never leaves a half-written snapshot at ``path``. The codes are written
+        in blocks, so saving needs no second full copy of them in RAM.
+        """
         path = Path(path)
         meta = {
             "version": SNAPSHOT_VERSION,
             "revision": self.revision,
-            "nhash": self.nhash,
-            "bits_per_hash": self.bits_per_hash,
+            "index": self.spec.to_dict(),
             "compact_ratio": self.compact_ratio,
             "dead": self._dead,
             "videos": [[v, s, c, h] for v, (s, c, h) in self._videos.items()],
             "exceptions": sorted([a, b] for a, b in self._exceptions),
         }
-        buffer = io.BytesIO()
-        np.savez(
-            buffer,
-            meta=np.frombuffer(json.dumps(meta).encode(), dtype=np.uint8),
-            index=faiss.serialize_index_binary(self._index),
-            labels=self._labels.view,
-            qualities=self._qualities.view,
-        )
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=path.name, suffix=".tmp", dir=path.parent)
+        tmp = Path(tempfile.mkdtemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent))
         try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(buffer.getvalue())
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, path)
+            total = self.total_frames
+            if total:
+                out = np.lib.format.open_memmap(
+                    tmp / "codes.npy", mode="w+", dtype=np.uint8, shape=(total, HASH_BYTES)
+                )
+                for start in range(0, total, LOAD_BLOCK):
+                    count = min(LOAD_BLOCK, total - start)
+                    out[start : start + count] = self._index.codes(start, count)
+                out.flush()
+                del out
+            else:
+                np.save(tmp / "codes.npy", np.empty((0, HASH_BYTES), dtype=np.uint8))
+            np.save(tmp / "labels.npy", self._labels.view)
+            np.save(tmp / "qualities.npy", self._qualities.view)
+            (tmp / "meta.json").write_text(json.dumps(meta))
+            for part in tmp.iterdir():
+                fd = os.open(part, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            old = path.with_name(path.name + ".old")
+            shutil.rmtree(old, ignore_errors=True)
+            if path.exists():
+                path.rename(old)
+            tmp.rename(path)
+            shutil.rmtree(old, ignore_errors=True)
         except BaseException:
-            Path(tmp).unlink(missing_ok=True)
+            shutil.rmtree(tmp, ignore_errors=True)
             raise
 
     @classmethod
-    def load_snapshot(cls, path: str | os.PathLike[str]) -> Matcher:
-        """Lädt einen Snapshot. :class:`SnapshotError`, wenn er fehlt, defekt oder veraltet ist.
+    def load_snapshot(
+        cls, path: str | os.PathLike[str], expected: IndexSpec | None = None
+    ) -> Matcher:
+        """Loads a snapshot directory. :class:`SnapshotError` if missing, corrupt or outdated.
 
-        Jeder Fehler beim Lesen oder Aufbauen wird bewusst in :class:`SnapshotError` übersetzt
-        (u. a. ``zipfile.BadZipFile``, ``EOFError``, ``KeyError``, ``TypeError``), damit der
-        Aufrufer zuverlässig aus ``catalog.db`` neu aufbauen kann.
+        With ``expected``, a snapshot of another index type or parameters is also rejected
+        (the caller then rebuilds from ``catalog.db``). Every read or build error is translated
+        into :class:`SnapshotError` on purpose, so the caller can rebuild reliably.
+
+        ``codes.npy`` is read and added to the new index in blocks of :data:`LOAD_BLOCK` frames,
+        so there is never a second full copy of the codes in RAM. (Blocks are read, not
+        memory-mapped, because mapped pages would count towards the RSS peak.)
         """
+        path = Path(path)
         try:
-            with np.load(Path(path), allow_pickle=False) as data:
-                meta = json.loads(data["meta"].tobytes().decode())
-                if not isinstance(meta, dict) or meta.get("version") != SNAPSHOT_VERSION:
-                    version = meta.get("version") if isinstance(meta, dict) else None
-                    raise SnapshotError(f"Snapshot-Version {version} statt {SNAPSHOT_VERSION}")
-                return cls._from_snapshot(meta, data["index"], data["labels"], data["qualities"])
+            meta = json.loads((path / "meta.json").read_text("utf-8"))
+            if not isinstance(meta, dict) or meta.get("version") != SNAPSHOT_VERSION:
+                version = meta.get("version") if isinstance(meta, dict) else None
+                raise SnapshotError(f"Snapshot-Version {version} statt {SNAPSHOT_VERSION}")
+            spec = IndexSpec.from_dict(meta["index"])
+            if expected is not None and spec != expected:
+                raise SnapshotError(f"Snapshot index {spec} differs from configured {expected}")
+            labels = np.load(path / "labels.npy", allow_pickle=False)
+            qualities = np.load(path / "qualities.npy", allow_pickle=False)
+            return cls._from_snapshot(meta, spec, path / "codes.npy", labels, qualities)
         except SnapshotError:
             raise
         except Exception as exc:  # bewusst breit: jeder Defekt führt zum Neuaufbau
@@ -521,13 +568,36 @@ class Matcher:
 
     @classmethod
     def _from_snapshot(
-        cls, meta: dict, index_bytes: np.ndarray, labels: np.ndarray, qualities: np.ndarray
+        cls,
+        meta: dict,
+        spec: IndexSpec,
+        codes_path: Path,
+        labels: np.ndarray,
+        qualities: np.ndarray,
     ) -> Matcher:
-        index = faiss.deserialize_index_binary(index_bytes)
-        if index.ntotal != len(labels) or len(labels) != len(qualities):
-            raise SnapshotError("Snapshot inkonsistent: Index und ID-Array passen nicht zusammen")
-        matcher = cls(int(meta["nhash"]), int(meta["bits_per_hash"]), float(meta["compact_ratio"]))
-        matcher._index = index
+        matcher = cls(spec, float(meta["compact_ratio"]))
+        with codes_path.open("rb") as fh:
+            version = np.lib.format.read_magic(fh)
+            if version == (1, 0):
+                shape, fortran, dtype = np.lib.format.read_array_header_1_0(fh)
+            else:
+                shape, fortran, dtype = np.lib.format.read_array_header_2_0(fh)
+            if dtype != np.uint8 or fortran or len(shape) != 2 or shape[1] != HASH_BYTES:
+                raise SnapshotError("Snapshot inkonsistent: codes haben falsche Form")
+            total = shape[0]
+            if total != len(labels) or len(labels) != len(qualities):
+                raise SnapshotError(
+                    "Snapshot inkonsistent: Codes und ID-Array passen nicht zusammen"
+                )
+            reserve = getattr(matcher._index, "reserve", None)
+            if reserve is not None:
+                reserve(total)
+            for start in range(0, total, LOAD_BLOCK):
+                count = min(LOAD_BLOCK, total - start)
+                block = np.fromfile(fh, dtype=np.uint8, count=count * HASH_BYTES)
+                if block.size != count * HASH_BYTES:
+                    raise SnapshotError("Snapshot inkonsistent: codes.npy ist abgeschnitten")
+                matcher._index.add(block.reshape(count, HASH_BYTES))
         matcher._labels = _GrowableArray(np.int64, labels)
         matcher._qualities = _GrowableArray(np.uint8, qualities)
         matcher._videos = {int(v): (int(s), int(c), str(h)) for v, s, c, h in meta["videos"]}

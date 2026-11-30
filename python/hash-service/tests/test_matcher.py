@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from hash_service.index import IndexSpec
 from hash_service.matcher import (
     HASH_BYTES,
     SNAPSHOT_VERSION,
@@ -33,6 +34,14 @@ class FrameHash:
 
 
 T = Thresholds()
+
+
+@pytest.fixture(autouse=True, params=["multihash:16x16", "hash:20"])
+def _index_spec(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> IndexSpec:
+    """Runs every test of this module once per index type (`Matcher()` uses the default spec)."""
+    spec = IndexSpec.parse(request.param)
+    monkeypatch.setattr(IndexSpec, "default", classmethod(lambda cls: spec))
+    return spec
 
 
 def random_video(rng: np.random.Generator, n: int, quality: int = 100) -> list[FrameHash]:
@@ -289,7 +298,7 @@ def test_snapshot_roundtrip_gives_identical_results(
     before = [matcher.query(f, s, T, video_id=v) for f, s, v in queries]
     assert any(before)
 
-    path = tmp_path / "state" / "matcher.snapshot"
+    path = tmp_path / "state" / "matcher"
     matcher.save_snapshot(path)
     loaded = Matcher.load_snapshot(path)
 
@@ -298,7 +307,7 @@ def test_snapshot_roundtrip_gives_identical_results(
     assert loaded.total_frames == matcher.total_frames
     assert loaded.revision == matcher.revision
     assert loaded.is_exception(7, 4)
-    assert list(tmp_path.joinpath("state").iterdir()) == [path]  # keine Temp-Datei übrig
+    assert list(tmp_path.joinpath("state").iterdir()) == [path]  # kein Temp-Verzeichnis übrig
 
     # Nach dem Laden weiter inkrementell nutzbar.
     new = random_video(rng, 90)
@@ -307,7 +316,7 @@ def test_snapshot_roundtrip_gives_identical_results(
 
 
 def test_snapshot_of_empty_matcher(tmp_path: Path) -> None:
-    path = tmp_path / "empty.snapshot"
+    path = tmp_path / "empty"
     Matcher().save_snapshot(path)
     loaded = Matcher.load_snapshot(path)
     assert len(loaded) == 0
@@ -316,60 +325,105 @@ def test_snapshot_of_empty_matcher(tmp_path: Path) -> None:
 
 def test_snapshot_errors(tmp_path: Path) -> None:
     with pytest.raises(SnapshotError):
-        Matcher.load_snapshot(tmp_path / "missing.snapshot")
+        Matcher.load_snapshot(tmp_path / "missing")
 
-    broken = tmp_path / "broken.snapshot"
+    broken = tmp_path / "broken"
     broken.write_bytes(b"not a snapshot")
     with pytest.raises(SnapshotError):
         Matcher.load_snapshot(broken)
 
-    old = tmp_path / "old.snapshot"
+    old = tmp_path / "old"
     Matcher().save_snapshot(old)
-    with np.load(old) as data:
-        arrays = dict(data)
-    meta = json.loads(arrays["meta"].tobytes())
-    meta["version"] = SNAPSHOT_VERSION + 1
-    arrays["meta"] = np.frombuffer(json.dumps(meta).encode(), dtype=np.uint8)
-    with old.open("wb") as fh:
-        np.savez(fh, **arrays)
+    _rewrite_meta(old, version=SNAPSHOT_VERSION + 1)
+    with pytest.raises(SnapshotError, match="Version"):
+        Matcher.load_snapshot(old)
+    _rewrite_meta(old, version=1)  # v1 snapshots are outdated, too
     with pytest.raises(SnapshotError, match="Version"):
         Matcher.load_snapshot(old)
 
 
-def _rewrite_snapshot(path: Path, **changes: object) -> None:
-    with np.load(path) as data:
-        arrays = dict(data)
-    meta = json.loads(arrays["meta"].tobytes())
+def test_snapshot_with_other_index_spec_is_rejected(tmp_path: Path, _index_spec: IndexSpec) -> None:
+    path = tmp_path / "matcher"
+    matcher = Matcher()
+    matcher.add(1, random_video(np.random.default_rng(5), 50), sha(1))
+    matcher.save_snapshot(path)
+    assert Matcher.load_snapshot(path, _index_spec).spec == _index_spec
+    assert Matcher.load_snapshot(path).spec == _index_spec
+    other = IndexSpec.parse("hash:20" if _index_spec.kind == "multihash" else "multihash:16x16")
+    with pytest.raises(SnapshotError, match="differs"):
+        Matcher.load_snapshot(path, other)
+
+
+def test_snapshot_overwrite_replaces_directory_atomically(tmp_path: Path) -> None:
+    path = tmp_path / "state" / "matcher"
+    matcher = Matcher()
+    matcher.add(1, random_video(np.random.default_rng(5), 30), sha(1))
+    matcher.save_snapshot(path)
+    matcher.add(2, random_video(np.random.default_rng(6), 30), sha(2))
+    matcher.save_snapshot(path)
+    assert [p.name for p in path.parent.iterdir()] == ["matcher"]
+    assert len(Matcher.load_snapshot(path)) == 2
+
+
+def test_load_adds_codes_in_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rng: np.random.Generator
+) -> None:
+    import hash_service.matcher as matcher_mod
+
+    matcher = Matcher()
+    videos = {i: random_video(rng, 50) for i in range(1, 5)}
+    for i, frames in videos.items():
+        matcher.add(i, frames, sha(i))
+    matcher.save_snapshot(tmp_path / "m")
+    monkeypatch.setattr(matcher_mod, "LOAD_BLOCK", 64)
+    loaded = Matcher.load_snapshot(tmp_path / "m")
+    assert loaded.total_frames == 200
+    query = reencode(rng, videos[3])
+    assert [m.existing_id for m in loaded.query(query, sha(9), T)] == [3]
+
+
+def _rewrite_meta(path: Path, **changes: object) -> None:
+    meta = json.loads((path / "meta.json").read_text())
     for key, value in changes.items():
         if value is None:
             meta.pop(key)
         else:
             meta[key] = value
-    arrays["meta"] = np.frombuffer(json.dumps(meta).encode(), dtype=np.uint8)
-    with path.open("wb") as fh:
-        np.savez(fh, **arrays)
+    (path / "meta.json").write_text(json.dumps(meta))
 
 
-def _filled_snapshot(path: Path) -> bytes:
+def _filled_snapshot(path: Path) -> None:
     matcher = Matcher()
     matcher.add(1, random_video(np.random.default_rng(5), 50), sha(1))
     matcher.save_snapshot(path)
-    return path.read_bytes()
 
 
 @pytest.mark.parametrize(
-    "corrupt",
-    [
-        pytest.param(lambda raw: raw[: len(raw) // 2], id="truncated"),  # zipfile.BadZipFile
-        pytest.param(lambda raw: b"", id="empty"),  # EOFError
-        pytest.param(lambda raw: b"PK\x03\x04" + b"\x00" * 64, id="foreign-zip"),
-    ],
+    "part",
+    ["meta.json", "codes.npy", "labels.npy", "qualities.npy"],
 )
-def test_corrupt_snapshot_raises_snapshot_error(tmp_path: Path, corrupt) -> None:
-    path = tmp_path / "matcher.snapshot"
-    raw = _filled_snapshot(path)
-    path.write_bytes(corrupt(raw))
+@pytest.mark.parametrize("damage", ["truncated", "empty", "missing"])
+def test_damaged_snapshot_part_raises_snapshot_error(
+    tmp_path: Path, part: str, damage: str
+) -> None:
+    path = tmp_path / "matcher"
+    _filled_snapshot(path)
+    target = path / part
+    if damage == "missing":
+        target.unlink()
+    elif damage == "empty":
+        target.write_bytes(b"")
+    else:
+        target.write_bytes(target.read_bytes()[: target.stat().st_size // 2])
     with pytest.raises(SnapshotError):
+        Matcher.load_snapshot(path)
+
+
+def test_snapshot_with_inconsistent_arrays_raises_snapshot_error(tmp_path: Path) -> None:
+    path = tmp_path / "matcher"
+    _filled_snapshot(path)
+    np.save(path / "labels.npy", np.zeros(3, dtype=np.int64))
+    with pytest.raises(SnapshotError, match="inkonsistent"):
         Matcher.load_snapshot(path)
 
 
@@ -377,15 +431,16 @@ def test_corrupt_snapshot_raises_snapshot_error(tmp_path: Path, corrupt) -> None
     "changes",
     [
         pytest.param({"videos": None}, id="missing-key"),
-        pytest.param({"nhash": None}, id="missing-nhash"),
+        pytest.param({"index": None}, id="missing-index"),
+        pytest.param({"index": {"kind": "bogus"}}, id="bad-index"),
         pytest.param({"videos": 5}, id="wrong-type"),
         pytest.param({"exceptions": [[1]]}, id="bad-pair"),
     ],
 )
 def test_snapshot_with_bad_metadata_raises_snapshot_error(tmp_path: Path, changes) -> None:
-    path = tmp_path / "matcher.snapshot"
+    path = tmp_path / "matcher"
     _filled_snapshot(path)
-    _rewrite_snapshot(path, **changes)
+    _rewrite_meta(path, **changes)
     with pytest.raises(SnapshotError):
         Matcher.load_snapshot(path)
 
@@ -408,7 +463,7 @@ def test_threshold_validation() -> None:
     with pytest.raises(ValueError):
         Thresholds(candidate_min_hits=0)
     with pytest.raises(ValueError):
-        Matcher(nhash=17, bits_per_hash=16)
+        Matcher(nhash=17, bits_per_hash=16)  # deprecated kwargs still validated
 
 
 def test_query_indexed_equals_query_at_ingest_and_is_read_only(rng: np.random.Generator) -> None:
@@ -471,7 +526,8 @@ def test_add_arrays_equals_add(rng: np.random.Generator, tmp_path: Path) -> None
     assert a.query(probe, sha(9), T) == b.query(probe, sha(9), T)
     a.save_snapshot(tmp_path / "a")
     b.save_snapshot(tmp_path / "b")
-    assert (tmp_path / "a").read_bytes() == (tmp_path / "b").read_bytes()
+    for part in ("meta.json", "codes.npy", "labels.npy", "qualities.npy"):
+        assert (tmp_path / "a" / part).read_bytes() == (tmp_path / "b" / part).read_bytes()
 
 
 def test_add_arrays_idempotent_and_replaces(rng: np.random.Generator) -> None:

@@ -8,6 +8,7 @@ import numpy as np
 
 from hash_service import snapshot
 from hash_service.idmap import IdMap
+from hash_service.index import IndexSpec
 from hash_service.matcher import Matcher, Thresholds
 from hash_service.types import FrameHash
 
@@ -49,7 +50,7 @@ def test_no_part_files_left(tmp_path: Path) -> None:
     m, ids = build()
     snapshot.save(tmp_path, m, ids)
     snapshot.save(tmp_path, m, ids)
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["idmap.json", "matcher.snapshot"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["idmap.json", "matcher"]
 
 
 def test_missing_returns_none(tmp_path: Path) -> None:
@@ -63,7 +64,7 @@ def test_missing_returns_none(tmp_path: Path) -> None:
 def test_corrupt_files_return_none(tmp_path: Path) -> None:
     m, ids = build()
     snapshot.save(tmp_path, m, ids)
-    (tmp_path / "matcher.snapshot").write_bytes(b"garbage")
+    (tmp_path / "matcher" / "codes.npy").write_bytes(b"garbage")
     assert snapshot.load(tmp_path) is None
     snapshot.save(tmp_path, m, ids)
     (tmp_path / "idmap.json").write_text("{not json")
@@ -85,3 +86,32 @@ def test_idmap_missing_indexed_video_returns_none(tmp_path: Path) -> None:
     m, ids = build()
     snapshot.save(tmp_path, m, IdMap())
     assert snapshot.load(tmp_path) is None
+
+
+def test_v1_snapshot_file_is_outdated_and_removed_on_save(tmp_path: Path) -> None:
+    m, ids = build()
+    (tmp_path / "matcher.snapshot").write_bytes(b"PK v1 npz")
+    (tmp_path / "idmap.json").write_text("{}")
+    assert snapshot.load(tmp_path) is None  # no matcher/ directory: rebuild
+    snapshot.save(tmp_path, m, ids)
+    assert not (tmp_path / "matcher.snapshot").exists()
+    assert snapshot.load(tmp_path) is not None
+
+
+def test_index_spec_mismatch_returns_none(tmp_path: Path) -> None:
+    m, ids = build()
+    snapshot.save(tmp_path, m, ids)
+    assert snapshot.load(tmp_path, IndexSpec.default()) is not None
+    assert snapshot.load(tmp_path, IndexSpec.parse("hash:20")) is None
+    assert snapshot.load(tmp_path, IndexSpec.parse("multihash:8x24")) is None
+
+
+def test_hash_index_snapshot_roundtrip(tmp_path: Path) -> None:
+    spec = IndexSpec.parse("hash:20")
+    m, ids = Matcher(spec), IdMap()
+    m.add(ids.intern(A), frames(1), "a" * 64)
+    snapshot.save(tmp_path, m, ids)
+    loaded = snapshot.load(tmp_path, spec)
+    assert loaded is not None
+    assert loaded[0].spec == spec
+    assert loaded[0].query(frames(1), "b" * 64, T)[0].existing_id == ids.get(A)

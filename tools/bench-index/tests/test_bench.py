@@ -18,7 +18,8 @@ def test_smoke_run(tmp_path: Path) -> None:
             assert key in case
     # Plausibility: disturbed copies are found as candidates.
     assert by_type["multihash"]["hit_rate"] >= 0.95
-    assert "full_query_ms" in by_type["multihash"]
+    assert by_type["hash"]["hit_rate"] >= 0.95
+    assert "full_query_ms" in by_type["multihash"] and "full_query_ms" in by_type["hash"]
     md = (tmp_path / "out" / "report.md").read_text()
     assert "multihash" in md and "hash |" in md
 

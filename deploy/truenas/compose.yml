@@ -159,6 +159,9 @@ services:
       <<: *vp-env
       VP_NATS_USER: matcher
       VP_NATS_PASSWORD: ${VP_NATS_MATCHER_CLIENT_PASSWORD:?}
+      # Index type of the matcher (default multihash:16x16; alternative hash:20). Changing it
+      # means a rebuild from the catalog at the next start (docs/operations.md 6.5).
+      # VP_MATCHER_INDEX: ${VP_MATCHER_INDEX:-multihash:16x16}
     volumes:
       - ${VP_APPS_DATASET:?}/matcher:/state
       - *vp-tls

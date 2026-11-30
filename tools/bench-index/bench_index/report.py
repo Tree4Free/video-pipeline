@@ -59,9 +59,9 @@ def render(results: dict[str, Any]) -> str:
         lines.append("| " + " | ".join(cells) + " |")
     lines += [
         "",
-        "Build time = `Matcher.add` / `IndexBinaryHash.add` only (no generation). RSS after load "
-        "is measured in a fresh process. `Full query` exists only for `multihash` (real matcher "
-        "query incl. exact comparison); `Candidates` is the FAISS candidate stage of both types.",
+        "Build time = `Matcher.add_arrays` only (no generation). RSS after load "
+        "is measured in a fresh process. `Full query` is the real matcher "
+        "query incl. exact comparison; `Candidates` is the FAISS candidate stage.",
         "",
     ]
     return "\n".join(lines)

@@ -323,19 +323,19 @@ Zusätzlich gespeichert werden die Detailmeldung (z. B. stderr-Auszug), der Serv
 
 Ein Brute-Force-Vergleich jedes neuen Frames gegen Millionen Hashes ist auf dem N95 zu langsam; ein Index ist nötig.
 
-**RAM-Budget auf dem NAS (8 GB):** TrueNAS und der ZFS-Cache (ARC) brauchen ihren Anteil (siehe 11.1). Die Rust-Services, NATS und die Web-UI liegen zusammen bei wenigen hundert MB. Für den Matcher werden **1,5 GB** als Obergrenze eingeplant (Docker-Memory-Limit), damit der Index auch bei 20.000 Videos Platz hat; ein Hash-Worker auf dem NAS bekommt 512 MB. Die tatsächliche Größe wird in M3 gemessen.
+**RAM-Budget auf dem NAS (8 GB):** TrueNAS und der ZFS-Cache (ARC) brauchen ihren Anteil (siehe 11.1). Die Rust-Services, NATS und die Web-UI liegen zusammen bei wenigen hundert MB. Für den Matcher werden **1,5 GB** als Obergrenze eingeplant (Docker-Memory-Limit), damit der Index auch bei 20.000 Videos Platz hat; ein Hash-Worker auf dem NAS bekommt 512 MB. Die tatsächliche Größe wird in M3 gemessen; die bisherigen Messwerte stehen in [`docs/measurements/index.md`](measurements/index.md). Mit den Standardparametern von `IndexBinaryMultiHash` (16 × 16 Bit) wird das Budget überschritten, `IndexBinaryHash` (20 Bit) bleibt darin; welcher Index Standard wird, entscheidet #29 mit den N95-Werten.
 
 **Zweistufige Suche:**
 
-1. **Kandidatensuche über FAISS:** Alle Frame-Hashes liegen in einem binären FAISS-Index für Hamming-Distanzen (`IndexBinaryMultiHash` oder `IndexBinaryHash`, beide für Bereichssuche mit kleinem Radius gebaut). Für das neue Video wird eine Stichprobe von Frames (z. B. 64 gleichmäßig verteilt) abgefragt. Jeder Treffer innerhalb `distance_tolerance` liefert eine Video-ID; Videos mit genügend Treffern werden Kandidaten.
+1. **Kandidatensuche über FAISS:** Alle Frame-Hashes liegen in einem binären FAISS-Index für Hamming-Distanzen (`IndexBinaryMultiHash` oder `IndexBinaryHash`, beide für Bereichssuche mit kleinem Radius gebaut). Der Index-Typ ist austauschbar und wird über die Umgebungsvariable `VP_MATCHER_INDEX` des Matchers gewählt (`multihash:16x16`, Vorgabe, oder `hash:20`); das ist eine Deploy-Entscheidung, die am Snapshot hängt: Ein Typwechsel führt zum Neuaufbau aus `catalog.db`. Für das neue Video wird eine Stichprobe von Frames (z. B. 64 gleichmäßig verteilt) abgefragt. Jeder Treffer innerhalb `distance_tolerance` liefert eine Video-ID; Videos mit genügend Treffern werden Kandidaten.
 2. **Vollständiger vPDQ-Vergleich** nur gegen diese wenigen Kandidaten. Er liefert die Prozentwerte, wie viel vom neuen Video im alten enthalten ist und umgekehrt.
 
 **Weitere Eigenschaften:**
 - Der Radius ist ein Parameter der Abfrage. Schwellwerte lassen sich darum **in der UI ändern, ohne den Index neu aufzubauen**.
-- Neue Videos werden inkrementell hinzugefügt. Der Index wird periodisch und beim Herunterfahren als Snapshot gespeichert und beim Start geladen bzw. aus `catalog.db` neu aufgebaut, falls der Snapshot fehlt oder veraltet ist.
+- Neue Videos werden inkrementell hinzugefügt. Der Index wird periodisch und beim Herunterfahren als Snapshot gespeichert und beim Start geladen bzw. aus `catalog.db` neu aufgebaut, falls der Snapshot fehlt, veraltet ist oder zu einem anderen Index-Typ gehört. Das Snapshot-Format (v2) besteht aus einzelnen `.npy`-Dateien; beim Laden wird `codes.npy` blockweise gelesen und in den Index eingefügt, damit keine Speicherspitze durch eine zweite vollständige Kopie entsteht.
 - Für die Zuordnung Index-Eintrag → Video gibt es ein Array mit fortlaufenden IDs.
 - **Nebenläufigkeit:** Das Matching läuft in einem einzigen Worker der Reihe nach. Ein Video wird in den Index aufgenommen, bevor das nächste geprüft wird. So werden auch zwei gleichzeitig eingelieferte Kopien als Duplikat erkannt.
-- **Speicherbedarf:** Der Index braucht ein Mehrfaches der reinen Hashdaten, bei 10.000 Videos also voraussichtlich unter 1 GB. Wird das Budget knapp, helfen eine geringere Abtastrate (z. B. 1 Hash alle 2 s) oder eine stärkere Frame-Ausdünnung. Beides lässt sich nur mit einem Neu-Hashing aller Videos ändern; darum wird es vor dem Erstbestand festgelegt.
+- **Speicherbedarf:** Der Index braucht ein Mehrfaches der reinen Hashdaten, bei 10.000 Videos mit `IndexBinaryMultiHash` (16 × 16) laut Messung (#28) aber ≈ 1,2 GB statt der ursprünglich angenommenen unter 1 GB; `IndexBinaryHash` (20 Bit) liegt bei ≈ 0,4 GB (Details und Vorbehalte in `docs/measurements/index.md`, Entscheidung in #29). Wird das Budget knapp, helfen eine geringere Abtastrate (z. B. 1 Hash alle 2 s) oder eine stärkere Frame-Ausdünnung. Beides lässt sich nur mit einem Neu-Hashing aller Videos ändern; darum wird es vor dem Erstbestand festgelegt.
 
 ### 5.5 Schwellwerte (über die UI einstellbar)
 
@@ -835,7 +835,7 @@ services:
   - ZFS-Snapshots von `apps/vp` ergänzen das tägliche SQLite-Backup.
 - **Berechtigungen:** Die Container laufen mit einer festen UID/GID, die auf beiden Datasets Schreibrechte hat. Der SMB-Benutzer des Mac bekommt dieselben Rechte auf `videos`, damit Dateien, die der Mac schreibt, für die Container lesbar bleiben.
 - **RAM und ZFS-Cache:** ZFS nutzt freien RAM als Lesecache (ARC) und gibt ihn bei Bedarf wieder frei. Bei nur 8 GB kann das unter Last trotzdem knapp werden. Darum:
-  - feste Memory-Limits für alle Container (Matcher 1,5 GB, Hash-Worker 512 MB, Rust-Services je 128–256 MB, NATS 256 MB),
+  - feste Memory-Limits für alle Container (Matcher 1,5 GB – ob der Index damit auskommt, hängt vom Index-Typ ab, siehe 5.4 und #29 –, Hash-Worker 512 MB, Rust-Services je 128–256 MB, NATS 256 MB),
   - Speicherverbrauch in M7 unter Volllast beobachten,
   - nur wenn Container durch Speichermangel beendet werden: den ARC über ein Init-Skript begrenzen (`zfs_arc_max`, z. B. auf 3 GB).
 - **Updates:** TrueNAS-Updates können den Kernel und damit die GPU-Treiber ändern. Nach jedem Update den Quick-Sync-Test (`vainfo`) wiederholen.

@@ -30,6 +30,7 @@ from pathlib import Path
 from hash_service import rebuild, snapshot
 from hash_service.chunks import ChunkAssembler
 from hash_service.idmap import IdMap
+from hash_service.index import IndexSpec
 from hash_service.lock import DEFAULT_STATE_DIR
 from hash_service.matcher import Match, Matcher, Thresholds
 from hash_service.models import (
@@ -265,6 +266,20 @@ def snapshot_interval_s(env: Mapping[str, str]) -> float:
     return v if v > 0 else DEFAULT_SNAPSHOT_INTERVAL_S
 
 
+def matcher_index_spec(env: Mapping[str, str]) -> IndexSpec:
+    """Index type from `VP_MATCHER_INDEX` (default `multihash:16x16`); invalid values are fatal.
+
+    The type is bound to the snapshot: changing it means a rebuild at the next start.
+    """
+    raw = (env.get("VP_MATCHER_INDEX") or "").strip()
+    if not raw:
+        return IndexSpec.default()
+    try:
+        return IndexSpec.parse(raw)
+    except ValueError as exc:
+        raise ValueError(f"VP_MATCHER_INDEX: {exc}") from exc
+
+
 async def _snapshot_loop(
     service: MatcherService, state_dir: Path, interval_s: float, stop: asyncio.Event
 ) -> None:
@@ -294,18 +309,21 @@ async def run_matcher(
     state_dir = state_dir or Path(env.get("VP_STATE_DIR") or DEFAULT_STATE_DIR)
     hs_watch = await ConfigWatch.start(rt.js)
     an_watch = await ConfigWatch.start(rt.js, key="analyzer", model=AnalyzerConfig)
+    spec = matcher_index_spec(env)
     service = MatcherService(
-        rt.publisher, lambda: thresholds(hs_watch.current().value, an_watch.current().value)
+        rt.publisher,
+        lambda: thresholds(hs_watch.current().value, an_watch.current().value),
+        matcher=Matcher(spec),
     )
     saver: asyncio.Task[None] | None = None
     ready = False
     try:
         rt.state.set_degraded(DEGRADED_REBUILD)
-        loaded = await asyncio.to_thread(snapshot.load, state_dir)
+        loaded = await asyncio.to_thread(snapshot.load, state_dir, spec)
         if loaded is not None:
             service.matcher, service.ids = loaded
             service._saved_revision = loaded[0].revision
-            logger.info("snapshot loaded", extra={"index_size": len(loaded[0])})
+            logger.info("snapshot loaded", extra={"index_size": len(loaded[0]), "index": str(spec)})
         stats = await rebuild.reconcile(service.matcher, service.ids, rt.nc, rt.stop)
         if stats is None:  # stopped while waiting for the catalog
             return

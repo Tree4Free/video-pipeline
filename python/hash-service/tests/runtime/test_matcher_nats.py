@@ -140,10 +140,9 @@ async def test_restart_keeps_index(nats_server, tmp_path: Path, keep_snapshot: b
         await pub.publish(request(first, f"work/{first}/original.mp4"), EventContext.origin())
         await wait_for(1)
         await stop(mrt, mtask)  # writes the final snapshot
-        assert (state / "matcher.snapshot").exists() and (state / "idmap.json").exists()
+        assert (state / "matcher" / "meta.json").exists() and (state / "idmap.json").exists()
         if not keep_snapshot:
-            for f in state.glob("*.snapshot"):
-                f.unlink()
+            shutil.rmtree(state / "matcher")
         mrt, mtask = await start(nats_server, "matcher", root, run_matcher, state_dir=state)
         await pub.publish(request(second, f"work/{second}/original.mp4"), EventContext.origin())
         await wait_for(2)

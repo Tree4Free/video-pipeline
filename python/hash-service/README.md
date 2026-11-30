@@ -33,5 +33,6 @@ Die Integrationstests (Marker `nats`) starten einen echten `nats-server` (`NATS_
 
 ## Matcher: Snapshot und Neuaufbau
 
-- Snapshot (`matcher.snapshot` + `idmap.json`) liegt in `VP_STATE_DIR` (Standard `/state`), wird alle `VP_MATCHER_SNAPSHOT_INTERVAL_S` Sekunden (Standard 300, nur bei Änderung) und beim Shutdown geschrieben (atomar über `.part`/Rename).
+- Snapshot (Verzeichnis `matcher/` mit `meta.json` und `.npy`-Dateien, Format v2, + `idmap.json`) liegt in `VP_STATE_DIR` (Standard `/state`), wird alle `VP_MATCHER_SNAPSHOT_INTERVAL_S` Sekunden (Standard 300, nur bei Änderung) und beim Shutdown geschrieben (atomar über temporäres Verzeichnis und Rename). Beim Laden wird `codes.npy` blockweise gelesen und in den Index eingefügt, damit keine zweite vollständige Kopie im RAM entsteht. Ein v1-Snapshot (`matcher.snapshot`) gilt als veraltet und führt zum Neuaufbau.
+- Indextyp: `VP_MATCHER_INDEX` (Standard `multihash:16x16`, Alternative `hash:20`, siehe `hash_service.index`). Weicht der Snapshot vom konfigurierten Typ ab, wird neu aufgebaut. Ungültige Werte brechen den Start ab.
 - Beim Start wird der Snapshot geladen und **immer** mit dem Catalog abgeglichen (`vp.catalog.hashes.export`, seitenweise). Fehlender oder defekter Snapshot = vollständiger Neuaufbau. Bis dahin meldet der Heartbeat `degraded`, und `vp.video.hashed` wird nicht verarbeitet.
