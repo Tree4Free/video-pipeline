@@ -40,6 +40,7 @@ steps:
       -map 0:s:1 \
       -c copy /var/lib/vp/encoder/01JABCDEF/out.s1.mks
 warnings:
+  - ATTACHMENTS_DISCARDED: Anhänge (z. B. Schriften) verworfen (1)
   - AUDIO_TRANSCODED: Audiospur 1 von dts nach aac umgewandelt
   - IMAGE_SUBTITLE_SIDECAR: Bild-Untertitel 1 (hdmv_pgs_subtitle) als Begleitdatei /var/lib/vp/encoder/01JABCDEF/out.s1.mks abgelegt
 requirements: tools=["ffmpeg"] ffmpeg_encoders={"aac", "libx265", "mov_text"}

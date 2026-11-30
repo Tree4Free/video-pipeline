@@ -29,6 +29,7 @@ steps:
       -c:s:0 mov_text \
       -movflags +faststart /var/lib/vp/encoder/01JABCDEF/out.mp4
 warnings:
+  - ATTACHMENTS_DISCARDED: Anhänge (z. B. Schriften) verworfen (1)
   - AUDIO_TRANSCODED: Audiospur 1 von dts nach aac umgewandelt
   - IMAGE_SUBTITLE_DISCARDED: Bild-Untertitel 1 (hdmv_pgs_subtitle) verworfen
 requirements: tools=["ffmpeg"] ffmpeg_encoders={"aac", "hevc_videotoolbox", "mov_text"}
