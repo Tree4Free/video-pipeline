@@ -95,7 +95,22 @@ Existiert der Bucket nicht, zuerst `nats kv add vp-config` bzw. den Init-Schritt
    `sorter.json` ist der Eintrag `sorter` aus `vp-config-<ts>.json` (`jq .sorter vp-config-<ts>.json > sorter.json`). Er bestimmt die Alias-Schlüssel; ohne die Angabe gelten die Sorter-Vorgaben.
 3. `docker compose start catalog`.
 
-**Ohne jede Sicherung:** Der Catalog nutzt einen dauerhaften Consumer auf `VP_EVENTS` mit `deliver_policy: all`. Das Anlegen einer neuen, leeren DB spielt die Historie also nicht von selbst ein, weil der Consumer in NATS seinen Fortschritt behält. Ein Neuaufbau aus dem Stream müsste den Consumer des Catalog (Name aus `nats consumer ls VP_EVENTS`) zurücksetzen; dieser Weg ist **nicht getestet und nicht automatisiert**. Er ist bis zur Klärung eine bekannte Lücke (Folge-Issue). Er funktioniert außerdem nur, solange der Stream die Historie noch hält (siehe Abschnitt 2).
+**Ohne jede Sicherung (d):** `vp-catalog replay` baut eine **leere** `catalog.db` aus dem Stream `VP_EVENTS` auf. Der Lauf nutzt einen eigenen, kurzlebigen Consumer `catalog-replay` (ab Sequenz 1, nur der Catalog darf ihn anlegen und löschen) und dieselbe Projektion wie der Betrieb. Der Betriebs-Consumer `catalog-all` bleibt unberührt: Er liefert danach ab seiner alten Position nach, und was schon eingespielt ist, erkennt die Projektion an der Event-ID als Duplikat.
+
+1. `docker compose stop catalog`
+2. Alte oder defekte DB beiseitelegen (umbenennen, **nicht löschen**): `mv catalog.db catalog.db.alt` samt `-wal`/`-shm`. Der Aufruf bricht mit Exit-Code 2 ab, wenn die Tabelle `events` schon Zeilen enthält.
+3. ```sh
+   docker compose run --rm catalog replay            # ggf. mit --sorter-config /pfad/sorter.json
+   ```
+   - Alias-Schlüssel richten sich nach den Sorter-Regeln: `--sorter-config`, sonst der Eintrag `sorter` im KV-Bucket `vp-config`, sonst die Vorgaben (steht im Log).
+   - Ist der Stream durch `max_bytes` schon gekürzt (er beginnt nicht bei Sequenz 1, siehe Abschnitt 2), bricht der Lauf mit „history incomplete“ ab. Mit `--allow-partial` wird nur das Vorhandene eingespielt; ältere Videos fehlen dann.
+   - `--batch <n>` (Vorgabe 500) bestimmt Nachrichten je Abruf und Transaktion.
+   - Das Log zeigt alle 5 s den Fortschritt; am Ende steht eine Zusammenfassung (Events, Videos, Sequenzen, Dauer).
+   - Bricht ein Lauf ab (Exit-Code 1, Meldung mit Event-ID und Sequenz), die halb gefüllte DB wegräumen und von vorn beginnen. Ein übrig gebliebener Consumer `catalog-replay` wird beim nächsten Lauf ersetzt oder verfällt nach 10 Minuten.
+4. `docker compose start catalog`
+5. Prüfen: Videoanzahl in der UI bzw. `GET /api/v1/dashboard` mit dem Stand vor dem Verlust vergleichen.
+
+**Grenzen:** Thumbnails und Sicherungen sind nicht betroffen (Thumbnails entstehen bei Bedarf neu). Der Versionsverlauf der Einstellungen (`config_revisions`) wird **nicht** wiederhergestellt, weil `vp.config.changed` keine Werte enthält; die Einstellungen selbst liegen im KV-Bucket `vp-config`. Die Dauer bei sehr großen Streams (bis 10 GiB) ist noch nicht gemessen.
 
 ## 4. Protokoll des Restore-Tests
 

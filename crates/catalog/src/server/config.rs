@@ -30,6 +30,20 @@ pub enum Command {
         #[arg(long)]
         sorter_config: Option<PathBuf>,
     },
+    /// Rebuilds an **empty** database from the NATS stream `VP_EVENTS` (own consumer
+    /// `catalog-replay`). Stop the catalog first. NATS settings as for the service (`VP_NATS_*`).
+    Replay {
+        /// JSON file with the `sorter` config. Default: the `sorter` key in the KV bucket
+        /// `vp-config`, otherwise the sorter defaults.
+        #[arg(long)]
+        sorter_config: Option<PathBuf>,
+        /// Replay even if the stream no longer starts at sequence 1 (history incomplete).
+        #[arg(long)]
+        allow_partial: bool,
+        /// Messages per fetch and per database transaction.
+        #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(u32).range(1..=10_000))]
+        batch: u32,
+    },
     /// Writes a one-off online backup of `catalog.db` to `--out` (no NATS needed).
     Backup {
         /// Target directory; receives `catalog-<timestamp>.db`.
