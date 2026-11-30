@@ -150,11 +150,21 @@ class ServiceRuntime:
                     self.started_at,
                     self.interval_s,
                     self.state,
+                    failure_message="last heartbeat failed",
                 ),
                 name="heartbeat-last",
             )
             self._bg.add(t)
-            t.add_done_callback(self._bg.discard)
+            t.add_done_callback(self._on_last_heartbeat_done)
+
+    def _on_last_heartbeat_done(self, task: asyncio.Task[None]) -> None:
+        """Observes the best-effort last heartbeat; only logs, never changes the service state."""
+        self._bg.discard(task)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.warning("last heartbeat failed", extra={"error": repr(exc)})
 
     async def run_until_stopped(self) -> None:
         """Wartet auf `stop`, sendet den letzten Heartbeat (`stopping`) und schließt sauber."""

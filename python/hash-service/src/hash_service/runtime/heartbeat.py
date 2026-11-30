@@ -109,9 +109,11 @@ async def send_heartbeat(
     started_at: datetime,
     interval_s: float,
     state: ServiceState,
+    *,
+    failure_message: str = "heartbeat failed",
 ) -> None:
     try:
         hb = build_heartbeat(service, publisher.source, version, started_at, interval_s, state)
         await publisher.publish(hb, EventContext.origin())
     except Exception as e:  # noqa: BLE001
-        logger.warning("heartbeat failed", extra={"error": str(e)})
+        logger.warning(failure_message, extra={"error": str(e)})
