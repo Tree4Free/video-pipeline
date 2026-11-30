@@ -55,3 +55,23 @@ def test_queries_split() -> None:
     assert [q[0] for q in qs].count(-1) == 5
     vid, codes, _ = qs[0]
     assert len(codes) < len(originals[vid][0])  # frames dropped
+
+
+def test_long_queries() -> None:
+    def make(seed: int):
+        rng = np.random.default_rng(seed)
+        originals = {i: synth.video_frames(rng, 300) for i in range(1, 11)}
+        return originals, synth.long_queries(rng, originals, 10, 1000)
+
+    originals, qs = make(5)
+    assert len(qs) == 10 and [q[0] for q in qs].count(-1) == 5
+    for vid, codes, qualities in qs:
+        assert len(codes) == len(qualities) == 1000
+        if vid < 0:
+            continue
+        # The excerpt (at most a tenth) is in there: many frames are close to the original.
+        orig = originals[vid][0]
+        d = np.unpackbits(codes[:, None, :] ^ orig[None, :, :], axis=2).sum(axis=2)
+        assert 50 <= (d.min(axis=1) <= 6).sum() <= 100
+    again = make(5)[1]
+    assert all(a[1].tobytes() == b[1].tobytes() for a, b in zip(qs, again, strict=True))

@@ -87,6 +87,38 @@ RSS in MB.
   Material kann die Trefferquote anders ausfallen als bei den synthetischen Daten.
 - Nicht gemessen: 10 und 20 Mio. Frames, Lauf unter Docker-Limit (`--memory=1536m`), N95.
 
+## Skalierte Stichprobe (#75)
+
+Umgebung wie oben (Cloud-Container mit 4 Threads, **nicht** der N95), 5 Mio. Frames, 100 Abfragen mit
+je **3600 Frames**, Seed 1. Befehl: `python -m bench_index --sizes 5e6 --queries 100 --types
+multihash,hash --query-frames 3600` (Basislinie zusätzlich mit `--fixed-sample`). Die Hälfte der
+Abfragen enthält einen gestörten Ausschnitt eines Bestandsvideos (höchstens 360 Frames = 10 %, an
+zufälliger Position), die andere Hälfte besteht aus neuen Frames. Stichprobe neu: `max(64, min(⌈n/4⌉,
+1024))` = 900 Frames bei 3600; Basislinie: fest 64.
+
+| Typ | Stichprobe | Kandidatenstufe p50/p95/max [ms] | Volle Abfrage p50/p95/max [ms] | Ausschnitt gefunden / Fehltreffer |
+|---|---|---|---|---|
+| multihash:16x16 | skaliert | 136,1 / 174,5 / 194,1 | 156,9 / 233,5 / 299,5 | 100 % / 0 % |
+| multihash:16x16 | fest 64 (Basislinie) | 18,8 / 23,5 / 34,4 | (siehe Hinweis) | 0 % / 0 % |
+| hash:20 | skaliert | 3,2 / 4,9 / 14,7 | 7,8 / 12,9 / 22,1 | 100 % / 0 % |
+| hash:20 | fest 64 (Basislinie) | 0,4 / 0,5 / 7,4 | (siehe Hinweis) | 0 % / 0 % |
+
+- **Budget** (volle Abfrage p95 ≤ 1 s bei 5 Mio. Frames, sequenzieller Matcher): im Cloud-Container
+  erfüllt, `multihash` 233,5 ms, `hash` 12,9 ms. `SAMPLE_MAX` bleibt bei 1024. Bei der Standard-Abfrage
+  (Ø 540 Frames) ändert sich nichts, weil die Stichprobe dort ≤ 135 Frames hat.
+- **Wirkung:** Mit fester Stichprobe wird ein Ausschnitt von höchstens 10 % in 3600 Frames in dieser
+  Messung nie als Kandidat gefunden (0 %), mit skalierter immer (100 %). Die Kandidatenstufe kostet
+  bei `multihash` etwa das 7-Fache (136 statt 19 ms p50), bei `hash` bleibt sie im einstelligen
+  Millisekundenbereich.
+- **Hinweis zur Basislinie:** `--fixed-sample` ändert nur die Kandidatenstufe des Benchmarks. Die
+  Spalte „Volle Abfrage“ nutzt weiterhin den echten (skalierenden) Matcher und ist daher für die
+  Basislinie nicht aussagekräftig und hier weggelassen.
+- **Fehltreffer:** 0 % bei 50 rein neuen 3600-Frame-Abfragen auf synthetischen, zufälligen Hashes.
+  Das sagt nichts über echtes Material; die Fehlalarm-Bewertung gehört zu #29.
+- **Grenzen der Messung:** nur dieser Cloud-Container, nicht der N95; synthetische Daten; ein Lauf
+  je Zeile (keine Streuung über mehrere Läufe); 10 und 20 Mio. Frames und Abfragen mit mehr als
+  3600 Frames nicht gemessen. Es werden **keine** N95-Werte behauptet.
+
 ## Offene Punkte
 
 - [ ] **Lauf auf dem N95** (Mensch, #29): `python -m bench_index` wie in der README, dazu mit

@@ -4,7 +4,8 @@ Dieses Modul kennt kein NATS. Es hält alle Frame-Hashes der Bestandsvideos in e
 FAISS-Index für Hamming-Distanzen und beantwortet Abfragen in zwei Stufen:
 
 1. **Kandidatensuche:** Eine gleichmäßig verteilte Stichprobe der Frames des neuen Videos
-   (``sample_size``, Standard 64) wird per Bereichssuche mit Radius ``distance_tolerance``
+   (mindestens ``sample_size``, Standard 64; bei langen Videos jeder 4. Frame, höchstens 1024,
+   siehe :func:`sample_indices`) wird per Bereichssuche mit Radius ``distance_tolerance``
    abgefragt. Jeder Treffer liefert über das ID-Array eine Video-ID. Videos, die von mindestens
    ``candidate_min_hits`` Stichproben-Frames getroffen werden, sind Kandidaten.
 2. **Vollständiger vPDQ-Vergleich** nur gegen die Kandidaten: Anteil der Frames des neuen Videos,
@@ -17,7 +18,7 @@ Der Radius ist ein reiner Abfrageparameter; geänderte Schwellwerte wirken ohne 
 Teil-Hashes zu je ``b`` Bit). Ein Frame wird gefunden, wenn mindestens ein Teil-Hash exakt
 übereinstimmt. Bis zur Distanz ``nhash - 1`` ist das
 nach dem Schubfachprinzip garantiert, darüber nur wahrscheinlich. Für die Kandidatensuche genügt
-das, weil nur ``candidate_min_hits`` von ``sample_size`` Frames treffen müssen; der vollständige
+das, weil nur ``candidate_min_hits`` der Stichproben-Frames treffen müssen; der vollständige
 Vergleich ist danach exakt (``IndexBinaryFlat``).
 
 **Entfernen über Tombstones:** FAISS-Binärindizes unterstützen ``remove_ids`` nicht. Beim
@@ -80,6 +81,7 @@ class Thresholds:
     match_percent_duplicate: float = 80.0
     match_percent_partial: float = 80.0
     candidate_min_hits: int = 8
+    #: Minimum sample of the candidate search; long videos get a larger one (sample_indices).
     sample_size: int = 64
 
     def __post_init__(self) -> None:
@@ -159,6 +161,24 @@ def _validated_arrays(codes: object, qualities: object) -> tuple[np.ndarray, np.
 
 def _pair(a: int, b: int) -> tuple[int, int]:
     return (a, b) if a <= b else (b, a)
+
+
+#: The candidate search samples at least every ``SAMPLE_STRIDE``-th frame of the new video ...
+SAMPLE_STRIDE = 4
+#: ... but never more than ``SAMPLE_MAX`` frames (an explicit larger ``sample_size`` still wins).
+#: Up to 4096 usable frames (about 68 min at 1 hash/s) every 4th frame is queried; above that the
+#: sample stays at 1024. An excerpt is found if it covers about ``candidate_min_hits * n / 1024``
+#: frames, i.e. about 56 s of a 2 h video (design doc 5.4).
+SAMPLE_MAX = 1024
+
+
+def sample_indices(n: int, sample_size: int) -> np.ndarray:
+    """Indices of the candidate sample for ``n`` usable frames; sorted and unique.
+
+    Size: ``max(sample_size, min(ceil(n / SAMPLE_STRIDE), SAMPLE_MAX))``, at most ``n``.
+    """
+    k = max(sample_size, min(-(-n // SAMPLE_STRIDE), SAMPLE_MAX))
+    return _even_sample(n, k)
 
 
 def _even_sample(n: int, k: int) -> np.ndarray:
@@ -375,7 +395,8 @@ class Matcher:
         für die Ausnahmeliste gebraucht. Ergebnis sortiert nach Übereinstimmung (absteigend).
 
         Hinweis: Ist das neue Video deutlich länger als ein enthaltenes Bestandsvideo, treffen
-        nur wenige Stichproben-Frames dessen Bereich. Fällt das unter ``candidate_min_hits``,
+        nur wenige Stichproben-Frames dessen Bereich. Die Stichprobe wächst mit der Länge
+        (:func:`sample_indices`); fällt die Trefferzahl dennoch unter ``candidate_min_hits``,
         wird der Ausschnitt in dieser Richtung nicht gefunden (Design-Doc 5.4, Stichprobe).
         """
         codes, qualities = _frames_to_arrays(frames)
@@ -413,7 +434,7 @@ class Matcher:
         if len(query_codes) == 0 or self.total_frames == 0:
             return []
 
-        sample = query_codes[_even_sample(len(query_codes), thresholds.sample_size)]
+        sample = query_codes[sample_indices(len(query_codes), thresholds.sample_size)]
         hits = self._candidate_hits(sample, thresholds.distance_tolerance)
         # Sehr kurze Videos haben weniger Stichproben-Frames als candidate_min_hits.
         needed = min(thresholds.candidate_min_hits, len(sample))

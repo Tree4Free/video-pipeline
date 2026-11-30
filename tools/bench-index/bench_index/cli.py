@@ -21,6 +21,18 @@ def main(argv: list[str] | None = None) -> int:
         help=f"aliases {','.join(ALIASES)} or specs like multihash:8x24, hash:20",
     )
     p.add_argument("--queries", type=int, default=200)
+    p.add_argument(
+        "--query-frames",
+        type=int,
+        help="long queries of N frames (half with an excerpt of a library video); "
+        "default: library-like lengths",
+    )
+    p.add_argument(
+        "--fixed-sample",
+        action="store_true",
+        help="baseline: candidate stage with the pre-#75 fixed sample (sample_size frames); "
+        "the full query still uses the matcher",
+    )
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--workdir", type=Path, help="scratch directory for snapshots (default: temp)")
@@ -39,10 +51,22 @@ def main(argv: list[str] | None = None) -> int:
         for size in sizes:
             for kind in types:
                 print(f"== {kind} @ {size:,} frames", flush=True)
-                cases.append(bench.run_case(size, kind, queries, args.seed, Path(tmp)))
+                cases.append(
+                    bench.run_case(
+                        size,
+                        kind,
+                        queries,
+                        args.seed,
+                        Path(tmp),
+                        args.query_frames,
+                        args.fixed_sample,
+                    )
+                )
     results = {
         "environment": bench.environment(),
         "queries": queries,
+        "query_frames": args.query_frames,
+        "fixed_sample": args.fixed_sample,
         "seed": args.seed,
         "cases": cases,
     }

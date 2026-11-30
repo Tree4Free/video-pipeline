@@ -522,7 +522,7 @@ class MatchingConfig(SchemaModel):
     )
     candidate_sample_frames: conint(ge=1) | None = Field(
         64,
-        description="Anzahl gleichmäßig verteilter Frames des neuen Videos, die im FAISS-Index abgefragt werden.",
+        description="Mindestanzahl gleichmäßig verteilter Frames des neuen Videos, die im FAISS-Index abgefragt werden; bei langen Videos wird die Stichprobe vergrößert (Design-Doc 5.4).",
     )
     distance_tolerance: conint(ge=0, le=255) | None = Field(
         31,
@@ -1525,7 +1525,7 @@ class MatcherRecheckRequestV1(SchemaModel):
     )
     sample_size: conint(ge=1) | None = Field(
         None,
-        description="Optional: Größe der FAISS-Stichprobe je Video (sonst Konfiguration).",
+        description="Optional: Mindestgröße der FAISS-Stichprobe je Video (sonst Konfiguration); bei langen Videos wird sie vergrößert (Design-Doc 5.4).",
     )
     thresholds: Thresholds | None = Field(
         None,

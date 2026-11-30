@@ -114,3 +114,36 @@ def queries(
     for _ in range(n_queries - n_hit):
         out.append((-1, *video_frames(rng, video_length(rng))))
     return out
+
+
+def long_queries(
+    rng: np.random.Generator,
+    originals: dict[int, tuple[np.ndarray, np.ndarray]],
+    n_queries: int,
+    frames: int,
+) -> list[tuple[int, np.ndarray, np.ndarray]]:
+    """`(true_video_id, codes, qualities)` of `frames` frames each (long new videos).
+
+    Half contain a disturbed excerpt of an original (at most a tenth of `frames`) at a random
+    position, padded with new frames; the other half consists of new frames only
+    (`true_video_id == -1`).
+    """
+    ids = sorted(originals)
+    n_hit = min(n_queries // 2, len(ids))
+    out: list[tuple[int, np.ndarray, np.ndarray]] = []
+    for vid in ids[:n_hit]:
+        codes, qualities = perturb(rng, *originals[vid])
+        m = min(len(codes), max(1, frames // 10))
+        codes, qualities = codes[:m], qualities[:m]
+        pad_c, pad_q = video_frames(rng, frames - m)
+        pos = int(rng.integers(0, frames - m + 1))
+        out.append(
+            (
+                vid,
+                np.concatenate([pad_c[:pos], codes, pad_c[pos:]]),
+                np.concatenate([pad_q[:pos], qualities, pad_q[pos:]]),
+            )
+        )
+    for _ in range(n_queries - n_hit):
+        out.append((-1, *video_frames(rng, frames)))
+    return out
