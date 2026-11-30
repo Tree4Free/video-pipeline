@@ -50,6 +50,11 @@ BROADCAST: dict[str, tuple[str, ...]] = {
 # (`crates/catalog/src/projection/consumer.rs`).
 CATALOG_CONSUMER = ("VP_EVENTS", "catalog-all")
 
+# Kurzlebiger Consumer von `vp-catalog replay` (`crates/catalog/src/replay.rs`, #175): liest
+# die Historie in eine leere DB. Nur dieser Name, nur der Catalog; er darf ihn auch löschen
+# (ein Rest eines abgebrochenen Laufs wird vor dem Start entfernt).
+CATALOG_REPLAY_CONSUMER = ("VP_EVENTS", "catalog-replay")
+
 # Profilnamen sind Konfiguration (Design-Doc 4.4): der Consumer-Name des Encoders je Profil ist
 # zur Deploy-Zeit unbekannt. Auf VP_ENCODE darf nur der Encoder zugreifen, es bleibt `*`.
 PROFILE_PLACEHOLDER = "<profil>"
@@ -113,6 +118,16 @@ def consumer_rules(service: str, entries: list[dict] | None = None) -> list[str]
         rules.append(f"$JS.API.CONSUMER.INFO.{stream}.{name}")
         rules.append(f"$JS.API.CONSUMER.MSG.NEXT.{stream}.{name}")
         rules.append(f"$JS.ACK.{stream}.{name}.>")
+    if service == "catalog":
+        stream, name = CATALOG_REPLAY_CONSUMER
+        rules += [
+            f"$JS.API.CONSUMER.CREATE.{stream}.{name}",
+            f"$JS.API.CONSUMER.CREATE.{stream}.{name}.>",
+            f"$JS.API.CONSUMER.INFO.{stream}.{name}",
+            f"$JS.API.CONSUMER.MSG.NEXT.{stream}.{name}",
+            f"$JS.API.CONSUMER.DELETE.{stream}.{name}",
+            f"$JS.ACK.{stream}.{name}.>",
+        ]
     return rules
 
 

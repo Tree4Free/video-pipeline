@@ -242,6 +242,84 @@ pub fn rebuild_from_cli(
     Ok(())
 }
 
+/// Naming rules for a replay: file, else KV bucket, else defaults (logged).
+async fn replay_naming(
+    js: &async_nats::jetstream::Context,
+    sorter_config: Option<&std::path::Path>,
+) -> anyhow::Result<Naming> {
+    use vp_common::config::{BUCKET, ServiceConfig};
+    if let Some(path) = sorter_config {
+        let raw = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let cfg = vp_common::config::effective_config::<SorterConfig>(Some(&raw))
+            .with_context(|| format!("invalid sorter config {}", path.display()))?;
+        tracing::info!(path = %path.display(), "naming rules from file");
+        return Ok(Naming::from(&cfg));
+    }
+    let raw = match js.get_key_value(BUCKET).await {
+        Ok(store) => store.get(SorterConfig::KEY).await.ok().flatten(),
+        Err(e) => {
+            tracing::warn!(error = %e, "KV bucket not readable");
+            None
+        }
+    };
+    match raw {
+        Some(raw) => {
+            let cfg = vp_common::config::effective_config::<SorterConfig>(Some(&raw))
+                .context("invalid sorter config in KV")?;
+            tracing::info!("naming rules from KV bucket {BUCKET}");
+            Ok(Naming::from(&cfg))
+        }
+        None => {
+            tracing::info!("naming rules: sorter defaults (no sorter config found)");
+            Ok(Naming::default())
+        }
+    }
+}
+
+/// `vp-catalog replay`: rebuilds an empty database from the stream. Does not start a
+/// `Runtime` (no heartbeat, no HTTP) and writes nothing but the database.
+pub async fn replay_from_cli(
+    db_path: &std::path::Path,
+    sorter_config: Option<&std::path::Path>,
+    allow_partial: bool,
+    batch: usize,
+) -> anyhow::Result<()> {
+    let cfg = vp_common::nats::NatsConfig::from_env("catalog-replay")?;
+    let client = vp_common::nats::connect(&cfg).await?;
+    let js = async_nats::jetstream::new(client);
+    let naming = replay_naming(&js, sorter_config).await?;
+    if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    let (writer, _readers) =
+        db::open(db_path, 1).with_context(|| format!("cannot open {}", db_path.display()))?;
+    let started = Instant::now();
+    let result = crate::replay::run(
+        &js,
+        &writer,
+        &naming,
+        crate::replay::ReplayOptions {
+            allow_partial,
+            batch,
+        },
+    )
+    .await;
+    tokio::task::spawn_blocking(move || writer.shutdown()).await?;
+    let stats = result?;
+    println!(
+        "replayed {} events ({} duplicates, {} invalid), {} videos, stream sequences {}..{}, {:.1}s",
+        stats.events,
+        stats.duplicates,
+        stats.invalid,
+        stats.videos,
+        stats.first_seq,
+        stats.last_seq,
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 /// `vp-catalog backup --out <dir>`: one-off online backup, prints the file name.
 pub fn backup_from_cli(db_path: &std::path::Path, out: &std::path::Path) -> anyhow::Result<()> {
     let path = crate::backup::backup_db(db_path, out, chrono::Utc::now())

@@ -343,6 +343,57 @@ def test_cannot_use_foreign_consumer(streams):
     asyncio.run(run())
 
 
+def test_catalog_replay_consumer(streams):
+    """`vp-catalog replay` (#175): nur der Catalog darf `catalog-replay` anlegen, lesen,
+    bestätigen und löschen; `catalog-all` darf er nicht löschen, fremde Dienste nichts davon."""
+
+    async def run():
+        stream, name = gen_permissions.CATALOG_REPLAY_CONSUMER
+        await reset_consumer(stream, name, streams)
+        body = consumer_request(stream, name, "vp.>")
+        catalog = await connect(streams, CATALOG)
+        for subject in (
+            f"$JS.API.CONSUMER.CREATE.{stream}.{name}.vp.>",
+            f"$JS.API.CONSUMER.CREATE.{stream}.{name}",
+        ):
+            resp = await api_request(catalog, subject, body)
+            assert resp is not None and "error" not in resp, (subject, resp)
+        for subject in (
+            f"$JS.API.CONSUMER.INFO.{stream}.{name}",
+            f"$JS.API.CONSUMER.MSG.NEXT.{stream}.{name}",
+        ):
+            assert await api_request(catalog, subject) is not None, subject
+        # Bestätigen = Veröffentlichen auf das Ack-Subject (nur Rechteprüfung)
+        await catalog.nc.publish(f"$JS.ACK.{stream}.{name}.1.1.1.1.0", b"")
+        resp = await api_request(catalog, f"$JS.API.CONSUMER.DELETE.{stream}.{name}")
+        assert resp is not None and "error" not in resp, resp
+        # den Betriebs-Consumer darf er nicht löschen, andere Namen auch nicht
+        other = f"$JS.API.CONSUMER.DELETE.{stream}.{gen_permissions.CATALOG_CONSUMER[1]}"
+        rnd = f"$JS.API.CONSUMER.CREATE.{stream}.catalog-{uuid.uuid4().hex[:8]}.vp.>"
+        assert await api_request(catalog, other) is None
+        assert await api_request(catalog, rnd, body) is None
+        await catalog.settle()
+        assert {other.lower(), rnd.lower()} <= catalog.denied("Publish")
+        await catalog.close()
+
+        for user in (ANALYZER, HASH_WORKER, MATCHER, ENCODER, SORTER):
+            conn = await connect(streams, user)
+            subjects = [
+                f"$JS.API.CONSUMER.CREATE.{stream}.{name}.vp.>",
+                f"$JS.API.CONSUMER.CREATE.{stream}.{name}",
+                f"$JS.API.CONSUMER.INFO.{stream}.{name}",
+                f"$JS.API.CONSUMER.MSG.NEXT.{stream}.{name}",
+                f"$JS.API.CONSUMER.DELETE.{stream}.{name}",
+            ]
+            for subject in subjects:
+                assert await api_request(conn, subject, body) is None, (user, subject)
+            await conn.settle()
+            assert {s.lower() for s in subjects} <= conn.denied("Publish"), user
+            await conn.close()
+
+    asyncio.run(run())
+
+
 def test_cannot_reconfigure_foreign_consumer(streams):
     """`CONSUMER.CREATE` ist create-or-update: mit fremdem Namen darf es nicht gehen, auch nicht
     mit einem Filter, den der Service selbst verbrauchen darf."""

@@ -21,6 +21,34 @@ async fn main() -> anyhow::Result<()> {
             })
             .await?;
         }
+        Some(Command::Replay {
+            sorter_config,
+            allow_partial,
+            batch,
+        }) => {
+            vp_common::telemetry::init("catalog")?;
+            return match server::replay_from_cli(
+                &cli.server.db,
+                sorter_config.as_deref(),
+                allow_partial,
+                batch as usize,
+            )
+            .await
+            {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    eprintln!("error: {e:#}");
+                    let usage = matches!(
+                        e.downcast_ref::<vp_catalog::replay::ReplayError>(),
+                        Some(
+                            vp_catalog::replay::ReplayError::NotEmpty(_)
+                                | vp_catalog::replay::ReplayError::Partial(_)
+                        )
+                    );
+                    std::process::exit(if usage { 2 } else { 1 });
+                }
+            };
+        }
         Some(Command::Backup { out }) => {
             return server::backup_from_cli(&cli.server.db, &out);
         }

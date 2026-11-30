@@ -244,10 +244,8 @@ Vollständige Anleitung mit Protokoll des Restore-Tests: [`backup.md`](backup.md
   (a) `catalog.db` aus einer Sicherung zurückkopieren (alte Datei und `-wal`/`-shm` beiseitelegen, Besitzer
   568:568), (b) `vp-config` aus dem JSON mit `nats kv put` zurückspielen, (c) Fachtabellen bei Bedarf mit
   `docker compose run --rm --no-deps catalog rebuild --sorter-config <sorter.json>` aus dem Event-Log neu
-  aufbauen. Die genauen Befehle stehen in [`backup.md`](backup.md) Abschnitt 3.
-- **Bekannte Lücke:** Ohne jede Datenbanksicherung spielt eine neue leere Datenbank die Historie nicht von
-  selbst aus `VP_EVENTS` ein; der Weg über das Zurücksetzen des Catalog-Consumers ist nicht getestet
-  ([`backup.md`](backup.md) Abschnitt 3 (c)). Darum die Sicherungen regelmäßig prüfen.
+  aufbauen. Die genauen Befehle stehen in [`backup.md`](backup.md) Abschnitt 3. Ohne jede Sicherung: (d) `vp-catalog replay` aus dem NATS-Stream, ebenda.
+- **Grenze:** Ohne jede Datenbanksicherung geht der Versionsverlauf der Einstellungen (`config_revisions`) verloren, und `replay` kann nur zurückholen, was `VP_EVENTS` noch hält ([`backup.md`](backup.md) Abschnitt 3 (d)). Darum die Sicherungen regelmäßig prüfen.
 - **Geprüft:** Backup und Neuaufbau lokal (Test `cargo test -p vp-catalog --test backup`, Protokoll in
   [`backup.md`](backup.md) Abschnitt 4). **Nicht geprüft:** `vp-config`-Export gegen echtes NATS sowie der
   gesamte Ablauf auf dem NAS (ZFS-Snapshots, Compose-Variablen); diese Schritte sind **[Nutzerschritt]**.
