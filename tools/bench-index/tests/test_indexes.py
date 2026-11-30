@@ -42,3 +42,22 @@ def test_multihash_full_query_matches() -> None:
     rng, videos = _fill(index)
     codes, q = synth.perturb(rng, *videos[3])
     assert 3 in index.full_query(codes, q, T)
+
+
+def test_multihash_add_video_uses_add_arrays(monkeypatch: pytest.MonkeyPatch) -> None:
+    index = MultiHashIndex()
+    calls = []
+    real = index.matcher.add_arrays
+
+    def spy(*args):
+        calls.append(args)
+        return real(*args)
+
+    monkeypatch.setattr(index.matcher, "add_arrays", spy)
+    monkeypatch.setattr(
+        index.matcher, "add", lambda *a: pytest.fail("Matcher.add must not be used")
+    )
+    codes, q = synth.video_frames(np.random.default_rng(3), 50)
+    index.add_video(1, codes, q)
+    assert len(calls) == 1
+    assert index.matcher.total_frames == 50

@@ -130,6 +130,27 @@ def _frames_to_arrays(frames: Iterable[FrameHashLike]) -> tuple[np.ndarray, np.n
     return codes, qualities
 
 
+def _validated_arrays(codes: object, qualities: object) -> tuple[np.ndarray, np.ndarray]:
+    """Checks bulk input of :meth:`Matcher.add_arrays` and normalizes it to ``uint8`` arrays."""
+    codes_in = np.asarray(codes)
+    if codes_in.ndim != 2 or codes_in.shape[1] != HASH_BYTES:
+        raise ValueError(f"codes must have shape (n, {HASH_BYTES}), not {codes_in.shape}")
+    if codes_in.dtype != np.uint8:
+        if codes_in.dtype.kind not in "iub":
+            raise ValueError(f"codes must be an integer array, not {codes_in.dtype}")
+        if codes_in.size and (codes_in.min() < 0 or codes_in.max() > 255):
+            raise ValueError("codes must be in 0..255 (lossless conversion to uint8)")
+    quality_in = np.asarray(qualities)
+    if quality_in.shape != (len(codes_in),):
+        raise ValueError(f"qualities must have shape ({len(codes_in)},), not {quality_in.shape}")
+    if quality_in.dtype.kind not in "iubf":
+        raise ValueError(f"qualities must be numeric, not {quality_in.dtype}")
+    return (
+        np.ascontiguousarray(codes_in, dtype=np.uint8),
+        np.clip(quality_in, 0, 255).astype(np.uint8),
+    )
+
+
 def _pair(a: int, b: int) -> tuple[int, int]:
     return (a, b) if a <= b else (b, a)
 
@@ -229,9 +250,22 @@ class Matcher:
 
         Idempotent: Ist das Video mit gleichem SHA-256 und gleicher Frame-Anzahl bereits
         enthalten, passiert nichts (Rückgabe ``False``). Andernfalls wird ein vorhandener Eintrag
-        ersetzt.
+        ersetzt. Delegiert an :meth:`add_arrays`.
         """
         codes, qualities = _frames_to_arrays(frames)
+        return self.add_arrays(video_id, codes, qualities, sha256)
+
+    def add_arrays(
+        self, video_id: int, codes: np.ndarray, qualities: np.ndarray, sha256: str
+    ) -> bool:
+        """Bulk path of :meth:`add` for ready-made arrays (rebuild, benchmark); same semantics.
+
+        ``codes`` is ``uint8[n, 32]`` (other integer dtypes only if all values are in 0..255),
+        ``qualities`` is ``[n]`` and is clamped to 0..255. ``n == 0`` is allowed. Invalid shapes
+        or dtypes raise ``ValueError``. The data is copied; later changes to the caller's arrays
+        do not affect the index.
+        """
+        codes, qualities = _validated_arrays(codes, qualities)
         sha256 = sha256.lower()
         existing = self._videos.get(video_id)
         if existing is not None:
