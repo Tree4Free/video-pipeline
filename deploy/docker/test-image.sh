@@ -8,6 +8,7 @@
 # Geprüft wird: Start des Binaries (`--version`), feste UID/GID, Größe der Rust-Images ohne FFmpeg,
 # vorhandene Werkzeuge (ffmpeg/ffprobe/SvtAv1EncApp) samt kurzem Test-Encode,
 # importierbare Hash-Bibliotheken und VAAPI-Unterstützung von FFmpeg.
+# Der Hash-Service wird nur per `--version`/`--help` geprüft (kein NATS im Smoke-Test).
 set -euo pipefail
 
 service="${1:?Aufruf: test-image.sh <service> <image>}"
@@ -78,9 +79,12 @@ case "$service" in
       bash -c "printf 'geheim\n' | docker run --rm -i '$image' hash-password"
     ;;
   hash-service)
-    check_output "Standardrolle worker startet" "vp-hash-service worker" run "$image"
-    check_output "Rolle worker startet" "vp-hash-service worker" run "$image" worker
-    check_output "Rolle matcher startet" "vp-hash-service matcher" run "$image" matcher
+    # Die Rollen verbinden sich beim Start mit NATS (und der Matcher braucht /state): ein echter Start
+    # gehört in die E2E-Tests (#49/#173), nicht in den Image-Smoke-Test ohne Broker.
+    check_output "Binary startet (--version)" "^vp-hash-service " run "$image" --version
+    check_output "Rollen worker und matcher bekannt" "[{]worker,matcher[}]" run "$image" --help
+    check_output "Standardrolle ist worker" '^\["worker"\]$' \
+      docker image inspect -f '{{json .Config.Cmd}}' "$image"
     if run "$image" unbekannt >/dev/null 2>&1; then
       fail "unbekannte Rolle wird abgelehnt"
     else

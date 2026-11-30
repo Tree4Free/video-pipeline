@@ -19,6 +19,7 @@ logger = logging.getLogger("hash_service")
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="vp-hash-service")
+    parser.add_argument("--version", action="version", version=f"vp-hash-service {_version()}")
     parser.add_argument("role", choices=ROLES, help="Rolle dieses Prozesses")
     return parser
 
