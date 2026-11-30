@@ -17,7 +17,7 @@ use vp_catalog::live::system_clock;
 use vp_catalog::naming::Naming;
 use vp_catalog::projection::consumer;
 use vp_catalog::replay::{self, ReplayError, ReplayOptions};
-use vp_common::generated::{HashRequestedV1, VideoIngestedV1, VideoProbedV1};
+use vp_common::generated::{HashRequestedV1, VideoHashedV1, VideoIngestedV1, VideoProbedV1};
 use vp_common::nats::{
     EventContext, NatsConfig, Publisher, Source, StreamSetup, connect, ensure_streams,
     wait_connected,
@@ -94,6 +94,10 @@ async fn fixture() -> Option<Fixture> {
         .unwrap();
     publisher
         .publish(&data::<HashRequestedV1>("hash.requested"), &ctx)
+        .await
+        .unwrap();
+    publisher
+        .publish(&data::<VideoHashedV1>("video.hashed"), &ctx)
         .await
         .unwrap();
     Some(Fixture {

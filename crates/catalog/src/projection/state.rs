@@ -28,7 +28,7 @@ pub const TABLE: &[(&str, &[VideoStatus], VideoStatus)] = &[
         &[S::Probed, S::HashQueued, S::Hashed, S::Rejected],
         S::HashQueued,
     ),
-    ("video.hashed", &[S::HashQueued], S::Hashed),
+    ("video.hashed", HASHED_FROM, S::Hashed),
     ("video.duplicate_detected", &[S::Hashed], S::Duplicate),
     (
         "encode.requested",
@@ -58,6 +58,14 @@ pub const TABLE: &[(&str, &[VideoStatus], VideoStatus)] = &[
         S::Unorganized,
     ),
 ];
+
+/// Sources of `video.hashed`.
+///
+/// The catalog never sees `hash.requested`: it is a work-queue message in `VP_HASH`, which
+/// the catalog does not read (a second consumer would steal jobs; Design-Doc 4.3). The
+/// analyzer queues the hash job right after `video.probed`, so in operation `PROBED`
+/// means "waiting in the hash queue" and `video.hashed` follows from there.
+pub const HASHED_FROM: &[VideoStatus] = &[S::Probed, S::HashQueued];
 
 /// Quellen von `video.rejected`: alles außer Endzuständen.
 const NOT_REJECTABLE: &[VideoStatus] = &[S::Stored, S::Replaced, S::Discarded];
@@ -90,7 +98,7 @@ pub fn transition(event_type: &str, data: &Value, from: Option<VideoStatus>) -> 
                 _ => true,
             };
             if last {
-                check(from, &[S::HashQueued], S::Hashed)
+                check(from, HASHED_FROM, S::Hashed)
             } else {
                 Transition::Keep
             }
@@ -136,6 +144,7 @@ mod tests {
             ("video.ingested", None, S::Ingested),
             ("video.probed", Some(S::Ingested), S::Probed),
             ("hash.requested", Some(S::Probed), S::HashQueued),
+            ("video.hashed", Some(S::Probed), S::Hashed),
             ("video.hashed", Some(S::HashQueued), S::Hashed),
             ("video.duplicate_detected", Some(S::Hashed), S::Duplicate),
             ("encode.requested", Some(S::Duplicate), S::EncodeQueued),
@@ -219,5 +228,43 @@ mod tests {
             transition("video.hashed", &last, Some(S::HashQueued)),
             Transition::To(S::Hashed)
         );
+    }
+
+    #[test]
+    fn hashed_from_probed() {
+        assert_eq!(
+            transition("video.hashed", &json!({}), Some(S::Probed)),
+            Transition::To(S::Hashed)
+        );
+        let first = json!({"chunk": {"index": 0, "count": 2}});
+        let last = json!({"chunk": {"index": 1, "count": 2}});
+        assert_eq!(
+            transition("video.hashed", &first, Some(S::Probed)),
+            Transition::Keep
+        );
+        assert_eq!(
+            transition("video.hashed", &last, Some(S::Probed)),
+            Transition::To(S::Hashed)
+        );
+    }
+
+    #[test]
+    fn hashed_from_other_states_invalid() {
+        for from in [
+            Some(S::Ingested),
+            Some(S::Hashed),
+            Some(S::Encoding),
+            Some(S::Stored),
+            None,
+        ] {
+            assert_eq!(
+                t("video.hashed", from),
+                Transition::Invalid {
+                    from,
+                    to: S::Hashed
+                },
+                "{from:?}"
+            );
+        }
     }
 }

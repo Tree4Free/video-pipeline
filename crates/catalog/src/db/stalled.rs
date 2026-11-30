@@ -43,6 +43,14 @@ fn status_of(s: Cfg) -> VideoStatus {
     }
 }
 
+/// `(state, queue state it inherits settings from)`.
+///
+/// The catalog never sees `hash.requested` (work queue `VP_HASH`), so a video waiting for
+/// its hash job stays in `PROBED` instead of `HASH_QUEUED`. `PROBED` therefore follows the
+/// `HASH_QUEUED` settings unless it has its own.
+const QUEUE_ALIASES: [(VideoStatus, VideoStatus); 1] =
+    [(VideoStatus::Probed, VideoStatus::HashQueued)];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StuckPolicy {
     pub default_timeout_s: u64,
@@ -54,14 +62,27 @@ impl StuckPolicy {
     pub fn from_config(cfg: &CatalogConfig) -> Self {
         let d = StuckJobsConfig::default();
         let s = cfg.stuck_jobs.as_ref().unwrap_or(&d);
+        let mut state_timeouts_s: HashMap<VideoStatus, u64> = s
+            .state_timeouts_s
+            .iter()
+            .map(|(k, v)| (status_of(*k), (*v).max(0) as u64))
+            .collect();
+        let mut ignored: Vec<VideoStatus> =
+            s.ignored_states.iter().map(|k| status_of(*k)).collect();
+        for (alias, queue) in QUEUE_ALIASES {
+            if !state_timeouts_s.contains_key(&alias)
+                && let Some(t) = state_timeouts_s.get(&queue).copied()
+            {
+                state_timeouts_s.insert(alias, t);
+            }
+            if ignored.contains(&queue) && !ignored.contains(&alias) {
+                ignored.push(alias);
+            }
+        }
         Self {
             default_timeout_s: s.default_timeout_s.max(0) as u64,
-            state_timeouts_s: s
-                .state_timeouts_s
-                .iter()
-                .map(|(k, v)| (status_of(*k), (*v).max(0) as u64))
-                .collect(),
-            ignored: s.ignored_states.iter().map(|k| status_of(*k)).collect(),
+            state_timeouts_s,
+            ignored,
         }
     }
 

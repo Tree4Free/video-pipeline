@@ -14,7 +14,7 @@ use vp_catalog::db::{self, Writer, videos};
 use vp_catalog::live::progress::LiveProgress;
 use vp_catalog::live::system_clock;
 use vp_catalog::projection::consumer;
-use vp_common::generated::{HashRequestedV1, VideoIngestedV1, VideoProbedV1};
+use vp_common::generated::{HashRequestedV1, VideoHashedV1, VideoIngestedV1, VideoProbedV1};
 use vp_common::nats::{
     EventContext, NatsConfig, Publisher, Source, StreamSetup, connect, ensure_streams,
     wait_connected,
@@ -114,12 +114,19 @@ async fn consumer_projects_published_events() {
         .publish(&data::<HashRequestedV1>("hash.requested"), &ctx)
         .await
         .unwrap();
+    // The job goes to the VP_HASH work queue, which the catalog does not read.
+    publisher
+        .publish(&data::<VideoHashedV1>("video.hashed"), &ctx)
+        .await
+        .unwrap();
     let (token, handle) = start(&js, &writer, &progress);
-    eventually("video HASH_QUEUED", || {
-        status(&readers) == Some(videos::VideoStatus::HashQueued)
+    eventually("video HASHED", || {
+        status(&readers) == Some(videos::VideoStatus::Hashed)
     })
     .await;
     assert_eq!(count_events(&readers), 3);
+    let mut hash = js.get_stream("VP_HASH").await.unwrap();
+    assert_eq!(hash.info().await.unwrap().state.messages, 1);
     token.cancel();
     handle.await.unwrap().unwrap();
 }
