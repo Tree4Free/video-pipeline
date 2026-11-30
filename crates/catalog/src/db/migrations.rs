@@ -157,18 +157,52 @@ mod tests {
         assert_eq!(n, 0);
     }
 
-    /// Normalisiert SQL für den Vergleich: Kommentare und Leerraum entfernen.
-    fn normalize(sql: &str) -> String {
-        sql.lines()
-            .map(|l| l.split("--").next().unwrap_or(""))
-            .collect::<Vec<_>>()
-            .join(" ")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
+    type Columns = std::collections::BTreeSet<(String, String, i64, Option<String>, i64)>;
+
+    /// End schema of a connection: table -> columns (order irrelevant) and the index names.
+    fn schema_of(
+        conn: &Connection,
+    ) -> (
+        std::collections::BTreeMap<String, Columns>,
+        std::collections::BTreeSet<String>,
+    ) {
+        let names = |kind: &str| -> Vec<String> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type = ?1 \
+                     AND name NOT LIKE 'sqlite_%' ORDER BY name",
+                )
+                .unwrap();
+            stmt.query_map([kind], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let tables = names("table")
+            .into_iter()
+            .map(|t| {
+                let mut stmt = conn
+                    .prepare(&format!("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('{t}')"))
+                    .unwrap();
+                let cols = stmt
+                    .query_map([], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    })
+                    .unwrap()
+                    .collect::<rusqlite::Result<Columns>>()
+                    .unwrap();
+                (t, cols)
+            })
+            .collect();
+        (tables, names("index").into_iter().collect())
     }
 
-    /// Akzeptanzkriterium: Schema identisch mit Design-Doc 8.2.
+    /// Acceptance criterion: the end schema (all migrations) equals design doc 8.2.
+    ///
+    /// Compares tables with their columns (order irrelevant) and index names, not the SQL text,
+    /// because later migrations add columns with `ALTER TABLE`. The doc does not yet list the
+    /// objects of migrations 2 and 3 (`trash.trash_ulid`, `idx_trash_ulid`, `config_revisions`);
+    /// they are removed from the migrated schema below until the doc catches up.
     #[test]
     fn schema_matches_design_doc() {
         let doc = include_str!("../../../../docs/design-doc.md");
@@ -181,7 +215,22 @@ mod tests {
             .nth(1)
             .and_then(|s| s.split("```").next())
             .expect("sql block in 8.2");
-        assert_eq!(normalize(MIGRATIONS[0]), normalize(sql));
+        let doc_conn = fresh();
+        doc_conn.execute_batch(sql).unwrap();
+        let (doc_tables, doc_indexes) = schema_of(&doc_conn);
+
+        let mut conn = fresh();
+        migrate(&mut conn).unwrap();
+        let (mut tables, mut indexes) = schema_of(&conn);
+        tables.remove("config_revisions");
+        indexes.remove("idx_trash_ulid");
+        tables
+            .get_mut("trash")
+            .unwrap()
+            .retain(|c| c.0 != "trash_ulid");
+
+        assert_eq!(tables, doc_tables);
+        assert_eq!(indexes, doc_indexes);
     }
 
     #[test]
