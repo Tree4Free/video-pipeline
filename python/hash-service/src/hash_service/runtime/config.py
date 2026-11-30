@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from nats.js.client import JetStreamContext
+from nats.js.errors import BucketNotFoundError, NotFoundError
 from pydantic import BaseModel, ValidationError
 
 from hash_service.models import HashServiceConfig
@@ -100,7 +101,7 @@ class ConfigWatch[M: BaseModel]:
     def _apply(self, raw: bytes | None, revision: int | None, deleted: bool) -> None:
         if deleted or raw is None:
             logger.warning("config key removed, using defaults", extra={"key": self.key})
-            self._set(ConfigSnapshot(HashServiceConfig(), None))
+            self._set(ConfigSnapshot(self._model(), None))
             return
         try:
             value = parse_config(raw, self._model)
@@ -126,5 +127,18 @@ class ConfigWatch[M: BaseModel]:
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
-                logger.warning("KV bucket not available, using defaults", extra={"error": str(e)})
+                self._on_error(e)
             await asyncio.sleep(self._retry)
+
+    def _on_error(self, e: Exception) -> None:
+        """Defaults only while nothing was loaded and the bucket is verifiably missing."""
+        missing = isinstance(e, BucketNotFoundError | NotFoundError)
+        loaded = self._snapshot.revision is not None
+        extra = {"bucket": self.BUCKET, "key": self.key, "error": str(e) or type(e).__name__}
+        if missing and not loaded:
+            logger.warning("KV bucket missing, using defaults", extra=extra)
+            self._set(ConfigSnapshot(self._model(), None))
+        elif missing:
+            logger.warning("KV bucket missing, keeping last config", extra=extra)
+        else:
+            logger.warning("KV temporarily unavailable, keeping current config", extra=extra)
