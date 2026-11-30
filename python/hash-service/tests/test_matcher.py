@@ -19,6 +19,7 @@ from hash_service.matcher import (
     SnapshotError,
     Thresholds,
     hash_to_bytes,
+    sample_indices,
 )
 
 # TODO(#21): durch hash_service.types.FrameHash ersetzen, sobald gemergt.
@@ -125,6 +126,43 @@ def test_existing_clip_inside_new_video_is_partial(rng: np.random.Generator) -> 
     assert matches[0].target_match_pct == pytest.approx(100.0)
 
 
+def test_short_existing_video_in_long_new_video_is_partial(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    short = random_video(rng, 300)
+    matcher.add(1, short, sha(1))
+    for video_id in range(2, 6):
+        matcher.add(video_id, random_video(rng, 300), sha(video_id))
+
+    # 300 of 3600 frames (8.3 %): the old fixed sample of 64 gave only about 5 hits (< 8).
+    new = random_video(rng, 1500) + reencode(rng, short) + random_video(rng, 1800)
+    matches = matcher.query(new, sha(99), T, video_id=99)
+
+    assert [(m.existing_id, m.match_type) for m in matches] == [(1, "partial")]
+    assert matches[0].target_match_pct == pytest.approx(100.0)
+    assert matches[0].query_match_pct == pytest.approx(300 / 3600 * 100)
+
+
+def test_long_unrelated_video_finds_nothing(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    for video_id in range(1, 11):
+        matcher.add(video_id, random_video(rng, 300), sha(video_id))
+
+    assert matcher.query(random_video(rng, 3600), sha(99), T, video_id=99) == []
+
+
+def test_sample_indices() -> None:
+    assert sample_indices(0, 64).tolist() == []
+    assert sample_indices(50, 64).tolist() == list(range(50))
+    assert len(sample_indices(200, 64)) == 64  # ceil(200 / 4) = 50 < sample_size
+    assert len(sample_indices(1000, 64)) == 250
+    assert len(sample_indices(100_000, 64)) == 1024
+    assert len(sample_indices(100_000, 2000)) == 2000  # explicit larger sample_size wins
+    for n, k in [(1000, 64), (100_000, 64), (7, 3), (5000, 64)]:
+        idx = sample_indices(n, k)
+        assert idx.tolist() == sorted(set(idx.tolist()))
+        assert idx.min() >= 0 and idx.max() < n
+
+
 def test_unrelated_videos_do_not_match(rng: np.random.Generator) -> None:
     matcher = Matcher()
     for video_id in range(1, 21):
@@ -193,7 +231,7 @@ def test_candidate_min_hits(rng: np.random.Generator) -> None:
     matcher = Matcher()
     full = random_video(rng, 640)
     matcher.add(1, full[:20], sha(1))
-    # Stichprobe von 64 aus 640 Frames trifft den 20-Frame-Ausschnitt nur 2-mal.
+    # Jeder 4. Frame (160 von 640) trifft den 20-Frame-Ausschnitt nur 5-mal (< 8).
     query = reencode(rng, full)
     assert matcher.query(query, sha(2), T, video_id=2) == []
     relaxed = Thresholds(candidate_min_hits=2, match_percent_partial=100)

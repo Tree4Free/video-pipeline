@@ -52,7 +52,7 @@
     "sample_size": {
       "type": "integer",
       "minimum": 1,
-      "description": "Optional: Größe der FAISS-Stichprobe je Video (sonst Konfiguration)."
+      "description": "Optional: Mindestgröße der FAISS-Stichprobe je Video (sonst Konfiguration); bei langen Videos wird sie vergrößert (Design-Doc 5.4)."
     }
   }
 }

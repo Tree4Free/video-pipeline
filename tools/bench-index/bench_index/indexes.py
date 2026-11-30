@@ -18,7 +18,7 @@ import numpy as np
 from hash_service import snapshot
 from hash_service.idmap import IdMap
 from hash_service.index import IndexSpec
-from hash_service.matcher import Matcher, Thresholds
+from hash_service.matcher import Matcher, Thresholds, sample_indices
 
 
 @dataclass(slots=True)
@@ -31,12 +31,18 @@ class _Frame:
     timestamp_s: float = 0.0
 
 
-def sample_codes(codes: np.ndarray, qualities: np.ndarray, t: Thresholds) -> np.ndarray:
-    """Quality filter and an even sample of at most `t.sample_size` frames, like the matcher."""
+def sample_codes(
+    codes: np.ndarray, qualities: np.ndarray, t: Thresholds, fixed: bool = False
+) -> np.ndarray:
+    """Quality filter and the candidate sample, exactly as the matcher draws it.
+
+    `fixed=True` is the pre-#75 behaviour (always `t.sample_size` frames); benchmark only, as a
+    baseline for the comparison.
+    """
     usable = codes[qualities >= t.quality_tolerance]
-    if len(usable) <= t.sample_size:
-        return usable
-    return usable[np.unique(np.linspace(0, len(usable) - 1, t.sample_size).round().astype(int))]
+    k = len(usable) if len(usable) <= t.sample_size else t.sample_size
+    idx = np.unique(np.linspace(0, max(len(usable) - 1, 0), k).round().astype(int))
+    return usable[idx if fixed else sample_indices(len(usable), t.sample_size)]
 
 
 class MatcherIndex:
@@ -57,8 +63,10 @@ class MatcherIndex:
         )
         self.add_seconds += time.perf_counter() - start
 
-    def candidates(self, codes: np.ndarray, qualities: np.ndarray, t: Thresholds) -> set[int]:
-        sample = sample_codes(codes, qualities, t)
+    def candidates(
+        self, codes: np.ndarray, qualities: np.ndarray, t: Thresholds, fixed_sample: bool = False
+    ) -> set[int]:
+        sample = sample_codes(codes, qualities, t, fixed_sample)
         if len(sample) == 0:
             return set()
         hits = self.matcher._candidate_hits(sample, t.distance_tolerance)  # noqa: SLF001

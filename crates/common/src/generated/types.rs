@@ -4254,7 +4254,7 @@ impl ::std::convert::TryFrom<::std::string::String> for MatchType {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MatcherRecheckRequestV1 {
-    ///Optional: Größe der FAISS-Stichprobe je Video (sonst Konfiguration).
+    ///Optional: Mindestgröße der FAISS-Stichprobe je Video (sonst Konfiguration); bei langen Videos wird sie vergrößert (Design-Doc 5.4).
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sample_size: ::std::option::Option<::std::num::NonZeroU64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -4305,7 +4305,7 @@ pub struct MatchingConfig {
     ///Mindesttreffer in der Stichprobe, damit ein Bestandsvideo Kandidat wird.
     #[serde(default = "defaults::default_nzu64::<::std::num::NonZeroU64, 8>")]
     pub candidate_min_hits: ::std::num::NonZeroU64,
-    ///Anzahl gleichmäßig verteilter Frames des neuen Videos, die im FAISS-Index abgefragt werden.
+    ///Mindestanzahl gleichmäßig verteilter Frames des neuen Videos, die im FAISS-Index abgefragt werden; bei langen Videos wird die Stichprobe vergrößert (Design-Doc 5.4).
     #[serde(default = "defaults::default_nzu64::<::std::num::NonZeroU64, 64>")]
     pub candidate_sample_frames: ::std::num::NonZeroU64,
     ///Maximale Hamming-Distanz zweier Frame-Hashes (höchstens 255; 256-Bit-Hash, der Suchradius ist exklusiv).

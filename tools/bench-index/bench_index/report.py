@@ -26,6 +26,9 @@ def render(results: dict[str, Any]) -> str:
         "",
         *(f"- {k}: {v}" for k, v in env.items()),
         f"- queries per case: {results['queries']}, seed: {results['seed']}",
+        f"- query length: {results.get('query_frames') or 'library-like (mean 540)'} frames",
+        "- candidate sample: "
+        + ("fixed (pre-#75 baseline)" if results.get("fixed_sample") else "scaled"),
         "",
         "## Results",
         "",

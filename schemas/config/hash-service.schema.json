@@ -55,7 +55,7 @@
           "default": 50
         },
         "candidate_sample_frames": {
-          "description": "Anzahl gleichmäßig verteilter Frames des neuen Videos, die im FAISS-Index abgefragt werden.",
+          "description": "Mindestanzahl gleichmäßig verteilter Frames des neuen Videos, die im FAISS-Index abgefragt werden; bei langen Videos wird die Stichprobe vergrößert (Design-Doc 5.4).",
           "type": "integer",
           "minimum": 1,
           "default": 64

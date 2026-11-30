@@ -78,7 +78,12 @@ def build_case(params: dict[str, Any]) -> dict[str, Any]:
         n_videos += 1
     build_s = index.add_seconds  # only `Matcher.add_arrays`, without generating the data
     rss, peak = current_rss_bytes(), peak_rss_bytes()
-    _save_queries(work / "queries.npz", synth.queries(rng, originals, n_queries))
+    query_frames = params.get("query_frames")
+    if query_frames:
+        queries = synth.long_queries(rng, originals, n_queries, int(query_frames))
+    else:
+        queries = synth.queries(rng, originals, n_queries)
+    _save_queries(work / "queries.npz", queries)
     start = time.perf_counter()
     index.save(work / "snapshot")
     save_s = time.perf_counter() - start
@@ -105,7 +110,7 @@ def load_case(params: dict[str, Any]) -> dict[str, Any]:
     hits = hit_total = false_pos = miss_total = 0
     for truth, codes, qualities in _load_queries(work / "queries.npz"):
         start = time.perf_counter()
-        found = index.candidates(codes, qualities, t)
+        found = index.candidates(codes, qualities, t, bool(params.get("fixed_sample")))
         candidate_ms.append((time.perf_counter() - start) * 1000)
         if truth >= 0:
             hit_total += 1
@@ -172,11 +177,27 @@ def run_in_child(fn: Callable[[dict], dict], params: dict) -> dict[str, Any]:
     return {"status": OOM if status == OOM else "FAILED", "error": value}
 
 
-def run_case(size: int, kind: str, queries: int, seed: int, workdir: Path) -> dict[str, Any]:
+def run_case(
+    size: int,
+    kind: str,
+    queries: int,
+    seed: int,
+    workdir: Path,
+    query_frames: int | None = None,
+    fixed_sample: bool = False,
+) -> dict[str, Any]:
     """Build and load for one size and type; returns the merged measurements or a status."""
     work = workdir / f"{kind.replace(':', '_')}-{size}"
     work.mkdir(parents=True, exist_ok=True)
-    params = {"size": size, "type": kind, "queries": queries, "seed": seed, "work": str(work)}
+    params = {
+        "size": size,
+        "type": kind,
+        "queries": queries,
+        "seed": seed,
+        "work": str(work),
+        "query_frames": query_frames,
+        "fixed_sample": fixed_sample,
+    }
     try:
         built = run_in_child(build_case, params)
         if "status" in built:
