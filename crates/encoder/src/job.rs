@@ -569,6 +569,10 @@ where
                 .fail_encode("unknown_duration", "Quelldauer unbekannt".into(), true)
                 .await;
         };
+        crate::devfaults::corrupt_output_if_marked(
+            req.original_name.as_str(),
+            &encode_plan.output,
+        )?;
         let report = verifier
             .verify(VerifyInput {
                 original: &original,

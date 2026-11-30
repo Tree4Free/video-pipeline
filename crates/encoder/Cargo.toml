@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+# Dev-only fault injection for the e2e stack (Issue #181); never enabled in release builds.
+dev-faults = []
+
 [dependencies]
 vp-common = { workspace = true }
 clap = { workspace = true }

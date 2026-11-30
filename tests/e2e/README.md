@@ -15,11 +15,22 @@ Die Fixture `batch` (`scenarios.py`) legt alle unabhängigen Eingaben gleichzeit
 | `test_partial.py` | Ausschnitt → `partial` → verwerfen |
 | `test_rejects.py` | `UNSUPPORTED_EXTENSION`, `PROBE_FAILED` (+ Reject in den Papierkorb), `TOO_SHORT` |
 | `test_reject_retry.py` | `TOO_SHORT` → Einstellung `probe.min_duration_s` senken → Retry → `STORED`; Einstellung wird danach wiederhergestellt |
+| `test_stage_rejects.py` | `HASH_FAILED`, `ENCODE_FAILED`, `VERIFY_FAILED` (siehe „Fehlerhaken“) |
 | `test_coverage.py` | läuft zuletzt; leitet aus den Zeitleisten die Statusübergänge ab und vergleicht sie mit `TRANSITIONS` (Design-Doc 10) |
+
+### Fehlerhaken (nur Dev-Stack, Issue #181)
+
+| Stufe | Auslöser | Absicherung |
+|---|---|---|
+| Hash (`HASH_FAILED`) | Dateiname enthält `__vpfault-hash__` | Hash-Worker wertet den Marker nur mit `VP_DEV_FAULTS=1` aus (`hash_service/devfaults.py`) |
+| Encode (`ENCODE_FAILED`) | Video mit genau 322 px Breite | kein Code-Haken: Profilregel im Analyzer-Seed wählt das Profil `test-broken` (ungültiges `preset`) im Encoder-Seed |
+| Verify (`VERIFY_FAILED`) | Dateiname enthält `__vpfault-verify__` | Der Encoder kürzt sein Ergebnis vor der Prüfung auf die Hälfte; nur mit Cargo-Feature `dev-faults` **und** `VP_DEV_FAULTS=1` (`crates/encoder/src/devfaults.rs`) |
+
+`VP_DEV_FAULTS` und das Build-Arg `CARGO_FEATURES: dev-faults` setzt nur `deploy/dev/compose.yml`; TrueNAS-/macOS-/Linux-Deployments und Release-Images kennen sie nicht (Guard-Tests in `test_config_seed.py`). Ohne Feature enthält das Encoder-Binary den Haken nicht.
 
 ### KNOWN_GAPS
 
-Übergänge, die der Dev-Stack ohne Änderung an den Services nicht auslösen kann, stehen mit Begründung in `KNOWN_GAPS` (`test_coverage.py`): Reject in der Hash-, Encode-, Verify- und Sort-Stufe (es gibt keine Testhaken, die diese Fehler erzwingen).
+Übergänge, die der Dev-Stack nicht auslösen kann, stehen mit Begründung in `KNOWN_GAPS` (`test_coverage.py`): derzeit nur Reject in der Sort-Stufe (`SORT_NO_RULE`; der Sorter kennt keinen Modus ohne Fallback, siehe #196).
 
 ### Laufzeit und CI
 

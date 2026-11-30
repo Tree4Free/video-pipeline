@@ -52,13 +52,11 @@ TRANSITIONS: dict[str, tuple[set[str], set[str]]] = {
     "sort stage -> REJECTED": ({"VERIFIED"}, {"REJECTED"}),
 }
 
-# Transitions that the dev stack cannot provoke without changing the services (out of scope
-# of #173); each needs a forced failure of the respective service.
+# Transitions that the dev stack cannot provoke; each needs a reason and a follow-up issue.
 KNOWN_GAPS: dict[str, str] = {
-    "hash stage -> REJECTED": "HASH_FAILED needs a failing hash worker; no test hook exists",
-    "encode stage -> REJECTED": "ENCODE_FAILED needs a failing encoder run; no test hook exists",
-    "verify stage -> REJECTED": "VERIFY_FAILED needs a corrupt encoder output; no hook exists",
-    "sort stage -> REJECTED": "SORT_NO_RULE is not reachable with the dev sorter config",
+    "sort stage -> REJECTED": (
+        "the sorter never emits SORT_NO_RULE (no mode without a fallback): #196"
+    ),
 }
 
 

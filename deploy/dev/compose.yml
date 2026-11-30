@@ -177,6 +177,8 @@ services:
       <<: *vp-service-env
       VP_NATS_USER: hash-worker
       VP_NATS_PASSWORD: ${VP_NATS_HASH_WORKER_PASSWORD:-dev-hash-worker}
+      # test hook for HASH_FAILED (Issue #181); only in the dev stack
+      VP_DEV_FAULTS: "1"
     volumes:
       - ${VP_DATA_DIR:-./data}:/data:ro
 
@@ -216,9 +218,11 @@ services:
       context: ../..
       dockerfile: deploy/docker/rust.Dockerfile
       target: runtime-encoder
-      args: { CRATE: encoder }
+      # dev-faults: test hook for VERIFY_FAILED (Issue #181); only in the dev stack
+      args: { CRATE: encoder, CARGO_FEATURES: dev-faults }
     environment:
       <<: *vp-service-env
+      VP_DEV_FAULTS: "1"
       VP_NATS_USER: encoder
       VP_NATS_PASSWORD: ${VP_NATS_ENCODER_PASSWORD:-dev-encoder}
       # Arbeitsverzeichnis im Test-Stack auf dem Datenvolumen (im Betrieb: lokale SSD)

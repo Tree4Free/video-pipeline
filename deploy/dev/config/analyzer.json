@@ -5,5 +5,15 @@
   },
   "probe": {
     "min_duration_s": 2
-  }
+  },
+  "profile_rules": [
+    {
+      "name": "e2e broken",
+      "when": {
+        "min_width": 322,
+        "max_width": 322
+      },
+      "profile": "test-broken"
+    }
+  ]
 }
