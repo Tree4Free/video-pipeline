@@ -713,7 +713,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Geprüfte Vorlauf-Kandidaten übernehmen */
+        /**
+         * Geprüfte Vorlauf-Kandidaten übernehmen
+         * @description Neue Künstler gehen als `vp.artist.import` an den Sorter (je Künstler `vp.artist.added` mit `source: import`). Einträge mit `alias_of` (Alias eines bestehenden Künstlers) veröffentlicht der Catalog selbst als `vp.artist.alias_added`; schon vorhandene Aliasse werden übersprungen. Besteht die Anfrage nur aus Aliassen, trägt `command_id` die ID des ersten `alias_added`-Events. Kollidiert ein Alias mit einem anderen Künstler oder ist nach dem Überspringen nichts mehr zu übernehmen, antwortet die API mit `409`, ohne etwas zu veröffentlichen.
+         */
         post: operations["importArtists"];
         delete?: never;
         options?: never;
@@ -2735,6 +2738,7 @@ export interface operations {
             202: components["responses"]["CommandAccepted"];
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };

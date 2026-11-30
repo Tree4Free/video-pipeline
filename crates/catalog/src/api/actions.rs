@@ -11,19 +11,22 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::routing::post;
+use chrono::SecondsFormat;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use vp_common::generated::{
-    ArtistImportV1, ArtistImportV1ArtistsItem, ArtistName, ArtistPrerunV1, DuplicateResolution,
-    DuplicateResolveV1, EncodeProfile, JobCancelV1, JobRetryV1, JobRetryV1Reason, JobStage,
-    LogicalPath, RejectTrashV1, ServiceName, ServicePauseV1, ServicePauseV1Instance,
-    ServiceResumeV1, ServiceResumeV1Instance, SortAssignV1, SortAssignV1Title, TrashPurgeV1,
-    TrashRestoreV1, Ulid, UserName, VideoId,
+    ArtistAliasAddedV1, ArtistImportV1, ArtistImportV1ArtistsItem, ArtistName, ArtistPrerunV1,
+    DuplicateResolution, DuplicateResolveV1, EncodeProfile, JobCancelV1, JobRetryV1,
+    JobRetryV1Reason, JobStage, LogicalPath, MatchKey, RejectTrashV1, ServiceName, ServicePauseV1,
+    ServicePauseV1Instance, ServiceResumeV1, ServiceResumeV1Instance, SortAssignV1,
+    SortAssignV1Title, TrashPurgeV1, TrashRestoreV1, Ulid, UserName, VideoId,
 };
+use vp_common::message::Message;
 use vp_common::nats::EventContext;
 
 use super::AppState;
+use super::artists::{clean_name, match_key, publish_and_apply};
 use super::commands::{Accepted, CommandAccepted, CommandContext, idempotent, send};
 use super::error::ApiError;
 use crate::db::duplicates::{self, DuplicateStatus};
@@ -632,6 +635,7 @@ async fn import_artists(
             return Err(ApiError::bad_request("`artists` must not be empty"));
         }
         let wanted = req.artists;
+        let naming = state.naming.get();
         // Name des Bestandskünstlers je `alias_of`.
         let targets: BTreeMap<i64, String> = {
             let ids: Vec<i64> = wanted.iter().filter_map(|c| c.alias_of).collect();
@@ -648,47 +652,97 @@ async fn import_artists(
                 })
                 .await?
         };
-        // Neue Künstler und Aliasse; Aliasse eines Bestandskünstlers hängen unter dessen Namen.
+        // Neue Künstler (mit Aliassen) gehen in das Command. Aliasse eines **Bestandskünstlers**
+        // veröffentlicht der Catalog selbst als `vp.artist.alias_added`: Der Sorter darf dieses
+        // Event nicht senden (Producer laut `schemas/catalog.json` nur `catalog`).
         let mut order: Vec<String> = Vec::new();
         let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut existing: Vec<(i64, ArtistName, MatchKey)> = Vec::new();
         for c in wanted {
             artist_name(&c.name)?;
-            let (key, alias) = match c.alias_of {
-                None => (c.name, None),
-                Some(id) => {
-                    let target = targets
-                        .get(&id)
-                        .ok_or_else(|| ApiError::bad_request(format!("unknown `alias_of` {id}")))?;
-                    (target.clone(), Some(c.name))
+            let Some(id) = c.alias_of else {
+                if !aliases.contains_key(&c.name) {
+                    order.push(c.name.clone());
                 }
+                aliases.entry(c.name).or_default();
+                continue;
             };
-            if !aliases.contains_key(&key) {
-                order.push(key.clone());
+            if !targets.contains_key(&id) {
+                return Err(ApiError::bad_request(format!("unknown `alias_of` {id}")));
             }
-            let list = aliases.entry(key).or_default();
-            if let Some(a) = alias
-                && !list.contains(&a)
-            {
-                list.push(a);
+            let alias = clean_name(&c.name, "alias")?;
+            let key = match_key(&naming, &alias)?;
+            if !existing.iter().any(|(i, _, k)| *i == id && *k == key) {
+                existing.push((id, alias, key));
+            }
+        }
+        // Prüfen, bevor etwas veröffentlicht wird: Alias schon vorhanden → überspringen,
+        // Kollision mit einem anderen Künstler → 409.
+        let checked = {
+            let keys: Vec<(i64, String)> = existing
+                .iter()
+                .map(|(i, _, k)| (*i, k.to_string()))
+                .collect();
+            state
+                .readers
+                .read(move |conn| {
+                    let mut out = Vec::new();
+                    for (id, key) in keys {
+                        let own = artists::aliases(conn, id)?.contains(&key);
+                        let clash = match artists::find_by_key(conn, &key)? {
+                            Some(o) if !own && (o.id != id || o.match_key == key) => Some(o.name),
+                            _ => None,
+                        };
+                        out.push((own, clash));
+                    }
+                    Ok(out)
+                })
+                .await?
+        };
+        let mut new_aliases = Vec::new();
+        for ((id, alias, key), (own, clash)) in existing.into_iter().zip(checked) {
+            if let Some(other) = clash {
+                return conflict(format!("alias `{}` collides with artist `{other}`", *alias));
+            }
+            if !own {
+                new_aliases.push((id, alias, key));
             }
         }
         let mut items = Vec::new();
         for name in order {
-            let list = aliases.remove(&name).unwrap_or_default();
-            let alias_names = list
-                .iter()
-                .map(|a| artist_name(a))
-                .collect::<Result<Vec<_>, _>>()?;
             items.push(ArtistImportV1ArtistsItem {
                 name: artist_name(&name)?,
-                aliases: (!alias_names.is_empty()).then_some(alias_names),
+                aliases: None,
             });
         }
-        let cmd = ArtistImportV1 {
-            artists: items,
-            requested_by: user(&ctx)?,
-        };
-        Ok(send(&state, cmd, EventContext::origin()).await?.into())
+        let who = user(&ctx)?;
+        let mut accepted: Option<CommandAccepted> = None;
+        if !items.is_empty() {
+            let cmd = ArtistImportV1 {
+                artists: items,
+                requested_by: who.clone(),
+            };
+            accepted = Some(send(&state, cmd, EventContext::origin()).await?);
+        }
+        for (id, alias, key) in new_aliases {
+            let artist = artist_name(&targets[&id])?;
+            let payload = ArtistAliasAddedV1 {
+                alias,
+                alias_key: key,
+                artist_name: artist,
+            };
+            let env = publish_and_apply(&state, payload, &who).await?;
+            accepted.get_or_insert_with(|| CommandAccepted {
+                command_id: env.id.to_string(),
+                subject: ArtistAliasAddedV1::SUBJECT.to_owned(),
+                accepted_at: env.time.to_rfc3339_opts(SecondsFormat::Millis, true),
+                correlation_id: env.correlation_id.as_ref().map(|c| c.to_string()),
+            });
+        }
+        match accepted {
+            Some(a) => Ok(a.into()),
+            None => conflict("nothing to import: all aliases already exist"),
+        }
     })
     .await
 }
