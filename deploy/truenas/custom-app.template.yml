@@ -190,6 +190,9 @@ services:
       <<: *vp-env
       VP_NATS_USER: matcher
       VP_NATS_PASSWORD: *pw-matcher
+      # Der Matcher arbeitet nur mit Hashes aus Events und hat kein /data: ohne Wurzel starten
+      # (mit gesetztem VP_STORAGE_ROOT bricht der Start mit "No such file or directory: '/data'" ab).
+      VP_STORAGE_ROOT: ""
       # Indextyp: multihash:16x16 (Standard) oder hash:20; Wechsel = Neuaufbau (docs/operations.md 6.5)
       # VP_MATCHER_INDEX: multihash:16x16
     volumes:

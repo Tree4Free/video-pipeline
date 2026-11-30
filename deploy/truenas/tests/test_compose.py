@@ -120,3 +120,13 @@ def test_env_example_has_no_real_secrets():
     for line in ENV_EXAMPLE.read_text().splitlines():
         if "PASSWORD" in line and "=" in line and not line.startswith("#"):
             assert "CHANGE_ME" in line, line
+
+
+def test_services_without_data_mount_have_no_storage_root(cfg):
+    for name, svc in cfg["services"].items():
+        if name in ("storage-init", "nats"):
+            continue
+        targets = {v["target"] for v in svc.get("volumes", [])}
+        root = svc.get("environment", {}).get("VP_STORAGE_ROOT")
+        if "/data" not in targets:
+            assert not root, (name, root)

@@ -138,3 +138,12 @@ def test_compose_accepts_the_file():
     # `config` gibt `$` wieder verdoppelt aus; nach dem Rückwandeln muss der Inhalt der Quelle entsprechen
     nats = cfg["configs"]["nats-conf"]["content"].replace("$$", "$")
     assert nats.rstrip("\n") == Path(NATS_CONF).read_text(encoding="utf-8").rstrip("\n")
+
+
+def test_services_without_data_mount_have_no_storage_root():
+    """Ohne `/data`-Mount darf VP_STORAGE_ROOT nicht gesetzt sein (der Start bräche ab)."""
+    for name, svc in load()["services"].items():
+        targets = [v.split(":")[1] for v in svc.get("volumes", []) if ":" in v]
+        root = svc.get("environment", {}).get("VP_STORAGE_ROOT")
+        if "/data" not in targets and name not in ("storage-init", "nats"):
+            assert not root, (name, root)

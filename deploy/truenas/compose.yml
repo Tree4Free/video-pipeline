@@ -156,6 +156,8 @@ services:
       <<: *vp-env
       VP_NATS_USER: matcher
       VP_NATS_PASSWORD: ${VP_NATS_MATCHER_CLIENT_PASSWORD:?}
+      # Kein /data im Matcher: ohne Speicherwurzel starten, sonst bricht der Start ab
+      VP_STORAGE_ROOT: ""
       # Index type of the matcher (default multihash:16x16; alternative hash:20). Changing it
       # means a rebuild from the catalog at the next start (docs/operations.md 6.5).
       # VP_MATCHER_INDEX: ${VP_MATCHER_INDEX:-multihash:16x16}
