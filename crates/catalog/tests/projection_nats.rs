@@ -4,12 +4,15 @@
 mod nats_server;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_nats::jetstream;
 use nats_server::NatsServer;
 use tokio_util::sync::CancellationToken;
 use vp_catalog::db::{self, Writer, videos};
+use vp_catalog::live::progress::LiveProgress;
+use vp_catalog::live::system_clock;
 use vp_catalog::projection::consumer;
 use vp_common::generated::{HashRequestedV1, VideoIngestedV1, VideoProbedV1};
 use vp_common::nats::{
@@ -50,6 +53,7 @@ fn status(readers: &db::Readers) -> Option<videos::VideoStatus> {
 fn start(
     js: &jetstream::Context,
     writer: &Writer,
+    progress: &Arc<LiveProgress>,
 ) -> (
     CancellationToken,
     tokio::task::JoinHandle<anyhow::Result<()>>,
@@ -60,6 +64,7 @@ fn start(
         writer.clone(),
         Default::default(),
         Default::default(),
+        progress.clone(),
         token.clone(),
         None,
     ));
@@ -85,6 +90,7 @@ async fn consumer_projects_published_events() {
 
     let dir = tempfile::tempdir().unwrap();
     let (writer, readers) = db::open(dir.path().join("catalog.db"), 1).unwrap();
+    let progress = Arc::new(LiveProgress::new(Arc::new(readers.clone()), system_clock()));
     let ingested: VideoIngestedV1 = data("video.ingested");
     let ctx = EventContext::for_video(&ingested.video_id);
 
@@ -94,7 +100,7 @@ async fn consumer_projects_published_events() {
         .await
         .unwrap();
 
-    let (token, handle) = start(&js, &writer);
+    let (token, handle) = start(&js, &writer, &progress);
     eventually("video PROBED", || {
         status(&readers) == Some(videos::VideoStatus::Probed)
     })
@@ -108,7 +114,7 @@ async fn consumer_projects_published_events() {
         .publish(&data::<HashRequestedV1>("hash.requested"), &ctx)
         .await
         .unwrap();
-    let (token, handle) = start(&js, &writer);
+    let (token, handle) = start(&js, &writer, &progress);
     eventually("video HASH_QUEUED", || {
         status(&readers) == Some(videos::VideoStatus::HashQueued)
     })

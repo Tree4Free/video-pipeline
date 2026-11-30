@@ -138,14 +138,15 @@ pub async fn run(
     }
     // Event-Konsum und Projektion (ohne NATS bleibt die HTTP-API nutzbar).
     let consumer = js.map(|js| {
-        let (w, n, e, t) = (
+        let (w, n, e, p, t) = (
             writer.clone(),
             naming.clone(),
             events.clone(),
+            progress.clone(),
             shutdown.clone(),
         );
         tokio::spawn(async move {
-            if let Err(e) = crate::projection::consumer::run(js, w, n, e, t, health).await {
+            if let Err(e) = crate::projection::consumer::run(js, w, n, e, p, t, health).await {
                 tracing::error!(error = %e, "event consumer stopped");
             }
         })
