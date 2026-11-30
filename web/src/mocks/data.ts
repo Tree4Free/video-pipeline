@@ -356,18 +356,43 @@ export { toSummary as duplicateSummary };
 
 export const rejectPage: Schemas['RejectPage'] = {
   ...page,
-  total: 1,
+  total: 3,
   items: [
     {
       id: 1,
-      video_id: null,
+      video_id: 4801,
       original_name: 'kaputt.mkv',
-      file_path: 'rejects/kaputt.mkv',
+      file_path: 'rejected/1/kaputt.mkv',
       reason_code: 'PROBE_FAILED',
-      reason_detail: 'ffprobe: Invalid data found',
+      reason_detail: 'ffprobe: Invalid data found when processing input',
       service: 'analyzer',
+      event_id: ulid(801),
       created_at: now,
       resolved: null
+    },
+    {
+      id: 2,
+      video_id: 4802,
+      original_name: 'Schnipsel.mp4',
+      file_path: 'rejected/2/Schnipsel.mp4',
+      reason_code: 'TOO_SHORT',
+      reason_detail: 'Dauer 0,8 s < Mindestdauer 3 s',
+      service: 'analyzer',
+      event_id: null,
+      created_at: now,
+      resolved: null
+    },
+    {
+      id: 3,
+      video_id: null,
+      original_name: 'notizen.txt',
+      file_path: 'rejected/3/notizen.txt',
+      reason_code: 'UNSUPPORTED_EXTENSION',
+      reason_detail: null,
+      service: 'analyzer',
+      event_id: null,
+      created_at: now,
+      resolved: 'RETRIED'
     }
   ]
 };
@@ -405,21 +430,41 @@ export const artistPage: Schemas['ArtistPage'] = {
   ]
 };
 
+export const trashEntries: Schemas['TrashEntry'][] = [
+  {
+    id: 1,
+    video_id: 4700,
+    original_name: 'alt.mkv',
+    path: 'trash/1/alt.mkv',
+    kind: 'replaced',
+    size_bytes: 1_500_000_000,
+    added_at: now
+  },
+  {
+    id: 2,
+    video_id: 4701,
+    original_name: 'Original Sommerlied.mkv',
+    path: 'trash/2/Original Sommerlied.mkv',
+    kind: 'original',
+    size_bytes: 8_400_000_000,
+    added_at: '2026-11-22T10:00:00Z'
+  },
+  {
+    id: 3,
+    video_id: 4702,
+    original_name: 'Doppelt.mp4',
+    path: 'trash/3/Doppelt.mp4',
+    kind: 'discarded_duplicate',
+    size_bytes: 320_000_000,
+    added_at: '2026-11-21T08:30:00Z'
+  }
+];
+
 export const trashPage: Schemas['TrashPage'] = {
   ...page,
-  total: 1,
-  total_size_bytes: 1_500_000_000,
-  items: [
-    {
-      id: 1,
-      video_id: 4700,
-      original_name: 'alt.mkv',
-      path: 'trash/alt.mkv',
-      kind: 'replaced',
-      size_bytes: 1_500_000_000,
-      added_at: now
-    }
-  ]
+  total: trashEntries.length,
+  total_size_bytes: trashEntries.reduce((n, e) => n + e.size_bytes, 0),
+  items: trashEntries
 };
 
 export const settings: Schemas['ConfigEntry'][] = [

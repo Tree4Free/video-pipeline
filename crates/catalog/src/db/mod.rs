@@ -10,6 +10,7 @@
 //!   innerhalb einer Transaktion aufgerufen werden (siehe [`Writer::transaction`]).
 
 pub mod artists;
+pub mod config_revisions;
 pub mod dashboard;
 pub mod duplicates;
 pub mod events;

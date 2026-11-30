@@ -21,6 +21,7 @@ rust-version = "1.85"
 # widersprüchlichen Versionen einführen. Neue Abhängigkeiten hier ergänzen.
 [workspace.dependencies]
 vp-common = { path = "crates/common" }
+vp-sorter = { path = "crates/sorter" }
 
 anyhow = "1"
 thiserror = "2"
