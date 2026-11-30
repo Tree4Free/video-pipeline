@@ -13,6 +13,7 @@ use super::{DbError, Result};
 pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_initial.sql"),
     include_str!("migrations/0002_trash_ulid.sql"),
+    include_str!("migrations/0003_config_revisions.sql"),
 ];
 
 /// Schema-Version, die dieses Programm erzeugt.

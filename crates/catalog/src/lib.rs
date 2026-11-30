@@ -11,4 +11,5 @@ pub mod progress;
 pub mod projection;
 pub mod queries;
 pub mod server;
+pub mod settings;
 pub mod thumbnails;

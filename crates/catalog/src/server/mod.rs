@@ -116,6 +116,10 @@ pub async fn run(
         },
         progress: progress.clone(),
         services: services.clone(),
+        config_store: match &js {
+            Some(js) => Arc::new(crate::settings::NatsConfigStore::new(js.clone())),
+            None => Arc::new(crate::settings::UnavailableStore),
+        },
         naming: naming.clone(),
         events: events.clone(),
         ws: crate::api::ws::WsConfig::default(),

@@ -18,6 +18,7 @@ pub mod query;
 pub mod recheck;
 pub mod rejects;
 pub mod services;
+pub mod settings;
 pub mod static_files;
 pub mod trash;
 pub mod unsorted;
@@ -55,6 +56,8 @@ pub struct AppState {
     pub recheck: Arc<dyn recheck::RecheckClient>,
     /// Service-Instanzen aus Heartbeats.
     pub services: Arc<crate::live::services::ServiceRegistry>,
+    /// KV bucket `vp-config` (settings endpoints); without NATS every access is `503`.
+    pub config_store: Arc<dyn crate::settings::ConfigStore>,
     /// Sorter naming rules (letter groups, search keys).
     pub naming: crate::naming::SharedNaming,
     /// Newly stored events (projection → WebSocket).
@@ -75,6 +78,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .merge(duplicates::routes())
         .merge(rejects::routes())
         .merge(services::routes())
+        .merge(settings::routes())
         .merge(unsorted::routes())
         .merge(artists::routes())
         .merge(trash::routes())
