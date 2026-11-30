@@ -431,6 +431,8 @@ ffmpeg -i original -map 0:v:0 -pix_fmt yuv420p10le -f yuv4mpegpipe -strict -1 - 
 ffmpeg -i video.ivf -i original -map 0:v -map 1:a? -c copy -movflags +faststart out.mp4
 ```
 
+Farb- und HDR10-Metadaten (`--color-primaries`, `--transfer-characteristics`, `--matrix-coefficients`, `--color-range`, `--mastering-display`, `--content-light`) werden aus der Probe als Argumente an `SvtAv1EncApp` übergeben, weil y4m sie nicht transportiert. Quellen mit variabler Bildrate werden im Dekodier-`ffmpeg` per `-fps_mode cfr -r <avg>` auf konstante Bildrate gebracht (Dauer und Tonsynchronität bleiben, Warnung `VFR_CONVERTED_TO_CFR`). Dynamische HDR-Metadaten (HDR10+, Dolby Vision) entfallen mit der Warnung `HDR_DYNAMIC_METADATA_DROPPED`; fehlen bei HDR10 Mastering-Display oder Content-Light-Level, meldet der Plan `HDR_METADATA_INCOMPLETE`.
+
 Audio und, soweit MP4-tauglich, Untertitel kommen beim Zusammenführen aus dem Original (6.5). Mainline-`libsvtav1` direkt in FFmpeg bleibt als Ausweichprofil erhalten.
 
 **xav**

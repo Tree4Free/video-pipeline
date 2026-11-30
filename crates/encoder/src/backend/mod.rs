@@ -22,7 +22,9 @@ use vp_common::probe::ProbeInfo;
 
 use crate::config::{Backend, EncoderConfig};
 use crate::mapping::{MuxInputs, StreamMap, output_args};
-use crate::plan::{PlanError, PlanIo, ProcessSpec, ProgressSource, Requirements, Step, Tool};
+use crate::plan::{
+    PlanError, PlanIo, PlanWarning, ProcessSpec, ProgressSource, Requirements, Step, Tool,
+};
 
 /// Alles, was ein Backend zum Planen braucht.
 pub struct BackendContext<'a> {
@@ -42,6 +44,8 @@ pub struct BackendBuild {
     pub steps: Vec<Step>,
     /// Codec des Ergebnisvideos (`av1`, `hevc`, …).
     pub video_codec: String,
+    /// Hinweise, die nur das Backend kennt (z. B. verlorene HDR-Metadaten).
+    pub warnings: Vec<PlanWarning>,
 }
 
 /// Ein Encoder-Backend (`svtav1-essential`, `ffmpeg`, `remux`, `xav`).

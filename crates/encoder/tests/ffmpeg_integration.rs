@@ -238,18 +238,13 @@ async fn av1_svt_mainline_end_to_end() {
     encode_and_verify(&profiles()["av1-svt-mainline"], ToolPaths::default(), "av1").await;
 }
 
-/// Prüft die Pipe `ffmpeg | SvtAv1EncApp` samt Remux. SvtAv1EncApp wird durch
-/// ein Skript ersetzt, das y4m von stdin mit ffmpeg/libsvtav1 nach IVF
-/// kodiert und Statuszeilen im Format von SvtAv1EncApp auf stderr schreibt.
+/// Writes a stand-in for `SvtAv1EncApp`: a script that encodes y4m from stdin
+/// to IVF with ffmpeg/libsvtav1 and prints status lines in the `SvtAv1EncApp` format.
+/// It ignores the colour/HDR arguments, so it cannot verify them.
 #[cfg(unix)]
-#[tokio::test]
-async fn svtav1_essential_pipe_with_stand_in() {
+fn stand_in(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    if !have_ffmpeg(&["libsvtav1", "aac", "mov_text"]) {
-        return;
-    }
-    let bin = tempfile::tempdir().unwrap();
-    let script = bin.path().join("SvtAv1EncApp");
+    let script = dir.join("SvtAv1EncApp");
     std::fs::write(
         &script,
         r#"#!/bin/sh
@@ -266,11 +261,206 @@ printf 'Encoding:   75/  75 Frames @ 30.00 fps | 100.00 kbps\n' >&2
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+/// Prüft die Pipe `ffmpeg | SvtAv1EncApp` samt Remux (mit Stand-in, siehe [`stand_in`]).
+#[cfg(unix)]
+#[tokio::test]
+async fn svtav1_essential_pipe_with_stand_in() {
+    if !have_ffmpeg(&["libsvtav1", "aac", "mov_text"]) {
+        return;
+    }
+    let bin = tempfile::tempdir().unwrap();
     let tools = ToolPaths {
-        svtav1: script,
+        svtav1: stand_in(bin.path()),
         ..Default::default()
     };
     encode_and_verify(&profiles()["av1-svt-essential"], tools, "av1").await;
+}
+
+/// Duration in seconds of the first stream of `kind` (`v` or `a`), from ffprobe.
+fn stream_duration(file: &Path, kind: &str) -> f64 {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", kind])
+        .args(["-show_entries", "stream=duration", "-of", "csv=p=0"])
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .unwrap_or_else(|e| panic!("duration of {kind} in {}: {e}", file.display()))
+}
+
+/// A variable frame rate source (3 s at 30 fps, then 3 s at 15 fps, with audio)
+/// must stay in sync after the CFR conversion in the pipe (design doc 6.6: ≤ 1 s).
+#[cfg(unix)]
+#[tokio::test]
+async fn svtav1_essential_vfr_stays_in_sync() {
+    if !have_ffmpeg(&["libsvtav1", "libx265", "aac", "mov_text"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let clip = dir.path().join("vfr.mp4");
+    run(Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=30:duration=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=15:duration=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=6",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "2:a",
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&clip));
+    let probe = probe_file(&clip).await;
+    assert_eq!(
+        probe.vfr,
+        Some(true),
+        "fixture clip must be detected as VFR: {probe:?}"
+    );
+
+    let workdir = dir.path().join("work");
+    std::fs::create_dir(&workdir).unwrap();
+    let p = plan(
+        &profiles()["av1-svt-essential"],
+        &probe,
+        &EncoderConfig::default(),
+        &PlanIo {
+            input: clip,
+            workdir,
+        },
+    )
+    .unwrap();
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| matches!(w, vp_encoder::PlanWarning::VfrConvertedToCfr { .. })),
+        "{:?}",
+        p.warnings
+    );
+
+    let bin = tempfile::tempdir().unwrap();
+    let runner = TokioProcessRunner::new(ToolPaths {
+        svtav1: stand_in(bin.path()),
+        ..Default::default()
+    });
+    execute_plan(&runner, &p, &mut |_| {}, &CancelToken::new())
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let (video, audio) = (
+        stream_duration(&p.output, "v"),
+        stream_duration(&p.output, "a"),
+    );
+    assert!(
+        (video - probe.duration_s).abs() <= 1.0,
+        "video {video} s vs source {} s",
+        probe.duration_s
+    );
+    assert!(
+        (video - audio).abs() <= 0.2,
+        "video {video} s vs audio {audio} s"
+    );
+}
+
+fn have_svtav1() -> bool {
+    if Command::new("SvtAv1EncApp").arg("--help").output().is_ok() {
+        return true;
+    }
+    assert!(
+        std::env::var_os("VP_REQUIRE_SVTAV1").is_none(),
+        "SvtAv1EncApp fehlt, VP_REQUIRE_SVTAV1 ist gesetzt"
+    );
+    eprintln!("SvtAv1EncApp fehlt – Test übersprungen");
+    false
+}
+
+/// HDR10 end to end with a real `SvtAv1EncApp`: colour metadata must reach the result.
+/// Skipped without `SvtAv1EncApp` in `PATH` (mandatory with `VP_REQUIRE_SVTAV1`).
+#[cfg(unix)]
+#[tokio::test]
+async fn svtav1_essential_hdr10_color_metadata() {
+    if !have_ffmpeg(&["libx265", "aac", "mov_text"]) || !have_svtav1() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let clip = dir.path().join("hdr10.mkv");
+    run(Command::new("ffmpeg")
+        .args([
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2,format=yuv420p10le",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+            "-c:v", "libx265", "-preset", "ultrafast",
+            "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+            "-x265-params",
+            "master-display=G(8500,39850)B(6550,2300)R(35400,14600)WP(15635,16450)L(10000000,50):max-cll=1000,400",
+            "-c:a", "pcm_s16le",
+        ])
+        .arg(&clip));
+    let probe = probe_file(&clip).await;
+    let workdir = dir.path().join("work");
+    std::fs::create_dir(&workdir).unwrap();
+    let p = plan(
+        &profiles()["av1-svt-essential"],
+        &probe,
+        &EncoderConfig::default(),
+        &PlanIo {
+            input: clip,
+            workdir,
+        },
+    )
+    .unwrap();
+    let runner = TokioProcessRunner::new(ToolPaths::default());
+    execute_plan(&runner, &p, &mut |_| {}, &CancelToken::new())
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_streams",
+            "-of",
+            "json",
+        ])
+        .arg(&p.output)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let v = &json["streams"][0];
+    assert_eq!(v["color_primaries"], "bt2020");
+    assert_eq!(v["color_transfer"], "smpte2084");
+    assert_eq!(v["color_space"], "bt2020nc");
+    let side = v["side_data_list"].to_string();
+    assert!(side.contains("Mastering display metadata"), "{side}");
 }
 
 fn endless_step() -> Step {

@@ -106,6 +106,7 @@ impl EncoderBackend for XavBackend {
         Ok(BackendBuild {
             steps: vec![encode, mux_step(ctx, &video)],
             video_codec: "av1".into(),
+            warnings: Vec::new(),
         })
     }
 }
