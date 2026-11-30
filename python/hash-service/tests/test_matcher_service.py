@@ -315,9 +315,9 @@ async def test_recheck_overrides_and_missing(svc, pub) -> None:
     assert resp.thresholds.candidate_min_hits == Thresholds().candidate_min_hits
 
 
-async def test_recheck_invalid_threshold_is_400(svc) -> None:
-    from hash_service.runtime.query import QueryReplyError
+async def test_recheck_distance_tolerance_bound_is_enforced_by_the_model(svc) -> None:
+    from pydantic import ValidationError
 
-    with pytest.raises(QueryReplyError) as e:
-        await svc.on_recheck(recheck_req([A], thresholds={"distance_tolerance": 256}))
-    assert e.value.code == 400
+    recheck_req([A], thresholds={"distance_tolerance": 255})
+    with pytest.raises(ValidationError):
+        recheck_req([A], thresholds={"distance_tolerance": 256})

@@ -76,7 +76,7 @@ impl RecheckClient for NoNats {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecheckThresholds {
-    distance_tolerance: Option<u32>,
+    distance_tolerance: Option<u8>,
     quality_tolerance: Option<u32>,
     match_percent_duplicate: Option<f64>,
     match_percent_partial: Option<f64>,
@@ -94,11 +94,6 @@ impl RecheckRequest {
     /// Grenzen wie im OpenAPI-Vertrag (`RecheckRequest`).
     fn validate(&self) -> Result<(), ApiError> {
         if let Some(t) = &self.thresholds {
-            if t.distance_tolerance.is_some_and(|v| v > 256) {
-                return Err(ApiError::bad_request(
-                    "`distance_tolerance` must be 0..=256",
-                ));
-            }
             if t.quality_tolerance.is_some_and(|v| v > 100) {
                 return Err(ApiError::bad_request("`quality_tolerance` must be 0..=100"));
             }
@@ -140,7 +135,7 @@ impl RecheckRequest {
             candidate_min_hits: t
                 .candidate_min_hits
                 .and_then(|v| std::num::NonZeroU64::new(u64::from(v))),
-            distance_tolerance: t.distance_tolerance.map(i64::from),
+            distance_tolerance: t.distance_tolerance,
             match_percent_duplicate: t.match_percent_duplicate.map(Percent::from),
             match_percent_partial: t.match_percent_partial.map(Percent::from),
             quality_tolerance: t.quality_tolerance.map(i64::from),

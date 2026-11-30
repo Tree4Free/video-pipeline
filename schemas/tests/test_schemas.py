@@ -468,6 +468,13 @@ def test_recheck_request_rejects_rehashing_params_and_bad_ids() -> None:
     assert errors(v, {"video_ids": ids, "sample_size": 0})
 
 
+def test_recheck_request_distance_tolerance_upper_bound() -> None:
+    v = validator_for("queries/matcher.recheck.request.v1.schema.json")
+    ids = ["01JD7W3K5Q8Z9X2M4N6P8R0T1V"]
+    assert errors(v, {"video_ids": ids, "thresholds": {"distance_tolerance": 255}}) == []
+    assert errors(v, {"video_ids": ids, "thresholds": {"distance_tolerance": 256}})
+
+
 def test_recheck_request_limits_video_count() -> None:
     v = validator_for("queries/matcher.recheck.request.v1.schema.json")
     ids = [f"01JD7W3K5Q8Z9X2M4N6P8R{n:04d}" for n in range(101)]
