@@ -789,6 +789,10 @@ class SorterConfig(SchemaModel):
         "_Unsortiert",
         description="Ordner für Videos ohne erkannten Künstler, neben den Buchstabengruppen.",
     )
+    unorganized_fallback: bool | None = Field(
+        True,
+        description="true: Videos ohne erkannten Künstler nach `unorganized_dir` (UNORGANIZED). false: mit Grund SORT_NO_RULE abweisen (Design-Doc 5.2).",
+    )
 
 
 class Kind(StrEnum):

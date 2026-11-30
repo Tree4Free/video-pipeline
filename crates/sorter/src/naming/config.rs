@@ -26,6 +26,8 @@ pub struct SorterConfig {
     pub separators: Vec<String>,
     /// Ordner für nicht zuordenbare Videos, neben den Gruppen.
     pub unorganized_dir: String,
+    /// `false`: Videos ohne Künstler mit `SORT_NO_RULE` abweisen statt nach `unorganized_dir` (#196).
+    pub unorganized_fallback: bool,
     /// Name des Elternordners in der Inbox als Künstler-Hinweis nutzen.
     pub inbox_parent_folder_as_artist_hint: bool,
     /// Vergleichsregeln der Künstlerlisten-Regel.
@@ -50,6 +52,7 @@ impl Default for SorterConfig {
             ignore_leading_articles: LeadingArticles::Enabled(false),
             separators: [" - ", " – ", " — "].map(String::from).to_vec(),
             unorganized_dir: "_Unsortiert".into(),
+            unorganized_fallback: true,
             inbox_parent_folder_as_artist_hint: false,
             matching: MatchConfig::default(),
             auto_add_artists_from_separator: true,
@@ -102,6 +105,7 @@ impl From<&vp_common::generated::SorterConfig> for SorterConfig {
             },
             separators: strings(&mut cfg.separators.iter().map(|s| s.to_string())),
             unorganized_dir: cfg.unorganized_dir.to_string(),
+            unorganized_fallback: cfg.unorganized_fallback,
             inbox_parent_folder_as_artist_hint: cfg.inbox_parent_folder_as_artist_hint,
             matching: cfg
                 .match_

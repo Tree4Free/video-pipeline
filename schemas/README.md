@@ -53,7 +53,7 @@ Der Catalog schreibt zusätzlich alle Subjects aus `VP_EVENTS` ins Event-Log; di
 | `vp.file.available` | Event | [`events/file.available.v1.schema.json`](events/file.available.v1.schema.json) | analyzer, download | analyzer | ja (VP_EVENTS) |
 | `vp.video.ingested` | Event | [`events/video.ingested.v1.schema.json`](events/video.ingested.v1.schema.json) | analyzer | catalog | ja (VP_EVENTS) |
 | `vp.video.probed` | Event | [`events/video.probed.v1.schema.json`](events/video.probed.v1.schema.json) | analyzer | catalog | ja (VP_EVENTS) |
-| `vp.video.rejected` | Event | [`events/video.rejected.v1.schema.json`](events/video.rejected.v1.schema.json) | analyzer, hash-worker, encoder | catalog | ja (VP_EVENTS) |
+| `vp.video.rejected` | Event | [`events/video.rejected.v1.schema.json`](events/video.rejected.v1.schema.json) | analyzer, hash-worker, encoder, sorter | catalog | ja (VP_EVENTS) |
 | `vp.hash.requested` | Command | [`commands/hash.requested.v1.schema.json`](commands/hash.requested.v1.schema.json) | analyzer | hash-worker | ja (VP_HASH) |
 | `vp.video.hashed` | Event | [`events/video.hashed.v1.schema.json`](events/video.hashed.v1.schema.json) | hash-worker | matcher, catalog | ja (VP_EVENTS) |
 | `vp.match.completed` | Event | [`events/match.completed.v1.schema.json`](events/match.completed.v1.schema.json) | matcher | analyzer, catalog | ja (VP_EVENTS) |
