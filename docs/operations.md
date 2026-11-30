@@ -162,6 +162,7 @@ bleibt in der Queue. Das ist auf echter Hardware noch nicht getestet (M7, Fehler
 - **Unsortiert:** Dateien ohne eindeutigen Künstler liegen in `library/_Unsortiert/`. Zuordnung auf der Seite
   **Unsortiert** (**Zuordnen**, Vorschläge je Künstler bestätigen; API `POST /unsorted/{video_id}/assign` bzw.
   `POST /unsorted/suggestions/confirm`).
+- **Ohne Künstler abweisen:** Mit `sorter.unorganized_fallback: false` (Einstellungen → Sorter) landen Videos ohne erkannten Künstler nicht in `_Unsortiert`, sondern als Reject `SORT_NO_RULE` in `rejected/<id>/`; das Original bleibt in `work/<id>/`.
 - **Papierkorb:** Originale und verworfene Dateien liegen in `trash/<id>/`. Wiederherstellen auf der
   Seite **Papierkorb** (**Wiederherstellen**, API `POST /trash/{trash_id}/restore`). **Endgültig gelöscht wird nur
   dort bzw. über `POST /trash/{trash_id}/purge` und `POST /trash/purge`** (Command `vp.trash.purge`, Design-Doc 7.4). Ein automatisches Leeren ist standardmäßig aus.

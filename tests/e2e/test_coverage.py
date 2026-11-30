@@ -53,11 +53,7 @@ TRANSITIONS: dict[str, tuple[set[str], set[str]]] = {
 }
 
 # Transitions that the dev stack cannot provoke; each needs a reason and a follow-up issue.
-KNOWN_GAPS: dict[str, str] = {
-    "sort stage -> REJECTED": (
-        "the sorter never emits SORT_NO_RULE (no mode without a fallback): #196"
-    ),
-}
+KNOWN_GAPS: dict[str, str] = {}
 
 
 def derive_path(events: list[dict], final_status: str) -> list[str]:

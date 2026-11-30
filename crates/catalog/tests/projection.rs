@@ -333,6 +333,23 @@ fn projects_video_rejected_with_video() {
 }
 
 #[test]
+fn projects_sorter_reject_sort_no_rule_with_file_path() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.send("video.rejected", |d| {
+        d["service"] = json!("sorter");
+        d["reason"] = json!("SORT_NO_RULE");
+        d["path"] = json!(format!("rejected/{VID}/out.mp4"));
+    });
+    assert_eq!(fx.status(VID), S::Rejected);
+    let list = rejects::list(&fx.conn, &Default::default(), PageRequest::default()).unwrap();
+    assert_eq!(list.total, 1);
+    assert_eq!(list.items[0].reason_code, "SORT_NO_RULE");
+    assert_eq!(list.items[0].file_path, format!("rejected/{VID}/out.mp4"));
+    assert_eq!(list.items[0].video_id, Some(fx.video(VID).id));
+}
+
+#[test]
 fn projects_video_rejected_without_video() {
     let mut fx = Fx::new();
     fx.put("video.rejected");
