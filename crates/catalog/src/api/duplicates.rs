@@ -174,7 +174,7 @@ async fn list(
 ) -> Result<Json<ApiPage<Value>>, ApiError> {
     let page = PageParams::from_query(&q)?.to_page_request()?;
     let filter = parse_filter(&q)?;
-    let policy = state.stuck_policy.clone();
+    let policy = state.stuck_policy.get();
     let found = state
         .readers
         .read(move |conn| {
@@ -213,7 +213,7 @@ async fn get_duplicate(
         .ok()
         .filter(|id| *id >= 1)
         .ok_or_else(|| ApiError::bad_request("invalid duplicate id"))?;
-    let policy = state.stuck_policy.clone();
+    let policy = state.stuck_policy.get();
     let found = state
         .readers
         .read(move |conn| {

@@ -16,7 +16,7 @@ use tower::ServiceExt;
 use vp_catalog::api::auth::{Auth, AuthConfig, Clock};
 use vp_catalog::api::commands::{BoxFuture, CommandPublisher};
 use vp_catalog::api::{self, AppState};
-use vp_catalog::db::videos::StuckPolicy;
+use vp_catalog::db::videos::SharedStuckPolicy;
 use vp_catalog::db::{self, Writer};
 use vp_catalog::thumbnails::{FrameExtractor, FrameFuture, ThumbnailService};
 use vp_common::generated::Envelope;
@@ -122,6 +122,7 @@ pub struct TestApp {
     pub services: Arc<vp_catalog::live::services::ServiceRegistry>,
     pub progress: Arc<vp_catalog::live::progress::LiveProgress>,
     pub naming: vp_catalog::naming::SharedNaming,
+    pub stuck_policy: vp_catalog::db::videos::SharedStuckPolicy,
     pub events: vp_catalog::live::events::EventBus,
     /// KV bucket `vp-config` (in memory) behind the settings API.
     pub config_store: Arc<vp_catalog::settings::MemoryConfigStore>,
@@ -262,6 +263,7 @@ fn build_app_with_store(
         live_clock,
     ));
     let naming = vp_catalog::naming::SharedNaming::default();
+    let stuck_policy = SharedStuckPolicy::default();
     let events = vp_catalog::live::events::EventBus::new(bus_capacity);
     let state = AppState {
         readers,
@@ -273,7 +275,7 @@ fn build_app_with_store(
             thumb_dir.path().to_owned(),
             storage_root,
         )),
-        stuck_policy: Arc::new(StuckPolicy::default()),
+        stuck_policy: stuck_policy.clone(),
         recheck: recheck.unwrap_or_else(|| Arc::new(api::recheck::NoNats)),
         progress: progress.clone(),
         services: services.clone(),
@@ -293,6 +295,7 @@ fn build_app_with_store(
         services,
         progress,
         naming,
+        stuck_policy,
         events,
         config_store: memory_store,
         _thumb_dir: thumb_dir,

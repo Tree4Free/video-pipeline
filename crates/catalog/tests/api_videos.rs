@@ -382,6 +382,45 @@ async fn filter_hdr_warnings_dates() {
     );
 }
 
+fn catalog_cfg(v: Value) -> vp_common::generated::CatalogConfig {
+    serde_json::from_value(serde_json::json!({ "stuck_jobs": v })).unwrap()
+}
+
+#[tokio::test]
+async fn stalled_follows_policy_changes_without_restart() {
+    let (app, c) = seeded().await;
+    assert_eq!(ids(&app, &c, "stalled=true").await, [2]);
+
+    // Ignored state: video 2 (ENCODING) no longer counts, neither as filter nor as field.
+    app.stuck_policy.apply_config(&catalog_cfg(
+        serde_json::json!({"ignored_states": ["ENCODING"]}),
+    ));
+    assert!(ids(&app, &c, "stalled=true").await.is_empty());
+    assert_eq!(
+        ids(&app, &c, "stalled=false&sort=created_at").await,
+        [1, 2, 3, 4, 5]
+    );
+    let v = check(
+        &OpenApi::load(),
+        "getVideo",
+        &get(&app.router, "/api/v1/videos/2", Some(&c)).await,
+        StatusCode::OK,
+    );
+    assert_eq!(v["stalled"], false);
+
+    // Very long state timeout: not stalled yet.
+    app.stuck_policy.apply_config(&catalog_cfg(
+        serde_json::json!({"default_timeout_s": 60, "state_timeouts_s": {"ENCODING": 100_000_000}}),
+    ));
+    assert!(ids(&app, &c, "stalled=true").await.is_empty());
+
+    // Short timeout again: stalled.
+    app.stuck_policy.apply_config(&catalog_cfg(
+        serde_json::json!({"default_timeout_s": 60, "state_timeouts_s": {"ENCODING": 60}}),
+    ));
+    assert_eq!(ids(&app, &c, "stalled=true").await, [2]);
+}
+
 #[tokio::test]
 async fn filter_stalled() {
     let (app, c) = seeded().await;
