@@ -188,10 +188,10 @@
   }
 
   async function restore(): Promise<void> {
-    if (!def || !selected) return;
+    if (!def || !selected || !entry) return;
     saving = true;
     try {
-      const restored = await restoreRevision(def.key, selected.revision, entry?.revision ?? null);
+      const restored = await restoreRevision(def.key, selected.revision, entry.revision);
       const from = selected.revision;
       entry = restored;
       draft = $state.snapshot(restored.value as unknown as JsonObject);

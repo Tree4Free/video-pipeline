@@ -7,8 +7,7 @@ export type ConfigRevision = NonNullable<Schemas['ConfigRevisionPage']['items']>
 type Key = Schemas['ConfigKey'];
 
 /** `If-Match` value for a revision (`undefined` = first write, header omitted). */
-const ifMatch = (revision: number | null) =>
-  (revision === null ? undefined : `"${revision}"`) as string;
+const ifMatch = (revision: number | null) => (revision === null ? undefined : `"${revision}"`);
 
 function fail(res: { error?: unknown; response: Response }): never {
   throw ApiError.fromResponse(res.response, res.error);
@@ -61,10 +60,10 @@ export async function getRevision(key: Key, revision: number): Promise<ConfigEnt
 export async function restoreRevision(
   key: Key,
   revision: number,
-  current: number | null
+  current: number
 ): Promise<ConfigEntry> {
   const res = await api.POST('/settings/{key}/history/{revision}/restore', {
-    params: { path: { key, revision }, header: { 'If-Match': ifMatch(current) } }
+    params: { path: { key, revision }, header: { 'If-Match': `"${current}"` } }
   });
   if (res.data === undefined) fail(res);
   return res.data;
