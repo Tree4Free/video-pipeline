@@ -24,6 +24,7 @@ mod collision;
 pub mod library_index;
 pub mod marker;
 pub mod relocate;
+pub mod retry;
 mod unorganized;
 
 use std::future::Future;
@@ -617,6 +618,7 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
         replaced,
         original_name: Some(v.original_name.to_string()),
         inbox_relpath: v.inbox_relpath.as_ref().map(|p| p.to_string()),
+        verify: Some(v.clone()),
         assign: None,
         moves: Vec::new(),
     };

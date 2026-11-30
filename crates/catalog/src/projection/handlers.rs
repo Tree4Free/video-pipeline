@@ -4,8 +4,8 @@ use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use vp_common::generated::{
-    EncodeCompletedV1, Envelope, ProbeInfo, SortCompletedV1, VerifyCompletedV1, VideoHashedV1,
-    VideoIngestedV1, VideoProbedV1, VideoRejectedV1,
+    EncodeCompletedV1, Envelope, ProbeInfo, ServiceName, SortCompletedV1, VerifyCompletedV1,
+    VideoHashedV1, VideoIngestedV1, VideoProbedV1, VideoRejectedV1,
 };
 
 use super::ProjectionError;
@@ -147,6 +147,13 @@ fn decode_hash(hex: &str) -> Option<[u8; PDQ_HASH_LEN]> {
 
 /// Wendet die Feldänderungen des Events an. `false`: nichts angewendet (Status bleibt).
 pub(super) fn dispatch(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
+    // A sort retry (#212) leaves a REJECTED video: its open rejects are done.
+    if let Some(v) = c.video
+        && v.status == VideoStatus::Rejected
+        && matches!(c.env.type_.as_str(), "sort.completed" | "sort.unorganized")
+    {
+        rejects::resolve_open_for_video(c.tx, v.id, RejectResolution::Retried)?;
+    }
     match c.env.type_.as_str() {
         "video.ingested" => ingested(c),
         "video.probed" => probed(c),
@@ -298,6 +305,13 @@ fn rejected(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
     let Some(p) = c.parse::<VideoRejectedV1>() else {
         return Ok(false);
     };
+    // A repeated sort reject after a retry (#212) replaces the earlier open one.
+    if let Some(v) = c.video
+        && v.status == VideoStatus::Rejected
+        && p.service == ServiceName::Sorter
+    {
+        rejects::resolve_open_for_video(c.tx, v.id, RejectResolution::Retried)?;
+    }
     rejects::insert(
         c.tx,
         &NewReject {

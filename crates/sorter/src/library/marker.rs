@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use vp_common::generated::{LibraryMovedV1Reason, SortRule};
+use vp_common::generated::{LibraryMovedV1Reason, SortRule, VerifyCompletedV1};
 
 /// Dateiname des Markers im Staging-Ordner.
 pub const MARKER_FILE: &str = "sort.json";
@@ -141,7 +141,7 @@ pub struct MovePlan {
 ///
 /// Die Marker sind zugleich der Index der Videos in `_Unsortiert` (siehe
 /// [`super::unorganized`]); das Aufräumen von `staging/` darf sie deshalb nicht löschen.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SortMarker {
     /// Event-ID des auslösenden `verify.completed`.
     pub source_event_id: String,
@@ -165,6 +165,10 @@ pub struct SortMarker {
     /// Pfad des Originals relativ zur Inbox (für den Elternordner-Hinweis). Ältere Marker: `None`.
     #[serde(default)]
     pub inbox_relpath: Option<String>,
+    /// Payload des auslösenden `verify.completed` (inkl. `original_path`); damit lässt sich ein
+    /// Sort-Reject ohne erneutes Event wiederholen (#212). Ältere Marker: `None`.
+    #[serde(default)]
+    pub verify: Option<VerifyCompletedV1>,
     /// Manuelle Zuordnung, falls eine begonnen wurde.
     #[serde(default)]
     pub assign: Option<AssignPlan>,
@@ -222,6 +226,7 @@ mod tests {
             replaced: None,
             original_name: Some("Lena - Lied.mkv".into()),
             inbox_relpath: None,
+            verify: None,
             assign: None,
             moves: Vec::new(),
         }
@@ -241,7 +246,13 @@ mod tests {
     fn old_marker_without_new_fields_loads() {
         let dir = tempfile::tempdir().unwrap();
         let mut v = serde_json::to_value(sample()).unwrap();
-        for k in ["original_name", "inbox_relpath", "assign", "moves"] {
+        for k in [
+            "original_name",
+            "inbox_relpath",
+            "verify",
+            "assign",
+            "moves",
+        ] {
             v.as_object_mut().unwrap().remove(k);
         }
         std::fs::write(dir.path().join(MARKER_FILE), v.to_string()).unwrap();

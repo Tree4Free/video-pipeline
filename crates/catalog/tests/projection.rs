@@ -396,6 +396,60 @@ fn encode_requested_after_reject_queues_and_marks_reject_retried() {
 }
 
 #[test]
+fn sort_retry_after_sort_reject_stores_video_and_marks_reject_retried() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    let reject = |d: &mut Value| {
+        d["service"] = json!("sorter");
+        d["reason"] = json!("SORT_NO_RULE");
+        d["path"] = json!(format!("rejected/{VID}/out.mp4"));
+    };
+    fx.send("video.rejected", reject);
+    let count = |fx: &Fx, f: rejects::ResolvedFilter| {
+        let filter = rejects::RejectFilter {
+            resolved: f,
+            ..Default::default()
+        };
+        rejects::list(&fx.conn, &filter, PageRequest::default())
+            .unwrap()
+            .total
+    };
+    assert_eq!(count(&fx, rejects::ResolvedFilter::Open), 1);
+
+    // A retry that is rejected again: a new open reject, the old one is RETRIED.
+    fx.send("video.rejected", reject);
+    assert_eq!(fx.status(VID), S::Rejected);
+    assert_eq!(count(&fx, rejects::ResolvedFilter::Open), 1);
+    assert_eq!(count(&fx, rejects::ResolvedFilter::Retried), 1);
+
+    // A retry that sorts: the video is STORED and nothing stays open.
+    fx.send("sort.completed", |d| {
+        d.as_object_mut().unwrap().remove("replaced_video_id");
+    });
+    assert_eq!(fx.status(VID), S::Stored);
+    assert_eq!(count(&fx, rejects::ResolvedFilter::Open), 0);
+    assert_eq!(count(&fx, rejects::ResolvedFilter::Retried), 2);
+}
+
+#[test]
+fn sort_retry_into_unorganized_marks_reject_retried() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.send("video.rejected", |d| {
+        d["service"] = json!("sorter");
+        d["reason"] = json!("SORT_NO_RULE");
+    });
+    fx.put("sort.unorganized");
+    assert_eq!(fx.status(VID), S::Unorganized);
+    let filter = rejects::RejectFilter {
+        resolved: rejects::ResolvedFilter::Open,
+        ..Default::default()
+    };
+    let open = rejects::list(&fx.conn, &filter, PageRequest::default()).unwrap();
+    assert_eq!(open.total, 0);
+}
+
+#[test]
 fn full_lifecycle_to_stored() {
     let mut fx = Fx::new();
     fx.put("video.ingested");
