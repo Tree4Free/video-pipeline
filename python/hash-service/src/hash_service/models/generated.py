@@ -1555,6 +1555,10 @@ class ProbeInfo(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    attachment_count: conint(ge=0) | None = Field(
+        None,
+        description="Anzahl der Anhang-Streams (codec_type 'attachment', z. B. Schriften in MKV). Fehlt bei älteren Events (unbekannt).",
+    )
     audio_streams: list[AudioStream]
     bit_depth: conint(ge=1, le=16) | None = Field(None, description="Farbtiefe aus pix_fmt.")
     bitrate: conint(ge=0) | None = Field(None, description="Gesamtbitrate in Bit/s.")
@@ -1562,7 +1566,15 @@ class ProbeInfo(SchemaModel):
         ...,
         description="ffprobe format_name, z. B. 'matroska,webm' oder 'mov,mp4,m4a,3gp,3g2,mj2'.",
     )
+    cover_art: bool | None = Field(
+        None,
+        description="Mindestens ein Videostream ist ein Coverbild (disposition attached_pic bzw. timed_thumbnails). Fehlt bei älteren Events (unbekannt).",
+    )
     duration_s: confloat(ge=0.0)
+    extra_video_streams: conint(ge=0) | None = Field(
+        None,
+        description="Anzahl der Videostreams ohne Coverbild neben dem ersten (gewählten) Videostream. Der Encoder mappt nur '0:V:0' (crates/encoder/src/mapping.rs); weitere werden verworfen. Fehlt bei älteren Events (unbekannt).",
+    )
     fps: PositiveFloat | None = Field(None, description="Bildrate (avg_frame_rate).")
     hdr: Hdr = Field(..., description="HDR-Format aus Farbtransfer/Side-Data; 'sdr' wenn keins.")
     height: conint(ge=1)

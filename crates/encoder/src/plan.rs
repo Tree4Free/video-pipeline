@@ -159,6 +159,16 @@ pub enum PlanWarning {
     ContainerFallbackMkv {
         reasons: Vec<String>,
     },
+    /// Coverbild der Quelle wird nicht in die MP4 übernommen.
+    CoverArtDiscarded,
+    /// Nur `0:V:0` wird gemappt, weitere Videostreams entfallen.
+    ExtraVideoStreamsDiscarded {
+        count: u64,
+    },
+    /// Anhänge (z. B. Schriften) passen nicht in MP4.
+    AttachmentsDiscarded {
+        count: u64,
+    },
 }
 
 impl fmt::Display for PlanWarning {
@@ -187,6 +197,13 @@ impl fmt::Display for PlanWarning {
                 "Auf MKV ausgewichen, da nicht verlustfrei in MP4: {}",
                 reasons.join(", ")
             ),
+            Self::CoverArtDiscarded => write!(f, "Coverbild verworfen"),
+            Self::ExtraVideoStreamsDiscarded { count } => {
+                write!(f, "Zusätzliche Videospur verworfen ({count})")
+            }
+            Self::AttachmentsDiscarded { count } => {
+                write!(f, "Anhänge (z. B. Schriften) verworfen ({count})")
+            }
         }
     }
 }

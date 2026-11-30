@@ -509,6 +509,7 @@ Alle Zahlenwerte sind Startwerte für den Benchmark in Meilenstein M4. Ein AV1-Q
 - H.265 mit `-tag:v hvc1`, sonst spielen Apple-Geräte die Datei nicht ab.
 - **Audio:** AAC und Opus werden kopiert; andere Formate (z. B. DTS, TrueHD, PCM) werden nach AAC oder Opus umgewandelt (einstellbar).
 - **Untertitel:** Text-Untertitel werden nach `mov_text` umgewandelt. Bild-Untertitel (PGS, VobSub) passen nicht in MP4; sie werden je nach Einstellung verworfen oder als Begleitdatei abgelegt. In beiden Fällen wird eine Warnung in der DB vermerkt.
+- **Cover, Zusatzvideo, Anhänge:** Die Probe (`probe-info`) meldet optional `cover_art`, `extra_video_streams` und `attachment_count`. Gemappt wird nur das Hauptvideo (`0:V:0`); in MP4 erzeugen Coverbild und Anhänge (z. B. Schriften), in jedem Container zusätzliche Videostreams eine Warnung. Fehlen die Felder (ältere Events), entfällt die Warnung.
 - Ist ein Video nur mit MKV verlustfrei abbildbar, kann eine Regel automatisch auf MKV ausweichen (einstellbar, Standard: aus).
 
 ### 6.6 Verifikation nach dem Encoding

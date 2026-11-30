@@ -125,6 +125,20 @@ pub fn build_stream_map(
         }
     }
 
+    // `None` (older events) means unknown: no warning.
+    if container == Container::Mp4 && probe.cover_art == Some(true) {
+        warnings.push(PlanWarning::CoverArtDiscarded);
+    }
+    // Only `0:V:0` is mapped, so extra video streams are dropped in every container.
+    if let Some(count) = probe.extra_video_streams.filter(|&n| n > 0) {
+        warnings.push(PlanWarning::ExtraVideoStreamsDiscarded { count });
+    }
+    if container == Container::Mp4 {
+        if let Some(count) = probe.attachment_count.filter(|&n| n > 0) {
+            warnings.push(PlanWarning::AttachmentsDiscarded { count });
+        }
+    }
+
     let transcode_to = config.audio_transcode_codec();
     let mut audio = Vec::new();
     for (n, s) in probe.audio_streams.iter().enumerate() {
@@ -541,5 +555,74 @@ mod tests {
         assert_eq!(codec_of_encoder("hevc_videotoolbox"), "hevc");
         assert_eq!(codec_of_encoder("hevc_qsv"), "hevc");
         assert_eq!(codec_of_encoder("libsvtav1"), "av1");
+    }
+
+    fn cfg_mp4() -> EncoderConfig {
+        EncoderConfig {
+            container: Container::Mp4,
+            ..Default::default()
+        }
+    }
+
+    fn cfg_mkv() -> EncoderConfig {
+        EncoderConfig {
+            container: Container::Mkv,
+            ..Default::default()
+        }
+    }
+
+    fn stream_warnings(w: &[PlanWarning]) -> Vec<&PlanWarning> {
+        w.iter()
+            .filter(|w| {
+                matches!(
+                    w,
+                    PlanWarning::CoverArtDiscarded
+                        | PlanWarning::ExtraVideoStreamsDiscarded { .. }
+                        | PlanWarning::AttachmentsDiscarded { .. }
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mp4_warns_about_cover_extra_video_and_attachments() {
+        let mut p = probe();
+        p.cover_art = Some(true);
+        p.extra_video_streams = Some(2);
+        p.attachment_count = Some(3);
+        let (_, w) = map_of(&p, &cfg_mp4());
+        assert_eq!(
+            stream_warnings(&w),
+            vec![
+                &PlanWarning::CoverArtDiscarded,
+                &PlanWarning::ExtraVideoStreamsDiscarded { count: 2 },
+                &PlanWarning::AttachmentsDiscarded { count: 3 },
+            ]
+        );
+    }
+
+    #[test]
+    fn mkv_warns_only_about_extra_video() {
+        let mut p = probe();
+        p.cover_art = Some(true);
+        p.extra_video_streams = Some(1);
+        p.attachment_count = Some(2);
+        let (_, w) = map_of(&p, &cfg_mkv());
+        assert_eq!(
+            stream_warnings(&w),
+            vec![&PlanWarning::ExtraVideoStreamsDiscarded { count: 1 }]
+        );
+    }
+
+    #[test]
+    fn no_stream_warnings_when_unknown_or_zero() {
+        let (_, w) = map_of(&probe(), &cfg_mp4());
+        assert!(stream_warnings(&w).is_empty());
+        let mut p = probe();
+        p.cover_art = Some(false);
+        p.extra_video_streams = Some(0);
+        p.attachment_count = Some(0);
+        let (_, w) = map_of(&p, &cfg_mp4());
+        assert!(stream_warnings(&w).is_empty());
     }
 }
