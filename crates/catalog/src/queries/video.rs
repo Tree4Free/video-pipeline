@@ -43,6 +43,15 @@ fn media(m: &MediaInfo, hdr: Option<&str>) -> Value {
             m.size_bytes.filter(|n| *n >= 0).map(Value::from),
         ),
         ("bitrate", m.bitrate.filter(|n| *n >= 0).map(Value::from)),
+        ("audio_channels", natural(m.audio_channels).map(Value::from)),
+        (
+            "audio_bitrate",
+            m.audio_bitrate.filter(|n| *n >= 0).map(Value::from),
+        ),
+        (
+            "video_bitrate",
+            m.video_bitrate.filter(|n| *n >= 0).map(Value::from),
+        ),
         ("fps", m.fps.filter(|f| *f > 0.0).map(Value::from)),
         (
             "hdr",

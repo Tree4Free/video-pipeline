@@ -98,6 +98,9 @@ async fn seed(app: TestApp) -> (TestApp, String) {
                 width: Some(h * 16 / 9),
                 size_bytes: Some(5000),
                 container: Some("matroska".into()),
+                audio_channels: Some(6),
+                audio_bitrate: Some(384_000),
+                video_bitrate: Some(4_488_000),
                 ..Default::default()
             };
             videos::set_source_info(
@@ -502,6 +505,10 @@ async fn get_video_detail_fields() {
         serde_json::json!(["aac", "opus"])
     );
     assert_eq!(v["source"]["duration_s"], 120.0);
+    assert_eq!(v["source"]["audio_channels"], 6);
+    assert_eq!(v["source"]["audio_bitrate"], 384_000);
+    assert_eq!(v["source"]["video_bitrate"], 4_488_000);
+    assert!(v["result"]["audio_channels"].is_null());
     assert_eq!(v["result"]["video_codec"], "av1");
     assert_eq!(
         v["encode"],

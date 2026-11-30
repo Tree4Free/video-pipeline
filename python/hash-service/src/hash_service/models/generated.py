@@ -257,6 +257,13 @@ class CatalogVideoGetResponseV1Media(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    audio_bitrate: conint(ge=0) | None = Field(
+        None, description="Bitrate der besten Audiospur in Bit/s; nur bei der Quelle."
+    )
+    audio_channels: conint(ge=1) | None = Field(
+        None,
+        description="Kanäle der besten Audiospur (meiste Kanäle, dann Bitrate); nur bei der Quelle.",
+    )
     audio_codecs: list[constr(min_length=1)]
     bit_depth: conint(ge=1, le=16) | None = None
     bitrate: conint(ge=0) | None = Field(None, description="Gesamtbitrate in Bit/s.")
@@ -265,6 +272,10 @@ class CatalogVideoGetResponseV1Media(SchemaModel):
     hdr: Hdr | None = None
     height: conint(ge=1) | None = None
     size_bytes: conint(ge=0) | None = None
+    video_bitrate: conint(ge=0) | None = Field(
+        None,
+        description="Gesamtbitrate minus bekannte Audiobitraten in Bit/s; nur bei der Quelle.",
+    )
     video_codec: constr(min_length=1) | None = None
     width: conint(ge=1) | None = None
 

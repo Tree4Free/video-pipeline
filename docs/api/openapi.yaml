@@ -2389,6 +2389,18 @@ components:
         bit_depth:
           type: [integer, 'null']
           minimum: 0
+        audio_channels:
+          type: [integer, 'null']
+          minimum: 1
+          description: Kanäle der besten Audiospur (meiste Kanäle, dann Bitrate); nur Quelle, im Ergebnis `null`.
+        audio_bitrate:
+          type: [integer, 'null']
+          minimum: 0
+          description: Bitrate der besten Audiospur in Bit/s; nur Quelle, im Ergebnis `null`.
+        video_bitrate:
+          type: [integer, 'null']
+          minimum: 0
+          description: Gesamtbitrate minus bekannte Audiobitraten in Bit/s; nur Quelle, im Ergebnis `null`.
         hdr:
           type: [string, 'null']
           examples: [HDR10]

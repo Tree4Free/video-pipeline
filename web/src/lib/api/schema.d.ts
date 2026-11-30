@@ -1176,6 +1176,12 @@ export interface components {
             height?: number | null;
             fps?: number | null;
             bit_depth?: number | null;
+            /** @description Kanäle der besten Audiospur (meiste Kanäle, dann Bitrate); nur Quelle, im Ergebnis `null`. */
+            audio_channels?: number | null;
+            /** @description Bitrate der besten Audiospur in Bit/s; nur Quelle, im Ergebnis `null`. */
+            audio_bitrate?: number | null;
+            /** @description Gesamtbitrate minus bekannte Audiobitraten in Bit/s; nur Quelle, im Ergebnis `null`. */
+            video_bitrate?: number | null;
             /** @example HDR10 */
             hdr?: string | null;
             duration_s?: number | null;

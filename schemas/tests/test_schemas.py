@@ -499,6 +499,21 @@ def test_video_get_request_rejects_non_ulid() -> None:
     assert errors(v, {})
 
 
+def test_video_get_response_source_rates() -> None:
+    v = validator_for("queries/catalog.video.get.response.v1.schema.json")
+    base = load(SCHEMAS / "examples/queries/catalog.video.get.response.v1.json")
+    assert errors(v, base) == []
+    for key, value in [
+        ("audio_channels", 0),
+        ("audio_bitrate", -1),
+        ("video_bitrate", -1),
+        ("audio_channels", 2.5),
+    ]:
+        bad = copy.deepcopy(base)
+        bad["source"][key] = value
+        assert errors(v, bad), (key, value)
+
+
 def test_artists_list_request_is_empty_object() -> None:
     v = validator_for("queries/catalog.artists.list.request.v1.schema.json")
     assert errors(v, {}) == []

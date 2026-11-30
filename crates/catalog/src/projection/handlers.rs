@@ -119,7 +119,29 @@ fn host_of(env: &Envelope) -> Option<String> {
     env.source.split_once('@').map(|(_, h)| h.to_owned())
 }
 
+/// Best audio stream and video bit rate use the shared `vp_common::probe` rules. The generated
+/// event type is converted via serde; a failure leaves the three fields `None` and never stops
+/// the projection.
+fn source_rates(p: &ProbeInfo) -> (Option<i64>, Option<i64>, Option<i64>) {
+    let common = match serde_json::to_value(p)
+        .and_then(serde_json::from_value::<vp_common::probe::ProbeInfo>)
+    {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot convert probe info; src_audio_*/src_video_bitrate stay NULL");
+            return (None, None, None);
+        }
+    };
+    let best = common.best_audio_stream();
+    (
+        best.and_then(|a| a.channels).map(i64::from),
+        best.and_then(|a| a.bitrate).map(|b| b as i64),
+        common.video_bit_rate().map(|b| b as i64),
+    )
+}
+
 fn media(p: &ProbeInfo) -> MediaInfo {
+    let (audio_channels, audio_bitrate, video_bitrate) = source_rates(p);
     let codecs: Vec<&str> = p.audio_streams.iter().map(|a| a.codec.as_str()).collect();
     MediaInfo {
         container: Some(p.container.to_string()),
@@ -131,6 +153,9 @@ fn media(p: &ProbeInfo) -> MediaInfo {
         height: Some(p.height.get() as i64),
         fps: p.fps,
         bit_depth: p.bit_depth.map(|b| b.get() as i64),
+        audio_channels,
+        audio_bitrate,
+        video_bitrate,
     }
 }
 

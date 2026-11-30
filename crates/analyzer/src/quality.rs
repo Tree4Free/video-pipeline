@@ -61,10 +61,7 @@ pub struct VideoQuality {
 impl From<&ProbeInfo> for VideoQuality {
     fn from(probe: &ProbeInfo) -> Self {
         // Beste Audiospur: meiste Kanäle, dann höchste Bitrate.
-        let best_audio = probe
-            .audio_streams
-            .iter()
-            .max_by_key(|a| (a.channels.unwrap_or(0), a.bitrate.unwrap_or(0)));
+        let best_audio = probe.best_audio_stream();
         Self {
             width: Some(probe.width),
             height: Some(probe.height),
