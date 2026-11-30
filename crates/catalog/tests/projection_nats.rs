@@ -14,7 +14,10 @@ use vp_catalog::db::{self, Writer, videos};
 use vp_catalog::live::progress::LiveProgress;
 use vp_catalog::live::system_clock;
 use vp_catalog::projection::consumer;
-use vp_common::generated::{HashRequestedV1, VideoHashedV1, VideoIngestedV1, VideoProbedV1};
+use vp_common::generated::{
+    EncodeCompletedV1, EncodeRequestedV1, EncodeStartedV1, HashRequestedV1, SortCompletedV1,
+    VerifyCompletedV1, VideoHashedV1, VideoIngestedV1, VideoProbedV1, VideoUniqueV1,
+};
 use vp_common::nats::{
     EventContext, NatsConfig, Publisher, Source, StreamSetup, connect, ensure_streams,
     wait_connected,
@@ -127,6 +130,87 @@ async fn consumer_projects_published_events() {
     assert_eq!(count_events(&readers), 3);
     let mut hash = js.get_stream("VP_HASH").await.unwrap();
     assert_eq!(hash.info().await.unwrap().state.messages, 1);
+    token.cancel();
+    handle.await.unwrap().unwrap();
+}
+
+/// `encode.requested.<profile>` goes to the work queue `VP_ENCODE`, which the catalog does not
+/// read (#245). `video.unique` alone queues the video; the run ends in `STORED`.
+#[tokio::test]
+async fn encode_path_without_encode_requested_projection() {
+    let Some(server) = NatsServer::start() else {
+        return;
+    };
+    let client = connect(&NatsConfig::new(server.url(), "test"))
+        .await
+        .unwrap();
+    wait_connected(&client, Duration::from_secs(10))
+        .await
+        .unwrap();
+    let js = jetstream::new(client.clone());
+    ensure_streams(&js, StreamSetup::CreateOrUpdate)
+        .await
+        .unwrap();
+    let publisher = Publisher::new(client, Source::new("analyzer", "test").unwrap());
+
+    let dir = tempfile::tempdir().unwrap();
+    let (writer, readers) = db::open(dir.path().join("catalog.db"), 1).unwrap();
+    let progress = Arc::new(LiveProgress::new(Arc::new(readers.clone()), system_clock()));
+    let ingested: VideoIngestedV1 = data("video.ingested");
+    let ctx = EventContext::for_video(&ingested.video_id);
+
+    publisher.publish(&ingested, &ctx).await.unwrap();
+    publisher
+        .publish(&data::<VideoProbedV1>("video.probed"), &ctx)
+        .await
+        .unwrap();
+    publisher
+        .publish(&data::<VideoHashedV1>("video.hashed"), &ctx)
+        .await
+        .unwrap();
+    publisher
+        .publish(&data::<VideoUniqueV1>("video.unique"), &ctx)
+        .await
+        .unwrap();
+    let requested: EncodeRequestedV1 = data("encode.requested");
+    let profile = requested.profile.to_string();
+    publisher
+        .publish_to(&profile, &requested, &ctx)
+        .await
+        .unwrap();
+    publisher
+        .publish(&data::<EncodeStartedV1>("encode.started"), &ctx)
+        .await
+        .unwrap();
+    publisher
+        .publish(&data::<EncodeCompletedV1>("encode.completed"), &ctx)
+        .await
+        .unwrap();
+    publisher
+        .publish(&data::<VerifyCompletedV1>("verify.completed"), &ctx)
+        .await
+        .unwrap();
+    let mut sorted: SortCompletedV1 = data("sort.completed");
+    sorted.replaced_video_id = None;
+    publisher.publish(&sorted, &ctx).await.unwrap();
+
+    let (token, handle) = start(&js, &writer, &progress);
+    eventually("video STORED", || {
+        status(&readers) == Some(videos::VideoStatus::Stored)
+    })
+    .await;
+    let invalid = readers
+        .read_blocking(|c| {
+            Ok(videos::get_by_correlation(c, VID)?
+                .and_then(|v| v.warnings)
+                .map(|w| w.matches("invalid_transition").count())
+                .unwrap_or(0))
+        })
+        .unwrap();
+    assert_eq!(invalid, 0);
+    // The catalog consumed no job: the encode request is still queued.
+    let mut encode = js.get_stream("VP_ENCODE").await.unwrap();
+    assert_eq!(encode.info().await.unwrap().state.messages, 1);
     token.cancel();
     handle.await.unwrap().unwrap();
 }

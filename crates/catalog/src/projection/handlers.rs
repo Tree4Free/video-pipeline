@@ -4,8 +4,8 @@ use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use vp_common::generated::{
-    EncodeCompletedV1, Envelope, ProbeInfo, ServiceName, SortCompletedV1, VerifyCompletedV1,
-    VideoHashedV1, VideoIngestedV1, VideoProbedV1, VideoRejectedV1,
+    EncodeCompletedV1, Envelope, JobRetryV1, JobStage, ProbeInfo, ServiceName, SortCompletedV1,
+    VerifyCompletedV1, VideoHashedV1, VideoIngestedV1, VideoProbedV1, VideoRejectedV1,
 };
 
 use super::ProjectionError;
@@ -188,6 +188,7 @@ pub(super) fn dispatch(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
         "sort.completed" => sort_completed(c),
         "video.rejected" => rejected(c),
         "encode.requested" => encode_requested(c),
+        "job.retry" => job_retry(c),
         _ => Ok(true),
     }
 }
@@ -357,6 +358,21 @@ fn rejected(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
 /// schon weiter und nichts ändert sich.
 fn encode_requested(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
     if let Some(v) = c.video
+        && v.status == VideoStatus::Rejected
+    {
+        rejects::resolve_open_for_video(c.tx, v.id, RejectResolution::Retried)?;
+    }
+    Ok(true)
+}
+
+/// `job.retry` with stage `encode` on a rejected video: the open rejects are done and the
+/// state machine queues the video (`ENCODE_QUEUED`). Other retries change nothing here.
+fn job_retry(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
+    let Some(p) = c.parse::<JobRetryV1>() else {
+        return Ok(false);
+    };
+    if p.stage == JobStage::Encode
+        && let Some(v) = c.video
         && v.status == VideoStatus::Rejected
     {
         rejects::resolve_open_for_video(c.tx, v.id, RejectResolution::Retried)?;

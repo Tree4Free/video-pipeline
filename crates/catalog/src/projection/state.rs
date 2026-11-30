@@ -30,6 +30,7 @@ pub const TABLE: &[(&str, &[VideoStatus], VideoStatus)] = &[
     ),
     ("video.hashed", HASHED_FROM, S::Hashed),
     ("video.duplicate_detected", &[S::Hashed], S::Duplicate),
+    ("video.unique", &[S::Hashed], S::EncodeQueued),
     (
         "encode.requested",
         &[
@@ -66,6 +67,14 @@ pub const TABLE: &[(&str, &[VideoStatus], VideoStatus)] = &[
 /// analyzer queues the hash job right after `video.probed`, so in operation `PROBED`
 /// means "waiting in the hash queue" and `video.hashed` follows from there.
 pub const HASHED_FROM: &[VideoStatus] = &[S::Probed, S::HashQueued];
+
+/// Events in `VP_EVENTS` that cause the analyzer to publish `encode.requested.<profile>`.
+///
+/// `encode.requested` lives in the work queue `VP_ENCODE`, which the catalog does not read
+/// (a second consumer would steal jobs; Design-Doc 4.3). The catalog derives `ENCODE_QUEUED`
+/// from these triggers instead: `video.unique`, `duplicate.resolve` (replace / not_duplicate)
+/// and `job.retry` with stage `encode` (from `REJECTED`).
+pub const ENCODE_QUEUE_TRIGGERS: &[&str] = &["video.unique", "duplicate.resolve", "job.retry"];
 
 /// Quellen von `video.rejected`: alles außer Endzuständen.
 const NOT_REJECTABLE: &[VideoStatus] = &[S::Stored, S::Replaced, S::Discarded];
@@ -105,6 +114,7 @@ pub fn transition(event_type: &str, data: &Value, from: Option<VideoStatus>) -> 
         }
         "duplicate.resolve" => match data.get("action").and_then(Value::as_str) {
             Some("discard") => check(from, RESOLVE_FROM, S::Discarded),
+            Some("replace" | "not_duplicate") => check(from, RESOLVE_FROM, S::EncodeQueued),
             _ => match from {
                 Some(f) if RESOLVE_FROM.contains(&f) => Transition::Keep,
                 _ => Transition::Invalid {
@@ -113,6 +123,15 @@ pub fn transition(event_type: &str, data: &Value, from: Option<VideoStatus>) -> 
                 },
             },
         },
+        // Only an encode retry of a rejected video queues a job (analyzer checks REJECTED too).
+        // Any other retry is not an invalid transition and must not warn.
+        "job.retry" => {
+            let encode = data.get("stage").and_then(Value::as_str) == Some("encode");
+            match from {
+                Some(S::Rejected) if encode => Transition::To(S::EncodeQueued),
+                _ => Transition::Keep,
+            }
+        }
         "video.rejected" => match from {
             Some(f) if NOT_REJECTABLE.contains(&f) => Transition::Invalid {
                 from,
@@ -148,6 +167,7 @@ mod tests {
             ("video.hashed", Some(S::HashQueued), S::Hashed),
             ("video.duplicate_detected", Some(S::Hashed), S::Duplicate),
             ("encode.requested", Some(S::Duplicate), S::EncodeQueued),
+            ("video.unique", Some(S::Hashed), S::EncodeQueued),
             ("encode.started", Some(S::EncodeQueued), S::Encoding),
             ("verify.completed", Some(S::Encoding), S::Verified),
             ("sort.completed", Some(S::Verified), S::Stored),
@@ -167,14 +187,26 @@ mod tests {
             Some(S::Duplicate),
         );
         assert_eq!(discard, Transition::To(S::Discarded));
-        for action in ["replace", "not_duplicate", "defer"] {
+        for action in ["replace", "not_duplicate"] {
             let r = transition(
                 "duplicate.resolve",
                 &json!({ "action": action }),
                 Some(S::Duplicate),
             );
-            assert_eq!(r, Transition::Keep, "{action}");
+            assert_eq!(r, Transition::To(S::EncodeQueued), "{action}");
         }
+        let defer = transition(
+            "duplicate.resolve",
+            &json!({"action": "defer"}),
+            Some(S::Duplicate),
+        );
+        assert_eq!(defer, Transition::Keep);
+        let replace_from_hashed = transition(
+            "duplicate.resolve",
+            &json!({"action": "replace"}),
+            Some(S::Hashed),
+        );
+        assert!(matches!(replace_from_hashed, Transition::Invalid { .. }));
         assert_eq!(t("encode.failed", Some(S::Encoding)), Transition::Keep);
     }
 
@@ -263,6 +295,63 @@ mod tests {
                     from,
                     to: S::Hashed
                 },
+                "{from:?}"
+            );
+        }
+    }
+
+    fn retry(stage: &str, from: Option<VideoStatus>) -> Transition {
+        transition("job.retry", &json!({ "stage": stage }), from)
+    }
+
+    #[test]
+    fn job_retry_encode_from_rejected() {
+        assert_eq!(
+            retry("encode", Some(S::Rejected)),
+            Transition::To(S::EncodeQueued)
+        );
+    }
+
+    #[test]
+    fn job_retry_other_cases_keep() {
+        for stage in ["hash", "sort", "verify"] {
+            assert_eq!(retry(stage, Some(S::Rejected)), Transition::Keep, "{stage}");
+        }
+        for from in [
+            Some(S::Encoding),
+            Some(S::EncodeQueued),
+            Some(S::Hashed),
+            Some(S::Probed),
+            None,
+        ] {
+            assert_eq!(retry("encode", from), Transition::Keep, "{from:?}");
+        }
+    }
+
+    #[test]
+    fn encode_started_only_from_queue() {
+        for from in [S::Hashed, S::Duplicate, S::Rejected, S::Probed] {
+            assert_eq!(
+                t("encode.started", Some(from)),
+                Transition::Invalid {
+                    from: Some(from),
+                    to: S::Encoding
+                },
+                "{from:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unique_from_other_states_invalid() {
+        for from in [
+            Some(S::Probed),
+            Some(S::Duplicate),
+            Some(S::EncodeQueued),
+            None,
+        ] {
+            assert!(
+                matches!(t("video.unique", from), Transition::Invalid { .. }),
                 "{from:?}"
             );
         }
