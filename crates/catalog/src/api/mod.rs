@@ -34,7 +34,7 @@ use axum::middleware::from_fn_with_state;
 use axum::routing::{any, get};
 
 use crate::db::Readers;
-use crate::db::videos::StuckPolicy;
+use crate::db::videos::SharedStuckPolicy;
 use crate::thumbnails::ThumbnailService;
 
 #[derive(Clone)]
@@ -49,7 +49,7 @@ pub struct AppState {
     pub idempotency: Arc<commands::IdempotencyCache>,
     pub thumbnails: Arc<ThumbnailService>,
     /// Regeln für „hängende“ Videos (Design-Doc 10).
-    pub stuck_policy: Arc<StuckPolicy>,
+    pub stuck_policy: SharedStuckPolicy,
     /// Live-Fortschritt laufender Encodes (Dashboard).
     pub progress: Arc<crate::live::progress::LiveProgress>,
     /// Query `vp.matcher.recheck` („Erneut prüfen“); ohne NATS antwortet der Endpunkt mit `503`.

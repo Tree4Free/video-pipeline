@@ -122,6 +122,29 @@ async fn dashboard_values() {
     assert!(b["stalled_count"].as_u64().is_some());
 }
 
+async fn stalled_count(app: &TestApp, c: &str) -> serde_json::Value {
+    let r = get(&app.router, "/api/v1/dashboard", Some(c)).await;
+    check(&OpenApi::load(), "getDashboard", &r, StatusCode::OK)["stalled_count"].clone()
+}
+
+#[tokio::test]
+async fn dashboard_stalled_count_uses_shared_policy() {
+    let (app, c) = seeded().await;
+    // Default rules: the encoding video's last event is only 2 h old.
+    assert_eq!(stalled_count(&app, &c).await, 0);
+    let cfg = |v: serde_json::Value| -> vp_common::generated::CatalogConfig {
+        serde_json::from_value(serde_json::json!({ "stuck_jobs": v })).unwrap()
+    };
+    app.stuck_policy.apply_config(&cfg(
+        serde_json::json!({"default_timeout_s": 60, "state_timeouts_s": {"ENCODING": 60}}),
+    ));
+    assert_eq!(stalled_count(&app, &c).await, 1);
+    app.stuck_policy.apply_config(&cfg(
+        serde_json::json!({"default_timeout_s": 60, "state_timeouts_s": {"ENCODING": 60}, "ignored_states": ["ENCODING"]}),
+    ));
+    assert_eq!(stalled_count(&app, &c).await, 0);
+}
+
 #[tokio::test]
 async fn dashboard_window_variants() {
     let (app, c) = seeded().await;

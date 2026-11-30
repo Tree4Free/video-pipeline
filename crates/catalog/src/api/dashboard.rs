@@ -37,7 +37,7 @@ async fn get_dashboard(
     let now = Utc::now();
     let from =
         (now - Duration::hours(i64::from(hours))).to_rfc3339_opts(SecondsFormat::Millis, true);
-    let policy = state.stuck_policy.clone();
+    let policy = state.stuck_policy.get();
     let active = state.progress.active();
 
     let (queues, tp, saved, error_rate, stalled, (dups, rejects, unsorted)) = state
