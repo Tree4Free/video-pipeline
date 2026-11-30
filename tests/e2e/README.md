@@ -15,6 +15,7 @@ Die Fixture `batch` (`scenarios.py`) legt alle unabhängigen Eingaben gleichzeit
 | `test_partial.py` | Ausschnitt → `partial` → verwerfen |
 | `test_rejects.py` | `UNSUPPORTED_EXTENSION`, `PROBE_FAILED` (+ Reject in den Papierkorb), `TOO_SHORT` |
 | `test_reject_retry.py` | `TOO_SHORT` → Einstellung `probe.min_duration_s` senken → Retry → `STORED`; Einstellung wird danach wiederhergestellt |
+| `test_sort_reject.py` | `sorter.unorganized_fallback: false` → unbekannter Künstler → `REJECTED` / `SORT_NO_RULE`, Datei in `rejected/<id>/`, Original bleibt in `work/`; Einstellung wird danach wiederhergestellt |
 | `test_stage_rejects.py` | `HASH_FAILED`, `ENCODE_FAILED`, `VERIFY_FAILED` (siehe „Fehlerhaken“) |
 | `test_coverage.py` | läuft zuletzt; leitet aus den Zeitleisten die Statusübergänge ab und vergleicht sie mit `TRANSITIONS` (Design-Doc 10) |
 

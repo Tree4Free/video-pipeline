@@ -43,6 +43,11 @@ pub enum SortResult {
     Unorganized {
         title: String,
     },
+    /// Kein Künstler erkannt und `unorganized_fallback: false`: Datei nach `rejected/<id>/`,
+    /// `vp.video.rejected` mit `SORT_NO_RULE` (#196).
+    Rejected {
+        detail: String,
+    },
 }
 
 /// Eine Papierkorb-Verschiebung.
@@ -245,6 +250,19 @@ mod tests {
             (m.original_name, m.inbox_relpath, m.assign),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn rejected_result_roundtrips_and_old_results_stay_readable() {
+        let r = SortResult::Rejected {
+            detail: "no artist".into(),
+        };
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["kind"], "rejected");
+        assert_eq!(serde_json::from_value::<SortResult>(v).unwrap(), r);
+        let old: SortResult =
+            serde_json::from_str(r#"{"kind":"unorganized","title":"x"}"#).unwrap();
+        assert_eq!(old, SortResult::Unorganized { title: "x".into() });
     }
 
     #[test]

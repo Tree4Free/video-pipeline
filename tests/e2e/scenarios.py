@@ -25,6 +25,7 @@ NAMING_TITLE_ONLY = "E2E Naming Lonely Title.mp4"  # unknown artist, no separato
 
 # -- unorganized -> assigned ------------------------------------------------------------
 UNORG = "E2E Unorganized Titel.mp4"
+SORT_REJECT = "E2E Sort Reject Titel.mp4"  # unknown artist, dropped by its own test (#196)
 UNORG_ARTIST = "E2E Unorganized Artist"
 
 # -- duplicates: original (phase 1) and variant (phase 2) -------------------------------
@@ -54,6 +55,7 @@ ALL_NAMES = [
     NAMING_SPACE,
     NAMING_TITLE_ONLY,
     UNORG,
+    SORT_REJECT,
     *DUP_REPLACE,
     *DUP_DISCARD,
     *DUP_NOT,

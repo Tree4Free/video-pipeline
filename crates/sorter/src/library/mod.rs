@@ -32,9 +32,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use vp_common::generated::{
-    ArtistAddedV1, ArtistSource, LibraryMovedV1, SortCompletedV1, SortFailedV1, SortRule,
-    SortSuggestedV1, SortUnorganizedV1, TrashAddedV1, TrashKind, TrashPurgedV1, TrashRestoredV1,
-    Ulid, VerifyCompletedV1, VideoId,
+    ArtistAddedV1, ArtistSource, LibraryMovedV1, RejectReason, ServiceName, SortCompletedV1,
+    SortFailedV1, SortRule, SortSuggestedV1, SortUnorganizedV1, TrashAddedV1, TrashKind,
+    TrashPurgedV1, TrashRestoredV1, Ulid, VerifyCompletedV1, VideoId, VideoRejectedV1,
 };
 use vp_common::paths::{PathError, StorageRoot};
 
@@ -80,6 +80,9 @@ pub struct LibraryEnv {
 pub enum PlaceOutcome {
     /// Datei liegt in der Bibliothek (auch bei wiederholtem Aufruf).
     Placed { path: String },
+    /// Kein Künstler erkannt, `unorganized_fallback` aus: Datei liegt in `rejected/<id>/`,
+    /// `vp.video.rejected` (`SORT_NO_RULE`) wurde gesendet (auch bei wiederholtem Aufruf).
+    Rejected { path: String },
     /// Dauerhafter Fehler; `vp.sort.failed` wurde gesendet, nichts wurde verschoben.
     Failed,
 }
@@ -90,6 +93,7 @@ pub enum SortEvent {
     ArtistAdded(ArtistAddedV1),
     Completed(SortCompletedV1),
     Unorganized(SortUnorganizedV1),
+    Rejected(VideoRejectedV1),
     TrashAdded(TrashAddedV1),
     Failed(SortFailedV1),
     Suggested(SortSuggestedV1),
@@ -106,6 +110,7 @@ impl SortEvent {
             Self::ArtistAdded(_) => "artist.added",
             Self::Completed(_) => "sort.completed",
             Self::Unorganized(_) => "sort.unorganized",
+            Self::Rejected(_) => "video.rejected",
             Self::TrashAdded(_) => "trash.added",
             Self::Failed(_) => "sort.failed",
             Self::Suggested(_) => "sort.suggested",
@@ -121,6 +126,7 @@ impl SortEvent {
             Self::ArtistAdded(e) => serde_json::to_value(e),
             Self::Completed(e) => serde_json::to_value(e),
             Self::Unorganized(e) => serde_json::to_value(e),
+            Self::Rejected(e) => serde_json::to_value(e),
             Self::TrashAdded(e) => serde_json::to_value(e),
             Self::Failed(e) => serde_json::to_value(e),
             Self::Suggested(e) => serde_json::to_value(e),
@@ -319,6 +325,30 @@ impl SortMarker {
                     }),
                 )?,
             )),
+            SortResult::Rejected { detail } => {
+                let original_name = self
+                    .original_name
+                    .as_deref()
+                    .ok_or("rejected marker without original_name")?;
+                out.push((
+                    Step::Place,
+                    env(
+                        &self.sort_event_id,
+                        SortEvent::Rejected(VideoRejectedV1 {
+                            detail: Some(detail.clone()),
+                            inbox_relpath: match &self.inbox_relpath {
+                                Some(p) => Some(conv(p.as_str().try_into())?),
+                                None => None,
+                            },
+                            original_name: conv(original_name.try_into())?,
+                            path,
+                            reason: RejectReason::SortNoRule,
+                            service: ServiceName::Sorter,
+                            video_id: video_id.clone(),
+                        }),
+                    )?,
+                ));
+            }
         }
         for (step, kind, plan) in [
             (Step::Original, TrashKind::Original, &self.original),
@@ -426,8 +456,13 @@ pub async fn place<E: SortEmitter>(
         marker.stage = Stage::Done;
         save(&marker, &staging_dir)?;
     }
-    Ok(PlaceOutcome::Placed {
-        path: marker.target,
+    Ok(match marker.result {
+        SortResult::Rejected { .. } => PlaceOutcome::Rejected {
+            path: marker.target,
+        },
+        _ => PlaceOutcome::Placed {
+            path: marker.target,
+        },
     })
 }
 
@@ -492,8 +527,17 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
         .map(|(_, e)| e.to_ascii_lowercase())
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| LIBRARY_EXTENSION.to_owned());
-    let wanted = outcome.target_path_with_ext(cfg, &ext);
-    let target = free_target(&env.storage, &wanted).map_err(|e| e.to_string())?;
+    let reject = matches!(outcome, Outcome::Unorganized { .. }) && !cfg.unorganized_fallback;
+    let target = if reject {
+        // Collisions are resolved by `move_no_overwrite` at placement time.
+        let file = staging_path.rsplit('/').next().unwrap_or(staging_path);
+        let target = format!("rejected/{video_id}/{file}");
+        conv(env.storage.to_physical(&target))?;
+        target
+    } else {
+        let wanted = outcome.target_path_with_ext(cfg, &ext);
+        free_target(&env.storage, &wanted).map_err(|e| e.to_string())?
+    };
 
     let result = match &outcome {
         Outcome::Sorted {
@@ -514,19 +558,29 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
             add_artist_match_key: (*new_artist && cfg.auto_add_artists_from_separator)
                 .then(|| naming::fold(artist, cfg.matching)),
         },
+        Outcome::Unorganized { name } if reject => SortResult::Rejected {
+            detail: format!("no artist recognised and unorganized_fallback is disabled: {name}"),
+        },
         Outcome::Unorganized { name } => SortResult::Unorganized {
             title: name.clone(),
         },
     };
 
-    let original = trash_plan(
-        env,
-        &video_id,
-        &video_id,
-        TrashKind::Original,
-        v.original_path.as_str(),
-    )?;
+    // A sort reject keeps the original in place and leaves any replaced library file alone:
+    // nothing is trashed, so a later retry still has everything.
+    let original = if reject {
+        None
+    } else {
+        trash_plan(
+            env,
+            &video_id,
+            &video_id,
+            TrashKind::Original,
+            v.original_path.as_str(),
+        )?
+    };
     let replaced = match (&v.replaces_video_id, &input.replaced) {
+        _ if reject => None,
         (Some(_), Some(r)) => trash_plan(
             env,
             r.video_id.0.as_str(),

@@ -183,7 +183,7 @@ pub(crate) fn assert_valid(events: &[SortEnvelope]) {
 fn placed(o: PlaceOutcome) -> String {
     match o {
         PlaceOutcome::Placed { path } => path,
-        PlaceOutcome::Failed => panic!("Placed expected"),
+        PlaceOutcome::Rejected { .. } | PlaceOutcome::Failed => panic!("Placed expected"),
     }
 }
 
@@ -1187,4 +1187,124 @@ async fn file_assigned_from_unsorted_follows_later_rename() {
     let list = super::library_index::by_artist(&fx.env.storage, "Lena Muster").unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].path, "library/jkl/Lena Muster/Lied.mp4");
+}
+
+// ---- Sort reject (`unorganized_fallback: false`, #196) --------------------------------
+
+fn no_fallback() -> Fx {
+    fixture_with(
+        SorterConfig {
+            unorganized_fallback: false,
+            ..SorterConfig::default()
+        },
+        &[Artist::new("Lena Muster")],
+    )
+}
+
+fn rejected(o: PlaceOutcome) -> String {
+    match o {
+        PlaceOutcome::Rejected { path } => path,
+        other => panic!("Rejected expected, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn unknown_artist_without_fallback_is_rejected() {
+    let fx = no_fallback();
+    fx.stage("mp4");
+    let em = MemoryEmitter::new();
+    let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
+    let path = rejected(place(&inp, &fx.env, &em).await.unwrap());
+    assert_eq!(path, format!("rejected/{VID}/out.mp4"));
+    assert_eq!(fx.read(&path), "encoded");
+    assert!(!fx.exists(&format!("staging/{VID}/out.mp4")));
+    assert_eq!(fx.read(&format!("work/{VID}/original.mkv")), "original");
+    assert!(!fx.files().iter().any(|f| f.starts_with("library/")));
+    assert!(!fx.files().iter().any(|f| f.starts_with("trash/")));
+    assert_eq!(types(&em), ["video.rejected"]);
+    let SortEvent::Rejected(r) = &em.sent()[0].event else {
+        panic!()
+    };
+    assert_eq!(r.reason, vp_common::generated::RejectReason::SortNoRule);
+    assert_eq!(r.service, vp_common::generated::ServiceName::Sorter);
+    assert_eq!(r.path.as_str(), path);
+    assert_eq!(r.original_name.as_str(), "irgendein video.mkv");
+    assert_valid(&em.sent());
+}
+
+#[tokio::test]
+async fn known_artist_without_fallback_is_still_sorted() {
+    let fx = no_fallback();
+    fx.stage("mp4");
+    let em = MemoryEmitter::new();
+    let inp = input(verify("Lena Muster - Lied.mkv", None, "mp4", false), None);
+    placed(place(&inp, &fx.env, &em).await.unwrap());
+    assert_eq!(types(&em), ["sort.completed", "trash.added"]);
+}
+
+#[tokio::test]
+async fn sort_reject_leaves_replaced_file_alone() {
+    let fx = no_fallback();
+    fx.stage("mp4");
+    fx.put("library/jkl/Alt/Alt - Lied.mp4", "old");
+    let em = MemoryEmitter::new();
+    let inp = input(
+        verify("irgendein video.mkv", None, "mp4", true),
+        Some("library/jkl/Alt/Alt - Lied.mp4"),
+    );
+    rejected(place(&inp, &fx.env, &em).await.unwrap());
+    assert_eq!(fx.read("library/jkl/Alt/Alt - Lied.mp4"), "old");
+    assert_eq!(types(&em), ["video.rejected"]);
+}
+
+#[tokio::test]
+async fn duplicate_delivery_of_sort_reject_sends_and_moves_nothing_twice() {
+    let fx = no_fallback();
+    fx.stage("mp4");
+    let em = MemoryEmitter::new();
+    let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
+    let first = rejected(place(&inp, &fx.env, &em).await.unwrap());
+    let (files, sent) = (fx.files(), em.sent());
+    let second = rejected(place(&inp, &fx.env, &em).await.unwrap());
+    assert_eq!(first, second);
+    assert_eq!(fx.files(), files);
+    assert_eq!(em.sent(), sent);
+}
+
+#[tokio::test]
+async fn sort_reject_resumes_after_emit_failure_with_same_event_id() {
+    let fx = no_fallback();
+    fx.stage("mp4");
+    let em = MemoryEmitter::new();
+    em.fail_after(0);
+    let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
+    assert!(place(&inp, &fx.env, &em).await.is_err());
+    assert!(fx.exists(&format!("rejected/{VID}/out.mp4")));
+    em.clear_failure();
+    rejected(place(&inp, &fx.env, &em).await.unwrap());
+    assert_eq!(types(&em), ["video.rejected"]);
+}
+
+#[tokio::test]
+async fn marker_decision_survives_config_change() {
+    let mut fx = no_fallback();
+    fx.stage("mp4");
+    let em = MemoryEmitter::new();
+    em.fail_after(0);
+    let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
+    assert!(place(&inp, &fx.env, &em).await.is_err());
+    em.clear_failure();
+    fx.env.config = Arc::new(SorterConfig::default());
+    rejected(place(&inp, &fx.env, &em).await.unwrap());
+    assert_eq!(types(&em), ["video.rejected"]);
+}
+
+#[tokio::test]
+async fn fallback_enabled_still_goes_to_unorganized() {
+    let fx = fixture();
+    fx.stage("mp4");
+    let em = MemoryEmitter::new();
+    let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
+    let path = placed(place(&inp, &fx.env, &em).await.unwrap());
+    assert_eq!(path, "library/_Unsortiert/irgendein video.mp4");
 }
