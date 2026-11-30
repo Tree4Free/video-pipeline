@@ -214,6 +214,9 @@ mod tests {
             bitrate: None,
             audio_streams: vec![],
             subtitle_streams: vec![],
+            cover_art: None,
+            extra_video_streams: None,
+            attachment_count: None,
         }
     }
 

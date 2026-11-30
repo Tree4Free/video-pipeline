@@ -80,6 +80,20 @@
       "items": {
         "$ref": "subtitle-stream.schema.json"
       }
+    },
+    "cover_art": {
+      "type": "boolean",
+      "description": "Mindestens ein Videostream ist ein Coverbild (disposition attached_pic bzw. timed_thumbnails). Fehlt bei älteren Events (unbekannt)."
+    },
+    "extra_video_streams": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Anzahl der Videostreams ohne Coverbild neben dem ersten (gewählten) Videostream. Der Encoder mappt nur '0:V:0' (crates/encoder/src/mapping.rs); weitere werden verworfen. Fehlt bei älteren Events (unbekannt)."
+    },
+    "attachment_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Anzahl der Anhang-Streams (codec_type 'attachment', z. B. Schriften in MKV). Fehlt bei älteren Events (unbekannt)."
     }
   }
 }

@@ -1070,6 +1070,9 @@ mod tests {
             bitrate: Some(640_000),
             audio_streams: vec![audio(2, 256_000), audio(6, 384_000), audio(6, 448_000)],
             subtitle_streams: vec![],
+            cover_art: None,
+            extra_video_streams: None,
+            attachment_count: None,
         };
         let q = VideoQuality::from(&probe);
         assert_eq!(q.width, Some(3840));

@@ -4433,6 +4433,9 @@ impl ::std::default::Default for ProbeConfig {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ProbeInfo {
+    ///Anzahl der Anhang-Streams (codec_type 'attachment', z. B. Schriften in MKV). Fehlt bei älteren Events (unbekannt).
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub attachment_count: ::std::option::Option<u64>,
     pub audio_streams: ::std::vec::Vec<AudioStream>,
     ///Farbtiefe aus pix_fmt.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -4442,7 +4445,13 @@ pub struct ProbeInfo {
     pub bitrate: ::std::option::Option<u64>,
     ///ffprobe format_name, z. B. 'matroska,webm' oder 'mov,mp4,m4a,3gp,3g2,mj2'.
     pub container: ProbeInfoContainer,
+    ///Mindestens ein Videostream ist ein Coverbild (disposition attached_pic bzw. timed_thumbnails). Fehlt bei älteren Events (unbekannt).
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cover_art: ::std::option::Option<bool>,
     pub duration_s: f64,
+    ///Anzahl der Videostreams ohne Coverbild neben dem ersten (gewählten) Videostream. Der Encoder mappt nur '0:V:0' (crates/encoder/src/mapping.rs); weitere werden verworfen. Fehlt bei älteren Events (unbekannt).
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub extra_video_streams: ::std::option::Option<u64>,
     ///Bildrate (avg_frame_rate).
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub fps: ::std::option::Option<f64>,

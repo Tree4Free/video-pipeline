@@ -261,6 +261,15 @@ pub struct ProbeInfo {
     pub bitrate: Option<u64>,
     pub audio_streams: Vec<AudioStream>,
     pub subtitle_streams: Vec<SubtitleStream>,
+    /// Mindestens ein Videostream ist ein Coverbild. `None` = unbekannt (ältere Events).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_art: Option<bool>,
+    /// Videostreams ohne Cover neben dem Hauptvideo. `None` = unbekannt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_video_streams: Option<u64>,
+    /// Anhang-Streams (z. B. Schriften). `None` = unbekannt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_count: Option<u64>,
 }
 
 impl ProbeInfo {
@@ -309,6 +318,21 @@ impl ProbeInfo {
             })
             .collect();
 
+        let cover_art = raw
+            .streams
+            .iter()
+            .any(|s| s.codec_type.as_deref() == Some("video") && s.disposition.is_cover());
+        let video_count = raw
+            .streams
+            .iter()
+            .filter(|s| s.codec_type.as_deref() == Some("video") && !s.disposition.is_cover())
+            .count();
+        let attachment_count = raw
+            .streams
+            .iter()
+            .filter(|s| s.codec_type.as_deref() == Some("attachment"))
+            .count();
+
         let fps = parse_rate(video.avg_frame_rate.as_deref())
             .or_else(|| parse_rate(video.r_frame_rate.as_deref()));
         let bit_depth = video
@@ -345,6 +369,9 @@ impl ProbeInfo {
             bitrate: parse_u64(format.bit_rate.as_deref()),
             audio_streams,
             subtitle_streams,
+            cover_art: Some(cover_art),
+            extra_video_streams: Some(video_count.saturating_sub(1) as u64),
+            attachment_count: Some(attachment_count as u64),
         })
     }
 }
@@ -925,6 +952,79 @@ mod tests {
         assert_close(parse_rate(Some("24000/1001")), 23.976);
         assert_close(parse_timestamp("01:02:03.5"), 3723.5);
         assert_eq!(parse_timestamp("garbage"), None);
+    }
+
+    fn push_stream(v: &mut serde_json::Value, stream: serde_json::Value) {
+        v["streams"].as_array_mut().unwrap().push(stream);
+    }
+
+    fn cover_stream() -> serde_json::Value {
+        serde_json::json!({
+            "codec_name": "mjpeg", "codec_type": "video", "width": 500, "height": 500,
+            "disposition": { "default": 0, "attached_pic": 1 }
+        })
+    }
+
+    #[test]
+    fn plain_file_reports_zero_extras() {
+        let info = parse(H264_MP4).unwrap();
+        assert_eq!(info.cover_art, Some(false));
+        assert_eq!(info.extra_video_streams, Some(0));
+        assert_eq!(info.attachment_count, Some(0));
+    }
+
+    #[test]
+    fn mkv_with_cover_and_font_attachment() {
+        let validator = probe_info_validator();
+        let info = parse_modified(HEVC_HDR_MKV, |v| {
+            push_stream(v, cover_stream());
+            push_stream(
+                v,
+                serde_json::json!({ "codec_name": "ttf", "codec_type": "attachment" }),
+            );
+        })
+        .unwrap();
+        assert_eq!(info.cover_art, Some(true));
+        assert_eq!(info.extra_video_streams, Some(0));
+        assert_eq!(info.attachment_count, Some(1));
+        assert_schema_valid(&validator, "mkv_cover_attachment", &info);
+    }
+
+    #[test]
+    fn mp4_with_cover() {
+        let info = parse_modified(H264_MP4, |v| push_stream(v, cover_stream())).unwrap();
+        assert_eq!(info.cover_art, Some(true));
+        assert_eq!(info.extra_video_streams, Some(0));
+        assert_eq!(info.attachment_count, Some(0));
+    }
+
+    #[test]
+    fn two_video_streams() {
+        let info = parse_modified(H264_MP4, |v| {
+            push_stream(
+                v,
+                serde_json::json!({
+                    "codec_name": "h264", "codec_type": "video", "width": 640, "height": 360,
+                    "disposition": { "default": 0 }
+                }),
+            );
+        })
+        .unwrap();
+        assert_eq!(info.extra_video_streams, Some(1));
+        assert_eq!(info.cover_art, Some(false));
+    }
+
+    #[test]
+    fn old_events_without_new_fields_deserialize_to_none() {
+        let info = parse(H264_MP4).unwrap();
+        let mut v = serde_json::to_value(&info).unwrap();
+        for k in ["cover_art", "extra_video_streams", "attachment_count"] {
+            v.as_object_mut().unwrap().remove(k);
+        }
+        let old: ProbeInfo = serde_json::from_value(v).unwrap();
+        assert_eq!(old.cover_art, None);
+        assert_eq!(old.extra_video_streams, None);
+        assert_eq!(old.attachment_count, None);
     }
 
     #[test]
