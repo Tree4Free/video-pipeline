@@ -633,7 +633,7 @@ sorter:
 - Einziger Schreiber von `catalog.db`; WAL-Modus; lokale Platte des NAS.
 - Abonniert alle persistenten Events, schreibt sie **unverändert in `events`** und aktualisiert daraus die Fachtabellen (Projektion).
 - Weil die Events im JetStream-Stream erhalten bleiben, lässt sich die Datenbank bei Bedarf komplett aus den Events neu aufbauen (Aufbewahrung im Stream einstellbar; die Tabelle `events` ist das Langzeitarchiv).
-- Stellt eine REST-API (Lesen, Commands auslösen) und WebSocket (Live-Events) für die UI bereit, z. B. mit FastAPI.
+- Stellt mit `axum` eine REST-API (Lesen, Commands auslösen; Spezifikation in [`docs/api/openapi.yaml`](api/openapi.yaml)) und einen WebSocket (Live-Events) für die UI bereit und liefert die Web-UI aus.
 - Liefert dem Analyzer beim Start die Hashes zum Indexaufbau.
 
 ### 8.2 Schema
