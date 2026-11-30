@@ -39,6 +39,15 @@ REJECT_PROBE = "E2E Reject Probe - Titel.mp4"
 REJECT_SHORT = "E2E Reject Short - Titel.mp4"
 RETRY_SHORT = "E2E Retry Short - Titel.mp4"
 
+# -- stage rejects via dev fault hooks (Issue #181) -------------------------------------
+# Hash/verify: marker in the file name, honoured only with VP_DEV_FAULTS=1 (and, for the
+# encoder, the `dev-faults` feature). Encode: width 322 px matches a profile rule that
+# selects the always failing profile `test-broken` (deploy/dev/config).
+REJECT_HASH = "E2E hash-fail __vpfault-hash__ - Titel.mp4"
+REJECT_ENCODE = "E2E encode-fail - Titel.mp4"
+REJECT_VERIFY = "E2E verify-fail __vpfault-verify__ - Titel.mp4"
+BROKEN_PROFILE_WIDTH = 322
+
 ORIGINALS = [DUP_REPLACE[0], DUP_DISCARD[0], DUP_NOT[0], PARTIAL[0]]
 ALL_NAMES = [
     NAMING_DASH,
@@ -53,6 +62,9 @@ ALL_NAMES = [
     REJECT_PROBE,
     REJECT_SHORT,
     RETRY_SHORT,
+    REJECT_HASH,
+    REJECT_ENCODE,
+    REJECT_VERIFY,
 ]
 
 STORE_TIMEOUT = 600.0  # all videos run in parallel: the first wait pays for the batch
@@ -77,6 +89,15 @@ def submit_batch(api: Api, data_dir: Path, work: Path) -> Batch:
     drop(make_video(work / "short.mp4", seconds=1, seed=250), data_dir, REJECT_SHORT)
     drop(make_video(work / "short2.mp4", seconds=1, seed=251), data_dir, RETRY_SHORT)
     drop(corrupt(work / "broken.mp4"), data_dir, REJECT_PROBE)
+    drop(make_video(work / "hash-fail.mp4", seconds=8, seed=253), data_dir, REJECT_HASH)
+    drop(
+        make_video(
+            work / "encode-fail.mp4", seconds=8, seed=254, size=f"{BROKEN_PROFILE_WIDTH}x240"
+        ),
+        data_dir,
+        REJECT_ENCODE,
+    )
+    drop(make_video(work / "verify-fail.mp4", seconds=8, seed=255), data_dir, REJECT_VERIFY)
     ext_src = with_extension(make_video(work / "ext.mp4", seconds=8, seed=252), ".txt")
     drop(ext_src, data_dir, REJECT_EXT)
 

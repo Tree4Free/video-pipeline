@@ -7,6 +7,12 @@
       "vcodec": "libsvtav1",
       "crf": 45,
       "preset": 12
+    },
+    "test-broken": {
+      "tool": "ffmpeg",
+      "vcodec": "libsvtav1",
+      "preset": "bogus"
     }
-  }
+  },
+  "max_retries": 1
 }

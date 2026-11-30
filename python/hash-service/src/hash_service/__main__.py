@@ -56,7 +56,10 @@ async def _run(role: str) -> int:
         logger.error("startup failed", extra={"role": role, "error": str(e) or type(e).__name__})
         return 1
     if role == "worker":
+        from hash_service.devfaults import warn_if_active
         from hash_service.worker import run_worker
+
+        warn_if_active()
 
         try:
             await run_worker(runtime)

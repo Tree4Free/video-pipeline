@@ -25,6 +25,9 @@ ARG STATIC_IMAGE=gcr.io/distroless/static-debian13
 FROM ${RUST_IMAGE} AS builder
 ARG CRATE
 ARG TARGETPLATFORM
+# Optional Cargo features; empty in release images. Only deploy/dev/compose.yml sets it
+# (dev-only test hook of the encoder, Issue #181).
+ARG CARGO_FEATURES=""
 WORKDIR /src
 COPY . .
 # rust-toolchain.toml ist per .dockerignore ausgeschlossen: Im Image wird die Toolchain
@@ -32,7 +35,7 @@ COPY . .
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cargo-target-${TARGETPLATFORM},target=/src/target \
     test -n "${CRATE}" || { echo "Build-Arg CRATE fehlt (analyzer|encoder|sorter|catalog)" >&2; exit 1; } \
-    && cargo build --release --locked -p "vp-${CRATE}" \
+    && cargo build --release --locked -p "vp-${CRATE}" ${CARGO_FEATURES:+--features "${CARGO_FEATURES}"} \
     && install -D -m 0755 "target/release/vp-${CRATE}" /out/vp-service \
     && readelf -l -d /out/vp-service > /tmp/elf.txt \
     && if grep -q -e 'interpreter' -e 'NEEDED' /tmp/elf.txt; then \

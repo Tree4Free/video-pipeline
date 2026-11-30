@@ -34,6 +34,7 @@ async fn main() -> anyhow::Result<()> {
     if let Some(Command::Bench(args)) = cli.command {
         return vp_encoder::bench::run_cli(args, cli.tools).await;
     }
+    vp_encoder::devfaults::warn_if_active();
     tracing::info!(tools = ?cli.tools, "Werkzeugpfade");
     let runtime = Runtime::start(
         ServiceInfo {

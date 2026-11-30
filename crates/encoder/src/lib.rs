@@ -16,6 +16,7 @@ pub mod backend;
 pub mod bench;
 pub mod capabilities;
 pub mod config;
+pub mod devfaults;
 pub mod job;
 pub mod mapping;
 pub mod plan;
