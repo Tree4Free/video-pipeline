@@ -1,0 +1,35 @@
+{
+  "streams": [
+    {
+      "index": 0,
+      "codec_type": "video",
+      "codec_name": "h264",
+      "width": 1920,
+      "height": 1080,
+      "pix_fmt": "yuv420p",
+      "avg_frame_rate": "30000/1001",
+      "r_frame_rate": "60/1",
+      "disposition": {
+        "default": 1
+      }
+    },
+    {
+      "index": 1,
+      "codec_type": "audio",
+      "codec_name": "aac",
+      "channels": 2,
+      "sample_rate": "48000",
+      "bit_rate": "192000",
+      "disposition": {
+        "default": 1
+      }
+    }
+  ],
+  "format": {
+    "format_name": "matroska,webm",
+    "duration": "600.0",
+    "size": "712500000",
+    "bit_rate": "9500000",
+    "nb_streams": 2
+  }
+}

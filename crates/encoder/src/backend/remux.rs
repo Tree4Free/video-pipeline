@@ -52,6 +52,7 @@ impl EncoderBackend for RemuxBackend {
                 weight: 1.0,
             }],
             video_codec,
+            warnings: Vec::new(),
         })
     }
 }

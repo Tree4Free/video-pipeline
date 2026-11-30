@@ -79,6 +79,7 @@ impl EncoderBackend for FfmpegBackend {
                 weight: 1.0,
             }],
             video_codec,
+            warnings: Vec::new(),
         })
     }
 }

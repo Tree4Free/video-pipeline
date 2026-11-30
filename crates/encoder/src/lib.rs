@@ -24,6 +24,7 @@ pub mod probe_ext;
 pub mod progress;
 pub mod runner;
 pub mod service;
+pub mod svt_color;
 pub mod verify;
 
 pub use plan::{EncodePlan, PlanError, PlanIo, PlanMode, PlanWarning, plan};

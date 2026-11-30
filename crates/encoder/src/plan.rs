@@ -169,6 +169,16 @@ pub enum PlanWarning {
     AttachmentsDiscarded {
         count: u64,
     },
+    /// HDR10-Quelle ohne vollständige Mastering-Display-/Content-Light-Daten.
+    HdrMetadataIncomplete,
+    /// Dynamische HDR-Metadaten (HDR10+, Dolby Vision) gehen verloren.
+    HdrDynamicMetadataDropped {
+        format: String,
+    },
+    /// Variable Bildrate wurde auf konstante Bildrate umgerechnet.
+    VfrConvertedToCfr {
+        fps: f64,
+    },
 }
 
 impl fmt::Display for PlanWarning {
@@ -203,6 +213,19 @@ impl fmt::Display for PlanWarning {
             }
             Self::AttachmentsDiscarded { count } => {
                 write!(f, "Anhänge (z. B. Schriften) verworfen ({count})")
+            }
+            Self::HdrMetadataIncomplete => write!(
+                f,
+                "HDR10-Metadaten unvollständig (Mastering-Display oder Content-Light-Level fehlt)"
+            ),
+            Self::HdrDynamicMetadataDropped { format } => {
+                write!(f, "Dynamische HDR-Metadaten ({format}) verworfen")
+            }
+            Self::VfrConvertedToCfr { fps } => {
+                write!(
+                    f,
+                    "Variable Bildrate auf konstante {fps:.3} fps umgerechnet"
+                )
             }
         }
     }
@@ -313,6 +336,7 @@ pub fn plan(
     };
     let built = backend.build(&ctx)?;
     let mut steps = built.steps;
+    warnings.extend(built.warnings);
     let mut requirements = backend.requirements(profile)?;
 
     for action in &stream_map.audio {

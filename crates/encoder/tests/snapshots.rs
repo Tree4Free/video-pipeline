@@ -226,3 +226,27 @@ fn remux_profile() {
     .unwrap();
     assert_snapshot("remux", &render("remux", &p));
 }
+
+#[test]
+fn svt_essential_hdr10() {
+    let p = plan(
+        &profiles()["av1-svt-essential"],
+        &probe("probe-hevc-hdr10.ffprobe.json"),
+        &base_config(),
+        &io(),
+    )
+    .unwrap();
+    assert_snapshot("av1-svt-essential-hdr10", &render("av1-svt-essential", &p));
+}
+
+#[test]
+fn svt_essential_vfr() {
+    let p = plan(
+        &profiles()["av1-svt-essential"],
+        &probe("probe-h264-vfr.ffprobe.json"),
+        &base_config(),
+        &io(),
+    )
+    .unwrap();
+    assert_snapshot("av1-svt-essential-vfr", &render("av1-svt-essential", &p));
+}
