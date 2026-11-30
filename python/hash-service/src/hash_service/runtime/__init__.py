@@ -1,5 +1,6 @@
 """NATS-Grundlagen des Hash-Service (Verbindung, Umschlag, Consumer, Pfade, Config-Watch)."""
 
+from hash_service.runtime.broadcast import run_broadcast
 from hash_service.runtime.config import ConfigError, ConfigSnapshot, ConfigWatch, parse_config
 from hash_service.runtime.connect import NatsSettings, connect
 from hash_service.runtime.consumer import (
@@ -9,7 +10,6 @@ from hash_service.runtime.consumer import (
     Retry,
     consumer_name,
     ensure_consumer,
-    instance_consumer_name,
     run_consumer,
     run_consumer_gated,
 )
@@ -32,7 +32,7 @@ from hash_service.runtime.envelope import (
 from hash_service.runtime.heartbeat import build_heartbeat, heartbeat_loop
 from hash_service.runtime.logging import init_logging
 from hash_service.runtime.paths import PathError, StorageRoot, is_nfc, nfc, validate_logical
-from hash_service.runtime.pause import command_applies, run_pause_control
+from hash_service.runtime.pause import command_applies, run_pause_control, run_pause_listeners
 from hash_service.runtime.processed import MemoryProcessedStore, ProcessedStore
 from hash_service.runtime.publish import PayloadTooLarge, Publisher
 from hash_service.runtime.query import QueryError, request
@@ -80,14 +80,15 @@ __all__ = [
     "envelope_to_json",
     "heartbeat_loop",
     "init_logging",
-    "instance_consumer_name",
     "is_nfc",
     "new_ulid",
     "nfc",
     "parse_config",
     "request",
+    "run_broadcast",
     "run_consumer",
     "run_consumer_gated",
     "run_pause_control",
+    "run_pause_listeners",
     "validate_logical",
 ]

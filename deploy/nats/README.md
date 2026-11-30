@@ -7,7 +7,8 @@ Broker der Pipeline: Events, Work-Queues und Konfiguration (Design-Doc 4.1, 4.3�
 | `nats.conf` | Server-Konfiguration: JetStream mit Speicherlimits, ein Benutzer pro Service mit minimalen Rechten |
 | `nats-tls.conf` | wie `nats.conf`, zusätzlich TLS (bindet `nats.conf` ein) |
 | `jetstream/*.json` | Referenzdefinitionen der Streams und des KV-Buckets (JetStream-API-Format) |
-| `tests/` | Integrationstests gegen einen echten `nats-server` |
+| `gen_permissions.py` | erzeugt die Consumer- und Broadcast-Rechte in `nats.conf` aus `schemas/catalog.json` (siehe unten) |
+| `tests/` | Integrationstests gegen einen echten `nats-server`, dazu serverlose Prüfungen der Rechte-Datei |
 | `../dev/compose.yml` | lokaler Dev-Stack (NATS + vorbereitetes `/data`) |
 
 ## Server
@@ -33,9 +34,20 @@ Ein Benutzer pro Service. Die Rechte folgen dem Event-Katalog (Design-Doc 4.3, m
 | `admin` | alles im Konto `VP` (nats-CLI, Backups #48, Fehlersuche) | alles |
 | `sys` | Systemkonto | – |
 
-Zusätzlich für alle Services: `vp.service.heartbeat` veröffentlichen; `vp.job.>`, `vp.config.changed` und `vp.service.pause`/`resume` lesen (Catalog liest ohnehin alles); KV `vp-config` lesen und beobachten; die drei Pipeline-Streams anlegen/angleichen (nicht löschen oder leeren).
+Zusätzlich für alle Services: `vp.service.heartbeat` veröffentlichen; `vp.service.pause`/`resume` per Core-Abo lesen (Analyzer und Encoder außerdem `vp.job.retry`, der Encoder `vp.job.cancel`, der Sorter die Künstler-Events `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed}`); KV `vp-config` lesen und beobachten; fehlende Pipeline-Streams anlegen (`INFO` → `CREATE`; nicht löschen oder leeren). `STREAM.UPDATE` (Limits ändern) dürfen nur `catalog` und `admin`.
 
 Den Download-Service (Phase 2) als Benutzer `download` erst mit dem Service aktivieren (auskommentierter Block in `nats.conf`).
+
+### Feste Consumer-Namen (#76)
+
+Jeder Service darf JetStream-Consumer nur unter **festen Namen** anlegen, lesen und bestätigen: `$JS.API.CONSUMER.{CREATE,INFO,MSG.NEXT}` und `$JS.ACK` gelten in `nats.conf` je Namen `<service>-<subject-slug>` (z. B. `analyzer-match-completed`). Fremde Consumer sind weder les- noch bestätigbar, und `CREATE` (create-or-update) kann keinen fremden Filter umstellen. Der Catalog hat genau einen Consumer, `catalog-all` (Filter `vp.>`).
+
+Die Namensliste ist lang und wird deshalb **generiert**: `python3 deploy/nats/gen_permissions.py` schreibt die Blöcke zwischen `# BEGIN generated …` und `# END generated …` in `nats.conf` aus `schemas/catalog.json` plus Namensregel; `--check` meldet Abweichungen. Der Drift-Test (`tests/test_gen_permissions.py`) schlägt an, wenn jemand den Katalog ändert, ohne das Skript auszuführen. Die Namensregel steht dreifach (`consumer_name` in Rust und Python, `gen_permissions.py`); alle drei prüfen dieselben Beispiele.
+
+**Restrisiken:**
+- `VP_ENCODE`: Der Consumer-Name enthält das Profil (`encoder-encode-requested-<profil>`), Profile sind Konfiguration und zur Deploy-Zeit unbekannt. Dort bleibt der Name `*`; Rechte auf `VP_ENCODE` hat nur der Encoder.
+- KV-Watch (`KV_vp-config`): Den Namen der (ephemeren) Watch-Consumer erzeugt der KV-Client selbst; die Rechte sind auf den Bucket beschränkt. Ein Service könnte so die Watch-Consumer eines anderen lesen – das ist dieselbe, ohnehin für alle lesbare Konfiguration.
+- Broadcasts per Core-Abo gehen verloren, wenn sie genau während eines Reconnects eintreffen (kein JetStream, keine Nachlieferung). Pause/Resume und Job-Commands wiederholt man dann; der Sorter lädt die Künstlerliste nach jedem Reconnect neu. Muss `vp.job.cancel` den Encoder zuverlässiger erreichen, wäre die Alternative ein Durable je Host über `VP_INSTANCE_ID` (Folge-Issue, falls im Betrieb nötig).
 
 Die Tests leiten die erwartete Rechtematrix aus `schemas/catalog.json` ab (`tests/catalog.py`, ergänzt um die Request/Reply-Abfragen `vp.catalog.*` und `vp.matcher.recheck` aus dem Katalog-Schlüssel `queries`) und prüfen sie am laufenden Server. **Wer den Katalog ändert, passt `nats.conf` an** – sonst schlägt die CI fehl.
 
@@ -46,16 +58,16 @@ Die Rechte setzen einige Konventionen voraus:
 - **Consumer immer mit Namen und genau einem `filter_subject` anlegen** (`name` = `durable_name`). Der Client nutzt dann das API-Subject `$JS.API.CONSUMER.CREATE.<stream>.<name>.<filter>`; die Rechte erlauben nur die Filter, die der Service verbrauchen darf, und der Server prüft, dass der Filter im Body dazu passt. Das alte `$JS.API.CONSUMER.DURABLE.CREATE.…` und unbenannte Consumer sind (außer beim Catalog) gesperrt. Braucht ein Service mehrere Subjects, legt er mehrere Consumer an.
   - nats-py: `js.add_consumer(stream, name=…, durable_name=…, filter_subject=…)`, danach `js.pull_subscribe_bind(name, stream=…)`.
   - async-nats: `consumer::pull::Config { name: Some(…), durable_name: Some(…), filter_subject: …, .. }`.
-- **Streams idempotent anlegen = erst `STREAM.INFO`, dann `CREATE` (fehlt) bzw. `UPDATE` (vorhanden)** – so wie `get_or_create_stream`. Ein zweites `CREATE` auf einen bestehenden Stream reserviert `max_bytes` erneut und scheitert an `max_file_store`.
+- **Streams idempotent anlegen = `STREAM.INFO`, fehlt der Stream dann `CREATE`.** Ein zweites `CREATE` auf einen bestehenden Stream reserviert `max_bytes` erneut und scheitert an `max_file_store`. Abweichende Limits gleicht nur der Catalog per `STREAM.UPDATE` an; die übrigen Services loggen eine Warnung (`StreamSetup::CreateOnly`).
 - Antworten (JetStream-Acks, Request/Reply) kommen auf `_INBOX.>` – den Standard-Inbox-Präfix nicht ändern.
-- **Consumer-Namenskonvention** (`vp_common::nats::consumer_name`, verbindlich auch für Python, #23): `<service>-<subject ohne "vp.">`, wobei `.` und `_` zu `-`, `>` zu `all` und `*` zu `any` werden, z. B. `analyzer-match-completed`, `hash-worker-hash-requested`, `sorter-job-all`. Alle Instanzen eines Dienstes teilen sich diesen Consumer (Work-Queue-Verteilung).
-- **Broadcast-Abos** (Pause/Resume, Config, Job-Commands – jede Instanz muss sie sehen) bekommen je Instanz einen eigenen Consumer: Name wie oben plus `-<8 Hex-Zeichen>` (FNV-1a der Instanz, `instance_consumer_name`), `deliver_policy: new` und `inactive_threshold` 1 h, damit verwaiste Consumer verfallen.
+- **Consumer-Namenskonvention** (`vp_common::nats::consumer_name`, verbindlich auch für Python, #23): `<service>-<subject ohne "vp.">`, wobei `.` und `_` zu `-`, `>` zu `all` und `*` zu `any` werden, z. B. `analyzer-match-completed`, `hash-worker-hash-requested`, `sorter-job-all`. Alle Instanzen eines Dienstes teilen sich diesen Consumer (Work-Queue-Verteilung). Es gibt keine weiteren Namen: `nats.conf` erlaubt nur diese.
+- **Broadcasts** (Pause/Resume, Job-Commands, Künstler-Events – jede Instanz muss sie sehen) laufen **nicht** über Consumer je Instanz (deren Namen kennt `nats.conf` nicht, und ohne `CONSUMER.DELETE` würden sie sich ansammeln), sondern über ein Core-Abo auf das Subject (`vp_common::nats::subscribe_broadcast`, Python `runtime.broadcast`): höchstens einmal, ab dem Abonnieren, Duplikate filtert ein In-Memory-Store über die Event-ID, ein fehlgeschlagener Handler wird nur geloggt. Welche Services welche Broadcast-Subjects abonnieren dürfen, steht in `BROADCAST` in `gen_permissions.py`.
 - Encoder: ein Consumer je Profil auf `VP_ENCODE` mit Filter `vp.encode.requested.<profil>`, Name `encoder-encode-requested-<profil>` (Unterstriche → Bindestriche); alle Encoder-Instanzen teilen ihn, JetStream verteilt die Jobs.
 - **`StreamSetup`:** Worker rufen `ensure_streams(…, StreamSetup::CreateOnly)` (fehlende Streams anlegen, Abweichungen nur loggen), der Catalog `StreamSetup::CreateOrUpdate` (gleicht per `STREAM.UPDATE` an die Referenz an). Die Sollwerte stehen in `crates/common/src/nats/streams.rs`; der Test `stream_configs_match_reference_json` hält sie mit `jetstream/*.json` synchron.
 
 ## Streams und KV
 
-Die Services legen Streams und Consumer beim Start idempotent selbst an (`common`, #9; Python #23). Die Definitionen unter `jetstream/` sind die Referenz dafür; die Tests prüfen sie gegen den Event-Katalog. Den KV-Bucket legt nur der Catalog an (#15).
+Die Services legen fehlende Streams und ihre festen Consumer beim Start idempotent selbst an (`common`, #9; Python #23). Die Definitionen unter `jetstream/` sind die Referenz dafür; die Tests prüfen sie gegen den Event-Katalog. Den KV-Bucket legt nur der Catalog an (#15).
 
 | Name | Subjects | Aufbewahrung | Limits |
 |---|---|---|---|
@@ -66,7 +78,7 @@ Die Services legen Streams und Consumer beim Start idempotent selbst an (`common
 
 - Alle Streams: Dateispeicher, 1 Replikat, Duplikatfenster 2 min. Die Services setzen `Nats-Msg-Id` = Event-ID (#9), so werden doppelt gesendete Events verworfen.
 - **Nicht persistent** (Core-NATS, in keinem Stream): `vp.encode.progress`, `vp.service.heartbeat`, Request/Reply `vp.catalog.*` und `vp.matcher.recheck`.
-- `vp.service.pause`/`resume` sind persistent (Katalog); jede Instanz liest sie mit einem eigenen Consumer (`deliver_policy: new`).
+- `vp.service.pause`/`resume` sind persistent (Katalog, landen im Event-Log); jede Instanz liest sie per Core-Abo (siehe Broadcasts).
 - KV-Schlüssel: `analyzer`, `hash-service` (Worker und Matcher), `encoder`, `sorter`, `catalog` (#2). Konfiguration ist nicht geheim: Jeder Service darf den ganzen Bucket lesen, schreiben darf nur der Catalog.
 
 ## Zugangsdaten

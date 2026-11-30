@@ -8,7 +8,7 @@
 //! 3. `storage_root` prüfen (`VP_STORAGE_ROOT`, optional)
 //! 4. Signalbehandlung: SIGTERM/SIGINT lösen `shutdown` aus
 //! 5. Heartbeat-Task (Status `starting`, nach erfolgreichem Start `running`) und die
-//!    Consumer für `vp.service.pause`/`vp.service.resume` (siehe [`crate::pause`])
+//!    Core-Abos auf `vp.service.pause`/`vp.service.resume` (siehe [`crate::pause`])
 //!
 //! [`Runtime::run_until_shutdown`] wartet auf das Ende, sendet einen letzten Heartbeat mit
 //! `stopping` und leert die Verbindung.
@@ -32,11 +32,13 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{ConfigError, ConfigWatch, ServiceConfig};
-use crate::generated::{ServiceHeartbeatV1Capabilities, ServiceName};
+use crate::generated::{
+    ServiceHeartbeatV1Capabilities, ServiceName, ServicePauseV1, ServiceResumeV1,
+};
 use crate::heartbeat::{ServiceState, build_heartbeat};
 use crate::nats::{
-    ConsumerSpec, EventContext, MemoryProcessedStore, NatsConfig, NatsError, Publisher, Source,
-    StreamSetup, connect, ensure_streams, get_or_create_consumer, run_consumer, wait_connected,
+    BroadcastSubscription, EventContext, MemoryProcessedStore, NatsConfig, NatsError, Publisher,
+    Source, StreamSetup, connect, ensure_streams, subscribe_broadcast, wait_connected,
 };
 use crate::paths::{PathError, StorageRoot};
 use crate::pause::{PauseGate, Target};
@@ -148,7 +150,6 @@ impl Runtime {
         nats_cfg: NatsConfig,
         source: Source,
     ) -> Result<Self, RuntimeError> {
-        let service = info.service.to_string();
         let client = connect(&nats_cfg).await?;
         wait_connected(&client, CONNECT_TIMEOUT).await?;
         let js = jetstream::new(client.clone());
@@ -166,16 +167,17 @@ impl Runtime {
             instance: instance.clone(),
             state: state.clone(),
         };
-        for subject in ["vp.service.pause", "vp.service.resume"] {
-            let spec = ConsumerSpec::broadcast(&service, &instance, subject);
-            let consumer = get_or_create_consumer(&js, &spec).await?;
-            tasks.push(spawn_command_consumer(
-                consumer,
-                subject,
-                target.clone(),
-                shutdown.clone(),
-            ));
-        }
+        // Core subscriptions (no per-instance consumers, see `nats::broadcast`).
+        tasks.push(spawn_pause_listener(
+            subscribe_broadcast::<ServicePauseV1>(&client, "vp.service.pause").await?,
+            target.clone(),
+            shutdown.clone(),
+        ));
+        tasks.push(spawn_resume_listener(
+            subscribe_broadcast::<ServiceResumeV1>(&client, "vp.service.resume").await?,
+            target.clone(),
+            shutdown.clone(),
+        ));
 
         let interval = Duration::from_secs(args.heartbeat_interval_s.max(1));
         let heartbeat_task = tokio::spawn(heartbeat_loop(
@@ -283,40 +285,33 @@ async fn wait_for_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-fn spawn_command_consumer(
-    consumer: async_nats::jetstream::consumer::PullConsumer,
-    subject: &'static str,
+fn spawn_pause_listener(
+    sub: BroadcastSubscription<ServicePauseV1>,
     target: Target,
     shutdown: CancellationToken,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let store = MemoryProcessedStore::new(1000);
-        let res = if subject == "vp.service.pause" {
-            run_consumer(
-                consumer,
-                &store,
-                |msg, _| {
-                    let t = target.clone();
-                    async move { t.on_pause(msg).await }
-                },
-                shutdown,
-            )
-            .await
-        } else {
-            run_consumer(
-                consumer,
-                &store,
-                |msg, _| {
-                    let t = target.clone();
-                    async move { t.on_resume(msg).await }
-                },
-                shutdown,
-            )
-            .await
+        let handler = |msg| {
+            let t = target.clone();
+            async move { t.on_pause(msg).await }
         };
-        if let Err(e) = res {
-            tracing::error!(subject, error = %e, "command consumer ended");
-        }
+        sub.run(&store, handler, shutdown, None).await;
+    })
+}
+
+fn spawn_resume_listener(
+    sub: BroadcastSubscription<ServiceResumeV1>,
+    target: Target,
+    shutdown: CancellationToken,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let store = MemoryProcessedStore::new(1000);
+        let handler = |msg| {
+            let t = target.clone();
+            async move { t.on_resume(msg).await }
+        };
+        sub.run(&store, handler, shutdown, None).await;
     })
 }
 

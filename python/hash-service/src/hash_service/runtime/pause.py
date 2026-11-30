@@ -1,19 +1,15 @@
-"""Pause/Resume per Broadcast-Commands (`vp.service.pause` / `vp.service.resume`)."""
+"""Pause/Resume per Core-Abo auf `vp.service.pause` / `vp.service.resume`."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 
-from nats.js.client import JetStreamContext
+from nats.aio.client import Client
+from nats.aio.subscription import Subscription
 
 from hash_service.models import ServicePauseV1, ServiceResumeV1
-from hash_service.runtime.consumer import (
-    ConsumerSpec,
-    Delivery,
-    ensure_consumer,
-    run_consumer,
-)
+from hash_service.runtime.broadcast import run_broadcast, subscribe_broadcast
 from hash_service.runtime.decode import Incoming
 from hash_service.runtime.processed import MemoryProcessedStore
 from hash_service.runtime.state import ServiceState
@@ -27,29 +23,35 @@ def command_applies(cmd: ServicePauseV1 | ServiceResumeV1, service: str, instanc
 
 
 async def run_pause_control(
-    js: JetStreamContext,
+    nc: Client,
     state: ServiceState,
     service: str,
     instance: str,
     stop: asyncio.Event,
 ) -> None:
-    """Zwei Broadcast-Consumer; wirkt auf `state` (Pause nur zur Laufzeit)."""
+    """Zwei Core-Abos; wirkt auf `state` (Pause nur zur Laufzeit)."""
+    pause_sub = await subscribe_broadcast(nc, "vp.service.pause")
+    resume_sub = await subscribe_broadcast(nc, "vp.service.resume")
+    await run_pause_listeners(pause_sub, resume_sub, state, service, instance, stop)
 
-    async def on_pause(incoming: Incoming[ServicePauseV1], _d: Delivery) -> None:
+
+async def run_pause_listeners(
+    pause_sub: Subscription,
+    resume_sub: Subscription,
+    state: ServiceState,
+    service: str,
+    instance: str,
+    stop: asyncio.Event,
+) -> None:
+    async def on_pause(incoming: Incoming[ServicePauseV1]) -> None:
         _apply(incoming.payload, True, service, instance, state)
 
-    async def on_resume(incoming: Incoming[ServiceResumeV1], _d: Delivery) -> None:
+    async def on_resume(incoming: Incoming[ServiceResumeV1]) -> None:
         _apply(incoming.payload, False, service, instance, state)
 
-    pause_sub = await ensure_consumer(
-        js, ConsumerSpec.broadcast(service, instance, "vp.service.pause")
-    )
-    resume_sub = await ensure_consumer(
-        js, ConsumerSpec.broadcast(service, instance, "vp.service.resume")
-    )
     await asyncio.gather(
-        run_consumer(pause_sub, ServicePauseV1, on_pause, MemoryProcessedStore(), stop),
-        run_consumer(resume_sub, ServiceResumeV1, on_resume, MemoryProcessedStore(), stop),
+        run_broadcast(pause_sub, ServicePauseV1, on_pause, MemoryProcessedStore(1000), stop),
+        run_broadcast(resume_sub, ServiceResumeV1, on_resume, MemoryProcessedStore(1000), stop),
     )
 
 

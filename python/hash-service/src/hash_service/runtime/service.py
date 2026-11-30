@@ -16,6 +16,7 @@ from typing import Literal
 from nats.aio.client import Client
 from nats.js.client import JetStreamContext
 
+from hash_service.runtime.broadcast import subscribe_broadcast
 from hash_service.runtime.connect import NatsSettings, connect
 from hash_service.runtime.envelope import Source
 from hash_service.runtime.heartbeat import (
@@ -25,7 +26,7 @@ from hash_service.runtime.heartbeat import (
 )
 from hash_service.runtime.logging import init_logging
 from hash_service.runtime.paths import StorageRoot
-from hash_service.runtime.pause import run_pause_control
+from hash_service.runtime.pause import run_pause_listeners
 from hash_service.runtime.publish import Publisher
 from hash_service.runtime.state import ServiceState
 from hash_service.runtime.streams import ensure_streams
@@ -90,6 +91,9 @@ class ServiceRuntime:
                 loop = asyncio.get_running_loop()
                 for sig in (signal.SIGTERM, signal.SIGINT):
                     loop.add_signal_handler(sig, rt.stop.set)
+            # Core subscriptions open before returning: no command is lost after startup.
+            pause_sub = await subscribe_broadcast(nc, "vp.service.pause")
+            resume_sub = await subscribe_broadcast(nc, "vp.service.resume")
             rt.tasks = [
                 asyncio.create_task(
                     heartbeat_loop(
@@ -104,7 +108,10 @@ class ServiceRuntime:
                     name="heartbeat",
                 ),
                 asyncio.create_task(
-                    run_pause_control(js, rt.state, service, str(source), rt.stop), name="pause"
+                    run_pause_listeners(
+                        pause_sub, resume_sub, rt.state, service, str(source), rt.stop
+                    ),
+                    name="pause",
                 ),
             ]
         except BaseException:

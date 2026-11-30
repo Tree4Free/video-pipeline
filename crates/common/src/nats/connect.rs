@@ -109,6 +109,11 @@ pub async fn connect(cfg: &NatsConfig) -> Result<Client, NatsError> {
         .map_err(|e| NatsError::Connect(e.to_string()))
 }
 
+/// Steht die Verbindung gerade? (Für Reconnect-Erkennung, z. B. Cache-Neuladen nach Broadcast-Lücke.)
+pub fn is_connected(client: &Client) -> bool {
+    client.connection_state() == async_nats::connection::State::Connected
+}
+
 /// Wartet, bis die Verbindung steht (`connect` kehrt dank `retry_on_initial_connect` sofort
 /// zurück). Für Start-Checks und Tests; Fehler bei Zeitüberschreitung.
 pub async fn wait_connected(

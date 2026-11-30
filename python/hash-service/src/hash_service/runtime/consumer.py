@@ -1,8 +1,8 @@
 """Consumer: Namenskonvention, Anlegen und Verarbeitungsschleife (wie `vp-common` in Rust).
 
 Namenskonvention (verbindlich für Rust und Python, Rechte in `deploy/nats/nats.conf`):
-`<service>-<subject ohne "vp.">`, `.` und `_` → `-`, `>` → `all`, `*` → `any`. Broadcast-Abos
-bekommen zusätzlich `-<8 Hex der Instanz>` (FNV-1a wie in Rust).
+`<service>-<subject ohne "vp.">`, `.` und `_` → `-`, `>` → `all`, `*` → `any`. Es gibt nur feste
+Namen je (Service, Subject); Nachrichten an jede Instanz laufen über Core-Abos (`broadcast.py`).
 """
 
 from __future__ import annotations
@@ -39,14 +39,6 @@ def _slug(subject: str) -> str:
 def consumer_name(service: str, subject: str) -> str:
     """`hash-worker` + `vp.hash.requested` → `hash-worker-hash-requested`."""
     return f"{service}-{_slug(subject)}"
-
-
-def instance_consumer_name(service: str, instance: str, subject: str) -> str:
-    h = 0xCBF29CE484222325
-    for b in instance.encode():
-        h ^= b
-        h = (h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-    return f"{consumer_name(service, subject)}-{h & 0xFFFFFFFF:08x}"
 
 
 def _covers(pattern: str, subject: str) -> bool:
@@ -86,16 +78,6 @@ class ConsumerSpec:
     def work_queue(cls, service: str, subject: str, stream: str | None = None) -> ConsumerSpec:
         """Je Subject nur ein Consumer (Server-Regel); Instanzen teilen sich den Namen."""
         return replace(cls.durable(service, subject, stream), max_ack_pending=16)
-
-    @classmethod
-    def broadcast(cls, service: str, instance: str, subject: str) -> ConsumerSpec:
-        return cls(
-            stream_for_subject(subject),
-            instance_consumer_name(service, instance, subject),
-            subject,
-            inactive_threshold=3600.0,
-            deliver_policy=DeliverPolicy.NEW,
-        )
 
     def to_config(self) -> ConsumerConfig:
         return ConsumerConfig(
