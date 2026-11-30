@@ -189,8 +189,8 @@ fn replace_path() {
     assert_eq!(d.resolved_by.as_deref(), Some("admin"));
     assert_eq!(d.resolved_at.as_deref(), Some("2027-01-15T08:00:07.000Z"));
     assert!(fx.exceptions().is_empty());
-    // Video status is kept for replace (the sorter finishes the swap).
-    assert_eq!(fx.status(VID), S::Duplicate);
+    // The resolve queues the encode job (#245); the sorter finishes the swap later.
+    assert_eq!(fx.status(VID), S::EncodeQueued);
 }
 
 #[test]
