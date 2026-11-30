@@ -241,6 +241,24 @@ describe('settings editor', () => {
     expect(save()).toBeDisabled();
   });
 
+  it('503_on_save_shows_friendly_message_and_keeps_the_draft', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.put('*/api/v1/settings/sorter', () =>
+        HttpResponse.json(
+          { title: 'Service Unavailable', status: 503 },
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } }
+        )
+      )
+    );
+    render(SettingsEditor, { key: 'sorter' });
+    await screen.findByTestId('settings-meta');
+    await user.type(screen.getByLabelText('other_group'), 'x');
+    await user.click(save());
+    expect(await screen.findByText(/nicht erreichbar \(503\)/)).toBeInTheDocument();
+    expect(screen.getByLabelText('other_group')).toHaveValue('0-9x');
+  });
+
   it('unknown_key_shows_message', () => {
     render(SettingsEditor, { key: 'nope' });
     expect(screen.getByRole('alert')).toHaveTextContent('Unbekannter Bereich');

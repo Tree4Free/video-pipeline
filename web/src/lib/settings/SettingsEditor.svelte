@@ -10,6 +10,7 @@
   import {
     getRevision,
     getSettings,
+    errorMessage,
     issuesFrom,
     listHistory,
     putSettings,
@@ -69,7 +70,7 @@
       serverIssues = [];
       error = null;
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      error = errorMessage(e);
     } finally {
       loaded = true;
     }
@@ -124,7 +125,7 @@
       serverIssues = issuesFrom(e);
       if (serverIssues.length === 0) error = e.message;
     } else {
-      error = e instanceof Error ? e.message : String(e);
+      error = errorMessage(e);
     }
   }
 
@@ -166,7 +167,7 @@
       historyCursor = page.next_cursor ?? null;
       error = null;
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      error = errorMessage(e);
     } finally {
       historyBusy = false;
     }
@@ -183,7 +184,7 @@
       selected = await getRevision(def.key, revision);
       error = null;
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      error = errorMessage(e);
     }
   }
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { formatRelative } from '$lib/format';
-  import { listSettings, type ConfigEntry } from '$lib/settings/api';
+  import { errorMessage, listSettings, type ConfigEntry } from '$lib/settings/api';
   import { CONFIG_DEFS } from '$lib/settings/schemas';
 
   let entries: ConfigEntry[] = $state([]);
@@ -12,7 +12,7 @@
     try {
       entries = await listSettings();
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      error = errorMessage(e);
     } finally {
       loaded = true;
     }

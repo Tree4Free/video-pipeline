@@ -75,3 +75,11 @@ export function issuesFrom(e: unknown): Issue[] {
   const errors = (e.problem as { errors?: Issue[] }).errors;
   return Array.isArray(errors) ? errors : [];
 }
+
+/** User-facing message; 503 (KV bucket / NATS unavailable) gets a friendly text. */
+export function errorMessage(e: unknown): string {
+  if (e instanceof ApiError && e.status === 503) {
+    return 'Der Konfigurationsspeicher ist derzeit nicht erreichbar (503). Bitte später erneut versuchen.';
+  }
+  return e instanceof Error ? e.message : String(e);
+}
