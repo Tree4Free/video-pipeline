@@ -310,6 +310,68 @@ export const duplicateHandlers: RequestHandler[] = [
       .map(d.duplicateSummary);
     return HttpResponse.json({ items, total: items.length, next_cursor: null });
   }),
+  http.post(`${BASE}/duplicates/recheck`, async ({ request }) => {
+    if (!loggedIn) return unauthorized();
+    const body = (await request.json().catch(() => null)) as {
+      thresholds?: { distance_tolerance?: number };
+      duplicate_ids?: number[];
+    } | null;
+    if (!body) return problem(400, 'Bad Request', 'Ungültiger Body');
+    const ids = body.duplicate_ids;
+    if (ids?.includes(999)) return problem(504, 'Gateway Timeout', 'Matcher antwortet nicht');
+    if (ids?.includes(998)) return problem(503, 'Service Unavailable', 'Matcher im Aufbau');
+    if (ids?.some((i) => !duplicates.some((x) => x.id === i))) {
+      return problem(404, 'Not Found', 'Duplikat-Fall nicht gefunden');
+    }
+    const dist = body.thresholds?.distance_tolerance ?? 31;
+    const mockUlid = (n: number) => `01JD7X3K9V5T2M8Q4R6W0Y${String(n).padStart(4, '0')}`;
+    const open = duplicates.filter((x) => x.status === 'OPEN' && (!ids || ids.includes(x.id)));
+    const pairs = open.map((x, i) => {
+      const before = {
+        match_type: x.match_type,
+        query_match_pct: x.query_match_pct,
+        target_match_pct: x.target_match_pct
+      };
+      const kind = dist < 20 ? 'dropped' : (['unchanged', 'changed'] as const)[i % 2]!;
+      return {
+        duplicate_id: x.id,
+        video_id: mockUlid(x.new_video.id),
+        other_video_id: mockUlid(x.existing_video.id),
+        change: kind,
+        before,
+        ...(kind === 'dropped'
+          ? {}
+          : {
+              after:
+                kind === 'changed'
+                  ? {
+                      ...before,
+                      query_match_pct: Math.max(0, (before.query_match_pct ?? 0) - 12.5)
+                    }
+                  : before
+            })
+      };
+    });
+    if (dist > 40) {
+      pairs.push({
+        video_id: mockUlid(9001),
+        other_video_id: mockUlid(9002),
+        change: 'added',
+        after: { match_type: 'partial', query_match_pct: 55, target_match_pct: 91.2 }
+      } as never);
+    }
+    return HttpResponse.json({
+      thresholds: {
+        distance_tolerance: dist,
+        quality_tolerance: 50,
+        match_percent_duplicate: 80,
+        match_percent_partial: 80,
+        candidate_min_hits: 8
+      },
+      pairs,
+      truncated: false
+    });
+  }),
   http.get(`${BASE}/duplicates/:id`, ({ params }) => {
     if (!loggedIn) return unauthorized();
     const found = duplicates.find((x) => x.id === Number(params.id));

@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { server } from '../../mocks/node';
 import { resetMockSession, resetMockSettings } from '../../mocks/handlers';
 
+const pageState = vi.hoisted(() => ({ key: 'sorter' }));
+vi.mock('$app/state', () => ({ page: { params: pageState } }));
+
 const navCallbacks: ((nav: { cancel: () => void }) => void)[] = [];
 vi.mock('$app/navigation', () => ({
   goto: vi.fn(),
@@ -22,6 +25,7 @@ vi.mock('$lib/api/client', async (orig) => {
 });
 
 import SettingsEditor from '$lib/settings/SettingsEditor.svelte';
+import KeyPage from './[key]/+page.svelte';
 
 interface Seen {
   method: string;
@@ -262,5 +266,19 @@ describe('settings editor', () => {
   it('unknown_key_shows_message', () => {
     render(SettingsEditor, { key: 'nope' });
     expect(screen.getByRole('alert')).toHaveTextContent('Unbekannter Bereich');
+  });
+
+  it.each([
+    ['sorter', 'sort-tester', 1],
+    ['hash-service', 'recheck-panel', 1],
+    ['analyzer', 'recheck-panel', 1],
+    ['encoder', 'none', 0],
+    ['catalog', 'none', 0]
+  ])('tools_only_on_matching_pages_%s', async (key, testid, expected) => {
+    pageState.key = key;
+    render(KeyPage);
+    await screen.findByTestId('settings-meta');
+    expect(screen.queryAllByTestId(/^(sort-tester|recheck-panel)$/)).toHaveLength(expected);
+    if (expected) expect(screen.getByTestId(testid)).toBeInTheDocument();
   });
 });

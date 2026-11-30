@@ -83,3 +83,47 @@ export function errorMessage(e: unknown): string {
   }
   return e instanceof Error ? e.message : String(e);
 }
+
+export type SortTestResult = Schemas['SortTestResponse']['results'][number];
+export type RecheckResult = Schemas['RecheckResult'];
+export type RecheckThresholds = Schemas['RecheckThresholds'];
+
+/** Live test of the sort rules; without `config` the stored sorter config applies. */
+export async function testSortRules(
+  names: string[],
+  config?: Record<string, unknown>
+): Promise<SortTestResult[]> {
+  const res = await api.POST('/settings/sorter/test', {
+    body: { names, ...(config ? { config: config as never } : {}) }
+  });
+  if (res.data === undefined) fail(res);
+  return res.data.results;
+}
+
+/** What-if check of duplicate thresholds; nothing is stored. Missing values = current config. */
+export async function recheckDuplicates(
+  thresholds: RecheckThresholds,
+  duplicateIds?: number[]
+): Promise<RecheckResult> {
+  const res = await api.POST('/duplicates/recheck', {
+    body: {
+      thresholds,
+      ...(duplicateIds && duplicateIds.length > 0 ? { duplicate_ids: duplicateIds } : {})
+    }
+  });
+  if (res.data === undefined) fail(res);
+  return res.data;
+}
+
+/** Message for the tool panels; 503/504/404 get task-specific texts. */
+export function toolErrorMessage(e: unknown): string {
+  if (e instanceof ApiError) {
+    if (e.status === 404) return 'Duplikat-Fall nicht gefunden (404).';
+    if (e.status === 503) return 'Matcher nicht erreichbar (503). Bitte später erneut versuchen.';
+    if (e.status === 504) {
+      return 'Matcher hat nicht rechtzeitig geantwortet (504); weniger Paare wählen.';
+    }
+    if (e.status === 401) return 'Sitzung abgelaufen (401). Bitte erneut anmelden.';
+  }
+  return e instanceof Error ? e.message : String(e);
+}

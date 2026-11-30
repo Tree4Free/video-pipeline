@@ -20,3 +20,20 @@ export const trashKindLabel = {
   discarded_duplicate: 'Verworfenes Duplikat',
   reject: 'Reject'
 } as const satisfies Record<Schemas['TrashKind'], string>;
+
+/** German labels for sort rules (design doc 7.2). */
+export const sortRuleLabel = {
+  separator: 'Trennzeichen',
+  artist_list: 'Künstlerliste',
+  parent_folder: 'Elternordner',
+  manual: 'manuell',
+  unorganized: 'unsortiert'
+} as const satisfies Record<Schemas['SortRule'], string>;
+
+/** German labels for `/duplicates/recheck` changes (design doc 5.5). */
+export const recheckChangeLabel = {
+  unchanged: 'unverändert',
+  changed: 'geändert',
+  dropped: 'entfällt',
+  added: 'neu'
+} as const;

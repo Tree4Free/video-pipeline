@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
   import { beforeNavigate } from '$app/navigation';
   import { ApiError } from '$lib/api';
   import { formatRelative } from '$lib/format';
@@ -19,11 +19,12 @@
     type ConfigRevision
   } from './api';
   import { diffJson, type Change } from './diff';
+  import type { ToolsContext } from './tools/types';
   import { mergeDefaults, removeAt, setAt } from './merge';
   import { configDef, type JsonObject } from './schemas';
   import { validateConfig, type Issue } from './validate';
 
-  let { key }: { key: string } = $props();
+  let { key, tools }: { key: string; tools?: Snippet<[ToolsContext]> } = $props();
 
   const def = $derived(configDef(key));
 
@@ -283,6 +284,16 @@
         Speichern
       </button>
     </div>
+
+    {#if tools}
+      {@render tools({
+        key: def.key,
+        draft,
+        merged,
+        valid: issues.length === 0 && jsonError === null,
+        dirty
+      })}
+    {/if}
   {:else}
     <div class="history">
       {#if history === null}
