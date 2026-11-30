@@ -130,7 +130,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/rust.Dockerfile
-      target: runtime-static
+      target: runtime-catalog
       args: { CRATE: catalog }
     # Der Passwort-Hash (nur Dev) steht in .env.example
     env_file:

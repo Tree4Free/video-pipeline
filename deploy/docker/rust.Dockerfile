@@ -8,7 +8,8 @@
 #     --build-arg CRATE=sorter --target runtime-static .
 #
 # Ziele (`--target`):
-#   runtime-static   statisch gelinkte Binärdatei auf distroless/static (sorter, catalog)
+#   runtime-static   statisch gelinkte Binärdatei auf distroless/static (sorter)
+#   runtime-catalog  wie runtime-static, zusätzlich die gebaute Web-UI unter /usr/share/vp/web (catalog)
 #   runtime-ffmpeg   zusätzlich FFmpeg/ffprobe (analyzer)
 #   runtime-encoder  zusätzlich SvtAv1EncApp (SVT-AV1-Essential) und auf amd64 der
 #                    Intel-Media-Treiber für das optionale QSV-Profil (encoder)
@@ -18,6 +19,7 @@
 ARG RUST_IMAGE=rust:1.100-alpine3.24
 ARG ALPINE_IMAGE=alpine:3.24
 ARG STATIC_IMAGE=gcr.io/distroless/static-debian13
+ARG NODE_IMAGE=node:22-alpine
 
 # ---------------------------------------------------------------------------
 # Build der Service-Binärdatei (musl, statisch gelinkt)
@@ -29,7 +31,10 @@ ARG TARGETPLATFORM
 # (dev-only test hook of the encoder, Issue #181).
 ARG CARGO_FEATURES=""
 WORKDIR /src
-COPY . .
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ crates/
+COPY schemas/ schemas/
+COPY tools/ tools/
 # rust-toolchain.toml ist per .dockerignore ausgeschlossen: Im Image wird die Toolchain
 # des Basis-Images verwendet, ohne dass rustup zur Build-Zeit nachlädt.
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
@@ -41,6 +46,20 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     && if grep -q -e 'interpreter' -e 'NEEDED' /tmp/elf.txt; then \
          echo "vp-${CRATE} ist nicht statisch gelinkt" >&2; exit 1; \
        fi
+
+# ---------------------------------------------------------------------------
+# Web-UI (SvelteKit, adapter-static): Ausgabe web/dist. Das Ergebnis ist plattformunabhängig,
+# deshalb läuft der Build immer auf der Build-Plattform (kein QEMU für arm64).
+# `web/src/lib/settings/schemas.ts` importiert die Config-Schemas aus ../../schemas.
+# ---------------------------------------------------------------------------
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN --mount=type=cache,id=npm-cache,target=/root/.npm \
+    npm ci --no-audit --no-fund
+COPY schemas/ /src/schemas/
+COPY web/ ./
+RUN npm run build
 
 # ---------------------------------------------------------------------------
 # SvtAv1EncApp aus SVT-AV1-Essential (Design-Doc 6.3), statisch gelinkt
@@ -76,6 +95,13 @@ LABEL org.opencontainers.image.title="vp-${CRATE}" \
 COPY --from=builder /out/vp-service /usr/local/bin/vp-service
 USER ${VP_UID}:${VP_GID}
 ENTRYPOINT ["/usr/local/bin/vp-service"]
+
+# ---------------------------------------------------------------------------
+# Laufzeit Catalog: wie runtime-static, zusätzlich die Web-UI (wird vom Catalog ausgeliefert)
+# ---------------------------------------------------------------------------
+FROM runtime-static AS runtime-catalog
+COPY --from=web /src/web/dist /usr/share/vp/web
+ENV VP_CATALOG_WEB_DIR=/usr/share/vp/web
 
 # ---------------------------------------------------------------------------
 # Laufzeit mit FFmpeg/ffprobe: analyzer

@@ -72,7 +72,7 @@ jobs:
             crate: sorter
           - service: catalog
             dockerfile: deploy/docker/rust.Dockerfile
-            target: runtime-static
+            target: runtime-catalog
             crate: catalog
           - service: hash-service
             dockerfile: deploy/docker/hash-service.Dockerfile

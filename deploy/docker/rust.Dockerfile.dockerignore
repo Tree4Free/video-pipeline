@@ -1,8 +1,12 @@
-# Build-Kontext ist die Repo-Wurzel; nur, was der Cargo-Build braucht.
+# Build-Kontext ist die Repo-Wurzel; nur, was der Cargo-Build und der Web-Build (web/ + schemas/) brauchen.
 *
 !Cargo.toml
 !Cargo.lock
 !crates/
 !schemas/
 !tools/
+!web/
 crates/**/target
+web/node_modules
+web/dist
+web/.svelte-kit

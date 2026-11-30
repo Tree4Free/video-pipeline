@@ -8,7 +8,7 @@
 #
 # ZU ÄNDERN (Suchen & Ersetzen im Editor), nichts sonst:
 #   1. /mnt/tank/videos    -> Dataset für die Videos       (Ordner 1, gemountet nach /data)
-#   2. /mnt/tank/apps/vp   -> Dataset für Datenbank/Config (Ordner 2: NATS, Catalog, Matcher, Web)
+#   2. /mnt/tank/apps/vp   -> Dataset für Datenbank/Config (Ordner 2: NATS, Catalog, Matcher)
 #   3. 192.168.1.10        -> LAN-IP des NAS (2 Stellen: NATS-Port und Web-UI)
 #   4. CHANGE-ME-...       -> Passwörter (Block `x-secrets`; je Eintrag ein eigenes, z. B. `openssl rand -hex 16`)
 #   5. VP_CATALOG_PASSWORD_HASH beim Catalog -> Hash Ihres Web-UI-Passworts, siehe dort
@@ -61,8 +61,8 @@ services:
       - -c
       - |
         sh /init-storage.sh &&
-        mkdir -p /state/nats /state/catalog /state/catalog/backups /state/matcher /state/web &&
-        chown 568:568 /state /state/nats /state/catalog /state/catalog/backups /state/matcher /state/web
+        mkdir -p /state/nats /state/catalog /state/catalog/backups /state/matcher &&
+        chown 568:568 /state /state/nats /state/catalog /state/catalog/backups /state/matcher
     environment:
       VP_UID: "568"
       VP_GID: "568"
@@ -129,7 +129,6 @@ services:
       VP_CATALOG_BACKUP_DIR: /var/lib/vp/backups
       VP_CATALOG_BACKUP_KEEP: "7"
       VP_CATALOG_BACKUP_INTERVAL_H: "24"
-      VP_CATALOG_WEB_DIR: /usr/share/vp/web
       VP_CATALOG_USER: admin
       # Hash Ihres Web-UI-Passworts (einmalig erzeugen, `$` muss in Compose verdoppelt werden):
       #   echo 'IhrPasswort' | docker run --rm -i ghcr.io/tree4free/video-pipeline/catalog:latest hash-password | sed 's/\$/$$/g'
@@ -139,8 +138,6 @@ services:
     volumes:
       - /mnt/tank/videos:/data
       - /mnt/tank/apps/vp/catalog:/var/lib/vp
-      # Web-UI-Build (web/dist) liegt noch nicht im Image: Inhalt nach apps/vp/web kopieren
-      - /mnt/tank/apps/vp/web:/usr/share/vp/web:ro
     deploy:
       resources:
         limits:

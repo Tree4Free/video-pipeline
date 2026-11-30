@@ -20,7 +20,7 @@ Ein Image pro Service, Multi-Arch (`linux/amd64`, `linux/arm64`), gebaut von
 | `analyzer` | `docker/rust.Dockerfile` (`CRATE=analyzer`) | `runtime-ffmpeg` | Alpine, FFmpeg/ffprobe |
 | `encoder` | `docker/rust.Dockerfile` (`CRATE=encoder`) | `runtime-encoder` | wie analyzer, plus `SvtAv1EncApp` (SVT-AV1-Essential), auf amd64 Intel-Media-Treiber für QSV |
 | `sorter` | `docker/rust.Dockerfile` (`CRATE=sorter`) | `runtime-static` | distroless/static, nur die Binärdatei |
-| `catalog` | `docker/rust.Dockerfile` (`CRATE=catalog`) | `runtime-static` | distroless/static, nur die Binärdatei |
+| `catalog` | `docker/rust.Dockerfile` (`CRATE=catalog`) | `runtime-catalog` | wie sorter, plus gebaute Web-UI unter `/usr/share/vp/web` (`VP_CATALOG_WEB_DIR`) |
 | `hash-service` | `docker/hash-service.Dockerfile` | `runtime` | Python 3.13, FFmpeg (VAAPI/QSV), `vpdq`, `pdqhash`, `faiss-cpu` |
 
 Die Rust-Binärdateien sind statisch gegen musl gelinkt (der Build bricht sonst ab).

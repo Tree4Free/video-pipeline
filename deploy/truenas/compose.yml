@@ -96,7 +96,6 @@ services:
       VP_CATALOG_BACKUP_DIR: /var/lib/vp/backups
       VP_CATALOG_BACKUP_KEEP: ${VP_CATALOG_BACKUP_KEEP:-7}
       VP_CATALOG_BACKUP_INTERVAL_H: ${VP_CATALOG_BACKUP_INTERVAL_H:-24}
-      VP_CATALOG_WEB_DIR: /usr/share/vp/web
       VP_CATALOG_USER: ${VP_CATALOG_USER:-admin}
       VP_CATALOG_PASSWORD_HASH: ${VP_CATALOG_PASSWORD_HASH:?}
     ports:
@@ -105,8 +104,6 @@ services:
       - *vp-data
       - *vp-tls
       - ${VP_APPS_DATASET:?}/catalog:/var/lib/vp
-      # Web-UI (web/dist) liegt noch nicht im Image: Build-Ausgabe nach apps/vp/web kopieren
-      - ${VP_APPS_DATASET:?}/web:/usr/share/vp/web:ro
     deploy:
       resources:
         limits:

@@ -8,8 +8,7 @@
 2. Die Datei `custom-app.yml` öffnen und per Suchen & Ersetzen anpassen (die Liste steht am Anfang der Datei):
    `/mnt/tank/videos`, `/mnt/tank/apps/vp`, die LAN-IP `192.168.1.10`, die `CHANGE-ME-…`-Passwörter, den Hash des Web-UI-Passworts und die GID der Gruppe `render`.
 3. *Apps → Discover Apps → Custom App → Install via YAML*, Inhalt einfügen, installieren. Der Dienst `storage-init` legt alle Unterordner an und setzt die Rechte (UID/GID 568).
-4. Web-UI-Build (`web/dist`) nach `apps/vp/web` kopieren: noch nicht im Catalog-Image enthalten.
-5. Prüfen: UI unter `http://<LAN-IP>:8080`, NATS für den Mac unter `nats://<LAN-IP>:4222` (Benutzer `encoder`, Passwort aus `x-secrets`).
+4. Prüfen: UI unter `http://<LAN-IP>:8080`, NATS für den Mac unter `nats://<LAN-IP>:4222` (Benutzer `encoder`, Passwort aus `x-secrets`).
 
 Die Datei ist **generiert** (`python3 deploy/truenas/gen_custom_app.py` aus `custom-app.template.yml`, `deploy/nats/nats.conf` und `init-storage.sh`); ein Test prüft, dass sie aktuell ist. Ohne TLS: Passwörter gehen im LAN im Klartext über die Leitung, NATS ist nur an die LAN-IP gebunden (Zugriff von außen nur über VPN, Design-Doc 11.1). Für TLS und die übrigen Details der klassischen Variante weiter unten lesen.
 
@@ -44,10 +43,10 @@ Betrieb der Pipeline auf dem NAS (Design-Doc 11.1, 3.2, 3.3). Enthalten:
 | `<pool>/videos` | **ein** Dataset für `inbox`, `work`, `staging`, `library`, `duplicates`, `rejected`, `trash` (atomare `rename`, Design-Doc 3.2) | `1M` | `lz4` |
 | `<pool>/apps/vp` | NATS-Daten, `catalog.db`, Index-Snapshot, TLS-Dateien | `16K` (SQLite; Design-Doc 11.1) | `lz4` |
 
-Unterordner in `apps/vp`: `nats`, `nats-config`, `catalog`, `matcher`, `tls`, `web`.
+Unterordner in `apps/vp`: `nats`, `nats-config`, `catalog`, `matcher`, `tls`.
 
 ```sh
-mkdir -p /mnt/<pool>/apps/vp/{nats,nats-config,catalog,matcher,tls,web}
+mkdir -p /mnt/<pool>/apps/vp/{nats,nats-config,catalog,matcher,tls}
 chown -R 568:568 /mnt/<pool>/apps/vp/{nats,catalog,matcher}
 ```
 
@@ -108,7 +107,7 @@ docker run --rm -it natsio/nats-box nats server passwd
 
 1. NATS-Konfiguration auf das Dataset kopieren (relative Pfade wie `../nats` funktionieren in TrueNAS nicht):
    `cp deploy/nats/*.conf /mnt/<pool>/apps/vp/nats-config/` und `VP_NATS_CONFIG_DIR=/mnt/<pool>/apps/vp/nats-config` setzen.
-2. Web-UI-Build (`web/dist`) nach `apps/vp/web` kopieren (noch nicht im Catalog-Image).
+2. Die Web-UI ist im Catalog-Image enthalten; es ist nichts zu kopieren.
 3. `init-storage.sh` liegt als Bind-Mount an: `compose.yml` und `init-storage.sh` gemeinsam auf das NAS legen (z. B. `apps/vp/deploy/`).
 4. Zwei Wege, Variablen bereitzustellen (Compose-Interpolation braucht sie):
    - **Dateien:** `vp.env` als `.env` neben `compose.yml` legen, dann `docker compose up -d` in der Shell.

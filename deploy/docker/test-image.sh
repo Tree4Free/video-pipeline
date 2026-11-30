@@ -7,7 +7,7 @@
 #
 # Geprüft wird: Start des Binaries (`--version`), feste UID/GID, Größe der Rust-Images ohne FFmpeg,
 # vorhandene Werkzeuge (ffmpeg/ffprobe/SvtAv1EncApp) samt kurzem Test-Encode,
-# importierbare Hash-Bibliotheken und VAAPI-Unterstützung von FFmpeg.
+# importierbare Hash-Bibliotheken, VAAPI-Unterstützung von FFmpeg und die Web-UI im Catalog-Image.
 # Der Hash-Service wird nur per `--version`/`--help` geprüft (kein NATS im Smoke-Test).
 set -euo pipefail
 
@@ -77,6 +77,13 @@ case "$service" in
     fi
     check_output "hash-password erzeugt argon2-Hash" '^[$]argon2id[$]' \
       bash -c "printf 'geheim\n' | docker run --rm -i '$image' hash-password"
+    # Die Web-UI ist im Image (distroless: keine Shell, deshalb docker create + cp).
+    cid="$(docker create "$image")"
+    check_output "Web-UI im Image (index.html)" "<html" \
+      docker cp "${cid}:/usr/share/vp/web/index.html" -
+    docker rm -f "$cid" >/dev/null
+    check_output "VP_CATALOG_WEB_DIR zeigt auf die Web-UI" '^VP_CATALOG_WEB_DIR=/usr/share/vp/web$' \
+      docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$image"
     ;;
   hash-service)
     # Die Rollen verbinden sich beim Start mit NATS (und der Matcher braucht /state): ein echter Start

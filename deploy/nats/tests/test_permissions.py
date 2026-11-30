@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 
+import gen_permissions
 import nats
 import pytest
 from catalog import (

@@ -42,6 +42,7 @@ def check_config(config: str, env: dict[str, str]) -> subprocess.CompletedProces
         env={k: v for k, v in os.environ.items() if not k.startswith("VP_NATS_")} | env,
         capture_output=True,
         text=True,
+        check=False,
     )
 
 
