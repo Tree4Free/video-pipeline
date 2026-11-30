@@ -146,12 +146,9 @@ pub enum BackendError {
 
 /// Die eindeutige Sicht auf ein Profil: welches Backend mit welchen Einstellungen.
 ///
-/// Das Schema deklariert `tool` in jedem Profil nur als freien Wert (`serde_json::Value`);
-/// der generierte `oneOf`-Typ [`Profile`] ist daher `untagged` und ein Profil
-/// mit wenigen Feldern (z. B. `{"tool": "xav", "parallel_jobs": 1}`) wird von
-/// ihm der ersten passenden Variante zugeordnet, nicht der durch `tool` benannten.
-/// [`Backend::from_profile`] entscheidet deshalb allein anhand von `tool` und
-/// liest nur die Felder, die zu diesem Werkzeug gehören.
+/// Das Schema deklariert `tool` je Profil als einwertigen Enum; der generierte
+/// `oneOf`-Typ [`Profile`] unterscheidet die Varianten daher am Wert von `tool`
+/// (auch bei Profilen mit wenigen Feldern, z. B. `{"tool": "xav", "parallel_jobs": 1}`).
 ///
 /// `Remux` ist kein Konfigurationsprofil, sondern eine interne Entscheidung der Planung.
 #[derive(Debug, Clone, PartialEq)]
@@ -184,37 +181,14 @@ const FFMPEG_KEYS: &[&str] = &[
     "tag",
 ];
 
-/// Behält nur `keys` (entfernt Felder, die der generierte Typ mit Defaults ergänzt hat).
-fn pick(value: Value, keys: &[&str]) -> Value {
-    match value {
-        Value::Object(map) => Value::Object(
-            map.into_iter()
-                .filter(|(k, _)| keys.contains(&k.as_str()))
-                .collect(),
-        ),
-        other => other,
-    }
-}
-
-fn typed<T: serde::de::DeserializeOwned>(
-    tool: &'static str,
-    value: Value,
-    keys: &[&str],
-) -> Result<T, BackendError> {
-    serde_json::from_value(pick(value, keys)).map_err(|e| BackendError::Invalid {
-        tool,
-        message: e.to_string(),
-    })
-}
-
 impl Backend {
-    /// Löst ein Profil aus `encoder.profiles` anhand seines `tool` auf.
+    /// Ordnet ein Profil aus `encoder.profiles` seinem Backend zu.
     pub fn from_profile(profile: &Profile) -> Result<Self, BackendError> {
-        let value = serde_json::to_value(profile).map_err(|e| BackendError::Invalid {
-            tool: "unbekannt",
-            message: e.to_string(),
-        })?;
-        Self::from_json(value)
+        Ok(match profile {
+            Profile::SvtAv1EssentialProfile(p) => Self::SvtAv1Essential(p.clone()),
+            Profile::XavProfile(p) => Self::Xav(p.clone()),
+            Profile::FfmpegProfile(p) => Self::Ffmpeg(p.clone()),
+        })
     }
 
     /// Wie [`Backend::from_profile`], aber aus dem JSON-Objekt eines Profils
@@ -225,14 +199,18 @@ impl Backend {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        match tool.as_str() {
-            "svtav1-essential" => {
-                typed("svtav1-essential", value, SVT_KEYS).map(Self::SvtAv1Essential)
-            }
-            "xav" => typed("xav", value, XAV_KEYS).map(Self::Xav),
-            "ffmpeg" => typed("ffmpeg", value, FFMPEG_KEYS).map(Self::Ffmpeg),
-            other => Err(BackendError::UnknownTool(other.to_string())),
-        }
+        let tool_name: &'static str = match tool.as_str() {
+            "svtav1-essential" => "svtav1-essential",
+            "xav" => "xav",
+            "ffmpeg" => "ffmpeg",
+            other => return Err(BackendError::UnknownTool(other.to_string())),
+        };
+        let profile: Profile =
+            serde_json::from_value(value).map_err(|e| BackendError::Invalid {
+                tool: tool_name,
+                message: e.to_string(),
+            })?;
+        Self::from_profile(&profile)
     }
 
     /// Erlaubte Felder eines Profils für das Werkzeug `tool` (Wert des `tool`-Feldes).
@@ -372,6 +350,50 @@ mod tests {
                 _ => {} // Standardprofile aus den Schema-Defaults
             }
         }
+    }
+
+    #[test]
+    fn minimal_profiles_deserialize_to_their_variant() {
+        use vp_common::generated::EncoderConfigProfile as P;
+        let xav: P = serde_json::from_str(r#"{"tool": "xav", "parallel_jobs": 1}"#).unwrap();
+        assert!(matches!(xav, P::XavProfile(_)), "{xav:?}");
+        let svt: P = serde_json::from_str(r#"{"tool": "svtav1-essential"}"#).unwrap();
+        assert!(matches!(svt, P::SvtAv1EssentialProfile(_)), "{svt:?}");
+        let ff: P = serde_json::from_str(r#"{"tool": "ffmpeg", "vcodec": "libx265"}"#).unwrap();
+        assert!(matches!(ff, P::FfmpegProfile(_)), "{ff:?}");
+        assert!(serde_json::from_str::<P>(r#"{"tool": "unbekannt"}"#).is_err());
+        // A field of another tool is rejected instead of silently picking a variant.
+        assert!(serde_json::from_str::<P>(r#"{"tool": "xav", "vcodec": "libx265"}"#).is_err());
+    }
+
+    #[test]
+    fn default_profiles_map_to_the_tool_named_variant() {
+        let cfg: EncoderConfig = effective_config(None).unwrap();
+        assert!(!cfg.profiles.is_empty());
+        for (name, p) in &cfg.profiles {
+            let tool = serde_json::to_value(p).unwrap()["tool"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let b = Backend::from_profile(p).unwrap();
+            assert_eq!(b.tool_name(), tool, "profile {name:?}");
+        }
+    }
+
+    #[test]
+    fn from_json_rejects_unknown_tool_and_foreign_fields() {
+        let unknown = serde_json::json!({"tool": "handbrake"});
+        assert!(matches!(
+            Backend::from_json(unknown),
+            Err(BackendError::UnknownTool(_))
+        ));
+        let foreign = serde_json::json!({"tool": "xav", "vcodec": "libx265"});
+        assert!(matches!(
+            Backend::from_json(foreign),
+            Err(BackendError::Invalid { tool: "xav", .. })
+        ));
+        let ok = serde_json::json!({"tool": "xav", "parallel_jobs": 2});
+        assert!(matches!(Backend::from_json(ok), Ok(Backend::Xav(_))));
     }
 
     #[test]
