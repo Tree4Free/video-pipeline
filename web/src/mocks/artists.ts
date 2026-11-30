@@ -366,5 +366,59 @@ export const artistHandlers: RequestHandler[] = [
     }
     unsorted = unsorted.filter((u) => u !== item);
     return HttpResponse.json(d.commandAccepted('vp.sort.assign'), { status: 202 });
-  })
+  }),
+  http.post(
+    `${BASE}/settings/sorter/test`,
+    guard(async ({ request }) => {
+      const body = (await request.json().catch(() => null)) as {
+        names?: unknown;
+        config?: unknown;
+      } | null;
+      if (!body || !Array.isArray(body.names) || body.names.length === 0) {
+        return problem(400, 'Bad Request', 'names darf nicht leer sein');
+      }
+      if (
+        body.config !== undefined &&
+        (typeof body.config !== 'object' || body.config === null || Array.isArray(body.config))
+      ) {
+        return problem(422, 'Validation failed', 'config muss ein Objekt sein');
+      }
+      const cfg = (body.config ?? {}) as { unorganized_dir?: string; separators?: string[] };
+      const unorganized = cfg.unorganized_dir ?? '_Unsortiert';
+      const separators = cfg.separators ?? [' - ', ' – ', ' — '];
+      const results = (body.names as string[]).map((name) => {
+        const sep = separators.find((s) => name.includes(s));
+        const stem = name.replace(/\.[^.]+$/, '');
+        if (!sep) {
+          return {
+            name,
+            rule: 'unorganized' as const,
+            title: stem,
+            target_path: `${unorganized}/${name}`
+          };
+        }
+        const [artistRaw = '', ...rest] = stem.split(sep);
+        const known = artists.find(
+          (a) =>
+            a.match_key === matchKey(artistRaw) ||
+            a.aliases.some((x) => x.alias_key === matchKey(artistRaw))
+        );
+        const artistName = known?.name ?? artistRaw.trim();
+        const group = groupOf(artistName);
+        const ext = name.slice(stem.length);
+        const title = rest.join(sep).trim();
+        return {
+          name,
+          rule: known ? ('artist_list' as const) : ('separator' as const),
+          artist: artistName,
+          artist_is_new: !known,
+          matched_alias: known && known.name !== artistRaw.trim() ? artistRaw.trim() : null,
+          title,
+          group,
+          target_path: `library/${group}/${artistName}/${title}${ext}`
+        };
+      });
+      return HttpResponse.json({ results });
+    })
+  )
 ];
