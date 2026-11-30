@@ -1,13 +1,15 @@
 //! JetStream-Consumer des Catalogs: alle persistenten Events aus `VP_EVENTS`, streng der
 //! Reihenfolge nach (`max_ack_pending: 1`), jeweils in einer Transaktion gespeichert und projiziert.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use async_nats::jetstream::{self, AckKind, consumer::DeliverPolicy};
 use futures::StreamExt;
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use vp_common::generated::Envelope;
+use vp_common::generated::{EncodeCompletedV1, EncodeFailedV1, Envelope};
 use vp_common::nats::{ConsumerSpec, consumer_name, get_or_create_consumer};
 use vp_common::runtime::HealthHandle;
 
@@ -15,6 +17,7 @@ use super::stall::{StallTracker, handle_result};
 use super::{Outcome, apply_described};
 use crate::db::Writer;
 use crate::live::events::{EventBus, StoredEvent};
+use crate::live::progress::LiveProgress;
 use crate::naming::SharedNaming;
 
 pub const STREAM: &str = "VP_EVENTS";
@@ -34,6 +37,27 @@ pub fn consumer_spec() -> ConsumerSpec {
     }
 }
 
+/// Removes a finished encode from the live progress view. Called after the commit, for stored
+/// events and duplicates alike (`finish` is idempotent). Other event types are ignored.
+pub fn finish_live_encode(progress: &LiveProgress, env: &Envelope) {
+    let data = Value::Object(env.data.clone());
+    let video_id = match env.type_.as_str() {
+        "encode.completed" => {
+            serde_json::from_value::<EncodeCompletedV1>(data).map(|p| p.video_id.to_string())
+        }
+        "encode.failed" => {
+            serde_json::from_value::<EncodeFailedV1>(data).map(|p| p.video_id.to_string())
+        }
+        _ => return,
+    };
+    match video_id {
+        Ok(id) => progress.finish(&id),
+        Err(e) => {
+            tracing::warn!(event = %*env.id, error = %e, "cannot read video_id of finished encode")
+        }
+    }
+}
+
 /// Konsumiert Events, bis `shutdown` ausgelöst wird. Die Streams müssen existieren
 /// (`ensure_streams`, siehe `vp_common::runtime`).
 pub async fn run(
@@ -41,6 +65,7 @@ pub async fn run(
     writer: Writer,
     naming: SharedNaming,
     events: EventBus,
+    progress: Arc<LiveProgress>,
     shutdown: CancellationToken,
     health: Option<HealthHandle>,
 ) -> anyhow::Result<()> {
@@ -97,6 +122,7 @@ pub async fn run(
                         video,
                     }),
                 }
+                finish_live_encode(&progress, &env);
                 if let Err(e) = msg.ack().await {
                     tracing::warn!(error = %e, "ack failed");
                 }
