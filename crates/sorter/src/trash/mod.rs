@@ -348,13 +348,79 @@ pub async fn trash_reject<E: SortEmitter>(
             "reject path {path:?} is neither under rejected/ nor work/"
         )));
     }
+    let outcome = trash_file(cmd_id, &id, &path, TrashKind::Reject, storage, emitter).await?;
+    // A sort reject (#212) leaves the original in `work/<id>/`; it travels along as its own
+    // entry (kind `original`), so no orphan stays behind and both can be restored separately.
+    if matches!(outcome, RejectOutcome::Trashed { .. })
+        && let Some(original) = sort_reject_original(&id, &path, storage)?
+    {
+        match trash_file(
+            cmd_id,
+            &id,
+            &original,
+            TrashKind::Original,
+            storage,
+            emitter,
+        )
+        .await
+        {
+            Ok(RejectOutcome::Trashed { .. }) => {}
+            Ok(RejectOutcome::Missing) => {
+                tracing::warn!(video_id = %id, %original, "original of sort reject is gone; not trashed");
+            }
+            // The reject itself is already in the trash and stays there.
+            Err(TrashError::Permanent(e)) => {
+                tracing::warn!(video_id = %id, %original, error = %e, "original of sort reject not trashed");
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(outcome)
+}
+
+/// Logical path of the original for a reject file that came from a sort reject (marker
+/// `staging/<id>/sort.json`, result `rejected`, `target == path`); `None` for all other rejects.
+fn sort_reject_original(
+    id: &str,
+    path: &str,
+    storage: &StorageRoot,
+) -> Result<Option<String>, TrashError> {
+    if !path.starts_with("rejected/") {
+        return Ok(None);
+    }
+    let dir = storage.to_physical(&format!("staging/{id}"))?;
+    let marker = SortMarker::load(&dir)
+        .map_err(|e| TrashError::io(format!("read sort marker of {id}"), e))?;
+    Ok(marker
+        .filter(|m| {
+            m.target == path && matches!(m.result, crate::library::SortResult::Rejected { .. })
+        })
+        .and_then(|m| m.verify)
+        .map(|v| v.original_path.to_string()))
+}
+
+/// Moves one file into `trash/<id>/<kind>/<file>` (index entry first, then `rename`, then
+/// `vp.trash.added`); idempotent per (command, path).
+async fn trash_file<E: SortEmitter>(
+    cmd_id: &Ulid,
+    id: &str,
+    path: &str,
+    kind: TrashKind,
+    storage: &StorageRoot,
+    emitter: &E,
+) -> Result<RejectOutcome, TrashError> {
+    let (id, path) = (id.to_owned(), path.to_owned());
+    let sub = match kind {
+        TrashKind::Original => "original",
+        _ => "reject",
+    };
     let Some(file) = path.rsplit('/').next().filter(|f| !f.is_empty()) else {
         return Err(TrashError::Permanent(format!(
             "reject path {path:?} has no file name"
         )));
     };
     let index = TrashIndex::new(storage);
-    let (cmd_s, kind) = (cmd_id.to_string(), TrashKind::Reject);
+    let cmd_s = cmd_id.to_string();
     let existing = load_all(&index)?.into_iter().find(|e| {
         e.video_id == id
             && e.kind == kind
@@ -378,7 +444,7 @@ pub async fn trash_reject<E: SortEmitter>(
                 trash_id: new_ulid(),
                 video_id: id.clone(),
                 kind,
-                path: format!("trash/{id}/reject/{file}"),
+                path: format!("trash/{id}/{sub}/{file}"),
                 original_path: path.clone(),
                 size_bytes: meta.len(),
                 added_at: now_secs(),

@@ -633,3 +633,98 @@ async fn trash_reject_missing_file_is_ignored() {
     assert_eq!(out, RejectOutcome::Missing);
     assert!(em.sent().is_empty() && entries(&fx).is_empty());
 }
+
+// ---- Sort reject: the original travels along (#212) -----------------------------------
+
+async fn sort_reject_fx(em: &MemoryEmitter) -> crate::library::tests::Fx {
+    use crate::naming::SorterConfig;
+    let mut fx = fixture();
+    fx.env.config = std::sync::Arc::new(SorterConfig {
+        unorganized_fallback: false,
+        ..SorterConfig::default()
+    });
+    fx.stage("mp4");
+    let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
+    place(&inp, &fx.env, em).await.unwrap();
+    assert!(fx.exists(&format!("rejected/{VID}/out.mp4")));
+    fx
+}
+
+#[tokio::test]
+async fn trash_of_sort_reject_takes_the_original_as_second_entry() {
+    let em = MemoryEmitter::new();
+    let fx = sort_reject_fx(&em).await;
+    let st = storage_of(&fx);
+    let path = format!("rejected/{VID}/out.mp4");
+    let out = trash_reject(&cmd_id(CMD), &reject_cmd(&path), &st, &em)
+        .await
+        .unwrap();
+    assert!(matches!(out, RejectOutcome::Trashed { .. }));
+    assert_eq!(fx.read(&format!("trash/{VID}/reject/out.mp4")), "encoded");
+    assert_eq!(
+        fx.read(&format!("trash/{VID}/original/original.mkv")),
+        "original"
+    );
+    assert!(!fx.exists(&format!("work/{VID}/original.mkv")));
+    assert_eq!(types(&em), ["video.rejected", "trash.added", "trash.added"]);
+    let kinds: Vec<_> = em
+        .sent()
+        .iter()
+        .filter_map(|e| match &e.event {
+            SortEvent::TrashAdded(t) => Some(t.kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, [TrashKind::Reject, TrashKind::Original]);
+    assert_valid(&em.sent());
+    assert_eq!(entries(&fx).len(), 2);
+
+    // Redelivery moves and sends nothing again.
+    let (files, sent) = (entries(&fx), em.sent());
+    trash_reject(&cmd_id(CMD), &reject_cmd(&path), &st, &em)
+        .await
+        .unwrap();
+    assert_eq!(em.sent(), sent);
+    assert_eq!(entries(&fx).len(), files.len());
+
+    // Both entries restore on their own.
+    for e in entries(&fx) {
+        restore(&cmd_id(CMD2), &restore_cmd(&e.trash_id), &st, &em)
+            .await
+            .unwrap();
+    }
+    assert_eq!(fx.read(&path), "encoded");
+    assert_eq!(fx.read(&format!("work/{VID}/original.mkv")), "original");
+}
+
+#[tokio::test]
+async fn trash_of_sort_reject_with_missing_original_still_trashes_the_reject() {
+    let em = MemoryEmitter::new();
+    let fx = sort_reject_fx(&em).await;
+    fs::remove_file(fx.root.join(format!("work/{VID}/original.mkv"))).unwrap();
+    let st = storage_of(&fx);
+    let path = format!("rejected/{VID}/out.mp4");
+    trash_reject(&cmd_id(CMD), &reject_cmd(&path), &st, &em)
+        .await
+        .unwrap();
+    assert_eq!(entries(&fx).len(), 1);
+    assert_eq!(types(&em), ["video.rejected", "trash.added"]);
+}
+
+#[tokio::test]
+async fn trash_of_other_reject_stays_a_single_entry() {
+    let fx = fixture();
+    fx.put(&format!("work/{VID}/original.mkv"), "bad");
+    fx.put(&format!("staging/{VID}/other.txt"), "x");
+    let (st, em) = (storage_of(&fx), MemoryEmitter::new());
+    trash_reject(
+        &cmd_id(CMD),
+        &reject_cmd(&format!("work/{VID}/original.mkv")),
+        &st,
+        &em,
+    )
+    .await
+    .unwrap();
+    assert_eq!(entries(&fx).len(), 1);
+    assert_eq!(types(&em), ["trash.added"]);
+}

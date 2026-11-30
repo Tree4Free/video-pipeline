@@ -896,6 +896,7 @@ fn lib_file(fx: &Fx, id: &str, artist: &str, title: &str, content: &str) -> Stri
         replaced: None,
         original_name: None,
         inbox_relpath: None,
+        verify: None,
         assign: None,
         moves: Vec::new(),
     };
@@ -1307,4 +1308,181 @@ async fn fallback_enabled_still_goes_to_unorganized() {
     let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
     let path = placed(place(&inp, &fx.env, &em).await.unwrap());
     assert_eq!(path, "library/_Unsortiert/irgendein video.mp4");
+}
+
+// ---- Retry of a sort reject (#212) -----------------------------------------------------
+
+const RETRY1: &str = "01JD7X0000000000000000006A";
+const RETRY2: &str = "01JD7X0000000000000000006B";
+
+/// Runs the retry like the service does: prepare, then `place` with the command id.
+async fn retry(fx: &Fx, cmd: &str, em: &MemoryEmitter) -> Option<PlaceOutcome> {
+    let cmd = cmd_id(cmd);
+    match retry::prepare_retry(&cmd, &vid(VID), &fx.env.storage).unwrap() {
+        retry::RetryPrepared::Place(v) => Some(
+            place(
+                &PlaceInput {
+                    event_id: cmd,
+                    verify: *v,
+                    replaced: None,
+                },
+                &fx.env,
+                em,
+            )
+            .await
+            .unwrap(),
+        ),
+        retry::RetryPrepared::Ignored(_) => None,
+    }
+}
+
+async fn rejected_fx(em: &MemoryEmitter) -> Fx {
+    let fx = no_fallback();
+    fx.stage("mp4");
+    let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
+    rejected(place(&inp, &fx.env, em).await.unwrap());
+    fx
+}
+
+#[tokio::test]
+async fn retry_after_artist_was_added_sorts_the_video() {
+    let em = MemoryEmitter::new();
+    let mut fx = rejected_fx(&em).await;
+    let index = ArtistIndex::new(
+        &[Artist::new("Lena Muster"), Artist::new("irgendein")],
+        MatchConfig::default(),
+    );
+    fx.env.artists = Arc::new(index);
+    let out = retry(&fx, RETRY1, &em).await.unwrap();
+    let path = placed(out);
+    assert_eq!(fx.read(&path), "encoded");
+    assert!(path.starts_with("library/"), "{path}");
+    assert!(!path.contains("_Unsortiert"), "{path}");
+    assert!(!fx.exists(&format!("rejected/{VID}/out.mp4")));
+    assert_eq!(
+        types(&em),
+        ["video.rejected", "sort.completed", "trash.added"]
+    );
+    // The original was trashed by the regular placement; the old marker is kept.
+    assert!(!fx.exists(&format!("work/{VID}/original.mkv")));
+    assert!(fx.exists(&format!("staging/{VID}/sort.{RETRY1}.rejected.json")));
+    let sent = em.sent();
+    assert_eq!(sent[1].causation_id, cmd_id(RETRY1));
+    assert_valid(&sent);
+}
+
+#[tokio::test]
+async fn retry_with_fallback_enabled_goes_to_unorganized() {
+    let em = MemoryEmitter::new();
+    let mut fx = rejected_fx(&em).await;
+    fx.env.config = Arc::new(SorterConfig::default());
+    let path = placed(retry(&fx, RETRY1, &em).await.unwrap());
+    assert_eq!(path, "library/_Unsortiert/irgendein video.mp4");
+    assert_eq!(
+        types(&em),
+        ["video.rejected", "sort.unorganized", "trash.added"]
+    );
+}
+
+#[tokio::test]
+async fn retry_that_still_matches_no_rule_is_rejected_again_with_new_event() {
+    let em = MemoryEmitter::new();
+    let fx = rejected_fx(&em).await;
+    let again = rejected(retry(&fx, RETRY1, &em).await.unwrap());
+    assert_eq!(again, format!("rejected/{VID}/out.mp4"));
+    assert_eq!(fx.read(&again), "encoded");
+    assert_eq!(types(&em), ["video.rejected", "video.rejected"]);
+    let sent = em.sent();
+    assert_ne!(sent[0].id, sent[1].id);
+    // The second reject can be retried again.
+    let mut fx = fx;
+    fx.env.config = Arc::new(SorterConfig::default());
+    placed(retry(&fx, RETRY2, &em).await.unwrap());
+}
+
+#[tokio::test]
+async fn redelivered_retry_sorts_and_sends_once() {
+    let em = MemoryEmitter::new();
+    let mut fx = rejected_fx(&em).await;
+    fx.env.config = Arc::new(SorterConfig::default());
+    let first = placed(retry(&fx, RETRY1, &em).await.unwrap());
+    let (files, sent) = (fx.files(), em.sent());
+    let second = placed(retry(&fx, RETRY1, &em).await.unwrap());
+    assert_eq!(first, second);
+    assert_eq!(fx.files(), files);
+    assert_eq!(em.sent(), sent);
+}
+
+#[tokio::test]
+async fn retry_resumes_after_crash_between_archiving_and_planning() {
+    let em = MemoryEmitter::new();
+    let mut fx = rejected_fx(&em).await;
+    fx.env.config = Arc::new(SorterConfig::default());
+    // First delivery stops after `prepare_retry` (marker archived, file back in staging).
+    let cmd = cmd_id(RETRY1);
+    let prepared = retry::prepare_retry(&cmd, &vid(VID), &fx.env.storage).unwrap();
+    assert!(matches!(prepared, retry::RetryPrepared::Place(_)));
+    assert!(!fx.exists(&format!("staging/{VID}/sort.json")));
+    assert!(fx.exists(&format!("staging/{VID}/out.mp4")));
+    placed(retry(&fx, RETRY1, &em).await.unwrap());
+    assert_eq!(
+        types(&em),
+        ["video.rejected", "sort.unorganized", "trash.added"]
+    );
+}
+
+#[tokio::test]
+async fn retry_without_matching_marker_changes_nothing() {
+    let storage_only = fixture();
+    let cmd = cmd_id(RETRY1);
+    let r = retry::prepare_retry(&cmd, &vid(VID), &storage_only.env.storage).unwrap();
+    assert_eq!(
+        r,
+        retry::RetryPrepared::Ignored(retry::IgnoreReason::NoMarker)
+    );
+
+    // A sorted video is not a sort reject.
+    let fx = fixture();
+    fx.stage("mp4");
+    let em = MemoryEmitter::new();
+    let inp = input(verify("Lena Muster - Lied.mkv", None, "mp4", false), None);
+    placed(place(&inp, &fx.env, &em).await.unwrap());
+    let files = fx.files();
+    let r = retry::prepare_retry(&cmd, &vid(VID), &fx.env.storage).unwrap();
+    assert_eq!(
+        r,
+        retry::RetryPrepared::Ignored(retry::IgnoreReason::NotRejected)
+    );
+    assert_eq!(fx.files(), files);
+}
+
+#[tokio::test]
+async fn retry_of_old_marker_without_verify_changes_nothing() {
+    let em = MemoryEmitter::new();
+    let fx = rejected_fx(&em).await;
+    let dir = fx.root.join(format!("staging/{VID}"));
+    let mut m = SortMarker::load(&dir).unwrap().unwrap();
+    m.verify = None;
+    m.save(&dir).unwrap();
+    let files = fx.files();
+    let r = retry::prepare_retry(&cmd_id(RETRY1), &vid(VID), &fx.env.storage).unwrap();
+    assert_eq!(
+        r,
+        retry::RetryPrepared::Ignored(retry::IgnoreReason::OldMarker)
+    );
+    assert_eq!(fx.files(), files);
+    assert!(fx.exists(&format!("staging/{VID}/sort.json")));
+}
+
+#[tokio::test]
+async fn retry_with_reject_file_gone_changes_nothing() {
+    let em = MemoryEmitter::new();
+    let fx = rejected_fx(&em).await;
+    fs::remove_file(fx.root.join(format!("rejected/{VID}/out.mp4"))).unwrap();
+    let r = retry::prepare_retry(&cmd_id(RETRY1), &vid(VID), &fx.env.storage).unwrap();
+    assert_eq!(
+        r,
+        retry::RetryPrepared::Ignored(retry::IgnoreReason::FileMissing)
+    );
+    assert!(fx.exists(&format!("staging/{VID}/sort.json")));
 }

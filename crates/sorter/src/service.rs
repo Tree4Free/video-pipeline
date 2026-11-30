@@ -8,8 +8,9 @@ use tokio_util::sync::CancellationToken;
 use vp_common::generated::{
     ArtistAddedV1, ArtistAliasAddedV1, ArtistAliasRemovedV1, ArtistImportV1, ArtistMergedV1,
     ArtistPrerunV1, ArtistRemovedV1, ArtistRenamedV1, ArtistSource, CatalogVideoGetRequestV1,
-    DuplicateResolveV1, Envelope, LibraryMovedV1Reason, RejectTrashV1, SortAssignV1,
-    SorterConfig as GeneratedConfig, TrashPurgeV1, TrashRestoreV1, Ulid, VerifyCompletedV1,
+    DuplicateResolveV1, Envelope, JobRetryV1, JobStage, LibraryMovedV1Reason, RejectTrashV1,
+    SortAssignV1, SorterConfig as GeneratedConfig, TrashPurgeV1, TrashRestoreV1, Ulid,
+    VerifyCompletedV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{
@@ -24,7 +25,7 @@ use crate::artists_cache::{ArtistCache, ArtistEvent};
 use crate::emit::NatsSortEmitter;
 use crate::library::{
     EmitError, LibraryEnv, LibraryError, PlaceInput, ReplacedFile, SortEmitter, SortEnvelope,
-    SortEvent, assign, move_artist, place, unorganized,
+    SortEvent, assign, move_artist, place, retry, unorganized,
 };
 use crate::naming::{SorterConfig, fold};
 use crate::prerun::{self, ScannedFile};
@@ -149,6 +150,36 @@ fn trash_failure(what: &str, e: TrashError) -> HandlerError {
     } else {
         tracing::warn!(error = %e, "{what} failed temporarily; will retry");
         HandlerError::Retry(format!("{what}: {e}"))
+    }
+}
+
+/// `vp.job.retry` with `stage: sort` (#212): puts a sort reject back into staging and sorts it
+/// again against the current config and artist list. Other stages belong to other services.
+pub async fn handle_retry<Q: QueryClient, E: SortEmitter>(
+    envelope: &Envelope,
+    cmd: JobRetryV1,
+    queries: &Q,
+    emitter: &E,
+    storage: &StorageRoot,
+    config: &GeneratedConfig,
+    cache: &ArtistCache,
+) -> Result<(), HandlerError> {
+    if cmd.stage != JobStage::Sort {
+        return Ok(());
+    }
+    let video_id = cmd.video_id.0.to_string();
+    match retry::prepare_retry(&envelope.id, &cmd.video_id, storage) {
+        Ok(retry::RetryPrepared::Place(verify)) => {
+            handle_verify(envelope, *verify, queries, emitter, storage, config, cache).await
+        }
+        Ok(retry::RetryPrepared::Ignored(reason)) => {
+            tracing::warn!(%video_id, ?reason, "sort retry ignored: nothing to retry");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!(%video_id, error = %e, "sort retry failed temporarily; will retry");
+            Err(HandlerError::Retry(format!("{video_id}: {e}")))
+        }
     }
 }
 
@@ -740,6 +771,44 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         }
     });
 
+    // `vp.job.retry` (stage sort) is a Core broadcast like at the analyzer and encoder.
+    let retry_sub = subscribe_broadcast::<JobRetryV1>(&runtime.client, "vp.job.retry").await?;
+    {
+        let (cache, storage, serial) = (cache.clone(), storage.clone(), serial.clone());
+        let emitter = NatsSortEmitter(runtime.publisher.clone());
+        let queries = NatsQueryClient::new(runtime.client.clone(), DEFAULT_QUERY_TIMEOUT);
+        let (cfg_rx, gate, shutdown) = (
+            cfg_watch.subscribe(),
+            runtime.pause_gate(),
+            shutdown.clone(),
+        );
+        tokio::spawn(async move {
+            let store = MemoryProcessedStore::default();
+            let handler = |incoming: Incoming<JobRetryV1>| {
+                let cfg = cfg_rx.borrow().value.clone();
+                let (cache, storage, emitter, queries, serial) =
+                    (&cache, &storage, &emitter, &queries, &serial);
+                async move {
+                    if incoming.payload.stage != JobStage::Sort {
+                        return Ok(());
+                    }
+                    let _guard = serial.lock().await;
+                    handle_retry(
+                        &incoming.envelope,
+                        incoming.payload,
+                        queries,
+                        emitter,
+                        storage,
+                        &cfg,
+                        cache,
+                    )
+                    .await
+                }
+            };
+            retry_sub.run(&store, handler, shutdown, Some(gate)).await;
+        });
+    }
+
     let emitter = NatsSortEmitter(runtime.publisher.clone());
     let store = MemoryProcessedStore::default();
     let handler = |incoming: Incoming<VerifyCompletedV1>, _d| {
@@ -1069,6 +1138,54 @@ mod tests {
 
     fn types(em: &MemoryEmitter) -> Vec<&'static str> {
         em.sent().iter().map(|e| e.event.event_type()).collect()
+    }
+
+    fn retry_event(stage: &str) -> (Envelope, JobRetryV1) {
+        let cmd: JobRetryV1 = serde_json::from_value(json!({
+            "video_id": VID, "stage": stage, "requested_by": "admin"
+        }))
+        .unwrap();
+        let env = build_envelope(
+            &cmd,
+            &Source::new("catalog", "test").unwrap(),
+            &EventContext::for_video(&cmd.video_id),
+        )
+        .unwrap();
+        (env, cmd)
+    }
+
+    #[tokio::test]
+    async fn sort_retry_sorts_a_sort_reject_and_other_stages_are_ignored() {
+        let mut fx = fixture();
+        fx.cfg = serde_json::from_value(json!({ "unorganized_fallback": false })).unwrap();
+        let (em, q) = (MemoryEmitter::new(), MockQueryClient::new());
+        let ev = verify_event("irgendein video.mkv", false);
+        fx.handle(&ev, &q, &em).await.unwrap();
+        assert!(fx.exists(&format!("rejected/{VID}/out.mp4")));
+        assert_eq!(types(&em), ["video.rejected"]);
+
+        let run = |(env, cmd): (Envelope, JobRetryV1), cfg: GeneratedConfig| {
+            let (q, em, fx) = (&q, &em, &fx);
+            async move { handle_retry(&env, cmd, q, em, &fx.storage, &cfg, &fx.cache).await }
+        };
+        // Another stage: nothing happens.
+        run(retry_event("encode"), fx.cfg.clone()).await.unwrap();
+        assert!(fx.exists(&format!("rejected/{VID}/out.mp4")));
+        // Sort stage with the fallback enabled again: the video moves on.
+        let retry = retry_event("sort");
+        run(retry.clone(), GeneratedConfig::default())
+            .await
+            .unwrap();
+        assert!(fx.exists("library/_Unsortiert/irgendein video.mp4"));
+        assert!(!fx.exists(&format!("rejected/{VID}/out.mp4")));
+        assert_eq!(
+            types(&em),
+            ["video.rejected", "sort.unorganized", "trash.added"]
+        );
+        // Redelivery sends nothing new.
+        let sent = em.sent();
+        run(retry, GeneratedConfig::default()).await.unwrap();
+        assert_eq!(em.sent(), sent);
     }
 
     #[test]

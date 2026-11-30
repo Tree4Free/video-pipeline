@@ -34,7 +34,7 @@ Ein Benutzer pro Service. Die Rechte folgen dem Event-Katalog (Design-Doc 4.3, m
 | `admin` | alles im Konto `VP` (nats-CLI, Backups #48, Fehlersuche) | alles |
 | `sys` | Systemkonto | – |
 
-Zusätzlich für alle Services: `vp.service.heartbeat` veröffentlichen; `vp.service.pause`/`resume` per Core-Abo lesen (Analyzer und Encoder außerdem `vp.job.retry`, der Encoder `vp.job.cancel`, der Sorter die Künstler-Events `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed}`); KV `vp-config` lesen und beobachten; fehlende Pipeline-Streams anlegen (`INFO` → `CREATE`; nicht löschen oder leeren). `STREAM.UPDATE` (Limits ändern) dürfen nur `catalog` und `admin`.
+Zusätzlich für alle Services: `vp.service.heartbeat` veröffentlichen; `vp.service.pause`/`resume` per Core-Abo lesen (Analyzer, Encoder und Sorter außerdem `vp.job.retry`, der Encoder `vp.job.cancel`, der Sorter die Künstler-Events `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed}`); KV `vp-config` lesen und beobachten; fehlende Pipeline-Streams anlegen (`INFO` → `CREATE`; nicht löschen oder leeren). `STREAM.UPDATE` (Limits ändern) dürfen nur `catalog` und `admin`.
 
 Den Download-Service (Phase 2) als Benutzer `download` erst mit dem Service aktivieren (auskommentierter Block in `nats.conf`).
 

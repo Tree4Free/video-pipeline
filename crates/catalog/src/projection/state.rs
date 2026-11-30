@@ -47,8 +47,16 @@ pub const TABLE: &[(&str, &[VideoStatus], VideoStatus)] = &[
         S::Encoding,
     ),
     ("verify.completed", &[S::Encoding], S::Verified),
-    ("sort.completed", &[S::Verified, S::Unorganized], S::Stored),
-    ("sort.unorganized", &[S::Verified], S::Unorganized),
+    (
+        "sort.completed",
+        &[S::Verified, S::Unorganized, S::Rejected],
+        S::Stored,
+    ),
+    (
+        "sort.unorganized",
+        &[S::Verified, S::Rejected],
+        S::Unorganized,
+    ),
 ];
 
 /// Quellen von `video.rejected`: alles außer Endzuständen.
@@ -136,6 +144,9 @@ mod tests {
             ("sort.completed", Some(S::Verified), S::Stored),
             ("sort.unorganized", Some(S::Verified), S::Unorganized),
             ("sort.completed", Some(S::Unorganized), S::Stored),
+            // Retry of a sort reject (#212).
+            ("sort.completed", Some(S::Rejected), S::Stored),
+            ("sort.unorganized", Some(S::Rejected), S::Unorganized),
             ("encode.requested", Some(S::Hashed), S::EncodeQueued),
         ];
         for (ty, from, to) in path {

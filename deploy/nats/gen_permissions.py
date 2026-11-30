@@ -36,7 +36,7 @@ _ALL = ("analyzer", "hash-worker", "matcher", "encoder", "sorter")
 BROADCAST: dict[str, tuple[str, ...]] = {
     "vp.service.pause": _ALL,
     "vp.service.resume": _ALL,
-    "vp.job.retry": ("analyzer", "encoder"),
+    "vp.job.retry": ("analyzer", "encoder", "sorter"),
     "vp.job.cancel": ("encoder",),
     "vp.artist.added": ("sorter",),
     "vp.artist.renamed": ("sorter",),
