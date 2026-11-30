@@ -378,6 +378,10 @@ class VerifyConfig(SchemaModel):
     )
 
 
+class Tool1(StrEnum):
+    ffmpeg = "ffmpeg"
+
+
 class EncoderConfigProfileName(
     RootModel[constr(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$", max_length=64)]
 ):
@@ -410,6 +414,10 @@ class Speed(StrEnum):
     faster = "faster"
 
 
+class Tool2(StrEnum):
+    svtav1_essential = "svtav1-essential"
+
+
 class SvtAv1EssentialProfile(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -428,7 +436,7 @@ class SvtAv1EssentialProfile(SchemaModel):
     speed: Speed | None = Field(
         "slow", description="`--speed`; passt sich automatisch an die Auflösung an."
     )
-    tool: Literal["svtav1-essential"]
+    tool: Tool2
 
 
 class Metric(StrEnum):
@@ -445,6 +453,10 @@ class TargetQuality(SchemaModel):
     target: float
 
 
+class Tool3(StrEnum):
+    xav = "xav"
+
+
 class XavProfile(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -454,7 +466,7 @@ class XavProfile(SchemaModel):
         None,
         description="Optionale Zielqualität (nur mit unterstützter GPU über vship); null = aus.",
     )
-    tool: Literal["xav"]
+    tool: Tool3
     workers: Literal["auto"] | conint(ge=1) | None = Field(
         "auto", description="Anzahl gleichzeitiger Chunk-Encoder oder `auto`."
     )
@@ -1324,7 +1336,7 @@ class FfmpegProfile(SchemaModel):
         None,
         description="`-tag:v`; `hvc1` ist für H.265 in MP4 auf Apple-Geräten nötig.",
     )
-    tool: Literal["ffmpeg"]
+    tool: Tool1
     vcodec: constr(pattern=r"^[a-z0-9_-]+$") = Field(..., description="`-c:v`")
 
 
