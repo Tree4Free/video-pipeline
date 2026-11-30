@@ -360,13 +360,15 @@ Die Startwerte sind Ausgangspunkte; die echten Werte werden mit einem Testset ka
 
 ### 5.7 Qualitätsvergleich bei Duplikaten
 
-Für das neue und das bestehende Video wird ein Vergleich berechnet und in der UI nebeneinander angezeigt. Das neue Video gilt als **besser**, wenn es nach folgender Reihenfolge vorne liegt (Reihenfolge und Gewichte einstellbar):
+Für das neue und das bestehende Video wird ein Vergleich berechnet und in der UI nebeneinander angezeigt. Jedes Kriterium ergibt +1 (neues Video besser), −1 (schlechter) oder 0 (gleich oder unbekannt, z. B. bei fehlenden Quell-Metadaten). Die **Summe aus Vorzeichen × Gewicht** entscheidet: Bei einer Summe größer als 0 gilt das neue Video als **besser**.
 
-1. höhere Auflösung,
-2. längere Dauer, also vollständiger (bei Ausschnitten entscheidend),
-3. höhere Farbtiefe bzw. HDR,
-4. höhere effektive Qualität, geschätzt über die Bitrate pro Pixel und Frame, gewichtet nach Codec-Effizienz,
-5. mehr Audio-Kanäle bzw. höhere Audio-Bitrate.
+Die Standardgewichte 16/8/4/2/1 ergeben die folgende Rangfolge strikt, weil jedes Gewicht größer ist als die Summe aller folgenden. Die Rangfolge wird über die **Gewichte** eingestellt; Kriterien lassen sich einzeln abschalten. Ein Gewicht von 0 lässt ein Kriterium nicht in die Summe eingehen, es wird aber weiterhin ausgewertet und angezeigt. Die Reihenfolge der Liste bestimmt nur die Anzeige.
+
+1. höhere Auflösung (16),
+2. längere Dauer, also vollständiger (bei Ausschnitten entscheidend) (8),
+3. höhere Farbtiefe bzw. HDR (4),
+4. höhere effektive Qualität, geschätzt über die Bitrate pro Pixel und Frame, gewichtet nach Codec-Effizienz (2),
+5. mehr Audio-Kanäle bzw. höhere Audio-Bitrate (1).
 
 Wichtig: Das Bestandsvideo ist bereits neu kodiert. Verglichen wird darum mit den **Quell-Metadaten des Bestandsvideos** aus der DB (`src_*`-Felder), nicht mit der kodierten Datei.
 

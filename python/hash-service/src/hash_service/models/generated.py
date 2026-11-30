@@ -171,7 +171,10 @@ class AnalyzerConfigQualityCriterion(SchemaModel):
         description="resolution: höhere Auflösung; duration: längere Dauer; color_depth_hdr: höhere Farbtiefe bzw. HDR; effective_quality: Bitrate pro Pixel und Frame, gewichtet nach Codec-Effizienz; audio: mehr Kanäle bzw. höhere Audio-Bitrate.",
     )
     enabled: bool | None = True
-    weight: confloat(ge=0.0) | None = 1
+    weight: confloat(ge=0.0) | None = Field(
+        1,
+        description="Gewicht ≥ 0; 0 lässt das Kriterium nicht in die Summe eingehen, es wird aber weiterhin ausgewertet und angezeigt.",
+    )
 
 
 class ArtistName(RootModel[constr(min_length=1, max_length=255)]):
@@ -1004,7 +1007,7 @@ class QualityComparisonConfig(SchemaModel):
             {"criterion": "effective_quality", "enabled": True, "weight": 2},
             {"criterion": "audio", "enabled": True, "weight": 1},
         ],
-        description="Kriterien in Reihenfolge ihrer Priorität.",
+        description="Kriterien mit Gewicht; jedes höchstens einmal. Die Listenreihenfolge bestimmt nur die Anzeigereihenfolge, die Rangfolge ergibt sich aus den Gewichten.",
         validate_default=True,
     )
 
@@ -1038,7 +1041,7 @@ class AnalyzerConfig(SchemaModel):
     )
     quality_comparison: QualityComparisonConfig | None = Field(
         {},
-        description="Qualitätsvergleich bei Duplikaten (Design-Doc 5.7). Für jedes Kriterium ergibt sich +1 (neues Video besser), -1 (schlechter) oder 0; die Summe aus Vorzeichen × Gewicht entscheidet. Mit Gewichten als absteigenden Zweierpotenzen entspricht das einem strikten Vergleich in Listenreihenfolge.",
+        description="Qualitätsvergleich bei Duplikaten (Design-Doc 5.7). Für jedes Kriterium ergibt sich +1 (neues Video besser), -1 (schlechter) oder 0; die Summe aus Vorzeichen × Gewicht entscheidet. Wenn jedes Gewicht größer ist als die Summe aller kleineren (z. B. 16/8/4/2/1), entspricht das einem strikten Vergleich in absteigender Gewichtsreihenfolge.",
         title="QualityComparisonConfig",
         validate_default=True,
     )
