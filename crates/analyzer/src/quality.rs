@@ -7,8 +7,9 @@
 //! Bewertung nach `quality_comparison` in `schemas/config/analyzer.schema.json`: Jedes aktive
 //! Kriterium ergibt +1 (neues Video besser), −1 (schlechter) oder 0 (gleich bzw. unbekannt). Die
 //! Summe aus Vorzeichen × Gewicht entscheidet; das neue Video ist besser, wenn sie größer als 0
-//! ist. Mit absteigenden Zweierpotenzen als Gewichten (Standard 16/8/4/2/1) entspricht das einem
-//! strikten Vergleich in Listenreihenfolge: Ein höheres Kriterium schlägt alle niedrigeren.
+//! ist. Ist jedes Gewicht größer als die Summe aller kleineren (Standard 16/8/4/2/1), entspricht
+//! das einem strikten Vergleich in absteigender Gewichtsreihenfolge. Die Listenreihenfolge
+//! bestimmt nur die Anzeige.
 
 use std::collections::BTreeMap;
 
@@ -149,7 +150,7 @@ fn default_enabled() -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct QualityConfig {
-    /// Kriterien in Reihenfolge ihrer Priorität; nicht aufgeführte oder deaktivierte zählen nicht.
+    /// Kriterien mit Gewicht (Anzeigereihenfolge = Listenreihenfolge); nicht aufgeführte oder deaktivierte zählen nicht.
     pub criteria: Vec<CriterionConfig>,
     /// Faktor je Videocodec (ffprobe-`codec_name`): effektive Qualität = Bit pro Pixel und Frame ×
     /// Faktor. Ein höherer Faktor heißt: Der Codec erreicht mit gleicher Bitrate mehr Qualität.

@@ -100,12 +100,12 @@
     },
     "quality_comparison": {
       "title": "QualityComparisonConfig",
-      "description": "Qualitätsvergleich bei Duplikaten (Design-Doc 5.7). Für jedes Kriterium ergibt sich +1 (neues Video besser), -1 (schlechter) oder 0; die Summe aus Vorzeichen × Gewicht entscheidet. Mit Gewichten als absteigenden Zweierpotenzen entspricht das einem strikten Vergleich in Listenreihenfolge.",
+      "description": "Qualitätsvergleich bei Duplikaten (Design-Doc 5.7). Für jedes Kriterium ergibt sich +1 (neues Video besser), -1 (schlechter) oder 0; die Summe aus Vorzeichen × Gewicht entscheidet. Wenn jedes Gewicht größer ist als die Summe aller kleineren (z. B. 16/8/4/2/1), entspricht das einem strikten Vergleich in absteigender Gewichtsreihenfolge.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "criteria": {
-          "description": "Kriterien in Reihenfolge ihrer Priorität.",
+          "description": "Kriterien mit Gewicht; jedes höchstens einmal. Die Listenreihenfolge bestimmt nur die Anzeigereihenfolge, die Rangfolge ergibt sich aus den Gewichten.",
           "type": "array",
           "items": { "$ref": "#/$defs/QualityCriterion" },
           "$comment": "Jedes Kriterium höchstens einmal.",
@@ -160,6 +160,7 @@
           "enum": ["resolution", "duration", "color_depth_hdr", "effective_quality", "audio"]
         },
         "weight": {
+          "description": "Gewicht ≥ 0; 0 lässt das Kriterium nicht in die Summe eingehen, es wird aber weiterhin ausgewertet und angezeigt.",
           "type": "number",
           "minimum": 0,
           "default": 1

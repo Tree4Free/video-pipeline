@@ -245,6 +245,7 @@ pub struct AnalyzerConfigQualityCriterion {
     pub criterion: AnalyzerConfigQualityCriterionCriterion,
     #[serde(default = "defaults::default_bool::<true>")]
     pub enabled: bool,
+    ///Gewicht ≥ 0; 0 lässt das Kriterium nicht in die Summe eingehen, es wird aber weiterhin ausgewertet und angezeigt.
     #[serde(default = "defaults::analyzer_config_quality_criterion_weight")]
     pub weight: f64,
 }
@@ -4892,7 +4893,7 @@ pub struct QualityComparison {
     pub decisive_criterion: ::std::option::Option<QualityComparisonCriterion>,
     pub new_is_better: bool,
 }
-///Qualitätsvergleich bei Duplikaten (Design-Doc 5.7). Für jedes Kriterium ergibt sich +1 (neues Video besser), -1 (schlechter) oder 0; die Summe aus Vorzeichen × Gewicht entscheidet. Mit Gewichten als absteigenden Zweierpotenzen entspricht das einem strikten Vergleich in Listenreihenfolge.
+///Qualitätsvergleich bei Duplikaten (Design-Doc 5.7). Für jedes Kriterium ergibt sich +1 (neues Video besser), -1 (schlechter) oder 0; die Summe aus Vorzeichen × Gewicht entscheidet. Wenn jedes Gewicht größer ist als die Summe aller kleineren (z. B. 16/8/4/2/1), entspricht das einem strikten Vergleich in absteigender Gewichtsreihenfolge.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct QualityComparisonConfig {
@@ -4900,7 +4901,7 @@ pub struct QualityComparisonConfig {
     #[serde(default = "defaults::quality_comparison_config_codec_efficiency")]
     pub codec_efficiency:
         ::std::collections::HashMap<QualityComparisonConfigCodecEfficiencyKey, f64>,
-    ///Kriterien in Reihenfolge ihrer Priorität.
+    ///Kriterien mit Gewicht; jedes höchstens einmal. Die Listenreihenfolge bestimmt nur die Anzeigereihenfolge, die Rangfolge ergibt sich aus den Gewichten.
     #[serde(default = "defaults::quality_comparison_config_criteria")]
     pub criteria: ::std::vec::Vec<AnalyzerConfigQualityCriterion>,
 }
