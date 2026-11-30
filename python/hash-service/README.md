@@ -19,6 +19,12 @@ Abweichung zu `vpdq.computeHash` messen (benötigt das Extra `hashing`):
 python -m hash_service.reference VIDEO [VIDEO ...] --hwaccel qsv
 ```
 
+Messbericht über einen Ordner (Abweichung und Durchsatz je Verfahren, Markdown und JSON; für den Quick-Sync-Test #26, Anleitung in [`docs/measurements/hashing.md`](../../docs/measurements/hashing.md)):
+
+```bash
+python -m hash_service.measure VIDEOS_DIR --methods qsv,none --out report.md --json report.json
+```
+
 Tests mit echtem FFmpeg tragen den Marker `native` und werden ohne `ffmpeg` bzw. ohne `pip install -e '.[hashing]'` übersprungen (`vpdq` braucht zum Bauen die libav-Header, siehe CI-Job `python-native`).
 
 ## Worker (`hash_service.worker`, Issue #25)

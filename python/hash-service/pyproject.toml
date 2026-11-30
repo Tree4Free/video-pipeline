@@ -34,6 +34,8 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.ruff.lint.per-file-ignores]
 # Erzeugt von tools/codegen.sh (Beschreibungen aus den Schemas sind lang).
 "src/hash_service/models/generated.py" = ["E501"]
+# Markdown report lines.
+"src/hash_service/measure.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

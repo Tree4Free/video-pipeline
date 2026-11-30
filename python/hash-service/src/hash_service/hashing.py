@@ -169,6 +169,7 @@ def compute_frame_hashes(
     *,
     source: FrameSource | None = None,
     hasher: FrameHasher = pdq_hash_rgb,
+    fallback: bool = True,
 ) -> tuple[list[FrameHash], HwAccel]:
     """Berechnet die gefilterten PDQ-Frame-Hashes eines Videos.
 
@@ -179,12 +180,18 @@ def compute_frame_hashes(
     (mit Warnung im Log). Alle Videos werden mit demselben Verfahren gehasht; die
     Abweichung zwischen Hardware- und Software-Dekodierung liegt weit unter der
     Hamming-Toleranz des Matchers.
+
+    Mit `fallback=False` (Messwerkzeug, `hash_service.measure`) gibt es keinen Rückfall:
+    Scheitert das gewählte Verfahren, wird `DecodeError` geworfen, damit nie Software
+    gemessen wird, wo Hardware verlangt war.
     """
     path = Path(path)
     config = config or HashingConfig()
     source = source or FFmpegFrameSource()
     resolved = resolve_hwaccel(hwaccel)
 
+    if resolved is not HwAccel.NONE and not fallback:
+        return _hash_video(path, config, resolved, source, hasher), resolved
     if resolved is not HwAccel.NONE:
         try:
             return _hash_video(path, config, resolved, source, hasher), resolved
