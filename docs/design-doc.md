@@ -762,9 +762,27 @@ CREATE TABLE trash (
     size_bytes    INTEGER NOT NULL,
     added_at      TEXT NOT NULL,
     purged_at     TEXT,                      -- NULL = noch im Papierkorb
-    restored_at   TEXT
+    restored_at   TEXT,
+    trash_ulid    TEXT                       -- ULID des Sorters; Commands vp.trash.restore/purge adressieren Einträge darüber (Migration 2)
+);
+CREATE UNIQUE INDEX idx_trash_ulid ON trash(trash_ulid);
+
+-- Verlauf der Konfiguration über die Settings-API (#15); NATS-KV hält nur 64 Revisionen
+-- ohne Benutzer und Kommentar. `revision` ist die KV-Revision (globale Stream-Sequenz).
+CREATE TABLE config_revisions (
+    key           TEXT    NOT NULL,
+    revision      INTEGER NOT NULL CHECK (revision >= 1),
+    value         TEXT    NOT NULL,
+    updated_at    TEXT    NOT NULL,
+    updated_by    TEXT,
+    comment       TEXT,
+    operation     TEXT    NOT NULL CHECK (operation IN ('put', 'restore')),
+    restored_from INTEGER,
+    PRIMARY KEY (key, revision)
 );
 ```
+
+Der Block beschreibt das Endschema nach allen Migrationen; die einzelnen Schritte liegen in `crates/catalog/src/db/migrations/`, und der Test `schema_matches_design_doc` gleicht beides ab.
 
 Die `src_*`-Werte der Tabelle `videos` stammen aus `vp.video.probed`. Die Berechnungsregeln für beste Audiospur und Video-Bitrate liegen gemeinsam in `vp_common::probe` (siehe #234), damit Analyzer, Encoder und Catalog gleich rechnen. Ältere Zeilen bleiben `NULL`, bis ein Rebuild läuft (`vp-catalog rebuild`). Eine eigene JSON-Spalte mit der vollständigen Probe wurde bewusst nicht gewählt: Einzelspalten passen zu den übrigen `src_*`-Feldern und sind filterbar, die vollständige Probe liegt ohnehin im Event-Log.
 
