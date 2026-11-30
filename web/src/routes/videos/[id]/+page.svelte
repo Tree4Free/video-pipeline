@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { live } from '$lib/live';
-  import { VideoDetailState } from '$lib/videos/detail.svelte';
+  import { VideoDetailState, isCancellable, REASON_MAX } from '$lib/videos/detail.svelte';
   import { SEARCH_KEY } from '$lib/videos/filters';
   import { formatBytes, formatDuration, formatNumber, formatRelative } from '$lib/format';
   import EventTimeline from '$lib/components/EventTimeline.svelte';
+  import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
   import ProgressBar from '$lib/components/ProgressBar.svelte';
   import type { Schemas } from '$lib/api';
 
@@ -13,6 +14,17 @@
   const view = new VideoDetailState(Number(untrack(() => data.id)));
   let thumbFailed = $state(false);
   let copied = $state(false);
+  let cancelOpen = $state(false);
+  let cancelReason = $state('');
+  let cancelBusy = $state(false);
+
+  async function confirmCancel() {
+    cancelBusy = true;
+    await view.cancel(cancelReason);
+    cancelBusy = false;
+    cancelOpen = false;
+    cancelReason = '';
+  }
 
   let backHref = $state('/videos');
   $effect(() => {
@@ -107,6 +119,15 @@
       </button>
     </div>
   {/if}
+  {#if isCancellable(v)}
+    <p>
+      <button class="danger" onclick={() => (cancelOpen = true)} disabled={view.cancelRequested}>
+        {view.cancelRequested ? 'Abbruch angefordert …' : 'Abbrechen'}
+      </button>
+    </p>
+  {/if}
+  {#if view.cancelMessage}<p role="status">{view.cancelMessage}</p>{/if}
+  {#if view.cancelError}<p class="error" role="alert">{view.cancelError}</p>{/if}
   {#if view.retryMessage}<p role="status">{view.retryMessage}</p>{/if}
   {#if view.retryError}<p class="error" role="alert">{view.retryError}</p>{/if}
 
@@ -180,7 +201,34 @@
   </section>
 {/if}
 
+<ConfirmDialog
+  open={cancelOpen}
+  title="Job abbrechen?"
+  confirmLabel="Job abbrechen"
+  danger
+  busy={cancelBusy}
+  onconfirm={() => void confirmCancel()}
+  oncancel={() => (cancelOpen = false)}
+>
+  <p>
+    Der laufende bzw. wartende Job dieses Videos wird abgebrochen. Das Video bleibt erhalten; es
+    kann später erneut angestoßen werden.
+  </p>
+  <label>
+    Grund (optional)
+    <textarea bind:value={cancelReason} rows="3" maxlength={REASON_MAX}></textarea>
+  </label>
+</ConfirmDialog>
+
 <style>
+  button.danger {
+    border-color: var(--bad);
+  }
+  textarea {
+    display: block;
+    width: 100%;
+    margin-top: 0.25rem;
+  }
   .cols {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
