@@ -46,6 +46,10 @@ pub(crate) mod testing {
             cover_art: None,
             extra_video_streams: None,
             attachment_count: None,
+            color: None,
+            mastering_display: None,
+            content_light: None,
+            vfr: None,
         }
     }
 

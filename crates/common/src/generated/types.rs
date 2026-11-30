@@ -4443,8 +4443,12 @@ pub struct ProbeInfo {
     ///Gesamtbitrate in Bit/s.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub bitrate: ::std::option::Option<u64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub color: ::std::option::Option<ProbeInfoColor>,
     ///ffprobe format_name, z. B. 'matroska,webm' oder 'mov,mp4,m4a,3gp,3g2,mj2'.
     pub container: ProbeInfoContainer,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub content_light: ::std::option::Option<ProbeInfoContentLight>,
     ///Mindestens ein Videostream ist ein Coverbild (disposition attached_pic bzw. timed_thumbnails). Fehlt bei älteren Events (unbekannt).
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub cover_art: ::std::option::Option<bool>,
@@ -4458,11 +4462,229 @@ pub struct ProbeInfo {
     ///HDR-Format aus Farbtransfer/Side-Data; 'sdr' wenn keins.
     pub hdr: ProbeInfoHdr,
     pub height: ::std::num::NonZeroU64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub mastering_display: ::std::option::Option<ProbeInfoMasteringDisplay>,
     pub size_bytes: u64,
     pub subtitle_streams: ::std::vec::Vec<SubtitleStream>,
+    ///r_frame_rate und avg_frame_rate sind beide gültig und weichen um mehr als 1 % voneinander ab (Heuristik für variable Bildrate). Fehlt bei älteren Events oder wenn eine der Raten fehlt (unbekannt).
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub vfr: ::std::option::Option<bool>,
     ///Codec des ersten Videostreams, z. B. 'h264', 'hevc', 'av1'.
     pub video_codec: ProbeInfoVideoCodec,
     pub width: ::std::num::NonZeroU64,
+}
+///Farbangaben des Hauptvideos aus ffprobe (Namen wie von ffprobe geliefert). Nur vorhandene Felder; 'unknown' wird weggelassen. Fehlt bei älteren Events oder ohne Angaben.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeInfoColor {
+    ///ffprobe color_space (z. B. 'bt709', 'bt2020nc'). 'unknown' wird weggelassen.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub matrix: ::std::option::Option<ProbeInfoColorMatrix>,
+    ///ffprobe color_primaries (z. B. 'bt709', 'bt2020'). 'unknown' wird weggelassen.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub primaries: ::std::option::Option<ProbeInfoColorPrimaries>,
+    ///ffprobe color_range (z. B. 'tv', 'pc'). 'unknown' wird weggelassen.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub range: ::std::option::Option<ProbeInfoColorRange>,
+    ///ffprobe color_transfer (z. B. 'bt709', 'smpte2084', 'arib-std-b67'). 'unknown' wird weggelassen.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub transfer: ::std::option::Option<ProbeInfoColorTransfer>,
+}
+///ffprobe color_space (z. B. 'bt709', 'bt2020nc'). 'unknown' wird weggelassen.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ProbeInfoColorMatrix(::std::string::String);
+impl ::std::ops::Deref for ProbeInfoColorMatrix {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ProbeInfoColorMatrix> for ::std::string::String {
+    fn from(value: ProbeInfoColorMatrix) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ProbeInfoColorMatrix {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for ProbeInfoColorMatrix {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ProbeInfoColorMatrix {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ProbeInfoColorMatrix {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///ffprobe color_primaries (z. B. 'bt709', 'bt2020'). 'unknown' wird weggelassen.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ProbeInfoColorPrimaries(::std::string::String);
+impl ::std::ops::Deref for ProbeInfoColorPrimaries {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ProbeInfoColorPrimaries> for ::std::string::String {
+    fn from(value: ProbeInfoColorPrimaries) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ProbeInfoColorPrimaries {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for ProbeInfoColorPrimaries {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ProbeInfoColorPrimaries {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ProbeInfoColorPrimaries {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///ffprobe color_range (z. B. 'tv', 'pc'). 'unknown' wird weggelassen.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ProbeInfoColorRange(::std::string::String);
+impl ::std::ops::Deref for ProbeInfoColorRange {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ProbeInfoColorRange> for ::std::string::String {
+    fn from(value: ProbeInfoColorRange) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ProbeInfoColorRange {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for ProbeInfoColorRange {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ProbeInfoColorRange {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ProbeInfoColorRange {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///ffprobe color_transfer (z. B. 'bt709', 'smpte2084', 'arib-std-b67'). 'unknown' wird weggelassen.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ProbeInfoColorTransfer(::std::string::String);
+impl ::std::ops::Deref for ProbeInfoColorTransfer {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ProbeInfoColorTransfer> for ::std::string::String {
+    fn from(value: ProbeInfoColorTransfer) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ProbeInfoColorTransfer {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for ProbeInfoColorTransfer {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ProbeInfoColorTransfer {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ProbeInfoColorTransfer {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 ///ffprobe format_name, z. B. 'matroska,webm' oder 'mov,mp4,m4a,3gp,3g2,mj2'.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -4512,6 +4734,15 @@ impl<'de> ::serde::Deserialize<'de> for ProbeInfoContainer {
                 <D::Error as ::serde::de::Error>::custom(e.to_string())
             })
     }
+}
+///Content-Light-Level-Metadaten (CTA-861.3) aus den Stream-Seitendaten.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeInfoContentLight {
+    ///MaxCLL in cd/m².
+    pub max_cll: u64,
+    ///MaxFALL in cd/m².
+    pub max_fall: u64,
 }
 ///HDR-Format aus Farbtransfer/Side-Data; 'sdr' wenn keins.
 #[derive(
@@ -4575,6 +4806,31 @@ impl ::std::convert::TryFrom<::std::string::String> for ProbeInfoHdr {
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
+}
+///Mastering-Display-Metadaten (SMPTE ST 2086) aus den Stream-Seitendaten. Chromatizitäten als CIE-1931-xy-Koordinaten, Leuchtdichte in cd/m². Das Objekt entfällt, wenn ffprobe keine vollständigen Daten liefert.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeInfoMasteringDisplay {
+    ///Blau, x-Koordinate (0–1).
+    pub blue_x: f64,
+    ///Blau, y-Koordinate (0–1).
+    pub blue_y: f64,
+    ///Grün, x-Koordinate (0–1).
+    pub green_x: f64,
+    ///Grün, y-Koordinate (0–1).
+    pub green_y: f64,
+    ///Maximale Leuchtdichte in cd/m².
+    pub max_luminance: f64,
+    ///Minimale Leuchtdichte in cd/m².
+    pub min_luminance: f64,
+    ///Rot, x-Koordinate (0–1).
+    pub red_x: f64,
+    ///Rot, y-Koordinate (0–1).
+    pub red_y: f64,
+    ///Weißpunkt, x-Koordinate (0–1).
+    pub white_x: f64,
+    ///Weißpunkt, y-Koordinate (0–1).
+    pub white_y: f64,
 }
 ///Codec des ersten Videostreams, z. B. 'h264', 'hevc', 'av1'.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

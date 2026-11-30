@@ -1073,6 +1073,10 @@ mod tests {
             cover_art: None,
             extra_video_streams: None,
             attachment_count: None,
+            color: None,
+            mastering_display: None,
+            content_light: None,
+            vfr: None,
         };
         let q = VideoQuality::from(&probe);
         assert_eq!(q.width, Some(3840));

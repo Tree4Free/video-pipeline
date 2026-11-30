@@ -154,9 +154,9 @@ fn projects_video_probed() {
     fx.put("video.probed");
     let v = fx.video(VID);
     assert_eq!(v.status, S::Probed);
-    assert_eq!(v.source.video_codec.as_deref(), Some("h264"));
-    assert_eq!(v.source.height, Some(1080));
-    assert_eq!(v.src_hdr.as_deref(), Some("sdr"));
+    assert_eq!(v.source.video_codec.as_deref(), Some("hevc"));
+    assert_eq!(v.source.height, Some(2160));
+    assert_eq!(v.src_hdr.as_deref(), Some("hdr10"));
     assert!(v.source.audio_codecs.as_deref().unwrap().contains("ac3"));
     assert!(v.duration_s.unwrap() > 900.0);
 }

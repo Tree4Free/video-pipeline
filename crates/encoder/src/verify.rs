@@ -252,6 +252,8 @@ pub struct VerifyInput<'a> {
 }
 
 /// Ergebnis der Verifikation.
+// `ProbeInfo` is large but the report is short-lived and never stored in bulk.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum VerifyReport {
     Passed {

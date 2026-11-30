@@ -616,6 +616,52 @@ class Percent(RootModel[confloat(ge=0.0, le=100.0)]):
     )
 
 
+class Color(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    matrix: constr(min_length=1) | None = Field(
+        None,
+        description="ffprobe color_space (z. B. 'bt709', 'bt2020nc'). 'unknown' wird weggelassen.",
+    )
+    primaries: constr(min_length=1) | None = Field(
+        None,
+        description="ffprobe color_primaries (z. B. 'bt709', 'bt2020'). 'unknown' wird weggelassen.",
+    )
+    range: constr(min_length=1) | None = Field(
+        None,
+        description="ffprobe color_range (z. B. 'tv', 'pc'). 'unknown' wird weggelassen.",
+    )
+    transfer: constr(min_length=1) | None = Field(
+        None,
+        description="ffprobe color_transfer (z. B. 'bt709', 'smpte2084', 'arib-std-b67'). 'unknown' wird weggelassen.",
+    )
+
+
+class ContentLight(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    max_cll: conint(ge=0) = Field(..., description="MaxCLL in cd/m².")
+    max_fall: conint(ge=0) = Field(..., description="MaxFALL in cd/m².")
+
+
+class MasteringDisplay(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    blue_x: confloat(ge=0.0, le=1.0) = Field(..., description="Blau, x-Koordinate (0–1).")
+    blue_y: confloat(ge=0.0, le=1.0) = Field(..., description="Blau, y-Koordinate (0–1).")
+    green_x: confloat(ge=0.0, le=1.0) = Field(..., description="Grün, x-Koordinate (0–1).")
+    green_y: confloat(ge=0.0, le=1.0) = Field(..., description="Grün, y-Koordinate (0–1).")
+    max_luminance: confloat(ge=0.0) = Field(..., description="Maximale Leuchtdichte in cd/m².")
+    min_luminance: confloat(ge=0.0) = Field(..., description="Minimale Leuchtdichte in cd/m².")
+    red_x: confloat(ge=0.0, le=1.0) = Field(..., description="Rot, x-Koordinate (0–1).")
+    red_y: confloat(ge=0.0, le=1.0) = Field(..., description="Rot, y-Koordinate (0–1).")
+    white_x: confloat(ge=0.0, le=1.0) = Field(..., description="Weißpunkt, x-Koordinate (0–1).")
+    white_y: confloat(ge=0.0, le=1.0) = Field(..., description="Weißpunkt, y-Koordinate (0–1).")
+
+
 class Result1(StrEnum):
     new_better = "new_better"
     existing_better = "existing_better"
@@ -1562,9 +1608,17 @@ class ProbeInfo(SchemaModel):
     audio_streams: list[AudioStream]
     bit_depth: conint(ge=1, le=16) | None = Field(None, description="Farbtiefe aus pix_fmt.")
     bitrate: conint(ge=0) | None = Field(None, description="Gesamtbitrate in Bit/s.")
+    color: Color | None = Field(
+        None,
+        description="Farbangaben des Hauptvideos aus ffprobe (Namen wie von ffprobe geliefert). Nur vorhandene Felder; 'unknown' wird weggelassen. Fehlt bei älteren Events oder ohne Angaben.",
+    )
     container: constr(min_length=1) = Field(
         ...,
         description="ffprobe format_name, z. B. 'matroska,webm' oder 'mov,mp4,m4a,3gp,3g2,mj2'.",
+    )
+    content_light: ContentLight | None = Field(
+        None,
+        description="Content-Light-Level-Metadaten (CTA-861.3) aus den Stream-Seitendaten.",
     )
     cover_art: bool | None = Field(
         None,
@@ -1578,8 +1632,16 @@ class ProbeInfo(SchemaModel):
     fps: PositiveFloat | None = Field(None, description="Bildrate (avg_frame_rate).")
     hdr: Hdr = Field(..., description="HDR-Format aus Farbtransfer/Side-Data; 'sdr' wenn keins.")
     height: conint(ge=1)
+    mastering_display: MasteringDisplay | None = Field(
+        None,
+        description="Mastering-Display-Metadaten (SMPTE ST 2086) aus den Stream-Seitendaten. Chromatizitäten als CIE-1931-xy-Koordinaten, Leuchtdichte in cd/m². Das Objekt entfällt, wenn ffprobe keine vollständigen Daten liefert.",
+    )
     size_bytes: conint(ge=0)
     subtitle_streams: list[SubtitleStream]
+    vfr: bool | None = Field(
+        None,
+        description="r_frame_rate und avg_frame_rate sind beide gültig und weichen um mehr als 1 % voneinander ab (Heuristik für variable Bildrate). Fehlt bei älteren Events oder wenn eine der Raten fehlt (unbekannt).",
+    )
     video_codec: constr(min_length=1) = Field(
         ..., description="Codec des ersten Videostreams, z. B. 'h264', 'hevc', 'av1'."
     )

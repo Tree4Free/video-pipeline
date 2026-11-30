@@ -64,6 +64,8 @@ impl Default for RejectRules {
 }
 
 /// Urteil über eine Inbox-Datei.
+// `ProbeInfo` is large but the verdict is short-lived and never stored in bulk.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Verdict {
     Accept(ProbeInfo),
@@ -217,6 +219,10 @@ mod tests {
             cover_art: None,
             extra_video_streams: None,
             attachment_count: None,
+            color: None,
+            mastering_display: None,
+            content_light: None,
+            vfr: None,
         }
     }
 
