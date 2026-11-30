@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/svelte';
+import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -247,5 +247,111 @@ describe('video detail page', () => {
       progress: { ...d.progress, percent: 61 }
     });
     expect(await screen.findByLabelText('Encoding-Fortschritt')).toHaveValue(61);
+  });
+
+  describe('cancel job', () => {
+    const pageButton = () =>
+      screen.getAllByRole('button', { name: 'Abbrechen' }).find((b) => !b.closest('dialog'))!;
+
+    it.each([
+      [4711, true], // ENCODING
+      [4715, true], // ENCODE_QUEUED + stalled
+      [4712, false], // HASHED
+      [4714, false] // STORED
+    ])('cancel_button_visibility_video_%i', async (id, visible) => {
+      show(id);
+      await screen.findByRole('heading', { level: 1 });
+      expect(!!screen.queryByRole('button', { name: 'Abbrechen' })).toBe(visible);
+    });
+
+    it('cancel_button_visible_for_stalled_video_in_any_state', async () => {
+      server.use(
+        http.get('/api/v1/videos/4712', () =>
+          HttpResponse.json({ ...d.videoDetail(4712)!, stalled: true } as never)
+        )
+      );
+      show(4712);
+      expect(await screen.findByRole('button', { name: 'Abbrechen' })).toBeVisible();
+    });
+
+    it('dismissing_the_dialog_sends_nothing', async () => {
+      const calls: string[] = [];
+      server.use(
+        http.post('/api/v1/videos/4711/jobs/cancel', ({ request }) => {
+          calls.push(request.url);
+          return HttpResponse.json(d.commandAccepted(), { status: 202 });
+        })
+      );
+      const user = userEvent.setup();
+      show(4711);
+      await screen.findByRole('heading', { level: 1 });
+      await user.click(pageButton());
+      const dlg = await screen.findByRole('dialog', { name: 'Job abbrechen?' });
+      await user.click(within(dlg).getByRole('button', { name: 'Abbrechen' }));
+      await waitFor(() => expect(dlg).not.toHaveAttribute('open'));
+      expect(calls).toEqual([]);
+    });
+
+    it('confirm_sends_idempotency_key_and_reason_then_locks_until_next_event', async () => {
+      let key: string | null = null;
+      let body: unknown;
+      server.use(
+        http.post('/api/v1/videos/4711/jobs/cancel', async ({ request }) => {
+          key = request.headers.get('Idempotency-Key');
+          body = await request.json();
+          return HttpResponse.json(d.commandAccepted(), { status: 202 });
+        })
+      );
+      const user = userEvent.setup();
+      show(4711);
+      await screen.findByRole('heading', { level: 1 });
+      await user.click(pageButton());
+      const dlg = await screen.findByRole('dialog', { name: 'Job abbrechen?' });
+      await user.type(within(dlg).getByLabelText(/Grund/), 'falsches Profil');
+      await user.click(within(dlg).getByRole('button', { name: 'Job abbrechen' }));
+      expect(await screen.findByText(/Abbruch angefordert – warte/)).toBeVisible();
+      expect(key).toBeTruthy();
+      expect(body).toEqual({ reason: 'falsches Profil' });
+      expect(screen.getByRole('button', { name: 'Abbruch angefordert …' })).toBeDisabled();
+      send({
+        type: 'event',
+        subscription: 'video-4711',
+        event: { ...d.videoEvents(4711)[0]!, id: '01JD7X3K9V5T2M8Q4R6W0YZZZZ' }
+      });
+      expect(await screen.findByRole('button', { name: 'Abbrechen' })).toBeEnabled();
+    });
+
+    it('empty_reason_is_omitted', async () => {
+      let body: unknown;
+      server.use(
+        http.post('/api/v1/videos/4711/jobs/cancel', async ({ request }) => {
+          body = await request.json();
+          return HttpResponse.json(d.commandAccepted(), { status: 202 });
+        })
+      );
+      const user = userEvent.setup();
+      show(4711);
+      await screen.findByRole('heading', { level: 1 });
+      await user.click(pageButton());
+      const dlg = await screen.findByRole('dialog', { name: 'Job abbrechen?' });
+      await user.click(within(dlg).getByRole('button', { name: 'Job abbrechen' }));
+      await screen.findByText(/Abbruch angefordert – warte/);
+      expect(body).toEqual({});
+    });
+
+    it.each([
+      [409, 'schon fertig', 'Es läuft kein Job'],
+      [503, 'NATS nicht erreichbar', 'NATS nicht erreichbar']
+    ])('cancel_%i_is_shown_as_alert', async (status, detail, shown) => {
+      server.use(http.post('/api/v1/videos/4711/jobs/cancel', () => problem(status, detail)));
+      const user = userEvent.setup();
+      show(4711);
+      await screen.findByRole('heading', { level: 1 });
+      await user.click(pageButton());
+      const dlg = await screen.findByRole('dialog', { name: 'Job abbrechen?' });
+      await user.click(within(dlg).getByRole('button', { name: 'Job abbrechen' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(shown);
+      expect(pageButton()).toBeEnabled();
+    });
   });
 });

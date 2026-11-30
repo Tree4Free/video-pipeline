@@ -6,6 +6,22 @@ import { byTime } from '$lib/events/causality';
 export const EVENT_PAGE_SIZE = 500;
 export const EVENT_CAP = 2000;
 
+/**
+ * States with a possibly running or waiting job (design doc 10). Terminal states
+ * show no cancel button. The server decides (409), the UI only hides the button
+ * where cancelling is certainly pointless.
+ */
+export const CANCELLABLE: readonly Schemas['VideoStatus'][] = [
+  'HASH_QUEUED',
+  'ENCODE_QUEUED',
+  'ENCODING'
+];
+
+export const REASON_MAX = 500;
+
+export const isCancellable = (v: Pick<Schemas['VideoDetail'], 'status' | 'stalled'>): boolean =>
+  CANCELLABLE.includes(v.status) || v.stalled === true;
+
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export class VideoDetailState {
@@ -20,6 +36,10 @@ export class VideoDetailState {
   retryRequested = $state(false);
   retryMessage: string | null = $state(null);
   retryError: string | null = $state(null);
+  /** Cancel accepted; waits for the next event. */
+  cancelRequested = $state(false);
+  cancelMessage: string | null = $state(null);
+  cancelError: string | null = $state(null);
   readonly id: number;
 
   constructor(id: number) {
@@ -89,6 +109,7 @@ export class VideoDetailState {
         this.events = [...this.events, ev].sort(byTime);
       }
       this.retryRequested = false;
+      this.cancelRequested = false;
       if (m.video?.status_changed) void this.reloadVideo();
     } else if (m.type === 'progress') {
       if (m.progress.video_id === this.id) this.progress = m.progress;
@@ -113,6 +134,29 @@ export class VideoDetailState {
         this.retryError = `Bereits in Bearbeitung oder nicht wiederholbar: ${e.message}`;
       } else {
         this.retryError = msg(e);
+      }
+    }
+  }
+
+  async cancel(reason?: string): Promise<void> {
+    this.cancelError = null;
+    this.cancelMessage = null;
+    const trimmed = reason?.trim();
+    try {
+      unwrap(
+        await api.POST('/videos/{video_id}/jobs/cancel', {
+          params: { path: { video_id: this.id } },
+          headers: idempotencyHeaders(),
+          body: trimmed ? { reason: trimmed.slice(0, REASON_MAX) } : {}
+        })
+      );
+      this.cancelRequested = true;
+      this.cancelMessage = 'Abbruch angefordert – warte auf das nächste Event.';
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        this.cancelError = 'Es läuft kein Job, der abgebrochen werden kann.';
+      } else {
+        this.cancelError = msg(e);
       }
     }
   }
