@@ -125,7 +125,7 @@ fn envelope(
     Ok(SortEnvelope {
         id: ulid(id)?,
         causation_id: causation.clone(),
-        video_id: video_id(entry)?,
+        video_id: Some(video_id(entry)?),
         event,
     })
 }

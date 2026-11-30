@@ -15,7 +15,11 @@ fn envelope_of<M: Message>(
     ev: &SortEnvelope,
     payload: &M,
 ) -> Result<Envelope, EmitError> {
-    let mut ctx = EventContext::for_video(&ev.video_id);
+    // Without a video the command that caused the event is the correlation.
+    let mut ctx = match &ev.video_id {
+        Some(v) => EventContext::for_video(v),
+        None => EventContext::origin().with_correlation(ev.causation_id.clone()),
+    };
     ctx.causation_id = Some(ev.causation_id.clone());
     let mut env =
         build_envelope(payload, publisher.source(), &ctx).map_err(|e| EmitError(e.to_string()))?;
@@ -40,6 +44,7 @@ impl SortEmitter for NatsSortEmitter {
         let p = &self.0;
         match &ev.event {
             SortEvent::ArtistAdded(e) => send(p, ev, e).await,
+            SortEvent::PrerunCompleted(e) => send(p, ev, e).await,
             SortEvent::Completed(e) => send(p, ev, e).await,
             SortEvent::Unorganized(e) => send(p, ev, e).await,
             SortEvent::Rejected(e) => send(p, ev, e).await,

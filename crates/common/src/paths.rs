@@ -27,6 +27,20 @@ pub enum PathError {
     Io(#[from] std::io::Error),
 }
 
+/// Wird der Name ignoriert (nie gemeldet, nie als Reject behandelt)?
+///
+/// Ignoriert werden alle versteckten Dateien (also auch `._*` und `.DS_Store`),
+/// `Thumbs.db`, `desktop.ini` sowie unfertige Kopien mit `.part`/`.tmp`. Gemeinsame Regel von
+/// Analyzer (Inbox-Watcher) und Sorter (Vorlauf), damit beide dieselben Dateien sehen.
+pub fn is_ignored_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    name.starts_with('.')
+        || lower == "thumbs.db"
+        || lower == "desktop.ini"
+        || lower.ends_with(".part")
+        || lower.ends_with(".tmp")
+}
+
 /// Normalisiert nach Unicode NFC.
 pub fn nfc(s: &str) -> String {
     s.nfc().collect()

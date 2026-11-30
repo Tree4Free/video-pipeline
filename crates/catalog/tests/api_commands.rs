@@ -764,7 +764,7 @@ async fn prerun_running_409() {
 }
 
 #[tokio::test]
-async fn import_publishes_one_valid_command() {
+async fn import_publishes_command_for_new_artists_and_alias_events_for_existing() {
     let f = fx().await;
     let a = f.artist("Alice").await;
     let r = f
@@ -777,13 +777,89 @@ async fn import_publishes_one_valid_command() {
             ]})),
         )
         .await;
-    accepted(&f, "importArtists", &r);
-    let (subject, env) = f.one_command();
-    assert_eq!(subject, "vp.artist.import");
+    let body = check(&f.api, "importArtists", &r, StatusCode::ACCEPTED);
+    let sent = f.app.publisher.commands();
+    assert_eq!(sent.len(), 3, "{sent:#?}");
+    // The response names the command, not an alias event.
+    assert_eq!(body["command_id"], sent[0].2.id.as_str());
+    for (subject, _, env) in &sent {
+        if subject == "vp.artist.import" {
+            assert_valid_command(subject, env);
+        } else {
+            assert_valid_event(env);
+        }
+    }
+    assert_eq!(sent[0].0, "vp.artist.import");
+    let cmd = serde_json::to_value(&sent[0].2).unwrap();
+    // Aliases of an existing artist are not part of the command (the sorter must not send them).
+    assert_eq!(cmd["data"]["artists"], json!([{"name": "Bob"}]));
+    let aliases: Vec<_> = sent[1..]
+        .iter()
+        .map(|(s, _, e)| {
+            let v = serde_json::to_value(e).unwrap();
+            (
+                s.clone(),
+                v["data"]["artist_name"].clone(),
+                v["data"]["alias"].clone(),
+            )
+        })
+        .collect();
     assert_eq!(
-        env["data"]["artists"],
-        json!([{"name": "Bob"}, {"name": "Alice", "aliases": ["Ally", "Al"]}])
+        aliases,
+        [
+            (
+                "vp.artist.alias_added".to_owned(),
+                json!("Alice"),
+                json!("Ally")
+            ),
+            (
+                "vp.artist.alias_added".to_owned(),
+                json!("Alice"),
+                json!("Al")
+            ),
+        ]
     );
+}
+
+#[tokio::test]
+async fn import_with_only_aliases_publishes_alias_events_and_accepts() {
+    let f = fx().await;
+    let a = f.artist("Alice").await;
+    let r = f
+        .post(
+            "/api/v1/artists/import",
+            Some(json!({"artists": [{"name": "Ally", "alias_of": a}]})),
+        )
+        .await;
+    let body = check(&f.api, "importArtists", &r, StatusCode::ACCEPTED);
+    let sent = f.app.publisher.commands();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "vp.artist.alias_added");
+    assert_eq!(body["command_id"], sent[0].2.id.as_str());
+    // Same request again: the alias exists now, nothing is left to import.
+    let again = f
+        .post(
+            "/api/v1/artists/import",
+            Some(json!({"artists": [{"name": "Ally", "alias_of": a}]})),
+        )
+        .await;
+    check(&f.api, "importArtists", &again, StatusCode::CONFLICT);
+    assert_eq!(f.app.publisher.commands().len(), 1);
+}
+
+#[tokio::test]
+async fn import_alias_colliding_with_other_artist_409() {
+    let f = fx().await;
+    let a = f.artist("Alice").await;
+    f.artist("Bob").await;
+    let r = f
+        .post(
+            "/api/v1/artists/import",
+            Some(json!({"artists": [{"name": "New"}, {"name": "bob", "alias_of": a}]})),
+        )
+        .await;
+    check(&f.api, "importArtists", &r, StatusCode::CONFLICT);
+    f.none_sent();
 }
 
 #[tokio::test]

@@ -96,11 +96,26 @@ Vor dem Erstbestand die Künstlerliste aufbauen, damit der Sorter nicht alles na
 
 1. Dateien des Erstbestands nach `inbox/` legen (Unterordner sind erlaubt) und die Verarbeitung so lange
    anhalten, wie der Vorlauf dauert: Dienste pausieren (Abschnitt 4.5).
-2. Vorlauf auslösen: `POST /api/v1/artists/prerun`. Der Sorter liest die Dateinamen in der Inbox und sammelt
-   Kandidaten; das Ergebnis liefert `GET /api/v1/artists/prerun`. **UI folgt** (Issue #185); die Seite **Künstler** bietet
-   bisher nur Anlegen, Umbenennen, Aliasse und Zusammenführen.
+2. Vorlauf auslösen: in der UI auf der Seite **Künstler** oder per `POST /api/v1/artists/prerun`. Der Sorter liest nur
+   die Dateinamen in der Inbox (rekursiv, nichts wird verschoben), sammelt Künstler aus Namen mit Trennzeichen und
+   prognostiziert, wie viele Dateien nach dem Import in `_Unsortiert` landen würden; das Ergebnis liefert
+   `GET /api/v1/artists/prerun`. Die Inbox wird als Momentaufnahme gelesen: Was während des Scans neu hinzukommt,
+   fehlt im Ergebnis.
+
+   Ohne laufende Pipeline lässt sich dieselbe Auswertung auf der Kommandozeile prüfen, auch mit einer Liste echter
+   Dateinamen (eine Zeile je Datei, optional mit Ordner davor) und einer bekannten Künstlerliste (Design-Doc 15):
+
+   ```bash
+   vp-sorter prerun --dir /data/inbox
+   vp-sorter prerun --names dateinamen.txt --artists kuenstler.json --json
+   ```
+
+   `--artists` nimmt `.txt` (ein Name je Zeile) oder `.json` (Namen oder `{"name": …, "aliases": […]}`), `--config`
+   eine Sorter-Konfiguration als JSON, `--json` gibt den Payload von `vp.artist.prerun_completed` aus.
 3. Kandidaten prüfen, Aliasse pflegen und zusammenführen (Seite **Künstler**; per API
-   `POST /artists/{artist_id}/merge`, `POST /artists/{artist_id}/aliases`), dann die geprüfte Liste übernehmen (`POST /artists/import`).
+   `POST /artists/{artist_id}/merge`, `POST /artists/{artist_id}/aliases`), dann die geprüfte Liste übernehmen
+   (`POST /artists/import`): Neue Künstler legt der Sorter an (`vp.artist.added`, `source: import`), Aliasse zu
+   bestehenden Künstlern der Catalog (`vp.artist.alias_added`).
 4. Namensregeln testen: `POST /api/v1/settings/sorter/test` zeigt, wie ein Dateiname zerlegt würde.
 
 Pfade, Rollen und Antworten stehen in [`api/openapi.yaml`](api/openapi.yaml) und

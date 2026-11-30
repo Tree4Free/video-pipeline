@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use vp_common::generated::{
     ArtistAddedV1, ArtistAliasAddedV1, ArtistAliasRemovedV1, ArtistMergedV1, ArtistName,
-    ArtistPrerunCompletedV1, ArtistRemovedV1, ArtistRenamedV1, ArtistSource, MatchKey,
+    ArtistPrerunCompletedV1, ArtistRemovedV1, ArtistRenamedV1, ArtistSource, Envelope, MatchKey,
 };
 use vp_common::nats::EventContext;
 use vp_common::paths::nfc;
@@ -287,7 +287,7 @@ struct MergeRequest {
 
 /// Name (oder Alias) wie ihn Sorter und Ordnername erwarten: NFC, getrimmt, nicht leer, ohne
 /// Pfadtrenner und Steuerzeichen (der Name wird zum Ordnernamen).
-fn clean_name(raw: &str, what: &str) -> Result<ArtistName, ApiError> {
+pub(super) fn clean_name(raw: &str, what: &str) -> Result<ArtistName, ApiError> {
     let name = nfc(raw.trim());
     if name.is_empty() {
         return Err(ApiError::bad_request(format!("{what} must not be empty")));
@@ -305,22 +305,23 @@ fn clean_name(raw: &str, what: &str) -> Result<ArtistName, ApiError> {
     ArtistName::try_from(name.as_str()).map_err(|e| ApiError::bad_request(format!("{what}: {e}")))
 }
 
-fn match_key(naming: &Naming, name: &str) -> Result<MatchKey, ApiError> {
+pub(super) fn match_key(naming: &Naming, name: &str) -> Result<MatchKey, ApiError> {
     let key = naming.fold(name);
     MatchKey::try_from(key.as_str())
         .map_err(|_| ApiError::bad_request("name yields an empty comparison key"))
 }
 
 /// Publishes `payload` and projects the envelope right away (no artist lookup afterwards).
-async fn publish_and_apply<M: vp_common::message::Message>(
+pub(super) async fn publish_and_apply<M: vp_common::message::Message>(
     state: &AppState,
     payload: M,
     requested_by: &str,
-) -> Result<(), ApiError> {
+) -> Result<Envelope, ApiError> {
     let env = publish_event(state, payload, EventContext::origin()).await?;
     tracing::info!(event = %*env.id, subject = M::SUBJECT, requested_by, "artist event published");
     let naming = state.naming.get();
     let env_id = env.id.to_string();
+    let published = env.clone();
     state
         .writer
         .transaction(move |tx| {
@@ -336,7 +337,8 @@ async fn publish_and_apply<M: vp_common::message::Message>(
             ApiError::Internal(format!(
                 "event {env_id} published but projection failed: {e}"
             ))
-        })
+        })?;
+    Ok(published)
 }
 
 /// Veröffentlicht `payload`, projiziert den Umschlag sofort und liefert `Artist` zu `id_of`.
@@ -591,7 +593,7 @@ async fn delete_artist(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-fn stored_name(n: &str) -> Result<ArtistName, ApiError> {
+pub(super) fn stored_name(n: &str) -> Result<ArtistName, ApiError> {
     ArtistName::try_from(n)
         .map_err(|e| ApiError::Internal(format!("stored artist name invalid: {e}")))
 }

@@ -237,7 +237,7 @@ async fn separator_with_new_artist_emits_artist_added_first() {
     assert_eq!(t.video_id.as_ref().unwrap().0.as_str(), VID);
     for e in &sent {
         assert_eq!(e.causation_id.as_str(), EVENT);
-        assert_eq!(e.video_id.0.as_str(), VID);
+        assert_eq!(e.video_id.as_ref().unwrap().0.as_str(), VID);
     }
     assert_valid(&sent);
 }
@@ -853,7 +853,7 @@ fn suggestion_event_validates_against_schema() {
     assert_valid(&[SortEnvelope {
         id: Ulid::try_from(CMD).unwrap(),
         causation_id: Ulid::try_from(EVENT).unwrap(),
-        video_id: s[0].video_id.clone(),
+        video_id: Some(s[0].video_id.clone()),
         event: SortEvent::Suggested(s[0].clone()),
     }]);
 }

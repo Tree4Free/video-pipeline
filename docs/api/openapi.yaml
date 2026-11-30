@@ -1375,6 +1375,14 @@ paths:
       tags: [artists]
       operationId: importArtists
       summary: Geprüfte Vorlauf-Kandidaten übernehmen
+      description: >-
+        Neue Künstler gehen als `vp.artist.import` an den Sorter (je Künstler `vp.artist.added`
+        mit `source: import`). Einträge mit `alias_of` (Alias eines bestehenden Künstlers)
+        veröffentlicht der Catalog selbst als `vp.artist.alias_added`; schon vorhandene Aliasse
+        werden übersprungen. Besteht die Anfrage nur aus Aliassen, trägt `command_id` die ID des
+        ersten `alias_added`-Events. Kollidiert ein Alias mit einem anderen Künstler oder ist
+        nach dem Überspringen nichts mehr zu übernehmen, antwortet die API mit `409`, ohne etwas
+        zu veröffentlichen.
       x-ui-area: Künstler
       x-nats-command:
         subject: vp.artist.import
@@ -1395,6 +1403,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
