@@ -369,7 +369,9 @@ def test_catalog_replay_consumer(streams):
         resp = await api_request(catalog, f"$JS.API.CONSUMER.DELETE.{stream}.{name}")
         assert resp is not None and "error" not in resp, resp
         # den Betriebs-Consumer darf er nicht löschen, andere Namen auch nicht
-        other = f"$JS.API.CONSUMER.DELETE.{stream}.{gen_permissions.CATALOG_CONSUMER[1]}"
+        other = (
+            f"$JS.API.CONSUMER.DELETE.{stream}.{gen_permissions.CATALOG_CONSUMER[1]}"
+        )
         rnd = f"$JS.API.CONSUMER.CREATE.{stream}.catalog-{uuid.uuid4().hex[:8]}.vp.>"
         assert await api_request(catalog, other) is None
         assert await api_request(catalog, rnd, body) is None
