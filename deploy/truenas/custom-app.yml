@@ -10,7 +10,10 @@
 #   1. /mnt/tank/videos    -> Dataset für die Videos       (Ordner 1, gemountet nach /data)
 #   2. /mnt/tank/apps/vp   -> Dataset für Datenbank/Config (Ordner 2: NATS, Catalog, Matcher)
 #   3. 192.168.1.10        -> LAN-IP des NAS (2 Stellen: NATS-Port und Web-UI)
-#   4. CHANGE-ME-...       -> Passwörter (Block `x-secrets`; je Eintrag ein eigenes, z. B. `openssl rand -hex 16`)
+#   4. CHANGE-ME-...       -> Passwörter (Block `x-secrets`; je Eintrag ein eigenes), erzeugen mit:
+#                             echo "pw-$(openssl rand -hex 16)"
+#                             Das Präfix `pw-` ist nötig: NATS liest ein Passwort, das mit Ziffern und `e` beginnt
+#                             (z. B. `84e41…`), als Zahl und startet nicht. Nur Buchstaben, Ziffern und `-` verwenden.
 #   5. VP_CATALOG_PASSWORD_HASH beim Catalog -> Hash Ihres Web-UI-Passworts, siehe dort
 #   6. "107"               -> GID der Gruppe `render` (`stat -c %g /dev/dri/renderD128`), siehe hash-worker
 #
