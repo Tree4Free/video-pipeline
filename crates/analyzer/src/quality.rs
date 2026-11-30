@@ -56,6 +56,8 @@ pub struct VideoQuality {
     pub audio_channels: Option<u32>,
     /// Bitrate der besten Audiospur in Bit/s
     pub audio_bitrate: Option<u64>,
+    /// `src_video_bitrate`: Gesamtbitrate minus bekannte Audiobitraten
+    pub video_bitrate: Option<u64>,
 }
 
 impl From<&ProbeInfo> for VideoQuality {
@@ -73,14 +75,16 @@ impl From<&ProbeInfo> for VideoQuality {
             bitrate: probe.bitrate,
             audio_channels: best_audio.and_then(|a| a.channels),
             audio_bitrate: best_audio.and_then(|a| a.bitrate),
+            video_bitrate: probe.video_bit_rate(),
         }
     }
 }
 
 /// Quell-Metadaten des Bestandsvideos aus der Antwort von `vp.catalog.video.get`.
 ///
-/// Fehlt `hdr`, gilt das Video als SDR (siehe [`VideoQuality::hdr`]). Die Antwort enthält keine
-/// Audio-Kennzahlen; das Audio-Kriterium wird dann `unknown`.
+/// Fehlt `hdr`, gilt das Video als SDR (siehe [`VideoQuality::hdr`]). Fehlen Audio-Kennzahlen oder
+/// die Video-Bitrate (Zeilen vor #234 ohne Rebuild), wird das Audio-Kriterium `unknown` und die
+/// effektive Qualität fällt auf die Gesamtbitrate zurück.
 pub fn quality_from_media(
     media: &CatalogVideoGetResponseV1Media,
     duration_s: Option<f64>,
@@ -101,8 +105,11 @@ pub fn quality_from_media(
         }),
         video_codec: media.video_codec.as_ref().map(|c| c.to_string()),
         bitrate: media.bitrate,
-        audio_channels: None,
-        audio_bitrate: None,
+        audio_channels: media
+            .audio_channels
+            .and_then(|c| u32::try_from(c.get()).ok()),
+        audio_bitrate: media.audio_bitrate,
+        video_bitrate: media.video_bitrate,
     }
 }
 
@@ -445,8 +452,15 @@ fn evaluate(
             (outcome, n, e)
         }
         Criterion::EffectiveQuality => {
-            let n = effective_quality_values(new, config);
-            let e = effective_quality_values(existing, config);
+            // Both sides use the same basis; mixed bases would not be comparable.
+            let basis = if new.video_bitrate.is_some() && existing.video_bitrate.is_some() {
+                BitrateBasis::Video
+            } else {
+                BitrateBasis::Total
+            };
+            tracing::debug!(basis = ?basis, "effective quality bitrate basis");
+            let n = effective_quality_values(new, config, basis);
+            let e = effective_quality_values(existing, config, basis);
             let outcome = compare_rel(
                 n.effective_quality,
                 e.effective_quality,
@@ -500,13 +514,30 @@ fn color_values(v: &VideoQuality) -> CriterionValues {
     }
 }
 
-fn effective_quality_values(v: &VideoQuality, config: &QualityConfig) -> CriterionValues {
+/// Bitrate used for the effective-quality criterion (only logged, not part of the result schema).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BitrateBasis {
+    /// `src_video_bitrate`; only when both sides have it
+    Video,
+    /// `src_bitrate` (total bitrate)
+    Total,
+}
+
+fn effective_quality_values(
+    v: &VideoQuality,
+    config: &QualityConfig,
+    basis: BitrateBasis,
+) -> CriterionValues {
+    let bitrate = match basis {
+        BitrateBasis::Video => v.video_bitrate,
+        BitrateBasis::Total => v.bitrate,
+    };
     let factor = v
         .video_codec
         .as_deref()
         .map(|c| config.efficiency(c))
         .filter(|f| is_valid_factor(*f));
-    let bits_per_pixel_frame = match (v.bitrate, pixels(v), v.fps) {
+    let bits_per_pixel_frame = match (bitrate, pixels(v), v.fps) {
         (Some(bitrate), Some(pixels), Some(fps)) if bitrate > 0 && fps.is_finite() && fps > 0.0 => {
             Some(bitrate as f64 / (pixels as f64 * fps))
         }
@@ -585,6 +616,7 @@ mod tests {
             bitrate: Some(8_000_000),
             audio_channels: Some(2),
             audio_bitrate: Some(192_000),
+            video_bitrate: None,
         }
     }
 
@@ -1140,5 +1172,139 @@ mod tests {
                 .iter()
                 .all(|c| c.result == QualityComparisonCriteriaItemResult::Equal)
         );
+    }
+
+    fn media(extra: serde_json::Value) -> CatalogVideoGetResponseV1Media {
+        let mut v = serde_json::json!({
+            "audio_codecs": [],
+            "width": 1920,
+            "height": 1080,
+            "fps": 30.0,
+            "bit_depth": 8,
+            "hdr": "sdr",
+            "video_codec": "h264",
+            "bitrate": 8_000_000u64,
+        });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn audio_from_catalog_media() {
+        let new = VideoQuality {
+            audio_channels: Some(6),
+            audio_bitrate: Some(192_000),
+            ..base()
+        };
+        let existing = quality_from_media(
+            &media(serde_json::json!({"audio_channels": 2, "audio_bitrate": 192_000})),
+            Some(60.0),
+        );
+        assert_eq!(existing.audio_channels, Some(2));
+        assert_eq!(existing.audio_bitrate, Some(192_000));
+        let cmp = compare(&new, &existing, &only(Criterion::Audio));
+        assert_eq!(outcome(&cmp, Criterion::Audio), Outcome::NewBetter);
+
+        // Regression: rows without audio fields stay unknown.
+        let legacy = quality_from_media(&media(serde_json::json!({})), Some(60.0));
+        assert_eq!((legacy.audio_channels, legacy.audio_bitrate), (None, None));
+        let cmp = compare(&new, &legacy, &only(Criterion::Audio));
+        assert_eq!(outcome(&cmp, Criterion::Audio), Outcome::Unknown);
+    }
+
+    #[test]
+    fn quality_from_media_ignores_oversized_audio_channels() {
+        let q = quality_from_media(
+            &media(serde_json::json!({"audio_channels": 4_294_967_296u64})),
+            None,
+        );
+        assert_eq!(q.audio_channels, None);
+    }
+
+    #[test]
+    fn effective_quality_uses_video_bitrate_when_both_known() {
+        let bpp = |bitrate: f64| bitrate / (1920.0 * 1080.0 * 30.0);
+        let config = only(Criterion::EffectiveQuality);
+        let factor = config.efficiency("h264");
+
+        // Both sides know the video bitrate: values are computed from it.
+        let new = VideoQuality {
+            video_bitrate: Some(6_000_000),
+            ..base()
+        };
+        let existing = VideoQuality {
+            video_bitrate: Some(7_808_000),
+            ..base()
+        };
+        let cmp = compare(&new, &existing, &config);
+        let values = &cmp.criteria[0];
+        assert!((values.new.bits_per_pixel_frame.unwrap() - bpp(6_000_000.0)).abs() < 1e-12);
+        assert!(
+            (values.existing.effective_quality.unwrap() - bpp(7_808_000.0) * factor).abs() < 1e-12
+        );
+
+        // Only one side knows it: both use the total bitrate.
+        let cmp = compare(&new, &base(), &config);
+        let values = &cmp.criteria[0];
+        assert!((values.new.bits_per_pixel_frame.unwrap() - bpp(8_000_000.0)).abs() < 1e-12);
+        assert!((values.existing.bits_per_pixel_frame.unwrap() - bpp(8_000_000.0)).abs() < 1e-12);
+        assert_eq!(outcome(&cmp, Criterion::EffectiveQuality), Outcome::Equal);
+
+        // Same total bitrate, but the new video spends much more on audio:
+        // the basis flips the result from equal to existing_better.
+        let total_only = compare(
+            &VideoQuality {
+                audio_bitrate: Some(2_000_000),
+                ..base()
+            },
+            &base(),
+            &config,
+        );
+        assert_eq!(
+            outcome(&total_only, Criterion::EffectiveQuality),
+            Outcome::Equal
+        );
+        let cmp = compare(&new, &existing, &config);
+        assert_eq!(
+            outcome(&cmp, Criterion::EffectiveQuality),
+            Outcome::ExistingBetter
+        );
+    }
+
+    #[test]
+    fn from_probe_info_sets_video_bitrate() {
+        let audio = |bitrate| AudioStream {
+            codec: "aac".into(),
+            channels: Some(2),
+            bitrate: Some(bitrate),
+            sample_rate: None,
+            language: None,
+        };
+        let probe = ProbeInfo {
+            container: "mov,mp4,m4a,3gp,3g2,mj2".into(),
+            video_codec: "h264".into(),
+            width: 1920,
+            height: 1080,
+            fps: Some(30.0),
+            bit_depth: Some(8),
+            hdr: HdrFormat::Sdr,
+            duration_s: 60.0,
+            size_bytes: 1_000_000,
+            bitrate: Some(5_000_000),
+            audio_streams: vec![audio(128_000), audio(192_000)],
+            subtitle_streams: vec![],
+            cover_art: None,
+            extra_video_streams: None,
+            attachment_count: None,
+            color: None,
+            mastering_display: None,
+            content_light: None,
+            vfr: None,
+        };
+        let q = VideoQuality::from(&probe);
+        assert_eq!(q.video_bitrate, probe.video_bit_rate());
+        assert_eq!(q.video_bitrate, Some(4_680_000));
     }
 }
