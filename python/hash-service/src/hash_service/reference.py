@@ -15,7 +15,7 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from hash_service.hashing import HashingConfig, HwAccel, compute_frame_hashes, select_frames
@@ -51,13 +51,23 @@ class HashDeviation:
     mean_distance: float
     max_distance: int
     max_quality_delta: int
+    distance_histogram: dict[str, int] = field(default_factory=dict)
+    """Gepaarte Frames mit Distanz > 0, > 8, > Toleranz (`gt0`, `gt8`, `gt_tolerance`)."""
 
     @property
     def bit_identical(self) -> bool:
         return self.only_ours == 0 and self.only_reference == 0 and self.identical == self.paired
 
 
-def compare_hashes(ours: Sequence[FrameHash], reference: Sequence[FrameHash]) -> HashDeviation:
+DEFAULT_DISTANCE_TOLERANCE = 31
+"""Hamming-Toleranz des Matchers (Design-Doc 5.5, Startwert)."""
+
+
+def compare_hashes(
+    ours: Sequence[FrameHash],
+    reference: Sequence[FrameHash],
+    tolerance: int = DEFAULT_DISTANCE_TOLERANCE,
+) -> HashDeviation:
     ours_by_frame = {f.frame_number: f for f in ours}
     ref_by_frame = {f.frame_number: f for f in reference}
     common = sorted(ours_by_frame.keys() & ref_by_frame.keys())
@@ -71,6 +81,11 @@ def compare_hashes(ours: Sequence[FrameHash], reference: Sequence[FrameHash]) ->
         mean_distance=sum(distances) / len(distances) if distances else 0.0,
         max_distance=max(distances, default=0),
         max_quality_delta=max(quality_deltas, default=0),
+        distance_histogram={
+            "gt0": sum(1 for d in distances if d > 0),
+            "gt8": sum(1 for d in distances if d > 8),
+            "gt_tolerance": sum(1 for d in distances if d > tolerance),
+        },
     )
 
 
