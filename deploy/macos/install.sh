@@ -56,9 +56,9 @@ done
 if [ "$BREW" = 1 ]; then
   command -v brew >/dev/null || { echo "error: Homebrew missing (https://brew.sh)" >&2; exit 1; }
   if [ "$(id -u)" = 0 ]; then
-    sudo -u "$owner" brew install ffmpeg cmake ninja nasm python@3.13
+    sudo -u "$owner" brew install ffmpeg cmake ninja nasm pkgconf python@3.13
   else
-    brew install ffmpeg cmake ninja nasm python@3.13
+    brew install ffmpeg cmake ninja nasm pkgconf python@3.13
   fi
 fi
 
