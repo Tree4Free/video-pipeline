@@ -5776,6 +5776,9 @@ pub struct SorterConfig {
     ///Ordner für Videos ohne erkannten Künstler, neben den Buchstabengruppen.
     #[serde(default = "defaults::sorter_config_unorganized_dir")]
     pub unorganized_dir: SorterConfigUnorganizedDir,
+    ///true: Videos ohne erkannten Künstler nach `unorganized_dir` (UNORGANIZED). false: mit Grund SORT_NO_RULE abweisen (Design-Doc 5.2).
+    #[serde(default = "defaults::default_bool::<true>")]
+    pub unorganized_fallback: bool,
 }
 impl ::std::default::Default for SorterConfig {
     fn default() -> Self {
@@ -5793,6 +5796,7 @@ impl ::std::default::Default for SorterConfig {
             suggest_on_new_artist: defaults::default_bool::<true>(),
             trash: Default::default(),
             unorganized_dir: defaults::sorter_config_unorganized_dir(),
+            unorganized_fallback: defaults::default_bool::<true>(),
         }
     }
 }

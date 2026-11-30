@@ -147,6 +147,7 @@ def test_analyzer_profile_rule_over_2160p():
 
 
 INVALID = [
+    ("sorter", {"unorganized_fallback": "nein"}),
     ("analyzer", {"inbox": {"extensions": [".mp4"]}}),
     ("analyzer", {"inbox": {"extensions": []}}),
     ("analyzer", {"inbox": {"stability_period_s": 0}}),

@@ -211,7 +211,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.file.available` | Event | Analyzer (Inbox-Watcher), Download | Analyzer |
 | `vp.video.ingested` | Event | Analyzer | Catalog |
 | `vp.video.probed` | Event | Analyzer | Catalog |
-| `vp.video.rejected` | Event | Analyzer, Hash-Worker (`HASH_FAILED`), Encoder | Catalog |
+| `vp.video.rejected` | Event | Analyzer, Hash-Worker (`HASH_FAILED`), Encoder, Sorter (`SORT_NO_RULE`) | Catalog |
 | `vp.hash.requested` | Command (Work-Queue) | Analyzer | Hash-Worker |
 | `vp.video.hashed` | Event | Hash-Worker | Matcher, Catalog |
 | `vp.match.completed` | Event | Matcher | Analyzer, Catalog |
@@ -292,7 +292,7 @@ Jede abgewiesene Datei wird nach `rejected/<id>/` verschoben **und** in der Tabe
 | `HASH_FAILED` | vPDQ-Berechnung fehlgeschlagen |
 | `ENCODE_FAILED` | Encoding nach allen Wiederholungen gescheitert |
 | `VERIFY_FAILED` | Dekodier-Prüfung hat Fehler gefunden |
-| `SORT_NO_RULE` | keine Sortierregel passt und kein Fallback gewünscht |
+| `SORT_NO_RULE` | keine Sortierregel passt und kein Fallback gewünscht (`sorter.unorganized_fallback: false`, siehe 7.3) |
 | `MANUAL` | in der UI manuell abgewiesen |
 
 Zusätzlich gespeichert werden die Detailmeldung (z. B. stderr-Auszug), der Service und das auslösende Event. In der UI gibt es dafür eine eigene Ansicht mit „Erneut versuchen“ und „Endgültig löschen“.
@@ -592,6 +592,7 @@ Die Ordner für Gruppen und Künstler legt der Sorter bei Bedarf an; die Künstl
 - Die Künstlerliste lebt in der DB (Tabelle `artists` mit Aliassen) und füllt sich automatisch aus Schritt 2. Sie kann in der UI gepflegt werden: anlegen, umbenennen, Aliasse zuordnen, Künstler zusammenführen.
 - Sie startet leer und wird vor dem Erstbestand über den Vorlauf (7.2) befüllt.
 - **Nachsortieren:** Kommt ein neuer Künstler dazu (`vp.artist.added`), prüft der Sorter alle Videos in `_Unsortiert` erneut. Passende Videos werden **nicht automatisch verschoben**, sondern in der UI als Vorschlag angezeigt („3 Videos passen zu Lena Muster“) und mit einem Klick bestätigt.
+- Option `unorganized_fallback` (Standard `true`): Bei `false` landen Videos ohne erkannten Künstler nicht in `_Unsortiert`, sondern der Sorter weist sie mit `vp.video.rejected` (`SORT_NO_RULE`, 5.2) ab. Der Standard bleibt `_Unsortiert`.
 - In der UI kann jedes Video in `_Unsortiert` manuell einem Künstler zugeordnet und der Titel korrigiert werden. Ist der Künstler neu, wird er dabei angelegt.
 - Umbenennungen und Zusammenführungen von Künstlern verschieben die betroffenen Ordner; jede Verschiebung einer Datei meldet der Sorter als `vp.library.moved` (`video_id`, `from`, `to`, `reason`, optional `artist`/`title`); der Catalog zieht damit `stored_path` und `sort_info` nach. `moves` in `vp.artist.renamed`/`vp.artist.merged` bleibt leer, wenn der Catalog das Event veröffentlicht.
 
@@ -603,6 +604,7 @@ sorter:
   ignore_leading_articles: false      # true = ["The", "Die", "Der", "Das"] oder eigene Liste
   separators: [" - ", " – ", " — "]
   unorganized_dir: _Unsortiert
+  unorganized_fallback: true          # false = ohne erkannten Künstler mit SORT_NO_RULE abweisen (vp.video.rejected) statt nach unorganized_dir
   inbox_parent_folder_as_artist_hint: false
   match: { case_insensitive: true, ignore_accents: true, word_boundary: true }
   auto_add_artists_from_separator: true

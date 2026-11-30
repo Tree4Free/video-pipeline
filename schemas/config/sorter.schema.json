@@ -52,6 +52,11 @@
       "minLength": 1,
       "default": "_Unsortiert"
     },
+    "unorganized_fallback": {
+      "description": "true: Videos ohne erkannten Künstler nach `unorganized_dir` (UNORGANIZED). false: mit Grund SORT_NO_RULE abweisen (Design-Doc 5.2).",
+      "type": "boolean",
+      "default": true
+    },
     "inbox_parent_folder_as_artist_hint": {
       "description": "Direkten Elternordner in der Inbox (`inbox_relpath`) als Künstler-Hinweis nutzen, wenn der Dateiname keinen Künstler enthält (Design-Doc 5.1).",
       "type": "boolean",
