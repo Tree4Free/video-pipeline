@@ -117,6 +117,12 @@ pub struct MediaInfo {
     pub height: Option<i64>,
     pub fps: Option<f64>,
     pub bit_depth: Option<i64>,
+    /// Channels of the best audio stream (`src_audio_channels`; source only, `None` for results).
+    pub audio_channels: Option<i64>,
+    /// Bit rate of the best audio stream in bit/s (source only).
+    pub audio_bitrate: Option<i64>,
+    /// Video bit rate in bit/s: total minus known audio bit rates (source only).
+    pub video_bitrate: Option<i64>,
 }
 
 /// Ergebnis eines Encodes.
@@ -170,6 +176,7 @@ pub(crate) const COLUMNS: &str = "id, correlation_id, original_name, origin, ori
     replaced_by, sha256_original, sha256_stored, \
     src_container, src_video_codec, src_audio_codecs, src_size_bytes, src_bitrate, \
     src_width, src_height, src_fps, src_bit_depth, src_hdr, \
+    src_audio_channels, src_audio_bitrate, src_video_bitrate, \
     container, video_codec, audio_codecs, size_bytes, bitrate, width, height, fps, bit_depth, \
     duration_s, encode_profile, encode_settings, encoded_on, encode_seconds, warnings, \
     created_at, updated_at";
@@ -196,6 +203,9 @@ pub(crate) fn map_row(r: &Row<'_>) -> rusqlite::Result<Video> {
             height: r.get("src_height")?,
             fps: r.get("src_fps")?,
             bit_depth: r.get("src_bit_depth")?,
+            audio_channels: r.get("src_audio_channels")?,
+            audio_bitrate: r.get("src_audio_bitrate")?,
+            video_bitrate: r.get("src_video_bitrate")?,
         },
         src_hdr: r.get("src_hdr")?,
         result: MediaInfo {
@@ -208,6 +218,9 @@ pub(crate) fn map_row(r: &Row<'_>) -> rusqlite::Result<Video> {
             height: r.get("height")?,
             fps: r.get("fps")?,
             bit_depth: r.get("bit_depth")?,
+            audio_channels: None,
+            audio_bitrate: None,
+            video_bitrate: None,
         },
         duration_s: r.get("duration_s")?,
         encode: EncodeInfo {
@@ -315,6 +328,8 @@ pub fn set_source_info(
             src_audio_codecs = :audio_codecs, src_size_bytes = :size_bytes,
             src_bitrate = :bitrate, src_width = :width, src_height = :height,
             src_fps = :fps, src_bit_depth = :bit_depth, src_hdr = :hdr,
+            src_audio_channels = :audio_channels, src_audio_bitrate = :audio_bitrate,
+            src_video_bitrate = :video_bitrate,
             duration_s = :duration_s, updated_at = :at
          WHERE id = :id",
         named_params! {
@@ -328,6 +343,9 @@ pub fn set_source_info(
             ":height": src.height,
             ":fps": src.fps,
             ":bit_depth": src.bit_depth,
+            ":audio_channels": src.audio_channels,
+            ":audio_bitrate": src.audio_bitrate,
+            ":video_bitrate": src.video_bitrate,
             ":hdr": src_hdr,
             ":duration_s": duration_s,
             ":at": at,
@@ -675,13 +693,20 @@ pub(crate) mod tests {
             height: Some(1080),
             fps: Some(25.0),
             bit_depth: Some(8),
+            audio_channels: Some(6),
+            audio_bitrate: Some(384_000),
+            video_bitrate: Some(4_488_000),
         };
         assert!(set_source_info(&conn, id, &src, Some("sdr"), Some(60.5), t).unwrap());
 
+        // The rates are source-only: result columns do not carry them.
         let res = MediaInfo {
             container: Some("mp4".into()),
             video_codec: Some("av1".into()),
             size_bytes: Some(400),
+            audio_channels: None,
+            audio_bitrate: None,
+            video_bitrate: None,
             ..src.clone()
         };
         let enc = EncodeInfo {

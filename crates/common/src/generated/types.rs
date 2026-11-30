@@ -1256,6 +1256,12 @@ pub struct CatalogVideoGetResponseV1 {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogVideoGetResponseV1Media {
+    ///Bitrate der besten Audiospur in Bit/s; nur bei der Quelle.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub audio_bitrate: ::std::option::Option<u64>,
+    ///Kanäle der besten Audiospur (meiste Kanäle, dann Bitrate); nur bei der Quelle.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub audio_channels: ::std::option::Option<::std::num::NonZeroU64>,
     pub audio_codecs: ::std::vec::Vec<CatalogVideoGetResponseV1MediaAudioCodecsItem>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub bit_depth: ::std::option::Option<::std::num::NonZeroU64>,
@@ -1272,6 +1278,9 @@ pub struct CatalogVideoGetResponseV1Media {
     pub height: ::std::option::Option<::std::num::NonZeroU64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub size_bytes: ::std::option::Option<u64>,
+    ///Gesamtbitrate minus bekannte Audiobitraten in Bit/s; nur bei der Quelle.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub video_bitrate: ::std::option::Option<u64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub video_codec: ::std::option::Option<CatalogVideoGetResponseV1MediaVideoCodec>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]

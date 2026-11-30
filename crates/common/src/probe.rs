@@ -330,6 +330,24 @@ pub struct ContentLight {
 }
 
 impl ProbeInfo {
+    /// Best audio stream: most channels, then highest bitrate (unknown counts as 0).
+    ///
+    /// On a tie the last stream wins (`Iterator::max_by_key` semantics). Shared by the
+    /// quality comparison (analyzer) and the `src_audio_*` projection (catalog).
+    pub fn best_audio_stream(&self) -> Option<&AudioStream> {
+        self.audio_streams
+            .iter()
+            .max_by_key(|a| (a.channels.unwrap_or(0), a.bitrate.unwrap_or(0)))
+    }
+
+    /// Bit rate of the main video in bit/s: total bit rate minus the known audio bit
+    /// rates. `None` if the total is missing or nothing is left.
+    pub fn video_bit_rate(&self) -> Option<u64> {
+        let total = self.bitrate?;
+        let audio: u64 = self.audio_streams.iter().filter_map(|a| a.bitrate).sum();
+        total.checked_sub(audio).filter(|b| *b > 0)
+    }
+
     /// Codecs aller Audiospuren in Dateireihenfolge (`src_audio_codecs`).
     pub fn audio_codecs(&self) -> Vec<&str> {
         self.audio_streams
@@ -794,6 +812,37 @@ mod tests {
 
     fn parse(json: &str) -> Result<ProbeInfo, ProbeError> {
         parse_probe_json(json.as_bytes())
+    }
+
+    #[test]
+    fn best_audio_stream_and_video_bit_rate() {
+        let audio = |channels, bitrate| AudioStream {
+            codec: "aac".into(),
+            channels,
+            bitrate,
+            sample_rate: None,
+            language: None,
+        };
+        let mut p = parse(H264_MP4).unwrap();
+        p.bitrate = Some(5_000_000);
+        p.audio_streams = vec![audio(Some(2), Some(128_000)), audio(Some(6), Some(384_000))];
+        let best = p.best_audio_stream().unwrap();
+        assert_eq!((best.channels, best.bitrate), (Some(6), Some(384_000)));
+        assert_eq!(p.video_bit_rate(), Some(4_488_000));
+        // Same channels: higher bit rate wins; unknown counts as 0.
+        p.audio_streams = vec![audio(Some(2), Some(192_000)), audio(Some(2), None)];
+        assert_eq!(p.best_audio_stream().unwrap().bitrate, Some(192_000));
+        // Streams without bit rate count 0.
+        p.audio_streams = vec![audio(Some(2), None)];
+        assert_eq!(p.video_bit_rate(), Some(5_000_000));
+        // Audio >= total: nothing left.
+        p.audio_streams = vec![audio(Some(2), Some(5_000_000))];
+        assert_eq!(p.video_bit_rate(), None);
+        // No total.
+        p.bitrate = None;
+        assert_eq!(p.video_bit_rate(), None);
+        p.audio_streams.clear();
+        assert!(p.best_audio_stream().is_none());
     }
 
     /// Fixture als JSON-Wert laden, verändern und parsen.

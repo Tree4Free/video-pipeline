@@ -19,7 +19,10 @@
     "bit_depth": 8,
     "hdr": "sdr",
     "size_bytes": 812345678,
-    "bitrate": 30200000
+    "bitrate": 30200000,
+    "audio_channels": 2,
+    "audio_bitrate": 192000,
+    "video_bitrate": 30008000
   },
   "result": {
     "container": "mov,mp4,m4a,3gp,3g2,mj2",

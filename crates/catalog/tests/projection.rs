@@ -161,6 +161,47 @@ fn projects_video_probed() {
     assert!(v.duration_s.unwrap() > 900.0);
 }
 
+fn probed_rates(f: impl FnOnce(&mut serde_json::Value)) -> videos::MediaInfo {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.send("video.probed", |d| f(&mut d["probe"]));
+    fx.video(VID).source
+}
+
+#[test]
+fn projects_source_audio_and_video_bitrate() {
+    // Example: one 6 ch / 448 kbit audio stream, total 16.16 Mbit.
+    let m = probed_rates(|_| {});
+    assert_eq!(m.audio_channels, Some(6));
+    assert_eq!(m.audio_bitrate, Some(448_000));
+    assert_eq!(m.video_bitrate, Some(15_712_000));
+
+    // Two audio streams: the best one (most channels) wins; total 5 Mbit.
+    let m = probed_rates(|p| {
+        p["bitrate"] = json!(5_000_000);
+        p["audio_streams"] = json!([
+            {"codec": "aac", "channels": 2, "bitrate": 128_000},
+            {"codec": "ac3", "channels": 6, "bitrate": 384_000},
+        ]);
+    });
+    assert_eq!(m.audio_channels, Some(6));
+    assert_eq!(m.audio_bitrate, Some(384_000));
+    assert_eq!(m.video_bitrate, Some(4_488_000));
+
+    // No audio: NULL audio fields, video bit rate = total.
+    let m = probed_rates(|p| p["audio_streams"] = json!([]));
+    assert_eq!(m.audio_channels, None);
+    assert_eq!(m.audio_bitrate, None);
+    assert_eq!(m.video_bitrate, Some(16_160_000));
+
+    // No total bit rate: no video bit rate, audio fields stay.
+    let m = probed_rates(|p| {
+        p.as_object_mut().unwrap().remove("bitrate");
+    });
+    assert_eq!(m.video_bitrate, None);
+    assert_eq!(m.audio_channels, Some(6));
+}
+
 #[test]
 fn projects_hash_requested() {
     let mut fx = Fx::new();

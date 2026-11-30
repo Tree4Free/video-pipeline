@@ -9,18 +9,10 @@ pub fn estimated_frames(probe: &ProbeInfo) -> Option<u64> {
     (fps > 0.0 && probe.duration_s > 0.0).then(|| (fps * probe.duration_s).round() as u64)
 }
 
-/// Bitrate des Hauptvideos in bit/s: Gesamtbitrate minus die bekannten
-/// Audiobitraten. `None`, wenn die Gesamtbitrate fehlt oder nichts übrig bleibt.
-pub fn video_bit_rate(probe: &ProbeInfo) -> Option<u64> {
-    let total = probe.bitrate?;
-    let audio: u64 = probe.audio_streams.iter().filter_map(|a| a.bitrate).sum();
-    total.checked_sub(audio).filter(|b| *b > 0)
-}
-
 /// Bits pro Pixel und Frame des Hauptvideos, falls berechenbar.
 pub fn bits_per_pixel(probe: &ProbeInfo) -> Option<f64> {
     let pixels = f64::from(probe.width) * f64::from(probe.height) * probe.fps?;
-    let br = video_bit_rate(probe)? as f64;
+    let br = probe.video_bit_rate()? as f64;
     (pixels > 0.0).then(|| br / pixels)
 }
 
@@ -86,24 +78,6 @@ mod tests {
         p.fps = Some(25.0);
         p.duration_s = 0.0;
         assert_eq!(estimated_frames(&p), None);
-    }
-
-    #[test]
-    fn video_bit_rate_from_total_minus_audio() {
-        let mut p = probe();
-        p.bitrate = Some(2_200_000);
-        p.audio_streams = vec![
-            vp_common::probe::AudioStream {
-                bitrate: Some(200_000),
-                ..audio("aac", 2)
-            },
-            audio("dts", 6), // Bitrate unbekannt
-        ];
-        assert_eq!(video_bit_rate(&p), Some(2_000_000));
-        p.bitrate = Some(100_000);
-        assert_eq!(video_bit_rate(&p), None);
-        p.bitrate = None;
-        assert_eq!(video_bit_rate(&p), None);
     }
 
     #[test]

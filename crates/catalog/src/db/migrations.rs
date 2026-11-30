@@ -14,6 +14,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_initial.sql"),
     include_str!("migrations/0002_trash_ulid.sql"),
     include_str!("migrations/0003_config_revisions.sql"),
+    include_str!("migrations/0004_src_audio_video_bitrate.sql"),
 ];
 
 /// Schema-Version, die dieses Programm erzeugt.
@@ -96,6 +97,36 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM artists", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn migration_4_adds_src_rate_columns_and_keeps_old_rows_null() {
+        let mut conn = fresh();
+        // Bring the DB to version 3 (the state before #234) and insert a probed row.
+        for (idx, sql) in MIGRATIONS.iter().enumerate().take(3) {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", idx as u32 + 1)
+                .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO videos (correlation_id, original_name, origin, status, sha256_original, \
+             src_bitrate, created_at, updated_at) \
+             VALUES ('c1', 'a.mkv', 'manual', 'PROBED', 'x', 1000, \
+             '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(migrate(&mut conn).unwrap(), MIGRATIONS.len() - 3);
+        assert_eq!(current_version(&conn).unwrap(), latest_version());
+        let row: (Option<i64>, Option<i64>, Option<i64>, i64) = conn
+            .query_row(
+                "SELECT src_audio_channels, src_audio_bitrate, src_video_bitrate, src_bitrate \
+                 FROM videos",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (None, None, None, 1000));
     }
 
     #[test]

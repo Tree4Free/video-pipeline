@@ -232,6 +232,9 @@ pub(super) fn probe_info(m: &MediaInfo, hdr: Option<&str>, duration_s: Option<f6
         "height": m.height,
         "fps": m.fps,
         "bit_depth": m.bit_depth,
+        "audio_channels": m.audio_channels,
+        "audio_bitrate": m.audio_bitrate,
+        "video_bitrate": m.video_bitrate,
         "hdr": hdr,
         "duration_s": duration_s,
     })

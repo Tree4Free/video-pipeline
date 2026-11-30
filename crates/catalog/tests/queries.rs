@@ -158,6 +158,9 @@ fn video_get_fields() {
             bit_depth: Some(8),
             size_bytes: Some(1000),
             bitrate: Some(500),
+            audio_channels: Some(6),
+            audio_bitrate: Some(384_000),
+            video_bitrate: Some(4_488_000),
         };
         videos::set_source_info(conn, id, &src, Some("sdr"), Some(12.5), TS)?;
         let res = MediaInfo {
@@ -194,10 +197,45 @@ fn video_get_fields() {
     assert_eq!(v["source"]["audio_codecs"], json!(["aac", "opus"]));
     assert_eq!(v["source"]["hdr"], "sdr");
     assert_eq!(v["source"]["width"], 1920);
+    assert_eq!(v["source"]["audio_channels"], 6);
+    assert_eq!(v["source"]["audio_bitrate"], 384_000);
+    assert_eq!(v["source"]["video_bitrate"], 4_488_000);
     assert_eq!(v["result"]["audio_codecs"], json!(["opus"]));
+    for k in ["audio_channels", "audio_bitrate", "video_bitrate"] {
+        assert!(v["result"].get(k).is_none(), "{k} is source-only");
+    }
     assert_eq!(v["duration_s"], 12.5);
     assert_eq!(v["stored_path"], "library/a/v1.mkv");
     assert_eq!(v["sha256_stored"], "b".repeat(64));
+}
+
+#[test]
+fn video_get_drops_invalid_source_rates() {
+    let (_d, w, r) = setup();
+    w.call_blocking(|conn| {
+        let id = videos::insert(conn, &new_video(1, VideoStatus::Probed))?;
+        let src = MediaInfo {
+            audio_channels: Some(0),
+            audio_bitrate: Some(-1),
+            video_bitrate: Some(-5),
+            ..Default::default()
+        };
+        videos::set_source_info(conn, id, &src, None, None, TS)?;
+        Ok(())
+    })
+    .unwrap();
+    let body = json!({ "video_id": ulid(1) }).to_string();
+    let v: Value = serde_json::from_slice(
+        &r.read_blocking(|c| {
+            Ok(queries::dispatch("vp.catalog.video.get", body.as_bytes(), c).unwrap())
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    assert_schema("catalog.video.get.response.v1", &v);
+    for k in ["audio_channels", "audio_bitrate", "video_bitrate"] {
+        assert!(v["source"].get(k).is_none(), "{k} must be dropped");
+    }
 }
 
 #[test]
