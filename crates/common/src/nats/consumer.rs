@@ -2,8 +2,9 @@
 //!
 //! **Namenskonvention** (verbindlich für Rust und Python, Rechte in `deploy/nats/nats.conf`):
 //! `<service>-<subject ohne "vp.">`, wobei `.` und `_` zu `-`, `>` zu `all` und `*` zu `any`
-//! werden. Broadcast-Abos (Pause/Resume, Config, Job-Commands), die jede Instanz sehen muss,
-//! bekommen zusätzlich `-<8 Hex der Instanz>`.
+//! werden. Es gibt nur feste Namen je (Service, Subject): `nats.conf` erlaubt genau diese. Nachrichten,
+//! die jede Instanz sehen muss (Pause/Resume, Job-Commands, Künstler-Events), laufen nicht über
+//! Consumer, sondern über Core-Abos ([`super::broadcast`]).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -51,16 +52,6 @@ fn subject_slug(subject: &str) -> String {
 /// `analyzer` + `vp.match.completed` → `analyzer-match-completed`.
 pub fn consumer_name(service: &str, subject: &str) -> String {
     format!("{service}-{}", subject_slug(subject))
-}
-
-/// Wie [`consumer_name`], mit stabilem Suffix je Instanz (FNV-1a, 8 Hex-Zeichen).
-pub fn instance_consumer_name(service: &str, instance: &str, subject: &str) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in instance.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{}-{:08x}", consumer_name(service, subject), h as u32)
 }
 
 /// Konfiguration eines Pull-Consumers (immer `name` = `durable_name`, genau ein Filter).
@@ -115,20 +106,6 @@ impl ConsumerSpec {
         Self {
             max_ack_pending: 16,
             ..Self::durable(service, subject)
-        }
-    }
-
-    /// Broadcast: jede Instanz bekommt eine eigene Kopie, ab jetzt; verwaiste Consumer
-    /// verfallen nach einer Stunde.
-    pub fn broadcast(service: &str, instance: &str, subject: &str) -> Self {
-        Self {
-            inactive_threshold: Some(Duration::from_secs(3600)),
-            deliver_policy: DeliverPolicy::New,
-            ..Self::base(
-                Self::stream_of(subject),
-                instance_consumer_name(service, instance, subject),
-                subject,
-            )
         }
     }
 
@@ -450,30 +427,12 @@ mod tests {
     }
 
     #[test]
-    fn instance_consumer_name_is_stable() {
-        let a = instance_consumer_name("encoder", "macmini", "vp.service.pause");
-        assert_eq!(
-            a,
-            instance_consumer_name("encoder", "macmini", "vp.service.pause")
-        );
-        assert_ne!(
-            a,
-            instance_consumer_name("encoder", "nas", "vp.service.pause")
-        );
-        assert!(a.starts_with("encoder-service-pause-"));
-        assert_eq!(a.len(), "encoder-service-pause-".len() + 8);
-    }
-
-    #[test]
     fn spec_constructors() {
         let d = ConsumerSpec::durable("analyzer", "vp.match.completed");
         assert_eq!(d.stream, "VP_EVENTS");
         assert!(d.max_deliver > d.backoff.len() as i64);
         let w = ConsumerSpec::work_queue("hash-worker", "vp.hash.requested");
         assert_eq!(w.stream, "VP_HASH");
-        let b = ConsumerSpec::broadcast("encoder", "mac", "vp.service.pause");
-        assert_eq!(b.deliver_policy, DeliverPolicy::New);
-        assert!(b.inactive_threshold.is_some());
     }
 
     #[test]

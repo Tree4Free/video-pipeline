@@ -182,6 +182,8 @@ Den Ausschlag geben die 8 GB RAM des NAS und der native Encoder auf dem Mac. Fä
 | RabbitMQ | Ausgereift, aber schwerer im Betrieb; Wiederabspielen nur mit Streams-Plugin. |
 | MQTT | Kein Wiederabspielen der Historie; ungeeignet als Event-Log. |
 
+**Rechte und Consumer (#76):** Jeder Service darf JetStream-Consumer nur unter festen Namen `<service>-<subject>` anlegen, lesen und bestätigen (Rechte in `deploy/nats/nats.conf`, aus dem Event-Katalog generiert); `STREAM.UPDATE` darf nur der Catalog. Nachrichten, die **jede Instanz** sehen muss (`vp.service.pause/resume`, `vp.job.retry/cancel`, Künstler-Events beim Sorter), lesen die Services per Core-NATS-Abo statt über Consumer je Instanz: höchstens einmal, ohne Nachlieferung nach einem Reconnect (der Sorter lädt die Künstlerliste dann neu). Details: `deploy/nats/README.md`.
+
 ### 4.2 Event-Format
 
 Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:

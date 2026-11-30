@@ -22,6 +22,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,6 +34,9 @@ NATS_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = NATS_DIR.parent.parent
 ENV_EXAMPLE = REPO_ROOT / "deploy" / "dev" / ".env.example"
 JETSTREAM_DIR = NATS_DIR / "jetstream"
+
+# `gen_permissions.py` (Namensregel, Broadcast-Liste) liegt neben der nats.conf
+sys.path.insert(0, str(NATS_DIR))
 
 
 def load_env_example() -> dict[str, str]:
@@ -225,19 +229,37 @@ async def api_request(
     return json.loads(msg.data)
 
 
-async def ensure_streams(conn: Connection) -> None:
-    """Legt die Streams aus deploy/nats/jetstream idempotent an."""
+async def ensure_streams(conn: Connection, *, allow_update: bool = True) -> None:
+    """Legt die Streams aus deploy/nats/jetstream idempotent an.
+
+    Wie die Services (#9, #76): erst nachsehen, dann anlegen. `STREAM.UPDATE` (Angleichen an die
+    Referenz) darf nur der Catalog bzw. admin: `allow_update=False` für alle anderen.
+    """
     for name in ("VP_EVENTS", "VP_HASH", "VP_ENCODE"):
         definition = load_definition(name)
-        # Wie die Services (#9): erst nachsehen, dann anlegen bzw. angleichen.
         # Ein CREATE auf einen bestehenden Stream reserviert den Speicher
         # (max_bytes) erneut und scheitert an max_file_store.
         info = await api_request(conn, f"$JS.API.STREAM.INFO.{name}")
         assert info is not None, f"keine Antwort auf STREAM.INFO {name}: {conn.errors}"
-        action = "UPDATE" if "error" not in info else "CREATE"
+        if "error" not in info:
+            if not allow_update:
+                continue
+            action = "UPDATE"
+        else:
+            action = "CREATE"
         resp = await api_request(conn, f"$JS.API.STREAM.{action}.{name}", definition)
         assert resp is not None, f"keine Antwort auf {action} {name}: {conn.errors}"
         assert "error" not in resp, resp
+
+
+async def reset_consumer(stream: str, name: str, server: Server) -> None:
+    """Löscht einen Consumer als admin (Services dürfen das nicht), damit Tests mit der
+    Konfiguration des festen Namens neu beginnen."""
+    admin = await connect(server, "admin")
+    try:
+        await api_request(admin, f"$JS.API.CONSUMER.DELETE.{stream}.{name}")
+    finally:
+        await admin.close()
 
 
 @pytest.fixture(scope="session")

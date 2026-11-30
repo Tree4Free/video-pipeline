@@ -17,10 +17,15 @@ Ergänzt werden nur Regeln, die nicht im Katalog stehen:
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / "deploy" / "nats"))
+
+import gen_permissions
+
 CATALOG_JSON = REPO_ROOT / "schemas" / "catalog.json"
 
 ANALYZER = "analyzer"
@@ -68,7 +73,9 @@ def _load_catalog() -> tuple[Subject, ...]:
 def _load_queries() -> tuple[Subject, ...]:
     queries = json.loads(CATALOG_JSON.read_text(encoding="utf-8"))["queries"]
     return tuple(
-        Subject(q["subject"], frozenset(q["requesters"]), frozenset({q["responder"]}), None)
+        Subject(
+            q["subject"], frozenset(q["requesters"]), frozenset({q["responder"]}), None
+        )
         for q in queries
     )
 
@@ -96,6 +103,30 @@ def may_consume(user: str, s: Subject) -> bool:
     if user == CATALOG and s.stream == "VP_EVENTS":
         return True
     return user in s.consumers
+
+
+def is_broadcast(user: str, subject: str) -> bool:
+    """Liest `user` das Subject per Core-Abo (an jede Instanz), nicht per Consumer?"""
+    return user in gen_permissions.BROADCAST.get(subject, ())
+
+
+def may_core_subscribe(user: str, s: Subject) -> bool:
+    """Core-Abo: nicht persistente Subjects, die der Service verbraucht, plus Broadcasts."""
+    return (s.stream is None and user in s.consumers) or is_broadcast(user, s.name)
+
+
+def consumer_name_for(user: str, s: Subject) -> str | None:
+    """Fester Consumer-Name, unter dem `user` das Subject lesen darf; sonst None.
+
+    Der Catalog liest den ganzen Event-Stream mit genau einem Consumer (`catalog-all`).
+    """
+    if s.stream is None:
+        return None
+    if user == CATALOG:
+        return gen_permissions.CATALOG_CONSUMER[1] if s.stream == "VP_EVENTS" else None
+    if user not in s.consumers or is_broadcast(user, s.name):
+        return None
+    return gen_permissions.consumer_name(user, s.name)
 
 
 def subjects_in(stream: str | None) -> list[Subject]:

@@ -29,7 +29,7 @@ use vp_common::generated::{
 };
 use vp_common::nats::{
     ConsumerSpec, Delivery, EventContext, HandlerError, Incoming, MemoryProcessedStore, Publisher,
-    get_or_create_consumer, run_consumer, run_consumer_gated,
+    get_or_create_consumer, run_consumer_gated, subscribe_broadcast,
 };
 use vp_common::paths::StorageRoot;
 use vp_common::probe::{FfprobeRunner, Prober};
@@ -617,64 +617,51 @@ pub async fn run(runtime: Runtime, tools: ToolPaths) -> anyhow::Result<()> {
         });
     }
 
-    // Commands (Broadcast: jede Instanz bekommt eine Kopie).
-    let instance = runtime.instance().to_string();
-    let cancel_consumer = get_or_create_consumer(
-        &runtime.js,
-        &ConsumerSpec::broadcast("encoder", &instance, "vp.job.cancel"),
-    )
-    .await?;
-    let retry_consumer = get_or_create_consumer(
-        &runtime.js,
-        &ConsumerSpec::broadcast("encoder", &instance, "vp.job.retry"),
-    )
-    .await?;
+    // Commands (broadcast to every instance via Core subscriptions, at most once).
+    let cancel_sub = subscribe_broadcast::<JobCancelV1>(&runtime.client, "vp.job.cancel").await?;
+    let retry_sub = subscribe_broadcast::<JobRetryV1>(&runtime.client, "vp.job.retry").await?;
     {
         let (running, sd) = (running.clone(), shutdown.clone());
         tokio::spawn(async move {
             let store = MemoryProcessedStore::default();
-            let res = run_consumer(
-                cancel_consumer,
-                &store,
-                |msg: Incoming<JobCancelV1>, _| {
-                    let running = running.clone();
-                    async move {
-                        if !apply_cancel(&running, &msg.payload) {
-                            tracing::debug!(video_id = %msg.payload.video_id, "job.cancel: Job läuft nicht hier");
+            cancel_sub
+                .run(
+                    &store,
+                    |msg: Incoming<JobCancelV1>| {
+                        let running = running.clone();
+                        async move {
+                            if !apply_cancel(&running, &msg.payload) {
+                                tracing::debug!(video_id = %msg.payload.video_id, "job.cancel: Job läuft nicht hier");
+                            }
+                            Ok(())
                         }
-                        Ok(())
-                    }
-                },
-                sd,
-            )
-            .await;
-            if let Err(e) = res {
-                tracing::error!(error = %e, "job.cancel-Consumer beendet");
-            }
+                    },
+                    sd,
+                    None,
+                )
+                .await;
         });
     }
     {
         let sd = shutdown.clone();
         tokio::spawn(async move {
             let store = MemoryProcessedStore::default();
-            let res = run_consumer(
-                retry_consumer,
-                &store,
-                |msg: Incoming<JobRetryV1>, _| {
-                    let running = running.clone();
-                    async move {
-                        if !apply_retry(&running, &msg.payload) {
-                            tracing::debug!(video_id = %msg.payload.video_id, "job.retry: Job läuft nicht hier, nichts zu tun");
+            retry_sub
+                .run(
+                    &store,
+                    |msg: Incoming<JobRetryV1>| {
+                        let running = running.clone();
+                        async move {
+                            if !apply_retry(&running, &msg.payload) {
+                                tracing::debug!(video_id = %msg.payload.video_id, "job.retry: Job läuft nicht hier, nichts zu tun");
+                            }
+                            Ok(())
                         }
-                        Ok(())
-                    }
-                },
-                sd,
-            )
-            .await;
-            if let Err(e) = res {
-                tracing::error!(error = %e, "job.retry-Consumer beendet");
-            }
+                    },
+                    sd,
+                    None,
+                )
+                .await;
         });
     }
 

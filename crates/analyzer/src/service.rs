@@ -12,7 +12,7 @@ use vp_common::generated::{
 };
 use vp_common::nats::{
     ConsumerSpec, DEFAULT_QUERY_TIMEOUT, HandlerError, MemoryProcessedStore, NatsQueryClient,
-    get_or_create_consumer, run_consumer_gated,
+    get_or_create_consumer, run_consumer_gated, subscribe_broadcast,
 };
 use vp_common::probe::{FfprobeRunner, Prober};
 use vp_common::runtime::{HealthHandle, Runtime};
@@ -320,17 +320,13 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     });
 
     // 6. vp.job.retry (stage encode): re-request encoding of rejected videos (#127). Broadcast
-    // like the other services; there is only one analyzer instance.
-    let consumer = get_or_create_consumer(
-        &runtime.js,
-        &ConsumerSpec::broadcast("analyzer", runtime.instance(), "vp.job.retry"),
-    )
-    .await?;
+    // like the other services (Core subscription, at most once; no per-instance consumer).
+    let retry_sub = subscribe_broadcast::<JobRetryV1>(&runtime.client, "vp.job.retry").await?;
     let gate = runtime.pause_gate();
     let store = MemoryProcessedStore::default();
     let sd = shutdown.clone();
     tokio::spawn(async move {
-        let handler = |incoming: vp_common::nats::Incoming<JobRetryV1>, _d| {
+        let handler = |incoming: vp_common::nats::Incoming<JobRetryV1>| {
             let cfg = decide_config(&retry_cfg.current().value, &retry_encoder.current().value);
             let decider = retry_decider.clone();
             async move {
@@ -350,9 +346,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
                 }
             }
         };
-        if let Err(e) = run_consumer_gated(consumer, &store, handler, sd, 1, gate).await {
-            tracing::error!(error = %e, "job.retry-Consumer beendet");
-        }
+        retry_sub.run(&store, handler, sd, Some(gate)).await;
     });
 
     runtime.run_until_shutdown().await?;

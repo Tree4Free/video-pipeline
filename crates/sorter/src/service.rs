@@ -14,7 +14,8 @@ use vp_common::generated::{
 use vp_common::message::Message;
 use vp_common::nats::{
     ConsumerSpec, DEFAULT_QUERY_TIMEOUT, HandlerError, Incoming, MemoryProcessedStore,
-    NatsQueryClient, QueryClient, get_or_create_consumer, run_consumer_gated,
+    NatsQueryClient, QueryClient, get_or_create_consumer, is_connected, run_consumer_gated,
+    subscribe_broadcast,
 };
 use vp_common::paths::StorageRoot;
 use vp_common::runtime::{HealthHandle, Runtime};
@@ -32,6 +33,8 @@ use crate::trash::{self, TrashError};
 /// Serialisiert Ablage und Zuordnung, damit die Kollisionsprüfung ohne Wettlauf bleibt.
 pub type SerialLock = Arc<tokio::sync::Mutex<()>>;
 
+/// How often the connection state is checked for a reconnect.
+const RECONNECT_POLL: Duration = Duration::from_millis(500);
 const LOAD_BACKOFF_START: Duration = Duration::from_secs(1);
 const LOAD_BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// Abstand der Auto-Leeren-Prüfung des Papierkorbs.
@@ -347,23 +350,20 @@ pub async fn handle_artist_added<E: SortEmitter>(
     Ok(())
 }
 
-/// Spawns a consumer for one artist subject that only updates the cache (no files are moved).
-macro_rules! spawn_cache_consumer {
-    ($consumer:expr, $payload:ty, $wrap:expr, $cache:expr, $shutdown:expr, $gate:expr) => {{
-        let (consumer, cache, shutdown, gate) = ($consumer, $cache, $shutdown, $gate);
+/// Spawns a listener for one artist subject that only updates the cache (no files are moved).
+macro_rules! spawn_cache_listener {
+    ($sub:expr, $payload:ty, $wrap:expr, $cache:expr, $shutdown:expr, $gate:expr) => {{
+        let (sub, cache, shutdown, gate) = ($sub, $cache, $shutdown, $gate);
         tokio::spawn(async move {
             let store = MemoryProcessedStore::default();
-            let handler = |incoming: Incoming<$payload>, _d| {
+            let handler = |incoming: Incoming<$payload>| {
                 let cache = &cache;
                 async move {
                     cache.apply(&$wrap(incoming.payload));
                     Ok(())
                 }
             };
-            if let Err(e) = run_consumer_gated(consumer, &store, handler, shutdown, 1, gate).await
-            {
-                tracing::error!(subject = <$payload>::SUBJECT, error = %e, "artist consumer ended");
-            }
+            sub.run(&store, handler, shutdown, Some(gate)).await;
         })
     }};
 }
@@ -405,38 +405,22 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     let cache = Arc::new(ArtistCache::default());
     let shutdown = runtime.shutdown.clone();
 
-    // Consumer vor dem Laden anlegen, damit zwischenzeitliche Änderungen nicht verloren gehen;
-    // sie werden erst nach dem Laden abgearbeitet.
-    let added_consumer = get_or_create_consumer(
-        &runtime.js,
-        &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistAddedV1::SUBJECT),
-    )
-    .await?;
-    let renamed_consumer = get_or_create_consumer(
-        &runtime.js,
-        &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistRenamedV1::SUBJECT),
-    )
-    .await?;
-    let merged_consumer = get_or_create_consumer(
-        &runtime.js,
-        &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistMergedV1::SUBJECT),
-    )
-    .await?;
-    let removed_consumer = get_or_create_consumer(
-        &runtime.js,
-        &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistRemovedV1::SUBJECT),
-    )
-    .await?;
-    let alias_added_consumer = get_or_create_consumer(
-        &runtime.js,
-        &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistAliasAddedV1::SUBJECT),
-    )
-    .await?;
-    let alias_removed_consumer = get_or_create_consumer(
-        &runtime.js,
-        &ConsumerSpec::broadcast("sorter", runtime.instance(), ArtistAliasRemovedV1::SUBJECT),
-    )
-    .await?;
+    // Artist events are Core subscriptions (every instance sees them, no per-instance consumers).
+    // Subscribe before loading so changes during the load are buffered and applied afterwards.
+    let added_sub =
+        subscribe_broadcast::<ArtistAddedV1>(&runtime.client, ArtistAddedV1::SUBJECT).await?;
+    let renamed_sub =
+        subscribe_broadcast::<ArtistRenamedV1>(&runtime.client, ArtistRenamedV1::SUBJECT).await?;
+    let merged_sub =
+        subscribe_broadcast::<ArtistMergedV1>(&runtime.client, ArtistMergedV1::SUBJECT).await?;
+    let removed_sub =
+        subscribe_broadcast::<ArtistRemovedV1>(&runtime.client, ArtistRemovedV1::SUBJECT).await?;
+    let alias_added_sub =
+        subscribe_broadcast::<ArtistAliasAddedV1>(&runtime.client, ArtistAliasAddedV1::SUBJECT)
+            .await?;
+    let alias_removed_sub =
+        subscribe_broadcast::<ArtistAliasRemovedV1>(&runtime.client, ArtistAliasRemovedV1::SUBJECT)
+            .await?;
     let verify_consumer = get_or_create_consumer(
         &runtime.js,
         &ConsumerSpec::durable("sorter", VerifyCompletedV1::SUBJECT),
@@ -483,7 +467,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         let (cfg_rx, gate) = (cfg_watch.subscribe(), runtime.pause_gate());
         async move {
             let store = MemoryProcessedStore::default();
-            let handler = |incoming: Incoming<ArtistAddedV1>, _d| {
+            let handler = |incoming: Incoming<ArtistAddedV1>| {
                 let cfg = cfg_rx.borrow().value.clone();
                 let (cache, storage, emitter) = (&cache, &storage, &emitter);
                 async move {
@@ -498,11 +482,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
                     .await
                 }
             };
-            if let Err(e) =
-                run_consumer_gated(added_consumer, &store, handler, shutdown, 1, gate).await
-            {
-                tracing::error!(subject = ArtistAddedV1::SUBJECT, error = %e, "artist consumer ended");
-            }
+            added_sub.run(&store, handler, shutdown, Some(gate)).await;
         }
     };
     tokio::spawn(added);
@@ -513,7 +493,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         let (cfg_rx, gate) = (cfg_watch.subscribe(), runtime.pause_gate());
         async move {
             let store = MemoryProcessedStore::default();
-            let handler = |incoming: Incoming<ArtistRenamedV1>, _d| {
+            let handler = |incoming: Incoming<ArtistRenamedV1>| {
                 let cfg = cfg_rx.borrow().value.clone();
                 let (cache, storage, emitter, serial) = (&cache, &storage, &emitter, &serial);
                 async move {
@@ -529,11 +509,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
                     .await
                 }
             };
-            if let Err(e) =
-                run_consumer_gated(renamed_consumer, &store, handler, shutdown, 1, gate).await
-            {
-                tracing::error!(subject = ArtistRenamedV1::SUBJECT, error = %e, "artist consumer ended");
-            }
+            renamed_sub.run(&store, handler, shutdown, Some(gate)).await;
         }
     };
     let merged = {
@@ -542,7 +518,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         let (cfg_rx, gate) = (cfg_watch.subscribe(), runtime.pause_gate());
         async move {
             let store = MemoryProcessedStore::default();
-            let handler = |incoming: Incoming<ArtistMergedV1>, _d| {
+            let handler = |incoming: Incoming<ArtistMergedV1>| {
                 let cfg = cfg_rx.borrow().value.clone();
                 let (cache, storage, emitter, serial) = (&cache, &storage, &emitter, &serial);
                 async move {
@@ -558,40 +534,64 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
                     .await
                 }
             };
-            if let Err(e) =
-                run_consumer_gated(merged_consumer, &store, handler, shutdown, 1, gate).await
-            {
-                tracing::error!(subject = ArtistMergedV1::SUBJECT, error = %e, "artist consumer ended");
-            }
+            merged_sub.run(&store, handler, shutdown, Some(gate)).await;
         }
     };
     tokio::spawn(renamed);
     tokio::spawn(merged);
     // Removal and alias changes only update the list; no files are moved.
-    spawn_cache_consumer!(
-        removed_consumer,
+    spawn_cache_listener!(
+        removed_sub,
         ArtistRemovedV1,
         ArtistEvent::Removed,
         cache.clone(),
         shutdown.clone(),
         runtime.pause_gate()
     );
-    spawn_cache_consumer!(
-        alias_added_consumer,
+    spawn_cache_listener!(
+        alias_added_sub,
         ArtistAliasAddedV1,
         ArtistEvent::AliasAdded,
         cache.clone(),
         shutdown.clone(),
         runtime.pause_gate()
     );
-    spawn_cache_consumer!(
-        alias_removed_consumer,
+    spawn_cache_listener!(
+        alias_removed_sub,
         ArtistAliasRemovedV1,
         ArtistEvent::AliasRemoved,
         cache.clone(),
         shutdown.clone(),
         runtime.pause_gate()
     );
+
+    // Artist events are Core subscriptions (at most once): anything published while the
+    // connection was down is lost, so reload the list after every reconnect.
+    {
+        let client = runtime.client.clone();
+        let queries = NatsQueryClient::new(client.clone(), DEFAULT_QUERY_TIMEOUT);
+        let (cache, health, shutdown) = (cache.clone(), runtime.health(), shutdown.clone());
+        let cfg_rx = cfg_watch.subscribe();
+        tokio::spawn(async move {
+            let mut was_connected = true;
+            let mut tick = tokio::time::interval(RECONNECT_POLL);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    () = shutdown.cancelled() => break,
+                }
+                let now = is_connected(&client);
+                if now && !was_connected {
+                    tracing::info!("NATS reconnected; reloading artist list");
+                    let cfg = cfg_rx.borrow().value.clone();
+                    if !load_artists(&cache, &queries, &cfg, &health, &shutdown).await {
+                        break;
+                    }
+                }
+                was_connected = now;
+            }
+        });
+    }
 
     // Geänderte Vergleichsregeln gelten sofort für neue Ablagen.
     let mut cfg_rx = cfg_watch.subscribe();

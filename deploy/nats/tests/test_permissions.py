@@ -8,17 +8,23 @@ import uuid
 import nats
 import pytest
 from catalog import (
+    ANALYZER,
     CATALOG,
     CATALOG_SUBJECTS,
     ENCODER,
     HASH_WORKER,
+    MATCHER,
     REQUEST_REPLY,
     SERVICE_USERS,
+    SORTER,
     STREAMS,
-    may_consume,
+    consumer_name_for,
+    is_broadcast,
+    may_core_subscribe,
     subjects_in,
 )
-from conftest import api_request, connect
+from conftest import api_request, connect, load_definition, reset_consumer
+from gen_permissions import BROADCAST, CATALOG_CONSUMER
 
 
 def consumer_request(stream: str, name: str, filter_subject: str) -> dict:
@@ -29,6 +35,7 @@ def consumer_request(stream: str, name: str, filter_subject: str) -> dict:
             "durable_name": name,
             "filter_subject": filter_subject,
             "ack_policy": "explicit",
+            "deliver_policy": "new",
             "inactive_threshold": 30_000_000_000,
         },
     }
@@ -71,9 +78,10 @@ def test_core_publish_matches_catalog(nats_server):
 
 
 def test_core_subscribe_matches_catalog(nats_server):
-    """Direkt abonnieren dürfen Services nur nicht persistente Subjects, die sie verbrauchen.
+    """Direkt abonnieren dürfen Services nur nicht persistente Subjects, die sie verbrauchen,
+    und die Broadcast-Subjects (Pause/Resume, Job-Commands, Künstler; #76).
 
-    Persistente Subjects werden ausschließlich über JetStream-Consumer gelesen.
+    Alle übrigen persistenten Subjects werden ausschließlich über JetStream-Consumer gelesen.
     """
 
     async def run():
@@ -84,11 +92,7 @@ def test_core_subscribe_matches_catalog(nats_server):
             await conn.nc.subscribe("vp.>")
             await conn.nc.subscribe(">")
             await conn.settle()
-            allowed = {
-                s.name
-                for s in CATALOG_SUBJECTS
-                if s.stream is None and user in s.consumers
-            }
+            allowed = {s.name for s in CATALOG_SUBJECTS if may_core_subscribe(user, s)}
             expected_denied = {s.name for s in CATALOG_SUBJECTS} - allowed | {
                 "vp.>",
                 ">",
@@ -100,7 +104,12 @@ def test_core_subscribe_matches_catalog(nats_server):
 
 
 def test_consumer_creation_matches_catalog(streams):
-    """Consumer auf einem Stream darf nur anlegen, wer das Subject verbraucht."""
+    """Consumer legt nur an, wer das Subject verbraucht – und nur unter dem festen Namen.
+
+    Broadcast-Subjects (Core-Abo) und fremde Subjects sind auch mit eigenem Namen gesperrt;
+    der Catalog legt nur `catalog-all` an. Ein zufälliger Name mit erlaubtem Filter wird
+    abgewiesen (#76).
+    """
 
     async def run():
         for user in SERVICE_USERS:
@@ -109,22 +118,43 @@ def test_consumer_creation_matches_catalog(streams):
             for s in CATALOG_SUBJECTS:
                 if s.stream is None:
                     continue
-                # Work-Queues erlauben je Filter nur einen Consumer: fester Name
-                # (idempotent), auf VP_EVENTS ein eindeutiger.
-                if s.stream == "VP_EVENTS":
-                    name = f"t-{user}-{uuid.uuid4().hex[:8]}"
-                else:
-                    name = f"test-{s.stream.lower()}"
+                fixed = consumer_name_for(user, s)
+                # Der Catalog liest alles mit einem Consumer (Filter `vp.>`), siehe unten.
+                if user == CATALOG:
+                    continue
+                name = fixed or f"{user}-{uuid.uuid4().hex[:8]}"
+                if fixed:
+                    await reset_consumer(s.stream, name, streams)
                 subject = f"$JS.API.CONSUMER.CREATE.{s.stream}.{name}.{s.name}"
-                requests.append((s, subject, consumer_request(s.stream, name, s.name)))
+                requests.append(
+                    (
+                        s,
+                        fixed is not None,
+                        subject,
+                        consumer_request(s.stream, name, s.name),
+                    )
+                )
+                # VP_ENCODE: Profilnamen sind Konfiguration, der Name bleibt `*` (nur Encoder
+                # hat dort Rechte, siehe README)
+                if fixed is None or s.stream == "VP_ENCODE":
+                    continue
+                # derselbe Filter unter einem zufälligen Namen: gesperrt
+                rnd = f"{user}-{uuid.uuid4().hex[:8]}"
+                requests.append(
+                    (
+                        s,
+                        False,
+                        f"$JS.API.CONSUMER.CREATE.{s.stream}.{rnd}.{s.name}",
+                        consumer_request(s.stream, rnd, s.name),
+                    )
+                )
             responses = await asyncio.gather(
-                *(api_request(conn, subj, body) for _, subj, body in requests)
+                *(api_request(conn, subj, body) for _, _, subj, body in requests)
             )
             await conn.settle()
             denied = conn.denied("Publish")
-            for (s, subj, _), resp in zip(requests, responses, strict=True):
-                # Der Catalog liest den gesamten Event-Stream (Event-Log)
-                if may_consume(user, s):
+            for (s, allowed, subj, _), resp in zip(requests, responses, strict=True):
+                if allowed:
                     assert resp is not None and "error" not in resp, (
                         user,
                         s.name,
@@ -138,20 +168,30 @@ def test_consumer_creation_matches_catalog(streams):
 
 
 def test_catalog_reads_whole_event_stream(streams):
+    """Der Catalog liest VP_EVENTS mit genau einem Consumer (`catalog-all`), sonst nichts."""
+
     async def run():
+        stream, name = CATALOG_CONSUMER
+        await reset_consumer(stream, name, streams)
+        body = consumer_request(stream, name, "vp.>")
         catalog = await connect(streams, CATALOG)
-        name = f"t-catalog-all-{uuid.uuid4().hex[:8]}"
-        body = consumer_request("VP_EVENTS", name, "vp.>")
-        del body["config"]["filter_subject"]
+        for subject in (
+            f"$JS.API.CONSUMER.CREATE.{stream}.{name}.vp.>",
+            f"$JS.API.CONSUMER.CREATE.{stream}.{name}",
+        ):
+            resp = await api_request(catalog, subject, body)
+            assert resp is not None and "error" not in resp, (subject, resp)
+        # anderer Name: gesperrt
+        other = f"catalog-{uuid.uuid4().hex[:8]}"
         resp = await api_request(
-            catalog, f"$JS.API.CONSUMER.CREATE.VP_EVENTS.{name}", body
+            catalog, f"$JS.API.CONSUMER.CREATE.{stream}.{other}.vp.>", body
         )
-        assert resp is not None and "error" not in resp, resp
+        assert resp is None
         await catalog.close()
 
-        analyzer = await connect(streams, "analyzer")
+        analyzer = await connect(streams, ANALYZER)
         resp = await api_request(
-            analyzer, f"$JS.API.CONSUMER.CREATE.VP_EVENTS.{name}x", body
+            analyzer, f"$JS.API.CONSUMER.CREATE.{stream}.{name}", body
         )
         assert resp is None
         await analyzer.close()
@@ -164,7 +204,7 @@ def test_consumer_filter_cannot_be_widened(streams):
 
     async def run():
         conn = await connect(streams, "analyzer")
-        name = f"t-widen-{uuid.uuid4().hex[:8]}"
+        name = "analyzer-match-completed"
         body = consumer_request("VP_EVENTS", name, "vp.video.>")
         subject = f"$JS.API.CONSUMER.CREATE.VP_EVENTS.{name}.vp.match.completed"
         resp = await api_request(conn, subject, body)
@@ -186,7 +226,7 @@ def test_catalog_cannot_consume_work_queues(streams):
     async def run():
         conn = await connect(streams, CATALOG)
         for stream in ("VP_HASH", "VP_ENCODE"):
-            name = f"t-catalog-{uuid.uuid4().hex[:8]}"
+            name = CATALOG_CONSUMER[1]
             resp = await api_request(
                 conn,
                 f"$JS.API.CONSUMER.CREATE.{stream}.{name}",
@@ -200,14 +240,16 @@ def test_catalog_cannot_consume_work_queues(streams):
 
 @pytest.mark.parametrize("user", SERVICE_USERS)
 def test_services_create_streams_idempotently(streams, user):
-    """Jeder Service darf die Pipeline-Streams anlegen (#9), aber nicht löschen."""
+    """Jeder Service darf fehlende Pipeline-Streams anlegen (INFO → CREATE), aber nicht
+    löschen. Angleichen per UPDATE darf nur der Catalog (siehe `test_only_catalog_updates_streams`).
+    """
 
     from conftest import ensure_streams
 
     async def run():
         conn = await connect(streams, user)
-        await ensure_streams(conn)
-        await ensure_streams(conn)
+        await ensure_streams(conn, allow_update=user == CATALOG)
+        await ensure_streams(conn, allow_update=user == CATALOG)
         for stream in STREAMS:
             resp = await api_request(conn, f"$JS.API.STREAM.DELETE.{stream}")
             assert resp is None, (user, stream)
@@ -221,6 +263,141 @@ def test_services_create_streams_idempotently(streams, user):
         )
         assert resp is None, user
         await conn.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("user", SERVICE_USERS)
+def test_only_catalog_updates_streams(streams, user):
+    """`STREAM.UPDATE` (Limits ändern, z. B. `max_age` verkleinern) dürfen nur Catalog und
+    admin; Worker können das Event-Log so nicht leeren (#76)."""
+
+    async def run():
+        conn = await connect(streams, user)
+        for stream in STREAMS:
+            resp = await api_request(
+                conn, f"$JS.API.STREAM.UPDATE.{stream}", load_definition(stream)
+            )
+            await conn.settle()
+            if user == CATALOG:
+                assert resp is not None and "error" not in resp, (stream, resp)
+            else:
+                assert resp is None, (user, stream)
+                assert f"$js.api.stream.update.{stream}".lower() in conn.denied(
+                    "Publish"
+                )
+        await conn.close()
+
+    asyncio.run(run())
+
+
+def test_cannot_use_foreign_consumer(streams):
+    """Kein Zugriff auf Consumer anderer Services: weder lesen, bestätigen noch abfragen."""
+
+    async def run():
+        sorter = await connect(streams, SORTER)
+        catalog = await connect(streams, CATALOG)
+        foreign = []
+        # fremde Consumer existieren wirklich (angelegt von ihren Besitzern)
+        name = "sorter-verify-completed"
+        await reset_consumer("VP_EVENTS", name, streams)
+        resp = await api_request(
+            sorter,
+            f"$JS.API.CONSUMER.CREATE.VP_EVENTS.{name}.vp.verify.completed",
+            consumer_request("VP_EVENTS", name, "vp.verify.completed"),
+        )
+        assert resp is not None and "error" not in resp, resp
+        foreign.append(name)
+        stream, name = CATALOG_CONSUMER
+        await reset_consumer(stream, name, streams)
+        resp = await api_request(
+            catalog,
+            f"$JS.API.CONSUMER.CREATE.{stream}.{name}.vp.>",
+            consumer_request(stream, name, "vp.>"),
+        )
+        assert resp is not None and "error" not in resp, resp
+        foreign.append(name)
+        await sorter.close()
+        await catalog.close()
+
+        for user in (ANALYZER, HASH_WORKER, MATCHER, ENCODER):
+            conn = await connect(streams, user)
+            subjects = []
+            for name in foreign:
+                subjects += [
+                    f"$JS.API.CONSUMER.INFO.VP_EVENTS.{name}",
+                    f"$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.{name}",
+                ]
+            for subject in subjects:
+                assert await api_request(conn, subject) is None, (user, subject)
+            for name in foreign:
+                # Bestätigen = Veröffentlichen auf das Ack-Subject der Nachricht
+                ack = f"$JS.ACK.VP_EVENTS.{name}.1.1.1.1.0"
+                await conn.nc.publish(ack, b"")
+                subjects.append(ack)
+            await conn.settle()
+            denied = conn.denied("Publish")
+            assert {s.lower() for s in subjects} <= denied, user
+            await conn.close()
+
+    asyncio.run(run())
+
+
+def test_cannot_reconfigure_foreign_consumer(streams):
+    """`CONSUMER.CREATE` ist create-or-update: mit fremdem Namen darf es nicht gehen, auch nicht
+    mit einem Filter, den der Service selbst verbrauchen darf."""
+
+    async def run():
+        conn = await connect(streams, ANALYZER)
+        attempts = [
+            ("sorter-verify-completed", "vp.match.completed"),
+            ("catalog-all", "vp.match.completed"),
+            ("matcher-video-hashed", "vp.file.available"),
+        ]
+        subjects = []
+        for name, filt in attempts:
+            subject = f"$JS.API.CONSUMER.CREATE.VP_EVENTS.{name}.{filt}"
+            subjects.append(subject)
+            resp = await api_request(
+                conn, subject, consumer_request("VP_EVENTS", name, filt)
+            )
+            assert resp is None, (name, resp)
+        await conn.settle()
+        assert {s.lower() for s in subjects} <= conn.denied("Publish")
+        await conn.close()
+
+    asyncio.run(run())
+
+
+def test_broadcast_core_subscribe(nats_server):
+    """Broadcasts erreichen jede Instanz per Core-Abo; nur die Services, die sie laut Katalog
+    verbrauchen, dürfen sie abonnieren (#76)."""
+
+    async def run():
+        received: dict[str, list[str]] = {}
+        conns = {}
+        for user in SERVICE_USERS:
+            conn = await connect(nats_server, user)
+            conns[user] = conn
+            received[user] = []
+
+            async def on_msg(msg, user=user):
+                received[user].append(msg.subject)
+
+            for subject in BROADCAST:
+                await conn.nc.subscribe(subject, cb=on_msg)
+            await conn.settle()
+            expected_denied = {s for s in BROADCAST if not is_broadcast(user, s)}
+            assert conn.denied("Subscription") == expected_denied, user
+
+        for subject in BROADCAST:
+            await conns[CATALOG].nc.publish(subject, b"{}")
+        await asyncio.sleep(0.3)
+        for user in SERVICE_USERS:
+            expected = {s for s in BROADCAST if is_broadcast(user, s)}
+            assert set(received[user]) == expected, user
+        for conn in conns.values():
+            await conn.close()
 
     asyncio.run(run())
 
@@ -240,7 +417,9 @@ def test_request_reply_queries(nats_server):
 
         for s in REQUEST_REPLY:
             (responder,) = s.consumers
-            await responders[responder].nc.subscribe(s.name, queue=responder, cb=respond)
+            await responders[responder].nc.subscribe(
+                s.name, queue=responder, cb=respond
+            )
         for conn in responders.values():
             await conn.nc.flush()
 
@@ -287,10 +466,12 @@ def test_work_queues_end_to_end(streams):
         worker = await connect(streams, HASH_WORKER)
         encoder = await connect(streams, ENCODER)
 
+        hash_consumer = "hash-worker-hash-requested"
+        await reset_consumer("VP_HASH", hash_consumer, streams)
         await worker.js.add_consumer(
             "VP_HASH",
-            name="test-vp_hash",
-            durable_name="test-vp_hash",
+            name=hash_consumer,
+            durable_name=hash_consumer,
             filter_subject="vp.hash.requested",
             ack_policy="explicit",
             inactive_threshold=30.0,
@@ -300,7 +481,7 @@ def test_work_queues_end_to_end(streams):
             "vp.hash.requested", b"{}", headers={"Nats-Msg-Id": msg_id}
         )
         assert ack.stream == "VP_HASH"
-        sub = await worker.js.pull_subscribe_bind("test-vp_hash", stream="VP_HASH")
+        sub = await worker.js.pull_subscribe_bind(hash_consumer, stream="VP_HASH")
         # Andere Tests können ebenfalls Aufträge eingestellt haben
         received = []
         while msg_id not in received:
@@ -337,7 +518,8 @@ def test_event_flow_with_deduplication(streams):
     async def run():
         worker = await connect(streams, HASH_WORKER)
         matcher = await connect(streams, "matcher")
-        name = f"matcher-{uuid.uuid4().hex[:8]}"
+        name = "matcher-video-hashed"
+        await reset_consumer("VP_EVENTS", name, streams)
         await matcher.js.add_consumer(
             "VP_EVENTS",
             name=name,

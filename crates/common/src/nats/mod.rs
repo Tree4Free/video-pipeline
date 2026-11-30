@@ -4,10 +4,12 @@
 //! - [`streams`]: idempotentes Anlegen der Streams `VP_EVENTS`, `VP_HASH`, `VP_ENCODE`
 //! - [`envelope`] / [`publish`]: Umschlag bauen und typisiert veröffentlichen
 //! - [`decode`]: Umschlag + Payload prüfen, vorherige Schema-Version hochziehen
+//! - [`broadcast`]: Core-Abos für Nachrichten an jede Instanz (Pause/Resume, Job-Commands, Künstler)
 //! - [`consumer`]: Consumer-Namenskonvention und Verarbeitungsschleife mit Ack/Nak/Backoff
 //! - [`processed`]: Schutz vor doppelter Verarbeitung (erste Verteidigungslinie)
 //! - [`query`]: typisierter Request/Reply-Client für Catalog-Abfragen (mit Attrappe für Tests)
 
+pub mod broadcast;
 pub mod connect;
 pub mod consumer;
 pub mod decode;
@@ -17,10 +19,11 @@ pub mod publish;
 pub mod query;
 pub mod streams;
 
-pub use connect::{NatsConfig, connect, wait_connected};
+pub use broadcast::{BroadcastSubscription, subscribe_broadcast};
+pub use connect::{NatsConfig, connect, is_connected, wait_connected};
 pub use consumer::{
-    ConsumerSpec, Delivery, HandlerError, consumer_name, get_or_create_consumer,
-    instance_consumer_name, run_consumer, run_consumer_gated, run_consumer_with,
+    ConsumerSpec, Delivery, HandlerError, consumer_name, get_or_create_consumer, run_consumer,
+    run_consumer_gated, run_consumer_with,
 };
 pub use decode::{DecodeError, Incoming, Upgrade, decode, decode_with_previous};
 pub use envelope::{EventContext, Source, build_envelope};
