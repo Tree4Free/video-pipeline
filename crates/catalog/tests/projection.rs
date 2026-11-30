@@ -486,6 +486,51 @@ fn job_retry_after_encode_reject_queues_and_marks_reject_retried() {
     assert_no_transition_warning(&fx);
 }
 
+#[test]
+fn retry_rejected_by_analyzer_returns_to_rejected() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.send("video.rejected", |d| {
+        d["service"] = json!("encoder");
+        d["reason"] = json!("ENCODE_FAILED");
+    });
+    let before = transition_warnings(&fx);
+    fx.send("job.retry", |d| d["stage"] = json!("encode"));
+    assert_eq!(fx.status(VID), S::EncodeQueued);
+    fx.send("video.rejected", |d| {
+        d["service"] = json!("analyzer");
+        d["reason"] = json!("ENCODE_FAILED");
+    });
+    assert_eq!(fx.status(VID), S::Rejected);
+    let count = |f: rejects::ResolvedFilter| {
+        let filter = rejects::RejectFilter {
+            resolved: f,
+            ..Default::default()
+        };
+        rejects::list(&fx.conn, &filter, PageRequest::default())
+            .unwrap()
+            .total
+    };
+    assert_eq!(count(rejects::ResolvedFilter::Retried), 1);
+    assert_eq!(count(rejects::ResolvedFilter::Open), 1);
+    assert_eq!(transition_warnings(&fx), before);
+}
+
+#[test]
+fn resolve_rejected_by_analyzer() {
+    let mut fx = Fx::new();
+    fx.up_to_hashed();
+    fx.put("video.duplicate_detected");
+    fx.send("duplicate.resolve", |d| d["action"] = json!("replace"));
+    assert_eq!(fx.status(VID), S::EncodeQueued);
+    fx.send("video.rejected", |d| {
+        d["service"] = json!("analyzer");
+        d["reason"] = json!("ENCODE_FAILED");
+    });
+    assert_eq!(fx.status(VID), S::Rejected);
+    assert_no_transition_warning(&fx);
+}
+
 /// Number of `invalid_transition` warnings (fixture payloads add unrelated ones).
 fn transition_warnings(fx: &Fx) -> usize {
     fx.video(VID)

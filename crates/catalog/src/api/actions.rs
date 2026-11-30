@@ -100,8 +100,8 @@ fn video_ctx(vid: &VideoId) -> EventContext {
 }
 
 /// Stufe, die bei einem Wiederholen ausgelöst wird. `None` = keine Wiederholung möglich.
-/// `last_reject_service` ist der Service des letzten offenen Rejects (nur bei `REJECTED`).
-pub fn stage_for(status: VideoStatus, last_reject_service: Option<&str>) -> Option<JobStage> {
+/// `last_reject` ist `(service, reason_code)` des letzten offenen Rejects (nur bei `REJECTED`).
+pub fn stage_for(status: VideoStatus, last_reject: Option<(&str, &str)>) -> Option<JobStage> {
     use VideoStatus::*;
     match status {
         Discovered => Some(JobStage::Ingest),
@@ -110,15 +110,17 @@ pub fn stage_for(status: VideoStatus, last_reject_service: Option<&str>) -> Opti
         Hashed => Some(JobStage::Match),
         EncodeQueued | Encoding => Some(JobStage::Encode),
         Verified => Some(JobStage::Sort),
-        Rejected => last_reject_service.and_then(stage_for_service),
+        Rejected => last_reject.and_then(|(service, reason)| stage_for_service(service, reason)),
         // Duplikate werden entschieden, Endzustände nicht wiederholt.
         Duplicate | Stored | Unorganized | Discarded | Replaced => None,
     }
 }
 
-/// Stufe, in der ein Service Rejects erzeugt.
-fn stage_for_service(service: &str) -> Option<JobStage> {
+/// Stufe, in der ein Service Rejects erzeugt. Ein Analyzer-Reject mit `ENCODE_FAILED` meldet ein
+/// dauerhaft abgelehntes `job.retry(encode)`/`duplicate.resolve` (#248): wiederholbar als Encode.
+fn stage_for_service(service: &str, reason_code: &str) -> Option<JobStage> {
     match service {
+        "analyzer" if reason_code == "ENCODE_FAILED" => Some(JobStage::Encode),
         "analyzer" => Some(JobStage::Probe),
         "hash-worker" => Some(JobStage::Hash),
         "matcher" => Some(JobStage::Match),
@@ -229,12 +231,15 @@ async fn retry_video_job(
             .read(move |conn| {
                 Ok((|| {
                     let v = load_video(conn, id)?;
-                    let service = if v.status == VideoStatus::Rejected {
-                        latest_open_reject_service(conn, id)?
+                    let reject = if v.status == VideoStatus::Rejected {
+                        latest_open_reject(conn, id)?
                     } else {
                         None
                     };
-                    match stage_for(v.status, service.as_deref()) {
+                    match stage_for(
+                        v.status,
+                        reject.as_ref().map(|(s, r)| (s.as_str(), r.as_str())),
+                    ) {
                         Some(stage) => Ok((v.correlation_id, stage)),
                         None => conflict(format!("video in state {} cannot be retried", v.status)),
                     }
@@ -271,10 +276,11 @@ async fn retry_video_job(
     .await
 }
 
-fn latest_open_reject_service(
+/// `(service, reason_code)` of the newest open reject.
+fn latest_open_reject(
     conn: &Connection,
     video_id: i64,
-) -> Result<Option<String>, ApiError> {
+) -> Result<Option<(String, String)>, ApiError> {
     let page = rejects::list(
         conn,
         &RejectFilter {
@@ -284,7 +290,11 @@ fn latest_open_reject_service(
         },
         PageRequest::new(1, 0),
     )?;
-    Ok(page.items.into_iter().next().map(|r| r.service))
+    Ok(page
+        .items
+        .into_iter()
+        .next()
+        .map(|r| (r.service, r.reason_code)))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -398,7 +408,7 @@ async fn retry_reject(
                     let Some(video) = r.video_id else {
                         return conflict("reject has no video to retry");
                     };
-                    let Some(stage) = stage_for_service(&r.service) else {
+                    let Some(stage) = stage_for_service(&r.service, &r.reason_code) else {
                         return conflict(format!("no retry for service {}", r.service));
                     };
                     Ok((load_video(conn, video)?.correlation_id, stage))
@@ -862,9 +872,22 @@ mod tests {
             (EncodeQueued, None, Some(JobStage::Encode)),
             (Encoding, None, Some(JobStage::Encode)),
             (Verified, None, Some(JobStage::Sort)),
-            (Rejected, Some("encoder"), Some(JobStage::Encode)),
-            (Rejected, Some("analyzer"), Some(JobStage::Probe)),
-            (Rejected, Some("catalog"), None),
+            (
+                Rejected,
+                Some(("encoder", "ENCODE_FAILED")),
+                Some(JobStage::Encode),
+            ),
+            (
+                Rejected,
+                Some(("analyzer", "PROBE_FAILED")),
+                Some(JobStage::Probe),
+            ),
+            (
+                Rejected,
+                Some(("analyzer", "ENCODE_FAILED")),
+                Some(JobStage::Encode),
+            ),
+            (Rejected, Some(("catalog", "ENCODE_FAILED")), None),
             (Rejected, None, None),
             (Duplicate, None, None),
             (Stored, None, None),

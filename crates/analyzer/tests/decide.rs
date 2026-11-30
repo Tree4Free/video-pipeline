@@ -829,16 +829,19 @@ async fn retry_with_profile_uses_that_profile() {
 }
 
 #[tokio::test]
-async fn retry_with_unknown_profile_is_permanent_and_sends_nothing() {
+async fn retry_with_unknown_profile_sends_video_rejected() {
     let f = rejected_fixture("REJECTED");
     let (env, cmd) = retry_cmd("encode", Some("nope"));
-    let err = f
-        .decider
-        .on_job_retry(&env, &cmd, &cfg())
-        .await
-        .unwrap_err();
-    assert!(matches!(err, DecideError::Permanent(_)));
-    assert!(f.emit.sent().is_empty());
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Rejected { .. }));
+    assert_eq!(subjects(&f), vec!["vp.video.rejected"]);
+    let d = data_of(&f, "vp.video.rejected");
+    assert_eq!(d["reason"], "ENCODE_FAILED");
+    assert_eq!(d["service"], "analyzer");
+    assert_eq!(d["path"], format!("work/{NEW_ID}/original.mkv"));
+    assert!(d["detail"].as_str().unwrap().contains("nope"));
+    let sent = f.emit.sent();
+    assert_eq!(sent[0].1.causation_id.as_ref().unwrap(), &env.id);
 }
 
 #[tokio::test]
@@ -881,17 +884,41 @@ async fn retry_with_unreachable_catalog_retries() {
 }
 
 #[tokio::test]
-async fn retry_without_original_is_permanent() {
+async fn retry_without_original_sends_video_rejected() {
     let f = rejected_fixture("REJECTED");
     fs::remove_file(f.dir.path().join(format!("work/{NEW_ID}/original.mkv"))).unwrap();
     let (env, cmd) = retry_cmd("encode", None);
-    let err = f
-        .decider
-        .on_job_retry(&env, &cmd, &cfg())
-        .await
-        .unwrap_err();
-    assert!(matches!(err, DecideError::Permanent(_)));
-    assert!(f.emit.sent().is_empty());
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Rejected { .. }));
+    assert_eq!(subjects(&f), vec!["vp.video.rejected"]);
+    assert_eq!(data_of(&f, "vp.video.rejected")["original_name"], "new.mkv");
+}
+
+#[tokio::test]
+async fn retry_without_marker_sends_video_rejected() {
+    let f = rejected_fixture("REJECTED");
+    fs::remove_file(f.dir.path().join(format!("work/{NEW_ID}/ingest.json"))).unwrap();
+    let (env, cmd) = retry_cmd("encode", None);
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Rejected { .. }));
+    let d = data_of(&f, "vp.video.rejected");
+    assert_eq!(d["path"], format!("work/{NEW_ID}"));
+    assert!(!d["original_name"].as_str().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn retry_rejection_redelivery_sends_same_event_id() {
+    let f = rejected_fixture("REJECTED");
+    fs::remove_file(f.dir.path().join(format!("work/{NEW_ID}/original.mkv"))).unwrap();
+    let (env, cmd) = retry_cmd("encode", None);
+    f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Rejected { .. }));
+    let sent = f.emit.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].1.id, sent[1].1.id);
+    assert_eq!(marker_in(&f, "work").retry_rejections.len(), 1);
+    assert_eq!(f.queries.calls("vp.catalog.video.get"), 1);
 }
 
 #[tokio::test]
@@ -907,4 +934,100 @@ async fn retry_twice_with_same_command_sends_same_event_id() {
     assert_eq!(sent[0].1.id, sent[1].1.id);
     assert_eq!(marker_in(&f, "work").retries.len(), 1);
     assert_eq!(f.queries.calls("vp.catalog.video.get"), 1);
+}
+
+// ---------------------------------------------------------------- permanent rejects (#248)
+
+async fn detected_with_status(status: &str) -> Fixture {
+    let q =
+        MockQueryClient::new().with_response::<CatalogVideoGetRequestV1>(rejected_response(status));
+    let f = fixture_with(Some(probe_json(1920, 1080)), true, q);
+    let (env, ev) = hit();
+    f.decider
+        .on_match_completed(&env, &ev, &cfg())
+        .await
+        .unwrap();
+    f
+}
+
+#[tokio::test]
+async fn resolve_with_mismatched_existing_sends_video_rejected() {
+    for status in ["DUPLICATE", "ENCODE_QUEUED"] {
+        let f = detected_with_status(status).await;
+        let (env, cmd) = resolve_cmd("replace", "01JD7W3K5Q8Z9X2M4N6P8R0T3X");
+        let out = f
+            .decider
+            .on_duplicate_resolve(&env, &cmd, &cfg())
+            .await
+            .unwrap();
+        assert!(matches!(out, ResolveOutcome::Rejected { .. }), "{status}");
+        assert_eq!(
+            subjects(&f),
+            ["vp.video.duplicate_detected", "vp.video.rejected"]
+        );
+        let d = data_of(&f, "vp.video.rejected");
+        assert_eq!(d["reason"], "ENCODE_FAILED");
+        assert_eq!(d["service"], "analyzer");
+        assert_eq!(d["path"], format!("duplicates/{NEW_ID}/original.mkv"));
+        assert_eq!(f.emit.sent()[1].1.causation_id.as_ref().unwrap(), &env.id);
+        assert!(in_duplicates(&f) && !in_work(&f));
+        // Redelivery re-sends the same envelope.
+        f.decider
+            .on_duplicate_resolve(&env, &cmd, &cfg())
+            .await
+            .unwrap();
+        let sent = f.emit.sent();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[1].1.id, sent[2].1.id);
+    }
+}
+
+#[tokio::test]
+async fn resolve_rejection_skipped_when_catalog_not_queued() {
+    let f = detected_with_status("STORED").await;
+    let (env, cmd) = resolve_cmd("not_duplicate", "01JD7W3K5Q8Z9X2M4N6P8R0T3X");
+    let out = f.decider.on_duplicate_resolve(&env, &cmd, &cfg()).await;
+    assert!(matches!(out, Err(DecideError::Permanent(_))), "{out:?}");
+    assert_eq!(subjects(&f), ["vp.video.duplicate_detected"]);
+}
+
+#[tokio::test]
+async fn resolve_unknown_video_sends_video_rejected() {
+    let q = MockQueryClient::new()
+        .with_response::<CatalogVideoGetRequestV1>(rejected_response("ENCODE_QUEUED"));
+    let f = fixture_with(Some(probe_json(1920, 1080)), true, q);
+    // No marker: the video is unknown to the analyzer.
+    fs::remove_dir_all(f.dir.path().join(format!("work/{NEW_ID}"))).unwrap();
+    let (env, cmd) = resolve_cmd("replace", OLD_ID);
+    let out = f
+        .decider
+        .on_duplicate_resolve(&env, &cmd, &cfg())
+        .await
+        .unwrap();
+    assert!(matches!(out, ResolveOutcome::Rejected { .. }));
+    assert_eq!(
+        data_of(&f, "vp.video.rejected")["path"],
+        format!("work/{NEW_ID}")
+    );
+}
+
+#[tokio::test]
+async fn already_resolved_sends_nothing() {
+    let f = detected_with_status("ENCODE_QUEUED").await;
+    let (_, first) = resolve(&f, "replace").await;
+    first.unwrap();
+    let before = f.emit.sent().len();
+    let (_, other) = resolve(&f, "not_duplicate").await;
+    assert_eq!(other.unwrap(), ResolveOutcome::AlreadyResolved);
+    assert_eq!(f.emit.sent().len(), before);
+    assert!(!subjects(&f).contains(&"vp.video.rejected".to_owned()));
+}
+
+#[tokio::test]
+async fn discard_failure_sends_nothing() {
+    let f = detected_with_status("DUPLICATE").await;
+    let (env, cmd) = resolve_cmd("discard", "01JD7W3K5Q8Z9X2M4N6P8R0T3X");
+    let out = f.decider.on_duplicate_resolve(&env, &cmd, &cfg()).await;
+    assert!(matches!(out, Err(DecideError::Permanent(_))), "{out:?}");
+    assert_eq!(subjects(&f), ["vp.video.duplicate_detected"]);
 }

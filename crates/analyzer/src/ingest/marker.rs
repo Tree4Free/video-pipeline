@@ -124,6 +124,23 @@ pub struct RetryPlan {
     pub encode: Box<Envelope>,
 }
 
+/// Permanently rejected `vp.job.retry` (#248): command and the finished `video.rejected` envelope
+/// (the event ID stays the same on redelivery).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetryRejection {
+    /// Event ID of the command.
+    pub command_id: String,
+    pub rejected: Box<Envelope>,
+}
+
+/// Permanently rejected `vp.duplicate.resolve` (`replace`/`not_duplicate`, #248).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolveRejection {
+    /// Event ID of the command.
+    pub command_id: String,
+    pub rejected: Box<Envelope>,
+}
+
 /// Beschlossene Abweisung.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RejectInfo {
@@ -161,6 +178,12 @@ pub struct IngestMarker {
     /// Wiederholungen abgewiesener Encodes, je Command höchstens eine.
     #[serde(default)]
     pub retries: Vec<RetryPlan>,
+    /// Permanently rejected retries (`video.rejected` envelopes), one per command.
+    #[serde(default)]
+    pub retry_rejections: Vec<RetryRejection>,
+    /// Permanently rejected duplicate resolution (`video.rejected` envelope).
+    #[serde(default)]
+    pub resolve_rejection: Option<ResolveRejection>,
     pub size_bytes: Option<u64>,
     pub duration_s: Option<f64>,
     /// ID des zuletzt gebauten Events (Verursacher des nächsten).
@@ -215,6 +238,8 @@ mod tests {
             decision: None,
             resolution: None,
             retries: Vec::new(),
+            retry_rejections: Vec::new(),
+            resolve_rejection: None,
             size_bytes: None,
             duration_s: None,
             last_event_id: None,
@@ -244,6 +269,8 @@ mod tests {
         obj.remove("decision");
         obj.remove("resolution");
         obj.remove("retries");
+        obj.remove("retry_rejections");
+        obj.remove("resolve_rejection");
         std::fs::write(
             dir.path().join(MARKER_FILE),
             serde_json::to_vec(&v).unwrap(),
@@ -255,6 +282,8 @@ mod tests {
                 && m.decision.is_none()
                 && m.resolution.is_none()
                 && m.retries.is_empty()
+                && m.retry_rejections.is_empty()
+                && m.resolve_rejection.is_none()
         );
     }
 

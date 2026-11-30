@@ -15,14 +15,17 @@ use serde_json::json;
 use vp_common::generated::{
     AnalyzerConfigProfileRule, CatalogVideoGetRequestV1, DuplicateResolution, DuplicateResolveV1,
     EncodeProfile, EncodeRequestedV1, Envelope, JobRetryV1, JobStage, MatchCandidate,
-    MatchCompletedV1, QualityComparison, VideoDuplicateDetectedV1, VideoId, VideoUniqueV1,
+    MatchCompletedV1, QualityComparison, RejectReason, ServiceName, VideoDuplicateDetectedV1,
+    VideoId, VideoRejectedV1, VideoUniqueV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{EventContext, NatsError, QueryClient, QueryError, Source, build_envelope};
 use vp_common::paths::StorageRoot;
 use vp_common::probe::{ProbeRunner, Prober};
 
-use crate::ingest::marker::{Decision, IngestMarker, ResolutionInfo, RetryPlan, Stage};
+use crate::ingest::marker::{
+    Decision, IngestMarker, ResolutionInfo, ResolveRejection, RetryPlan, RetryRejection, Stage,
+};
 use crate::ingest::{Emit, IngestError};
 use crate::profile::select_profile;
 use crate::quality::{QualityConfig, VideoQuality, compare, quality_from_media};
@@ -65,6 +68,8 @@ pub enum ResolveOutcome {
     NoAction,
     /// Das Duplikat wurde schon mit einem anderen Command aufgelöst; nichts getan.
     AlreadyResolved,
+    /// `replace`/`not_duplicate` cannot be executed: `video.rejected` sent (#248).
+    Rejected { video_id: String, detail: String },
 }
 
 /// Result of `vp.job.retry`.
@@ -76,6 +81,8 @@ pub enum RetryOutcome {
     NotMine,
     /// The catalog does not report the video as `REJECTED` (running jobs are the encoder's).
     NotApplicable { video_id: String },
+    /// The retry is permanently impossible: `video.rejected` sent instead (#248).
+    Rejected { video_id: String, detail: String },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -249,6 +256,9 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
     /// `replace`/`not_duplicate`: Ordner `duplicates/<id>/` → `work/<id>/` (ein atomarer `rename`),
     /// danach `encode.requested.<profil>`. Der Umschlag steht vor dem Verschieben im Marker, so
     /// erreicht jede Wiederholung desselben Commands denselben Endzustand mit derselben Event-ID.
+    ///
+    /// A permanent failure of `replace`/`not_duplicate` after the catalog already projected
+    /// `ENCODE_QUEUED` is reported as `vp.video.rejected` (#248), so the video does not hang.
     pub async fn on_duplicate_resolve(
         &self,
         env: &Envelope,
@@ -256,6 +266,91 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         cfg: &DecideConfig,
     ) -> Result<ResolveOutcome, DecideError> {
         let _serial = self.serial.lock().await;
+        let id = cmd.video_id.0.to_string();
+        let command_id = env.id.to_string();
+        // Redelivery: re-send the stored rejection (same event ID).
+        match self.load_marker(&id) {
+            Ok((_, m)) => {
+                if let Some(r) = m
+                    .resolve_rejection
+                    .as_ref()
+                    .filter(|r| r.command_id == command_id)
+                {
+                    self.emit.emit::<VideoRejectedV1>(&r.rejected).await?;
+                    return Ok(ResolveOutcome::Rejected {
+                        video_id: id,
+                        detail: reject_detail(&r.rejected),
+                    });
+                }
+            }
+            Err(DecideError::Permanent(_)) => {}
+            Err(e) => return Err(e),
+        }
+        let detail = match self.resolve_inner(env, cmd, cfg).await {
+            Err(DecideError::Permanent(detail))
+                if matches!(
+                    cmd.action,
+                    DuplicateResolution::Replace | DuplicateResolution::NotDuplicate
+                ) =>
+            {
+                detail
+            }
+            other => return other,
+        };
+        // The catalog sets ENCODE_QUEUED optimistically; reject only where that happened (or is
+        // about to). Any other status means the video is elsewhere; a reject would be wrong.
+        let video = match self
+            .queries
+            .request(&CatalogVideoGetRequestV1 {
+                video_id: cmd.video_id.clone(),
+            })
+            .await
+        {
+            Ok(v) => v,
+            Err(e) if e.is_not_found() => return Err(DecideError::Permanent(detail)),
+            Err(e) => return Err(query_error(&e)),
+        };
+        if !matches!(video.status.as_str(), "DUPLICATE" | "ENCODE_QUEUED") {
+            tracing::debug!(video_id = %id, status = video.status.as_str(), "duplicate.resolve failed permanently; catalog status not queued, no reject");
+            return Err(DecideError::Permanent(detail));
+        }
+        let detail = format!("duplicate.resolve abgelehnt: {detail}");
+        let loaded = self.load_marker(&id).ok();
+        let area = match &loaded {
+            Some((dir, _)) if *dir == self.dir("duplicates", &id) => "duplicates",
+            _ => "work",
+        };
+        let rejected = self.command_reject(
+            env,
+            &cmd.video_id,
+            loaded.as_ref().map(|(_, m)| m),
+            area,
+            &video.original_name,
+            &detail,
+        )?;
+        if let Some((dir, mut m)) = loaded {
+            m.resolve_rejection = Some(ResolveRejection {
+                command_id,
+                rejected: Box::new(rejected.clone()),
+            });
+            m.save(&dir).map_err(io_err(&dir))?;
+        }
+        // Without a marker the envelope is not stored: the Core/durable consumer plus the
+        // processed-ID store cover redelivery.
+        self.emit.emit::<VideoRejectedV1>(&rejected).await?;
+        tracing::warn!(video_id = %id, %detail, "duplicate.resolve rejected permanently; video.rejected sent");
+        Ok(ResolveOutcome::Rejected {
+            video_id: id,
+            detail,
+        })
+    }
+
+    async fn resolve_inner(
+        &self,
+        env: &Envelope,
+        cmd: &DuplicateResolveV1,
+        cfg: &DecideConfig,
+    ) -> Result<ResolveOutcome, DecideError> {
         let id = cmd.video_id.0.to_string();
         let (mut dir, mut m) = self.load_marker(&id)?;
         let command_id = env.id.to_string();
@@ -362,31 +457,85 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
             Err(e) => return Err(io_err(&work)(e)),
         };
         // Redelivery: the first delivery already stored the plan; the catalog status has moved on.
-        if let Some(plan) = marker
-            .as_ref()
-            .and_then(|m| m.retries.iter().find(|r| r.command_id == command_id))
-        {
-            self.emit
-                .emit_to::<EncodeRequestedV1>(&plan.profile, &plan.encode)
-                .await?;
-            return Ok(RetryOutcome::Requeued {
-                video_id: id,
-                profile: plan.profile.clone(),
-            });
+        if let Some(m) = marker.as_ref() {
+            if let Some(plan) = m.retries.iter().find(|r| r.command_id == command_id) {
+                self.emit
+                    .emit_to::<EncodeRequestedV1>(&plan.profile, &plan.encode)
+                    .await?;
+                return Ok(RetryOutcome::Requeued {
+                    video_id: id,
+                    profile: plan.profile.clone(),
+                });
+            }
+            if let Some(r) = m
+                .retry_rejections
+                .iter()
+                .find(|r| r.command_id == command_id)
+            {
+                self.emit.emit::<VideoRejectedV1>(&r.rejected).await?;
+                return Ok(RetryOutcome::Rejected {
+                    video_id: id,
+                    detail: reject_detail(&r.rejected),
+                });
+            }
         }
-        let status = self
+        let video = self
             .queries
             .request(&CatalogVideoGetRequestV1 {
                 video_id: cmd.video_id.clone(),
             })
             .await
-            .map_err(|e| query_error(&e))?
-            .status;
-        if status.as_str() != "REJECTED" {
-            tracing::debug!(video_id = %id, status = status.as_str(), "job.retry(encode): video not rejected, ignored");
+            .map_err(|e| query_error(&e))?;
+        if video.status.as_str() != "REJECTED" {
+            tracing::debug!(video_id = %id, status = video.status.as_str(), "job.retry(encode): video not rejected, ignored");
             return Ok(RetryOutcome::NotApplicable { video_id: id });
         }
-        let Some(mut m) = marker else {
+        let mut marker = marker;
+        let detail = match self
+            .requeue_rejected(env, cmd, cfg, &work, &mut marker, &command_id)
+            .await
+        {
+            Err(DecideError::Permanent(detail)) => format!("job.retry abgelehnt: {detail}"),
+            other => return other,
+        };
+        let rejected = self.command_reject(
+            env,
+            &cmd.video_id,
+            marker.as_ref(),
+            "work",
+            &video.original_name,
+            &detail,
+        )?;
+        if let Some(m) = marker.as_mut() {
+            m.retry_rejections.push(RetryRejection {
+                command_id,
+                rejected: Box::new(rejected.clone()),
+            });
+            m.save(&work).map_err(io_err(&work))?;
+        }
+        // Without a marker the envelope is not stored: the Core subscription (at most once)
+        // plus the processed-ID store cover redelivery.
+        self.emit.emit::<VideoRejectedV1>(&rejected).await?;
+        tracing::warn!(video_id = %id, %detail, "job.retry(encode) rejected permanently; video.rejected sent");
+        Ok(RetryOutcome::Rejected {
+            video_id: id,
+            detail,
+        })
+    }
+
+    /// Builds the `encode.requested` plan for a rejected video, stores it in the marker and sends
+    /// it. `Permanent` errors are turned into `video.rejected` by the caller.
+    async fn requeue_rejected(
+        &self,
+        env: &Envelope,
+        cmd: &JobRetryV1,
+        cfg: &DecideConfig,
+        work: &Path,
+        marker: &mut Option<IngestMarker>,
+        command_id: &str,
+    ) -> Result<RetryOutcome, DecideError> {
+        let id = cmd.video_id.0.to_string();
+        let Some(m) = marker.as_mut() else {
             tracing::warn!(video_id = %id, "job.retry(encode): no ingest marker under work/");
             return Err(invalid(format!("{id}: kein Arbeitsordner unter work/")));
         };
@@ -395,7 +544,7 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
             return Err(invalid(format!("{id}: Original fehlt in work/")));
         }
         let file = work.join(m.file_name());
-        let probe = self.probe_of(&mut m, &file).await?;
+        let probe = self.probe_of(m, &file).await?;
         let profile = match &cmd.profile {
             Some(p) => {
                 let name: &str = p;
@@ -424,11 +573,11 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         let encode = build_envelope(&encode_payload, &self.source, &EventContext::caused_by(env))?;
         m.last_event_id = Some(encode.id.to_string());
         m.retries.push(RetryPlan {
-            command_id,
+            command_id: command_id.to_owned(),
             profile: profile.clone(),
             encode: Box::new(encode.clone()),
         });
-        m.save(&work).map_err(io_err(&work))?;
+        m.save(work).map_err(io_err(work))?;
         self.emit
             .emit_to::<EncodeRequestedV1>(&profile, &encode)
             .await?;
@@ -436,6 +585,39 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
             video_id: id,
             profile,
         })
+    }
+
+    /// `vp.video.rejected` (`ENCODE_FAILED`, service analyzer) for a permanently refused command.
+    /// The reason code is an approximation (the cause lies before the encoder); `detail` says
+    /// what happened. `path` points at the marker's folder file, else at `work/<id>`.
+    fn command_reject(
+        &self,
+        env: &Envelope,
+        video_id: &VideoId,
+        m: Option<&IngestMarker>,
+        area: &str,
+        catalog_name: &str,
+        detail: &str,
+    ) -> Result<Envelope, DecideError> {
+        let id = video_id.0.to_string();
+        let path = match m {
+            Some(m) => format!("{area}/{}/{}", m.video_id, m.file_name()),
+            None => format!("{area}/{id}"),
+        };
+        let payload: VideoRejectedV1 = payload(json!({
+            "video_id": id,
+            "reason": RejectReason::EncodeFailed,
+            "detail": detail,
+            "service": ServiceName::Analyzer,
+            "original_name": m.map_or(catalog_name, |m| m.original_name.as_str()),
+            "inbox_relpath": m.and_then(|m| m.inbox_relpath.as_deref()),
+            "path": path,
+        }))?;
+        Ok(build_envelope(
+            &payload,
+            &self.source,
+            &EventContext::caused_by(env),
+        )?)
     }
 
     /// Bestandsvideo des Commands gegen das gespeicherte `duplicate_detected` prüfen.
@@ -608,6 +790,14 @@ fn query_error(e: &QueryError) -> DecideError {
     } else {
         DecideError::Permanent(e.to_string())
     }
+}
+
+fn reject_detail(e: &Envelope) -> String {
+    e.data
+        .get("detail")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 fn payload<M: Message>(value: serde_json::Value) -> Result<M, DecideError> {
