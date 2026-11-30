@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from . import bench, report
-from .indexes import TYPES
+from .indexes import ALIASES, resolve
 
 
 def _size(text: str) -> int:
@@ -15,7 +15,11 @@ def _size(text: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="bench_index", description=__doc__)
     p.add_argument("--sizes", default="5e6,10e6,20e6", help="frame counts, comma separated")
-    p.add_argument("--types", default="multihash,hash", help=f"any of {','.join(TYPES)}")
+    p.add_argument(
+        "--types",
+        default="multihash,hash",
+        help=f"aliases {','.join(ALIASES)} or specs like multihash:8x24, hash:20",
+    )
     p.add_argument("--queries", type=int, default=200)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--out", type=Path, required=True)
@@ -25,8 +29,11 @@ def main(argv: list[str] | None = None) -> int:
     sizes = [200_000] if args.smoke else [_size(s) for s in args.sizes.split(",")]
     queries = 20 if args.smoke else args.queries
     types = args.types.split(",")
-    if unknown := [t for t in types if t not in TYPES]:
-        p.error(f"unknown index type: {', '.join(unknown)}")
+    for kind in types:
+        try:
+            resolve(kind)
+        except ValueError as exc:
+            p.error(str(exc))
     cases = []
     with tempfile.TemporaryDirectory(prefix="bench-index-", dir=args.workdir) as tmp:
         for size in sizes:

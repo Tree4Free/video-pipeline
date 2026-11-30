@@ -203,6 +203,19 @@ Seite **Einstellungen** (API `PUT /api/v1/settings/{key}`); der **Verlauf** (API
 früheren Stand mit **Wiederherstellen** zurückzuholen (API `POST …/history/{revision}/restore`). Die Dienste übernehmen neue Werte per Event
 `vp.config.changed`. Die Schemas stehen unter [`schemas/config/`](../schemas/config).
 
+### 6.5 Matcher-Indextyp ändern
+
+Der Matcher hält die Frame-Hashes in einem FAISS-Index. Der Typ steht in `VP_MATCHER_INDEX`
+(Vorgabe `multihash:16x16`; Alternativen `hash:20` oder z. B. `multihash:8x24`). Das ist eine Deploy-
+Entscheidung, keine Einstellung zur Laufzeit; Hintergrund und Messwerte stehen in Design-Doc 5.4 und
+[`docs/measurements/index.md`](measurements/index.md).
+
+1. In `compose.yml` die Zeile `VP_MATCHER_INDEX` beim Matcher einkommentieren und in `vp.env` setzen.
+2. Matcher neu starten. Passt der gespeicherte Snapshot nicht zum Typ (oder ist er im alten Format v1), wird
+   er verworfen und der Index **vollständig aus `catalog.db` neu aufgebaut**; bis dahin meldet der Matcher
+   `degraded` und verarbeitet keine Videos. Der Snapshot im Verzeichnis `matcher/` unter `/state` wird
+   danach neu geschrieben. Ein ungültiger Wert für `VP_MATCHER_INDEX` bricht den Start ab.
+
 ## 7. Backup und Restore
 
 Vollständige Anleitung mit Protokoll des Restore-Tests: [`backup.md`](backup.md). Kurzfassung:

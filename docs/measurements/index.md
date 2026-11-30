@@ -54,6 +54,39 @@ Vergleich; nur für `multihash` gemessen.
 - **Empfehlung für #29:** `IndexBinaryHash` als Standard erwägen oder `multihash` mit weniger
   Teil-Hashes messen; Entscheidung mit den N95-Werten treffen.
 
+## Lauf mit Snapshot v2 und austauschbarem Index (#189)
+
+Umgebung wie oben (Cloud-Container, **nicht** der N95), 5 Mio. Frames, 100 Abfragen, Seed 1. Der
+Benchmark nutzt jetzt für alle Typen den echten `Matcher` mit `IndexSpec` (`--types multihash,hash,
+multihash:8x16,multihash:8x24`) und damit das echte Snapshot-Laden (Format v2: Verzeichnis mit `.npy`-
+Dateien, `codes.npy` blockweise zu je 1 Mio. Frames in den Index eingefügt). Die Typen `hash` und
+`multihash:*` laufen durch dieselbe Abfrage; „Volle Abfrage“ ist daher auch für `hash` gemessen.
+RSS in MB.
+
+| Typ | Aufbau [s] | RSS Aufbau (Spitze) | Snapshot | Laden [s] | RSS geladen (Spitze) | Spitze / geladen | Kandidatenstufe p50/p95/max [ms] | Volle Abfrage p50/p95/max [ms] | Treffer / Fehltreffer |
+|---|---|---|---|---|---|---|---|---|---|
+| multihash:16x16 (Standard) | 8,3 | 1457 (1523) | 206 | 7,3 | 1476 (1521) | 1,03 | 17,0 / 20,7 / 27,4 | 17,8 / 22,2 / 24,2 | 100 % / 0 % |
+| hash:20 | 2,6 | 671 (716) | 206 | 2,3 | 693 (738) | 1,06 | 0,3 / 0,4 / 7,0 | 1,0 / 2,2 / 4,3 | 100 % / 0 % |
+| multihash:8x16 | 4,5 | 877 (975) | 206 | 3,5 | 896 (941) | 1,05 | 6,8 / 8,4 / 16,2 | 7,5 / 10,2 / 12,7 | 100 % / 0 % |
+| multihash:8x24 | 19,4 | 2470 (2474) | 206 | 19,2 | 2495 (2540) | 1,02 | 0,6 / 0,7 / 7,1 | 1,0 / 2,5 / 4,0 | 100 % / 0 % |
+
+- **Spitze beim Laden:** höchstens 6 % über dem RSS danach (vorher ≈ 60 % bei `multihash` 16 × 16:
+  1230 → 1985 MB laut Tabelle oben). Das Kriterium aus #189 (≤ 10 %) ist im Cloud-Container erfüllt.
+  Eine erste Variante mit `mmap` lag bei 14 %, weil gemappte Seiten in `ru_maxrss` zählen; darum wird
+  blockweise gelesen.
+- **RSS insgesamt:** bei `hash:20` hier 693 MB statt 371 MB in der Messung oben; der Unterschied
+  dürfte von der eigenen Code-Ablage (`uint8[n, 32]`, 160 MB) und dem ID-Array kommen, das
+  `HashIndex` jetzt wie im Betrieb führt (vorher nur Index und `int32`-Labels); die Ursache ist nicht einzeln gemessen. Alle
+  Werte dieses Abschnitts sind unter denselben Bedingungen mit dem echten Matcher gemessen; die Werte
+  oben bleiben Vergleichsgrößen für die Kandidatenstufe allein.
+- **Snapshot-Größe:** 206 MB für alle Typen (Codes, IDs, Qualitäten); vorher 421 MB (`multihash`),
+  weil der FAISS-Index mit gespeichert wurde.
+- Der Index (Typ und Parameter) ist nicht mehr fest. **Welcher Typ Standard wird, entscheidet #29**
+  mit den N95-Werten und der Kalibrierung (#27); dieser Lauf ändert die Vorgabe nicht
+  (`multihash:16x16`) und zeigt nur, wie die Alternativen im Cloud-Container abschneiden. Auf echtem
+  Material kann die Trefferquote anders ausfallen als bei den synthetischen Daten.
+- Nicht gemessen: 10 und 20 Mio. Frames, Lauf unter Docker-Limit (`--memory=1536m`), N95.
+
 ## Offene Punkte
 
 - [ ] **Lauf auf dem N95** (Mensch, #29): `python -m bench_index` wie in der README, dazu mit

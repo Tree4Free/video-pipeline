@@ -7,7 +7,7 @@ import pytest
 from hash_service.matcher import Thresholds
 
 from bench_index import synth
-from bench_index.indexes import HashIndex, MultiHashIndex
+from bench_index.indexes import MatcherIndex, resolve
 
 T = Thresholds()
 
@@ -21,9 +21,10 @@ def _fill(index, n_videos: int = 12):
     return rng, videos
 
 
-@pytest.mark.parametrize("make", [MultiHashIndex, lambda: HashIndex(16)], ids=["multihash", "hash"])
-def test_finds_own_disturbed_copy_and_roundtrip(make, tmp_path: Path) -> None:
-    index = make()
+@pytest.mark.parametrize("kind", ["multihash", "hash", "multihash:8x24", "hash:16"])
+def test_finds_own_disturbed_copy_and_roundtrip(kind: str, tmp_path: Path) -> None:
+    spec = resolve(kind)
+    index = MatcherIndex(spec)
     rng, videos = _fill(index)
     copies = {vid: synth.perturb(rng, *videos[vid]) for vid in (2, 7)}
     for vid, (codes, q) in copies.items():
@@ -33,19 +34,20 @@ def test_finds_own_disturbed_copy_and_roundtrip(make, tmp_path: Path) -> None:
 
     before = {vid: index.candidates(*copies[vid], T) for vid in copies}
     index.save(tmp_path / "snap")
-    loaded = type(index).load(tmp_path / "snap")
+    loaded = MatcherIndex.load(tmp_path / "snap", spec)
     assert {vid: loaded.candidates(*copies[vid], T) for vid in copies} == before
 
 
-def test_multihash_full_query_matches() -> None:
-    index = MultiHashIndex()
+@pytest.mark.parametrize("kind", ["multihash", "hash"])
+def test_full_query_matches(kind: str) -> None:
+    index = MatcherIndex(resolve(kind))
     rng, videos = _fill(index)
     codes, q = synth.perturb(rng, *videos[3])
     assert 3 in index.full_query(codes, q, T)
 
 
-def test_multihash_add_video_uses_add_arrays(monkeypatch: pytest.MonkeyPatch) -> None:
-    index = MultiHashIndex()
+def test_add_video_uses_add_arrays(monkeypatch: pytest.MonkeyPatch) -> None:
+    index = MatcherIndex(resolve("hash"))
     calls = []
     real = index.matcher.add_arrays
 
@@ -61,3 +63,10 @@ def test_multihash_add_video_uses_add_arrays(monkeypatch: pytest.MonkeyPatch) ->
     index.add_video(1, codes, q)
     assert len(calls) == 1
     assert index.matcher.total_frames == 50
+
+
+def test_resolve_aliases_and_invalid() -> None:
+    assert str(resolve("multihash")) == "multihash:16x16"
+    assert str(resolve("hash")) == "hash:20"
+    with pytest.raises(ValueError):
+        resolve("nonsense")
