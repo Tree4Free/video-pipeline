@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { sortRuleLabel } from '$lib/labels';
+  import { sortRuleLabel } from '#lib/labels';
   import { issuesFrom, testSortRules, toolErrorMessage, type SortTestResult } from '../api';
   import type { Issue } from '../validate';
   import type { ToolsContext } from './types';

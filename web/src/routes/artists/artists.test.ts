@@ -7,8 +7,8 @@ import { resetMockArtists } from '../../mocks/artists';
 import { resetMockSession } from '../../mocks/handlers';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/api/client', async (orig) => {
-  const m = await orig<typeof import('$lib/api/client')>();
+vi.mock('#lib/api/client', async (orig) => {
+  const m = await orig<typeof import('#lib/api/client')>();
   return {
     ...m,
     api: m.createApi({

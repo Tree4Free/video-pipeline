@@ -9,8 +9,8 @@ import { resetMockSession } from '../../mocks/handlers';
 const h = vi.hoisted(() => ({ handler: null as null | ((m: unknown) => void) }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/api/client', async (orig) => {
-  const m = await orig<typeof import('$lib/api/client')>();
+vi.mock('#lib/api/client', async (orig) => {
+  const m = await orig<typeof import('#lib/api/client')>();
   return {
     ...m,
     api: m.createApi({
@@ -19,7 +19,7 @@ vi.mock('$lib/api/client', async (orig) => {
     })
   };
 });
-vi.mock('$lib/live', () => ({
+vi.mock('#lib/live', () => ({
   live: {
     status: 'open',
     subscribe: (_s: unknown, handler: (m: unknown) => void) => {

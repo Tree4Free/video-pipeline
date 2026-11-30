@@ -1,5 +1,5 @@
-import type { Schemas } from '$lib/api';
-import type { FilterSpec } from '$lib/url-state';
+import type { Schemas } from '#lib/api';
+import type { FilterSpec } from '#lib/url-state';
 
 export const VIDEO_STATUSES: Schemas['VideoStatus'][] = [
   'DISCOVERED',
@@ -107,5 +107,5 @@ export function toApiQuery(f: VideoFilters) {
     else if (k === 'created_to') set(k, f[k] && `${f[k]}T23:59:59Z`);
     else set(k, f[k]);
   }
-  return q as NonNullable<import('$lib/api/schema').paths['/videos']['get']['parameters']['query']>;
+  return q as NonNullable<import('#lib/api/schema').paths['/videos']['get']['parameters']['query']>;
 }

@@ -1,5 +1,5 @@
-import { api, ApiError, idempotencyHeaders, unwrap } from '$lib/api';
-import type { Schemas } from '$lib/api';
+import { api, ApiError, idempotencyHeaders, unwrap } from '#lib/api';
+import type { Schemas } from '#lib/api';
 
 export type Artist = Schemas['Artist'];
 export type UnsortedItem = Schemas['UnsortedItem'];

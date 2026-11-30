@@ -1,7 +1,7 @@
-import { api, ApiError, idempotencyHeaders, unwrap } from '$lib/api';
-import type { EncodeProgress, EventEnvelope, Schemas } from '$lib/api';
-import type { DeliveredMessage } from '$lib/live';
-import { byTime } from '$lib/events/causality';
+import { api, ApiError, idempotencyHeaders, unwrap } from '#lib/api';
+import type { EncodeProgress, EventEnvelope, Schemas } from '#lib/api';
+import type { DeliveredMessage } from '#lib/live';
+import { byTime } from '#lib/events/causality';
 
 export const EVENT_PAGE_SIZE = 500;
 export const EVENT_CAP = 2000;

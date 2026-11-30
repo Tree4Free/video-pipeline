@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  import type { Schemas } from '$lib/api';
+  import type { Schemas } from '#lib/api';
 
   export type PickerResult =
     { kind: 'existing'; artist: Schemas['Artist'] } | { kind: 'new'; name: string };
@@ -7,7 +7,7 @@
 
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { searchArtists } from '$lib/artists/api';
+  import { searchArtists } from '#lib/artists/api';
 
   interface Props {
     label?: string;

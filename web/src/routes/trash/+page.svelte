@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, ApiError, idempotencyHeaders, unwrap } from '$lib/api';
-  import type { Schemas } from '$lib/api';
-  import { live } from '$lib/live';
-  import { formatBytes, formatRelative } from '$lib/format';
-  import { trashKindLabel } from '$lib/labels';
-  import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+  import { api, ApiError, idempotencyHeaders, unwrap } from '#lib/api';
+  import type { Schemas } from '#lib/api';
+  import { live } from '#lib/live';
+  import { formatBytes, formatRelative } from '#lib/format';
+  import { trashKindLabel } from '#lib/labels';
+  import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 
   type Entry = Schemas['TrashEntry'];
   type Summary = Schemas['TrashSummary'];

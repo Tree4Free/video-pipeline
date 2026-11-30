@@ -1,17 +1,17 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { live } from '$lib/live';
-  import { formatNumber, formatRelative } from '$lib/format';
+  import { live } from '#lib/live';
+  import { formatNumber, formatRelative } from '#lib/format';
   import {
     forecast,
     PrerunState,
     toImportRequest,
     type CandidateRow,
     type RowAction
-  } from '$lib/artists/prerun.svelte';
-  import ArtistPicker, { type PickerResult } from '$lib/components/ArtistPicker.svelte';
-  import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-  import StatTile from '$lib/components/StatTile.svelte';
+  } from '#lib/artists/prerun.svelte';
+  import ArtistPicker, { type PickerResult } from '#lib/components/ArtistPicker.svelte';
+  import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import StatTile from '#lib/components/StatTile.svelte';
 
   const PAGE = 100;
   const ACTIONS: [RowAction, string][] = [

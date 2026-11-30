@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { server } from '../../../mocks/node';
 import { resetMockSession } from '../../../mocks/handlers';
 
-vi.mock('$lib/api/client', async (orig) => {
-  const m = await orig<typeof import('$lib/api/client')>();
+vi.mock('#lib/api/client', async (orig) => {
+  const m = await orig<typeof import('#lib/api/client')>();
   return {
     ...m,
     api: m.createApi({

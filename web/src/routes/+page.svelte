@@ -1,16 +1,16 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { live } from '$lib/live';
-  import { DashboardState, type DashboardWindow } from '$lib/dashboard/state.svelte';
+  import { live } from '#lib/live';
+  import { DashboardState, type DashboardWindow } from '#lib/dashboard/state.svelte';
   import {
     formatBytes,
     formatDuration,
     formatNumber,
     formatPercent01,
     formatRelative
-  } from '$lib/format';
-  import ProgressBar from '$lib/components/ProgressBar.svelte';
-  import StatTile from '$lib/components/StatTile.svelte';
+  } from '#lib/format';
+  import ProgressBar from '#lib/components/ProgressBar.svelte';
+  import StatTile from '#lib/components/StatTile.svelte';
 
   const view = new DashboardState();
   let now = $state(Date.now());

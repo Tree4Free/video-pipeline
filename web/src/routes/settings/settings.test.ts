@@ -13,8 +13,8 @@ vi.mock('$app/navigation', () => ({
   goto: vi.fn(),
   beforeNavigate: (cb: (nav: { cancel: () => void }) => void) => navCallbacks.push(cb)
 }));
-vi.mock('$lib/api/client', async (orig) => {
-  const m = await orig<typeof import('$lib/api/client')>();
+vi.mock('#lib/api/client', async (orig) => {
+  const m = await orig<typeof import('#lib/api/client')>();
   return {
     ...m,
     api: m.createApi({
@@ -24,7 +24,7 @@ vi.mock('$lib/api/client', async (orig) => {
   };
 });
 
-import SettingsEditor from '$lib/settings/SettingsEditor.svelte';
+import SettingsEditor from '#lib/settings/SettingsEditor.svelte';
 import KeyPage from './[key]/+page.svelte';
 
 interface Seen {

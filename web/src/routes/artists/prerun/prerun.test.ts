@@ -7,9 +7,9 @@ import { resetMockArtists } from '../../../mocks/artists';
 import { resetMockSession } from '../../../mocks/handlers';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/live', () => ({ live: { subscribe: vi.fn(() => () => {}) } }));
-vi.mock('$lib/api/client', async (orig) => {
-  const m = await orig<typeof import('$lib/api/client')>();
+vi.mock('#lib/live', () => ({ live: { subscribe: vi.fn(() => () => {}) } }));
+vi.mock('#lib/api/client', async (orig) => {
+  const m = await orig<typeof import('#lib/api/client')>();
   return {
     ...m,
     api: m.createApi({
@@ -20,7 +20,7 @@ vi.mock('$lib/api/client', async (orig) => {
 });
 
 import Prerun from './+page.svelte';
-import { POLL_MS } from '$lib/artists/prerun.svelte';
+import { POLL_MS } from '#lib/artists/prerun.svelte';
 
 const API = '/api/v1/artists';
 const problem = (status: number, detail: string) =>

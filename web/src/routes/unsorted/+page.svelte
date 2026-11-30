@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { api, unwrap } from '$lib/api';
-  import { live } from '$lib/live';
+  import { api, unwrap } from '#lib/api';
+  import { live } from '#lib/live';
   import {
     assignUnsorted,
     confirmSuggestions,
     type SuggestionGroup,
     type UnsortedItem
-  } from '$lib/artists/api';
-  import type { PickerResult } from '$lib/components/ArtistPicker.svelte';
+  } from '#lib/artists/api';
+  import type { PickerResult } from '#lib/components/ArtistPicker.svelte';
   import UnsortedRow from './UnsortedRow.svelte';
 
   /** Without a `sort.completed` event the lists are reloaded after this delay. */

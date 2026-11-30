@@ -41,7 +41,7 @@ export function defaultFilters<T>(spec: FilterSpec<T>): T {
   return out as T;
 }
 
-function parseField(f: FieldSpec, params: URLSearchParams, key: string): unknown {
+function parseField(f: FieldSpec, params: ReadableParams, key: string): unknown {
   const all = params.getAll(key);
   const first = all[0];
   switch (f.type) {
@@ -69,9 +69,15 @@ function parseField(f: FieldSpec, params: URLSearchParams, key: string): unknown
   }
 }
 
+/** Read-only subset shared by `URLSearchParams` and SvelteKit's `ReadonlyURLSearchParams`. */
+type ReadableParams = Pick<URLSearchParams, 'getAll'>;
+
 /** Invalid or unknown values are ignored and fall back to the empty value. */
-export function parseFilters<T>(url: URL | URLSearchParams, spec: FilterSpec<T>): T {
-  const params = url instanceof URL ? url.searchParams : url;
+export function parseFilters<T>(
+  url: { searchParams: ReadableParams } | ReadableParams,
+  spec: FilterSpec<T>
+): T {
+  const params = 'searchParams' in url ? url.searchParams : url;
   const out: Record<string, unknown> = {};
   for (const [k, f] of Object.entries<FieldSpec>(spec as Record<string, FieldSpec>)) {
     out[k] = parseField(f, params, k);

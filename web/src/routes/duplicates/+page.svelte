@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, unwrap } from '$lib/api';
-  import type { Schemas } from '$lib/api';
-  import { formatPercent100, formatRelative } from '$lib/format';
-  import { matchTypeLabel, statusLabel } from '$lib/duplicates/labels';
+  import { api, unwrap } from '#lib/api';
+  import type { Schemas } from '#lib/api';
+  import { formatPercent100, formatRelative } from '#lib/format';
+  import { matchTypeLabel, statusLabel } from '#lib/duplicates/labels';
 
   type Summary = Schemas['DuplicateSummary'];
 

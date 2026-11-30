@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { formatPercent100 } from '$lib/format';
+  import { formatPercent100 } from '#lib/format';
 
   let { value, label }: { value: number; label?: string } = $props();
   const clamped = $derived(Math.min(100, Math.max(0, value)));

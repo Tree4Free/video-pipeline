@@ -1,9 +1,9 @@
 <script lang="ts">
   import '../app.css';
   import { page } from '$app/state';
-  import { areas } from '$lib/nav';
-  import { session, logout } from '$lib/session.svelte';
-  import { live } from '$lib/live';
+  import { areas } from '#lib/nav';
+  import { session, logout } from '#lib/session.svelte';
+  import { live } from '#lib/live';
 
   let { children } = $props();
 

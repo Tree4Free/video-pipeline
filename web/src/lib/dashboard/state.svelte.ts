@@ -1,5 +1,5 @@
-import { api, unwrap } from '$lib/api';
-import type { EncodeProgress, EventEnvelope, Schemas } from '$lib/api';
+import { api, unwrap } from '#lib/api';
+import type { EncodeProgress, EventEnvelope, Schemas } from '#lib/api';
 
 export type Dashboard = Schemas['Dashboard'];
 export type DashboardWindow = '1h' | '24h' | '7d' | '30d';

@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { EventEnvelope } from '$lib/api';
-  import { ancestors, buildTree, descendants, flatten } from '$lib/events/causality';
+  import type { EventEnvelope } from '#lib/api';
+  import { ancestors, buildTree, descendants, flatten } from '#lib/events/causality';
   import EventRow, { type Highlight } from './EventRow.svelte';
 
   let { events, truncated = false }: { events: EventEnvelope[]; truncated?: boolean } = $props();

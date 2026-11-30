@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { formatRelative } from '$lib/format';
-  import { errorMessage, listSettings, type ConfigEntry } from '$lib/settings/api';
-  import { CONFIG_DEFS } from '$lib/settings/schemas';
+  import { formatRelative } from '#lib/format';
+  import { errorMessage, listSettings, type ConfigEntry } from '#lib/settings/api';
+  import { CONFIG_DEFS } from '#lib/settings/schemas';
 
   let entries: ConfigEntry[] = $state([]);
   let loaded = $state(false);

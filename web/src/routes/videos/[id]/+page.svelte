@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { live } from '$lib/live';
-  import { VideoDetailState, isCancellable, REASON_MAX } from '$lib/videos/detail.svelte';
-  import { SEARCH_KEY } from '$lib/videos/filters';
-  import { formatBytes, formatDuration, formatNumber, formatRelative } from '$lib/format';
-  import EventTimeline from '$lib/components/EventTimeline.svelte';
-  import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-  import ProgressBar from '$lib/components/ProgressBar.svelte';
-  import type { Schemas } from '$lib/api';
+  import { live } from '#lib/live';
+  import { VideoDetailState, isCancellable, REASON_MAX } from '#lib/videos/detail.svelte';
+  import { SEARCH_KEY } from '#lib/videos/filters';
+  import { formatBytes, formatDuration, formatNumber, formatRelative } from '#lib/format';
+  import EventTimeline from '#lib/components/EventTimeline.svelte';
+  import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import ProgressBar from '#lib/components/ProgressBar.svelte';
+  import type { Schemas } from '#lib/api';
 
   let { data }: { data: { id: string } } = $props();
 

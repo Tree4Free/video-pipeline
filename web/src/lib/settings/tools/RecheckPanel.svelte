@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { formatPercent100 } from '$lib/format';
-  import { recheckChangeLabel } from '$lib/labels';
-  import { matchTypeLabel } from '$lib/duplicates/labels';
+  import { formatPercent100 } from '#lib/format';
+  import { recheckChangeLabel } from '#lib/labels';
+  import { matchTypeLabel } from '#lib/duplicates/labels';
   import {
     issuesFrom,
     recheckDuplicates,

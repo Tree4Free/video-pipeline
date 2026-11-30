@@ -1,6 +1,6 @@
 import { SvelteSet } from 'svelte/reactivity';
-import { api, idempotencyHeaders, unwrap } from '$lib/api';
-import type { ServiceInstance } from '$lib/api';
+import { api, idempotencyHeaders, unwrap } from '#lib/api';
+import type { ServiceInstance } from '#lib/api';
 
 export function sortInstances(list: ServiceInstance[]): ServiceInstance[] {
   return [...list].sort(

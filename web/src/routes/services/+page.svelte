@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { live } from '$lib/live';
-  import { ServicesState } from '$lib/services/state.svelte';
-  import { formatRelative } from '$lib/format';
-  import StatusBadge from '$lib/components/StatusBadge.svelte';
+  import { live } from '#lib/live';
+  import { ServicesState } from '#lib/services/state.svelte';
+  import { formatRelative } from '#lib/format';
+  import StatusBadge from '#lib/components/StatusBadge.svelte';
 
   const view = new ServicesState();
   let now = $state(Date.now());

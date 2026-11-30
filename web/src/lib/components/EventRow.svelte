@@ -4,9 +4,9 @@
 
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import type { EventEnvelope } from '$lib/api';
-  import { formatRelative } from '$lib/format';
-  import { summarizeData } from '$lib/events/causality';
+  import type { EventEnvelope } from '#lib/api';
+  import { formatRelative } from '#lib/format';
+  import { summarizeData } from '#lib/events/causality';
 
   let {
     event,

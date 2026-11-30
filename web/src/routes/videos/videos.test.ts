@@ -16,8 +16,8 @@ vi.mock('$app/state', () => ({
     }
   }
 }));
-vi.mock('$lib/api/client', async (orig) => {
-  const m = await orig<typeof import('$lib/api/client')>();
+vi.mock('#lib/api/client', async (orig) => {
+  const m = await orig<typeof import('#lib/api/client')>();
   return {
     ...m,
     api: m.createApi({
@@ -83,11 +83,7 @@ describe('videos page', () => {
     await screen.findByRole('link', { name: 'Unbekannt - Clip.avi' });
     await user.click(screen.getByRole('checkbox', { name: 'HASHED' }));
     await waitFor(() =>
-      expect(h.goto).toHaveBeenCalledWith('/videos?status=HASHED', {
-        replaceState: true,
-        keepFocus: true,
-        noScroll: true
-      })
+      expect(h.goto).toHaveBeenCalledWith('/videos?status=HASHED', { replace: true, reset: false })
     );
     await waitFor(() =>
       expect(lastVideoRequest().searchParams.getAll('status')).toEqual(['HASHED'])

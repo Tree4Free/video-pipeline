@@ -1,19 +1,19 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { page } from '$app/state';
-  import { api, unwrap, ApiError } from '$lib/api';
-  import type { Schemas } from '$lib/api';
-  import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-  import { formatBytes, formatDuration, formatPercent100, formatRelative } from '$lib/format';
-  import { ACTIONS, ACTION_ORDER, resolveDuplicate } from '$lib/duplicates/actions';
-  import type { DuplicateAction } from '$lib/duplicates/actions';
+  import { api, unwrap, ApiError } from '#lib/api';
+  import type { Schemas } from '#lib/api';
+  import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import { formatBytes, formatDuration, formatPercent100, formatRelative } from '#lib/format';
+  import { ACTIONS, ACTION_ORDER, resolveDuplicate } from '#lib/duplicates/actions';
+  import type { DuplicateAction } from '#lib/duplicates/actions';
   import {
     criterionLabel,
     formatCriterionValue,
     matchTypeLabel,
     statusLabel,
     thresholdLabel
-  } from '$lib/duplicates/labels';
+  } from '#lib/duplicates/labels';
 
   const id = $derived(Number(page.params.id));
   let detail: Schemas['DuplicateDetail'] | null = $state(null);

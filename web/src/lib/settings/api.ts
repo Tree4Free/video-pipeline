@@ -1,5 +1,5 @@
-import { api, ApiError } from '$lib/api';
-import type { Schemas } from '$lib/api';
+import { api, ApiError } from '#lib/api';
+import type { Schemas } from '#lib/api';
 import type { Issue } from './validate';
 
 export type ConfigEntry = Schemas['ConfigEntry'];

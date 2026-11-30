@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { server } from '../../mocks/node';
 import { resetMockSession } from '../../mocks/handlers';
 import * as d from '../../mocks/data';
-import type { EventEnvelope } from '$lib/api';
+import type { EventEnvelope } from '#lib/api';
 import { DashboardState, RELOAD_DEBOUNCE_MS, removeEncode, upsertEncode } from './state.svelte';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/api/client', async (orig) => {
-  const m = await orig<typeof import('$lib/api/client')>();
+vi.mock('#lib/api/client', async (orig) => {
+  const m = await orig<typeof import('#lib/api/client')>();
   // Resolve fetch at call time so MSW can intercept it; jsdom needs an absolute base URL.
   return {
     ...m,

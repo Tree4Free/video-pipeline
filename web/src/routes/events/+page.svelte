@@ -2,16 +2,16 @@
   import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { api, ApiError, unwrap } from '$lib/api';
-  import type { Schemas } from '$lib/api';
-  import { live } from '$lib/live';
+  import { api, ApiError, unwrap } from '#lib/api';
+  import type { Schemas } from '#lib/api';
+  import { live } from '#lib/live';
   import {
     countActive,
     fromLocalInput,
     parseFilters,
     toLocalInput,
     toSearch
-  } from '$lib/url-state';
+  } from '#lib/url-state';
   import {
     EVENT_FILTER_SPEC as SPEC,
     ORDERS,
@@ -20,10 +20,10 @@
     matchesFilters,
     videoIdOf,
     type EventFilters
-  } from '$lib/events/filters';
-  import { EventLog } from '$lib/events/log.svelte';
-  import { EVENT_TYPES } from '$lib/events/types.gen';
-  import EventRow from '$lib/components/EventRow.svelte';
+  } from '#lib/events/filters';
+  import { EventLog } from '#lib/events/log.svelte';
+  import { EVENT_TYPES } from '#lib/events/types.gen';
+  import EventRow from '#lib/components/EventRow.svelte';
 
   const list = new EventLog();
   let buffer: Schemas['EventEnvelope'][] = $state([]); // live events not yet shown
@@ -72,7 +72,7 @@
     const s = search();
     untrack(() => {
       if (s !== page.url.search) {
-        void goto(page.url.pathname + s, { replaceState: true, keepFocus: true, noScroll: true });
+        void goto(page.url.pathname + s, { replace: true, reset: false });
       }
     });
   });

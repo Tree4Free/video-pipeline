@@ -1,5 +1,5 @@
 import { redirect } from '@sveltejs/kit';
-import { loadSession } from '$lib/session.svelte';
+import { loadSession } from '#lib/session.svelte';
 import type { LayoutLoad } from './$types';
 
 // Reine SPA: statischer Export, Auslieferung durch den Catalog.

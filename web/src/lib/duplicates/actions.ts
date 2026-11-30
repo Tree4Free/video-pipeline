@@ -1,5 +1,5 @@
-import { api, idempotencyHeaders, unwrap } from '$lib/api';
-import type { Schemas } from '$lib/api';
+import { api, idempotencyHeaders, unwrap } from '#lib/api';
+import type { Schemas } from '#lib/api';
 
 export type DuplicateAction = Schemas['DuplicateAction'];
 
