@@ -75,12 +75,7 @@ impl Fx {
     }
 
     fn up_to_hashed(&mut self) {
-        for t in [
-            "video.ingested",
-            "video.probed",
-            "hash.requested",
-            "video.hashed",
-        ] {
+        for t in ["video.ingested", "video.probed", "video.hashed"] {
             self.put(t);
         }
     }
@@ -218,6 +213,54 @@ fn projects_video_hashed() {
     assert_eq!(fx.status(VID), S::Hashed);
     let id = fx.video(VID).id;
     assert_eq!(frames::count_for_video(&fx.conn, id).unwrap(), 3);
+}
+
+#[test]
+fn hashed_without_hash_requested() {
+    // Operation: hash.requested lives in VP_HASH and never reaches the catalog.
+    let mut fx = Fx::new();
+    fx.up_to_hashed();
+    assert_eq!(fx.status(VID), S::Hashed);
+    let v = fx.video(VID);
+    assert_eq!(v.warnings, None);
+    assert_eq!(frames::count_for_video(&fx.conn, v.id).unwrap(), 3);
+}
+
+#[test]
+fn chunked_hashes_complete_from_probed() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.put("video.probed");
+    let id = fx.video(VID).id;
+    let frame = |n: i64| {
+        json!({"frame_number": n, "timestamp_s": n as f64, "quality": 90,
+        "pdq_hash": "0f".repeat(32)})
+    };
+    fx.send("video.hashed", |d| {
+        d["frames"] = json!([frame(0), frame(1)]);
+        d["chunk"] = json!({"index": 0, "count": 2});
+    });
+    assert_eq!(fx.status(VID), S::Probed);
+    assert_eq!(frames::count_for_video(&fx.conn, id).unwrap(), 2);
+    fx.send("video.hashed", |d| {
+        d["frames"] = json!([frame(2)]);
+        d["chunk"] = json!({"index": 1, "count": 2});
+    });
+    assert_eq!(fx.status(VID), S::Hashed);
+    assert_eq!(frames::count_for_video(&fx.conn, id).unwrap(), 3);
+    assert_eq!(fx.video(VID).warnings, None);
+}
+
+#[test]
+fn hashed_from_ingested_still_warns() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.put("video.hashed");
+    let v = fx.video(VID);
+    assert_eq!(v.status, S::Ingested);
+    let w: Value = serde_json::from_str(v.warnings.as_deref().unwrap()).unwrap();
+    assert_eq!(w[0]["kind"], "invalid_transition");
+    assert_eq!(frames::count_for_video(&fx.conn, v.id).unwrap(), 0);
 }
 
 #[test]
@@ -663,6 +706,12 @@ fn stalled_fixture(status: S, last_event: &str) -> (Fx, videos::Video) {
     (fx, v)
 }
 
+fn cfg_ignoring(states: &[&str]) -> CatalogConfig {
+    serde_json::from_value(json!({"stuck_jobs": {"default_timeout_s": 3600,
+        "ignored_states": states}}))
+    .unwrap()
+}
+
 #[test]
 fn stalled_query() {
     let now: DateTime<Utc> = "2026-11-25T12:00:00Z".parse().unwrap();
@@ -678,8 +727,23 @@ fn stalled_query() {
         assert_eq!(page.items.len() as u64, n);
         a
     };
-    assert!(check(S::Probed, 3601, &policy));
-    assert!(!check(S::Probed, 3599, &policy));
+    // PROBED stands in for HASH_QUEUED, which is ignored by default.
+    assert!(!check(S::Probed, 10_000_000, &policy));
+    assert!(check(
+        S::HashQueued,
+        3601,
+        &StuckPolicy::from_config(&cfg_ignoring(&[]))
+    ));
+    assert!(check(
+        S::Probed,
+        3601,
+        &StuckPolicy::from_config(&cfg_ignoring(&[]))
+    ));
+    assert!(!check(
+        S::Probed,
+        3599,
+        &StuckPolicy::from_config(&cfg_ignoring(&[]))
+    ));
     assert!(!check(S::Encoding, 86_000, &policy));
     assert!(check(S::Encoding, 86_401, &policy));
     assert!(!check(S::EncodeQueued, 10_000_000, &policy));
@@ -697,6 +761,23 @@ fn stalled_query() {
     assert!(check(S::Hashed, 11, &custom));
     assert!(check(S::HashQueued, 61, &custom));
     assert!(!check(S::HashQueued, 59, &custom));
+    // PROBED inherits HASH_QUEUED timeouts; an own PROBED value wins.
+    let inherit: CatalogConfig = serde_json::from_value(json!({
+        "stuck_jobs": {"default_timeout_s": 1000, "ignored_states": [],
+                       "state_timeouts_s": {"HASH_QUEUED": 10}}
+    }))
+    .unwrap();
+    let inherit = StuckPolicy::from_config(&inherit);
+    assert!(check(S::Probed, 11, &inherit));
+    assert!(!check(S::Probed, 9, &inherit));
+    let own: CatalogConfig = serde_json::from_value(json!({
+        "stuck_jobs": {"default_timeout_s": 1000, "ignored_states": [],
+                       "state_timeouts_s": {"HASH_QUEUED": 10, "PROBED": 500}}
+    }))
+    .unwrap();
+    let own = StuckPolicy::from_config(&own);
+    assert!(!check(S::Probed, 100, &own));
+    assert!(check(S::Probed, 501, &own));
     // Frisches Event in einem Zwischenzustand
     assert!(!check(S::Verified, 1, &policy));
 }

@@ -239,7 +239,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.config.changed` | Event | Catalog | alle |
 | `vp.service.heartbeat` | Event (nicht persistent) | alle | Catalog, UI |
 
-- `*.progress` und `heartbeat` laufen über einfaches NATS ohne Persistenz, damit das Event-Log nicht überläuft. Die Work-Queues liegen in eigenen Streams (`VP_HASH` für `vp.hash.requested`, `VP_ENCODE` für `vp.encode.requested.>`), alle anderen Subjects im JetStream-Stream `VP_EVENTS`.
+- `*.progress` und `heartbeat` laufen über einfaches NATS ohne Persistenz, damit das Event-Log nicht überläuft. Die Work-Queues liegen in eigenen Streams (`VP_HASH` für `vp.hash.requested`, `VP_ENCODE` für `vp.encode.requested.>`), alle anderen Subjects im JetStream-Stream `VP_EVENTS`. Der Catalog liest `VP_HASH`/`VP_ENCODE` nicht (ein weiterer Consumer würde Jobs verbrauchen); Aufträge kennt er nur über die Folge-Events.
 - **Schemas:** Je Subject ein Payload-Schema unter `schemas/events/` bzw. `schemas/commands/`, Zuordnung und Streams in `schemas/catalog.json`, Übersicht in `schemas/README.md`. `type` im Umschlag ist das Subject ohne `vp.` und ohne Profil-Suffix (`encode.requested`).
 - **Video-ID:** eine ULID, die der Analyzer beim Ingest vergibt – auch für Dateien, die schon vor dem Ingest abgewiesen werden. Sie ist `correlation_id` aller Events des Videos und Ordnername in `work/`, `staging/`, `duplicates/`, `rejected/` und `trash/`. Die INTEGER-ID der DB (8.2) erscheint nicht in Events; die Zuordnung läuft über `videos.correlation_id`.
 - **Inhalte, die sich aus dem Ablauf ergeben:**
@@ -824,6 +824,7 @@ DISCOVERED → INGESTED → PROBED → HASH_QUEUED → HASHED ─┬─→ ENCOD
 ```
 
 - Der Catalog leitet den Status ausschließlich aus Events ab.
+- **`HASH_QUEUED` im Betrieb:** `vp.hash.requested` liegt in `VP_HASH` und erreicht den Catalog nicht. `HASH_QUEUED` wird daher nicht erreicht; `vp.video.hashed` führt aus `PROBED` (bzw. `HASH_QUEUED`) nach `HASHED`. Der Analyzer sendet `hash.requested` unmittelbar nach `video.probed`, deshalb bedeutet `PROBED` im Betrieb „in der Hash-Queue“; für die Hängend-Erkennung übernimmt `PROBED` die Einstellungen von `HASH_QUEUED`. Der Encode-Pfad (`ENCODE_QUEUED`) hat dasselbe Problem: #245.
 - **Hängende Jobs:** Steht ein Video länger als eine einstellbare Zeit ohne Event in einem Zwischenzustand, markiert die UI es; ein Klick löst `vp.job.retry` aus.
 - **Abgewiesene Encodes wiederholen:** `vp.job.retry` mit `stage: encode` für ein `REJECTED`-Video (Reject des Encoders) beantwortet der Analyzer: Er sendet `vp.encode.requested.<profil>` neu (optional mit `profile` aus dem Command), der Catalog setzt das Video auf `ENCODE_QUEUED` und die offenen Rejects auf `RETRIED`. Der Encoder bleibt zustandslos; laufende Jobs bricht er wie bisher ab (Neuzustellung).
 - **Neustart:** Services setzen über ihre dauerhaften JetStream-Consumer dort fort, wo sie aufgehört haben. Jeder Schritt ist idempotent; Arbeitsdateien werden bei Wiederholung verworfen und neu erzeugt.
