@@ -1,5 +1,22 @@
 # TrueNAS-Scale: Custom App (Compose)
 
+## Schnellstart: eine Datei, zwei Ordner
+
+[`custom-app.yml`](custom-app.yml) enthält alle Dienste samt Einstellungen und der NATS-Konfiguration. Sie brauchen weder `vp.env` noch weitere Dateien aus dem Repository.
+
+1. Zwei Datasets anlegen (**keine Unter-Datasets** darunter): `<pool>/videos` (die Videos, `recordsize` 1M) und `<pool>/apps/vp` (Datenbank, NATS-Daten, Index; `recordsize` 16K).
+2. Die Datei `custom-app.yml` öffnen und per Suchen & Ersetzen anpassen (die Liste steht am Anfang der Datei):
+   `/mnt/tank/videos`, `/mnt/tank/apps/vp`, die LAN-IP `192.168.1.10`, die `CHANGE-ME-…`-Passwörter, den Hash des Web-UI-Passworts und die GID der Gruppe `render`.
+3. *Apps → Discover Apps → Custom App → Install via YAML*, Inhalt einfügen, installieren. Der Dienst `storage-init` legt alle Unterordner an und setzt die Rechte (UID/GID 568).
+4. Web-UI-Build (`web/dist`) nach `apps/vp/web` kopieren: noch nicht im Catalog-Image enthalten.
+5. Prüfen: UI unter `http://<LAN-IP>:8080`, NATS für den Mac unter `nats://<LAN-IP>:4222` (Benutzer `encoder`, Passwort aus `x-secrets`).
+
+Die Datei ist **generiert** (`python3 deploy/truenas/gen_custom_app.py` aus `custom-app.template.yml`, `deploy/nats/nats.conf` und `init-storage.sh`); ein Test prüft, dass sie aktuell ist. Ohne TLS: Passwörter gehen im LAN im Klartext über die Leitung, NATS ist nur an die LAN-IP gebunden (Zugriff von außen nur über VPN, Design-Doc 11.1). Für TLS und die übrigen Details der klassischen Variante weiter unten lesen.
+
+---
+
+# Klassische Variante: `compose.yml` mit `vp.env` und TLS
+
 Betrieb der Pipeline auf dem NAS (Design-Doc 11.1, 3.2, 3.3). Enthalten:
 
 | Datei | Zweck |

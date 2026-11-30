@@ -1,0 +1,795 @@
+# GENERIERT aus custom-app.template.yml, deploy/nats/nats.conf und init-storage.sh -
+# nicht hier ändern, sondern die Quellen und dann `python3 gen_custom_app.py` ausführen.
+# Video-Pipeline als TrueNAS-Custom-App: EINE Datei, alle Einstellungen stehen hier drin.
+#
+# GENERIERT: Diese Datei wird aus custom-app.template.yml erzeugt (`python3 gen_custom_app.py`),
+# die NATS-Konfiguration und das Init-Skript sind eingebettet. Nur diese Datei in TrueNAS einfügen:
+#   Apps -> Discover Apps -> Custom App -> Install via YAML.
+#
+# ZU ÄNDERN (Suchen & Ersetzen im Editor), nichts sonst:
+#   1. /mnt/tank/videos    -> Dataset für die Videos       (Ordner 1, gemountet nach /data)
+#   2. /mnt/tank/apps/vp   -> Dataset für Datenbank/Config (Ordner 2: NATS, Catalog, Matcher, Web)
+#   3. 192.168.1.10        -> LAN-IP des NAS (2 Stellen: NATS-Port und Web-UI)
+#   4. CHANGE-ME-...       -> Passwörter (Block `x-secrets`; je Eintrag ein eigenes, z. B. `openssl rand -hex 16`)
+#   5. VP_CATALOG_PASSWORD_HASH beim Catalog -> Hash Ihres Web-UI-Passworts, siehe dort
+#   6. "107"               -> GID der Gruppe `render` (`stat -c %g /dev/dri/renderD128`), siehe hash-worker
+#
+# Beide Ordner gehören den Containern (UID/GID 568); der Dienst `storage-init` legt alle Unterordner an
+# und setzt die Rechte, Sie legen nur die zwei Datasets an. Alles andere (Ports, Limits, Rollen) ist
+# vorbelegt. TLS und Feinheiten: README.md im selben Ordner.
+name: video-pipeline
+
+x-secrets:
+  # Ein Passwort je Dienst. Gilt für den NATS-Server und den jeweiligen Client (Klartext, nur im LAN).
+  sys: &pw-sys CHANGE-ME-sys
+  admin: &pw-admin CHANGE-ME-admin
+  analyzer: &pw-analyzer CHANGE-ME-analyzer
+  hash-worker: &pw-hash-worker CHANGE-ME-hash-worker
+  matcher: &pw-matcher CHANGE-ME-matcher
+  encoder: &pw-encoder CHANGE-ME-encoder
+  sorter: &pw-sorter CHANGE-ME-sorter
+  catalog: &pw-catalog CHANGE-ME-catalog
+
+x-vp-common: &vp-common
+  user: "568:568"
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+x-vp-env: &vp-env
+  RUST_LOG: info
+  VP_NATS_URL: nats://nats:4222
+  VP_STORAGE_ROOT: /data
+
+x-vp-after-init: &vp-after-init
+  nats:
+    condition: service_healthy
+  storage-init:
+    condition: service_completed_successfully
+
+services:
+  # Läuft einmalig als root: legt beide Ordner samt Unterordnern an (Design-Doc 3.2) und setzt die Rechte.
+  storage-init:
+    image: alpine:3.22
+    user: "0:0"
+    restart: "no"
+    command:
+      - sh
+      - -c
+      - |
+        sh /init-storage.sh &&
+        mkdir -p /state/nats /state/catalog /state/catalog/backups /state/matcher /state/web &&
+        chown 568:568 /state /state/nats /state/catalog /state/catalog/backups /state/matcher /state/web
+    environment:
+      VP_UID: "568"
+      VP_GID: "568"
+      VP_DATA_DIR: /data
+    configs:
+      - source: init-storage
+        target: /init-storage.sh
+    volumes:
+      - /mnt/tank/videos:/data
+      - /mnt/tank/apps/vp:/state
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
+  nats:
+    <<: *vp-common
+    image: nats:2.12.15-alpine
+    command: ["-c", "/etc/nats/nats.conf"]
+    environment:
+      GOMEMLIMIT: 200MiB
+      VP_NATS_SYS_PASSWORD: *pw-sys
+      VP_NATS_ADMIN_PASSWORD: *pw-admin
+      VP_NATS_ANALYZER_PASSWORD: *pw-analyzer
+      VP_NATS_HASH_WORKER_PASSWORD: *pw-hash-worker
+      VP_NATS_MATCHER_PASSWORD: *pw-matcher
+      VP_NATS_ENCODER_PASSWORD: *pw-encoder
+      VP_NATS_SORTER_PASSWORD: *pw-sorter
+      VP_NATS_CATALOG_PASSWORD: *pw-catalog
+    ports:
+      # Der Mac-Encoder verbindet sich hierher (nats://<LAN-IP>:4222); nie auf 0.0.0.0 binden.
+      - "192.168.1.10:4222:4222"
+      - "127.0.0.1:8222:8222"
+    configs:
+      - source: nats-conf
+        target: /etc/nats/nats.conf
+    volumes:
+      - /mnt/tank/apps/vp/nats:/var/lib/nats
+    depends_on:
+      storage-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  catalog:
+    <<: *vp-common
+    image: ghcr.io/tree4free/video-pipeline/catalog:latest
+    depends_on: *vp-after-init
+    environment:
+      <<: *vp-env
+      VP_NATS_USER: catalog
+      VP_NATS_PASSWORD: *pw-catalog
+      VP_CATALOG_BIND: 0.0.0.0:8080
+      VP_CATALOG_DB: /var/lib/vp/catalog.db
+      # Tägliches Online-Backup im selben Ordner (ZFS-Snapshots erfassen es mit)
+      VP_CATALOG_BACKUP_DIR: /var/lib/vp/backups
+      VP_CATALOG_BACKUP_KEEP: "7"
+      VP_CATALOG_BACKUP_INTERVAL_H: "24"
+      VP_CATALOG_WEB_DIR: /usr/share/vp/web
+      VP_CATALOG_USER: admin
+      # Hash Ihres Web-UI-Passworts (einmalig erzeugen, `$` muss in Compose verdoppelt werden):
+      #   echo 'IhrPasswort' | docker run --rm -i ghcr.io/tree4free/video-pipeline/catalog:latest hash-password | sed 's/\$/$$/g'
+      VP_CATALOG_PASSWORD_HASH: CHANGE-ME-ARGON2-HASH
+    ports:
+      - "192.168.1.10:8080:8080"
+    volumes:
+      - /mnt/tank/videos:/data
+      - /mnt/tank/apps/vp/catalog:/var/lib/vp
+      # Web-UI-Build (web/dist) liegt noch nicht im Image: Inhalt nach apps/vp/web kopieren
+      - /mnt/tank/apps/vp/web:/usr/share/vp/web:ro
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  analyzer:
+    <<: *vp-common
+    image: ghcr.io/tree4free/video-pipeline/analyzer:latest
+    depends_on: *vp-after-init
+    environment:
+      <<: *vp-env
+      VP_NATS_USER: analyzer
+      VP_NATS_PASSWORD: *pw-analyzer
+    volumes:
+      - /mnt/tank/videos:/data
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  hash-worker:
+    <<: *vp-common
+    image: ghcr.io/tree4free/video-pipeline/hash-service:latest
+    command: ["worker"]
+    depends_on: *vp-after-init
+    environment:
+      <<: *vp-env
+      VP_NATS_USER: hash-worker
+      VP_NATS_PASSWORD: *pw-hash-worker
+    # Quick Sync (Intel-iGPU). Ohne /dev/dri: die drei Zeilen devices/group_add löschen (Software-Dekodierung).
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    group_add:
+      - "107"
+    volumes:
+      - /mnt/tank/videos:/data:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "3"
+          memory: 512M
+
+  matcher:
+    <<: *vp-common
+    image: ghcr.io/tree4free/video-pipeline/hash-service:latest
+    command: ["matcher"]
+    depends_on: *vp-after-init
+    environment:
+      <<: *vp-env
+      VP_NATS_USER: matcher
+      VP_NATS_PASSWORD: *pw-matcher
+      # Indextyp: multihash:16x16 (Standard) oder hash:20; Wechsel = Neuaufbau (docs/operations.md 6.5)
+      # VP_MATCHER_INDEX: multihash:16x16
+    volumes:
+      - /mnt/tank/apps/vp/matcher:/state
+    deploy:
+      replicas: 1 # genau ein Matcher (flock auf /state/matcher.lock als zweite Absicherung)
+      resources:
+        limits:
+          memory: 1536M
+
+  sorter:
+    <<: *vp-common
+    image: ghcr.io/tree4free/video-pipeline/sorter:latest
+    depends_on: *vp-after-init
+    environment:
+      <<: *vp-env
+      VP_NATS_USER: sorter
+      VP_NATS_PASSWORD: *pw-sorter
+    volumes:
+      - /mnt/tank/videos:/data
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  # Optional: Encoder auf dem NAS (Quick Sync). Zum Aktivieren die Zeile `profiles` löschen.
+  encoder-qsv:
+    <<: *vp-common
+    profiles: ["qsv"]
+    image: ghcr.io/tree4free/video-pipeline/encoder:latest
+    depends_on: *vp-after-init
+    environment:
+      <<: *vp-env
+      VP_NATS_USER: encoder
+      VP_NATS_PASSWORD: *pw-encoder
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    group_add:
+      - "107"
+    volumes:
+      - /mnt/tank/videos:/data
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+configs:
+  nats-conf:
+    content: |
+      # NATS-Server-Konfiguration der Video-Pipeline (Design-Doc 4.1, 4.3, 4.5, 11.1).
+      #
+      # - JetStream mit Speicherlimits (NAS: NATS-Container max. 256 MB RAM).
+      # - Ein Benutzer pro Service; Rechte gemäß Event-Katalog (Design-Doc 4.3).
+      # - Passwörter kommen ausschließlich aus Umgebungsvariablen (Klartext oder
+      #   bcrypt-Hash, siehe README). Fehlt eine Variable, startet der Server nicht.
+      # - TLS: nats-tls.conf statt dieser Datei starten (bindet diese Datei ein).
+      #
+      # Pflege: Quelle der Rechte ist der Event-Katalog schemas/catalog.json. Die Tests
+      # (deploy/nats/tests) leiten daraus die erwartete Matrix ab und prüfen sie am
+      # laufenden Server; wer den Katalog ändert, passt hier die Rechte an.
+
+      server_name: vp-nats
+      listen: 0.0.0.0:4222
+      http: 0.0.0.0:8222
+
+      # Größere Nachrichten als der Standard (1 MB): vp.video.hashed trägt die
+      # Frame-Hashes eines Videos. Größere Datenmengen paginieren (z. B. Hash-Export).
+      max_payload: 4MB
+
+      jetstream {
+        store_dir: /var/lib/nats
+        max_memory_store: 64MB
+        max_file_store: 20GB
+      }
+
+      system_account: SYS
+
+      accounts {
+        SYS {
+          users: [
+            { user: sys, password: $$VP_NATS_SYS_PASSWORD }
+          ]
+        }
+
+        VP {
+          jetstream: enabled
+
+          users: [
+            # ------------------------------------------------------------------
+            # Betrieb: nats-CLI, Backups (#48), Fehlersuche. Volle Rechte im Konto.
+            # ------------------------------------------------------------------
+            {
+              user: admin
+              password: $$VP_NATS_ADMIN_PASSWORD
+              permissions: {
+                publish: ">"
+                subscribe: ">"
+              }
+            }
+
+            # ------------------------------------------------------------------
+            # Analyzer: Inbox, Ingest, Probe, Rejects, Duplikat-Entscheidung
+            # ------------------------------------------------------------------
+            {
+              user: analyzer
+              password: $$VP_NATS_ANALYZER_PASSWORD
+              permissions: {
+                publish: {
+                  allow: [
+                    # Event-Katalog (Erzeuger)
+                    "vp.file.available"
+                    "vp.video.ingested"
+                    "vp.video.probed"
+                    "vp.video.rejected"
+                    "vp.hash.requested"
+                    "vp.video.unique"
+                    "vp.video.duplicate_detected"
+                    "vp.encode.requested.*"
+                    "vp.service.heartbeat"
+                    # Abfragen beim Catalog (Request/Reply)
+                    "vp.catalog.video.get"
+                    # JetStream: Streams idempotent anlegen
+                    "$$JS.API.INFO"
+                    "$$JS.API.STREAM.INFO.*"
+                    "$$JS.API.STREAM.CREATE.VP_EVENTS"
+                    "$$JS.API.STREAM.CREATE.VP_HASH"
+                    "$$JS.API.STREAM.CREATE.VP_ENCODE"
+                    # JetStream-Consumer: nur feste Namen (Katalog, Verbraucher), generiert
+                    # BEGIN generated consumers analyzer (deploy/nats/gen_permissions.py)
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.analyzer-config-changed.vp.config.changed"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.analyzer-config-changed"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.analyzer-config-changed"
+                    "$$JS.ACK.VP_EVENTS.analyzer-config-changed.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.analyzer-duplicate-resolve.vp.duplicate.resolve"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.analyzer-duplicate-resolve"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.analyzer-duplicate-resolve"
+                    "$$JS.ACK.VP_EVENTS.analyzer-duplicate-resolve.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.analyzer-file-available.vp.file.available"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.analyzer-file-available"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.analyzer-file-available"
+                    "$$JS.ACK.VP_EVENTS.analyzer-file-available.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.analyzer-job-cancel.vp.job.cancel"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.analyzer-job-cancel"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.analyzer-job-cancel"
+                    "$$JS.ACK.VP_EVENTS.analyzer-job-cancel.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.analyzer-match-completed.vp.match.completed"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.analyzer-match-completed"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.analyzer-match-completed"
+                    "$$JS.ACK.VP_EVENTS.analyzer-match-completed.>"
+                    # END generated consumers analyzer
+                    # KV vp-config: lesen und beobachten
+                    "$$JS.API.DIRECT.GET.KV_vp-config.>"
+                    "$$JS.API.CONSUMER.CREATE.KV_vp-config"
+                    "$$JS.API.CONSUMER.CREATE.KV_vp-config.>"
+                    "$$JS.API.CONSUMER.INFO.KV_vp-config.*"
+                    "$$JS.FC.>"
+                  ]
+                }
+                subscribe: {
+                  allow: [
+                    "_INBOX.>"
+                    # Core-Abos für Broadcasts (Pause/Resume, Job-Commands, Künstler), generiert
+                    # BEGIN generated broadcast analyzer (deploy/nats/gen_permissions.py)
+                    "vp.job.retry"
+                    "vp.service.pause"
+                    "vp.service.resume"
+                    # END generated broadcast analyzer
+                  ]
+                }
+              }
+            }
+
+            # ------------------------------------------------------------------
+            # Hash-Service, Rolle Worker: vPDQ-Hashes berechnen (n Instanzen)
+            # ------------------------------------------------------------------
+            {
+              user: hash-worker
+              password: $$VP_NATS_HASH_WORKER_PASSWORD
+              permissions: {
+                publish: {
+                  allow: [
+                    "vp.video.hashed"
+                    "vp.video.rejected"
+                    "vp.service.heartbeat"
+                    "$$JS.API.INFO"
+                    "$$JS.API.STREAM.INFO.*"
+                    "$$JS.API.STREAM.CREATE.VP_EVENTS"
+                    "$$JS.API.STREAM.CREATE.VP_HASH"
+                    "$$JS.API.STREAM.CREATE.VP_ENCODE"
+                    # JetStream-Consumer: nur feste Namen (Katalog, Verbraucher), generiert
+                    # BEGIN generated consumers hash-worker (deploy/nats/gen_permissions.py)
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.hash-worker-config-changed.vp.config.changed"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.hash-worker-config-changed"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.hash-worker-config-changed"
+                    "$$JS.ACK.VP_EVENTS.hash-worker-config-changed.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.hash-worker-job-cancel.vp.job.cancel"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.hash-worker-job-cancel"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.hash-worker-job-cancel"
+                    "$$JS.ACK.VP_EVENTS.hash-worker-job-cancel.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.hash-worker-job-retry.vp.job.retry"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.hash-worker-job-retry"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.hash-worker-job-retry"
+                    "$$JS.ACK.VP_EVENTS.hash-worker-job-retry.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_HASH.hash-worker-hash-requested.vp.hash.requested"
+                    "$$JS.API.CONSUMER.INFO.VP_HASH.hash-worker-hash-requested"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_HASH.hash-worker-hash-requested"
+                    "$$JS.ACK.VP_HASH.hash-worker-hash-requested.>"
+                    # END generated consumers hash-worker
+                    "$$JS.API.DIRECT.GET.KV_vp-config.>"
+                    "$$JS.API.CONSUMER.CREATE.KV_vp-config"
+                    "$$JS.API.CONSUMER.CREATE.KV_vp-config.>"
+                    "$$JS.API.CONSUMER.INFO.KV_vp-config.*"
+                    "$$JS.FC.>"
+                  ]
+                }
+                subscribe: {
+                  allow: [
+                    "_INBOX.>"
+                    # Core-Abos für Broadcasts (Pause/Resume, Job-Commands, Künstler), generiert
+                    # BEGIN generated broadcast hash-worker (deploy/nats/gen_permissions.py)
+                    "vp.service.pause"
+                    "vp.service.resume"
+                    # END generated broadcast hash-worker
+                  ]
+                }
+              }
+            }
+
+            # ------------------------------------------------------------------
+            # Hash-Service, Rolle Matcher: FAISS-Index, Match-Werte (1 Instanz)
+            # ------------------------------------------------------------------
+            {
+              user: matcher
+              password: $$VP_NATS_MATCHER_PASSWORD
+              permissions: {
+                publish: {
+                  allow: [
+                    "vp.match.completed"
+                    "vp.service.heartbeat"
+                    "vp.catalog.hashes.export"
+                    "$$JS.API.INFO"
+                    "$$JS.API.STREAM.INFO.*"
+                    "$$JS.API.STREAM.CREATE.VP_EVENTS"
+                    "$$JS.API.STREAM.CREATE.VP_HASH"
+                    "$$JS.API.STREAM.CREATE.VP_ENCODE"
+                    # JetStream-Consumer: nur feste Namen (Katalog, Verbraucher), generiert
+                    # BEGIN generated consumers matcher (deploy/nats/gen_permissions.py)
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.matcher-config-changed.vp.config.changed"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.matcher-config-changed"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.matcher-config-changed"
+                    "$$JS.ACK.VP_EVENTS.matcher-config-changed.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.matcher-duplicate-resolve.vp.duplicate.resolve"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.matcher-duplicate-resolve"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.matcher-duplicate-resolve"
+                    "$$JS.ACK.VP_EVENTS.matcher-duplicate-resolve.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.matcher-job-cancel.vp.job.cancel"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.matcher-job-cancel"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.matcher-job-cancel"
+                    "$$JS.ACK.VP_EVENTS.matcher-job-cancel.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.matcher-job-retry.vp.job.retry"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.matcher-job-retry"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.matcher-job-retry"
+                    "$$JS.ACK.VP_EVENTS.matcher-job-retry.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.matcher-sort-completed.vp.sort.completed"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.matcher-sort-completed"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.matcher-sort-completed"
+                    "$$JS.ACK.VP_EVENTS.matcher-sort-completed.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.matcher-sort-unorganized.vp.sort.unorganized"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.matcher-sort-unorganized"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.matcher-sort-unorganized"
+                    "$$JS.ACK.VP_EVENTS.matcher-sort-unorganized.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.matcher-trash-added.vp.trash.added"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.matcher-trash-added"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.matcher-trash-added"
+                    "$$JS.ACK.VP_EVENTS.matcher-trash-added.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.matcher-video-hashed.vp.video.hashed"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.matcher-video-hashed"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.matcher-video-hashed"
+                    "$$JS.ACK.VP_EVENTS.matcher-video-hashed.>"
+                    # END generated consumers matcher
+                    "$$JS.API.DIRECT.GET.KV_vp-config.>"
+                    "$$JS.API.CONSUMER.CREATE.KV_vp-config"
+                    "$$JS.API.CONSUMER.CREATE.KV_vp-config.>"
+                    "$$JS.API.CONSUMER.INFO.KV_vp-config.*"
+                    "$$JS.FC.>"
+                  ]
+                }
+                subscribe: {
+                  allow: [
+                    "_INBOX.>"
+                    # Core-Abos für Broadcasts (Pause/Resume, Job-Commands, Künstler), generiert
+                    # BEGIN generated broadcast matcher (deploy/nats/gen_permissions.py)
+                    "vp.service.pause"
+                    "vp.service.resume"
+                    # END generated broadcast matcher
+                    # Request/Reply-Responder (queue group erlaubt)
+                    "vp.matcher.recheck"
+                  ]
+                }
+                # Antworten auf vp.matcher.recheck an beliebige Reply-Subjects
+                allow_responses: true
+              }
+            }
+
+            # ------------------------------------------------------------------
+            # Encoder: Mac Mini (nativ) und optional NAS (QSV)
+            # ------------------------------------------------------------------
+            {
+              user: encoder
+              password: $$VP_NATS_ENCODER_PASSWORD
+              permissions: {
+                publish: {
+                  allow: [
+                    "vp.video.rejected"
+                    "vp.encode.started"
+                    "vp.encode.progress"
+                    "vp.encode.completed"
+                    "vp.encode.failed"
+                    "vp.verify.completed"
+                    "vp.verify.failed"
+                    "vp.service.heartbeat"
+                    "vp.catalog.video.get"
+                    "$$JS.API.INFO"
+                    "$$JS.API.STREAM.INFO.*"
+                    "$$JS.API.STREAM.CREATE.VP_EVENTS"
+                    "$$JS.API.STREAM.CREATE.VP_HASH"
+                    "$$JS.API.STREAM.CREATE.VP_ENCODE"
+                    # JetStream-Consumer: nur feste Namen (Katalog, Verbraucher), generiert
+                    # BEGIN generated consumers encoder (deploy/nats/gen_permissions.py)
+                    "$$JS.API.CONSUMER.CREATE.VP_ENCODE.*.vp.encode.requested.*"
+                    "$$JS.API.CONSUMER.INFO.VP_ENCODE.*"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_ENCODE.*"
+                    "$$JS.ACK.VP_ENCODE.*.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.encoder-config-changed.vp.config.changed"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.encoder-config-changed"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.encoder-config-changed"
+                    "$$JS.ACK.VP_EVENTS.encoder-config-changed.>"
+                    # END generated consumers encoder
+                    "$$JS.API.DIRECT.GET.KV_vp-config.>"
+                    "$$JS.API.CONSUMER.CREATE.KV_vp-config"
+                    "$$JS.API.CONSUMER.CREATE.KV_vp-config.>"
+                    "$$JS.API.CONSUMER.INFO.KV_vp-config.*"
+                    "$$JS.FC.>"
+                  ]
+                }
+                subscribe: {
+                  allow: [
+                    "_INBOX.>"
+                    # Core-Abos für Broadcasts (Pause/Resume, Job-Commands, Künstler), generiert
+                    # BEGIN generated broadcast encoder (deploy/nats/gen_permissions.py)
+                    "vp.job.cancel"
+                    "vp.job.retry"
+                    "vp.service.pause"
+                    "vp.service.resume"
+                    # END generated broadcast encoder
+                  ]
+                }
+              }
+            }
+
+            # ------------------------------------------------------------------
+            # Sorter: Bibliothek, Künstlerliste, Papierkorb
+            # ------------------------------------------------------------------
+            {
+              user: sorter
+              password: $$VP_NATS_SORTER_PASSWORD
+              permissions: {
+                publish: {
+                  allow: [
+                    "vp.sort.completed"
+                    "vp.sort.unorganized"
+                    "vp.sort.failed"
+                    "vp.sort.suggested"
+                    "vp.video.rejected"
+                    "vp.library.moved"
+                    "vp.artist.added"
+                    "vp.artist.renamed"
+                    "vp.artist.merged"
+                    "vp.artist.prerun_completed"
+                    "vp.trash.added"
+                    "vp.trash.restored"
+                    "vp.trash.purged"
+                    "vp.service.heartbeat"
+                    "vp.catalog.video.get"
+                    "vp.catalog.artists.list"
+                    "$$JS.API.INFO"
+                    "$$JS.API.STREAM.INFO.*"
+                    "$$JS.API.STREAM.CREATE.VP_EVENTS"
+                    "$$JS.API.STREAM.CREATE.VP_HASH"
+                    "$$JS.API.STREAM.CREATE.VP_ENCODE"
+                    # JetStream-Consumer: nur feste Namen (Katalog, Verbraucher), generiert
+                    # BEGIN generated consumers sorter (deploy/nats/gen_permissions.py)
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.sorter-artist-import.vp.artist.import"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-artist-import"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-artist-import"
+                    "$$JS.ACK.VP_EVENTS.sorter-artist-import.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.sorter-artist-prerun.vp.artist.prerun"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-artist-prerun"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-artist-prerun"
+                    "$$JS.ACK.VP_EVENTS.sorter-artist-prerun.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.sorter-config-changed.vp.config.changed"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-config-changed"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-config-changed"
+                    "$$JS.ACK.VP_EVENTS.sorter-config-changed.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.sorter-duplicate-resolve.vp.duplicate.resolve"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-duplicate-resolve"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-duplicate-resolve"
+                    "$$JS.ACK.VP_EVENTS.sorter-duplicate-resolve.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.sorter-job-cancel.vp.job.cancel"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-job-cancel"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-job-cancel"
+                    "$$JS.ACK.VP_EVENTS.sorter-job-cancel.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.sorter-reject-trash.vp.reject.trash"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-reject-trash"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-reject-trash"
+                    "$$JS.ACK.VP_EVENTS.sorter-reject-trash.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.sorter-sort-assign.vp.sort.assign"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-sort-assign"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-sort-assign"
+                    "$$JS.ACK.VP_EVENTS.sorter-sort-assign.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.sorter-trash-purge.vp.trash.purge"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-trash-purge"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-trash-purge"
+                    "$$JS.ACK.VP_EVENTS.sorter-trash-purge.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.sorter-trash-restore.vp.trash.restore"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-trash-restore"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-trash-restore"
+                    "$$JS.ACK.VP_EVENTS.sorter-trash-restore.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.sorter-verify-completed.vp.verify.completed"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-verify-completed"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-verify-completed"
+                    "$$JS.ACK.VP_EVENTS.sorter-verify-completed.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.sorter-verify-failed.vp.verify.failed"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-verify-failed"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-verify-failed"
+                    "$$JS.ACK.VP_EVENTS.sorter-verify-failed.>"
+                    # END generated consumers sorter
+                    "$$JS.API.DIRECT.GET.KV_vp-config.>"
+                    "$$JS.API.CONSUMER.CREATE.KV_vp-config"
+                    "$$JS.API.CONSUMER.CREATE.KV_vp-config.>"
+                    "$$JS.API.CONSUMER.INFO.KV_vp-config.*"
+                    "$$JS.FC.>"
+                  ]
+                }
+                subscribe: {
+                  allow: [
+                    "_INBOX.>"
+                    # Core-Abos für Broadcasts (Pause/Resume, Job-Commands, Künstler), generiert
+                    # BEGIN generated broadcast sorter (deploy/nats/gen_permissions.py)
+                    "vp.artist.added"
+                    "vp.artist.alias_added"
+                    "vp.artist.alias_removed"
+                    "vp.artist.merged"
+                    "vp.artist.removed"
+                    "vp.artist.renamed"
+                    "vp.job.retry"
+                    "vp.service.pause"
+                    "vp.service.resume"
+                    # END generated broadcast sorter
+                  ]
+                }
+              }
+            }
+
+            # ------------------------------------------------------------------
+            # Catalog: einziger Schreiber der DB, liest alle Events, setzt die
+            # Commands der Web-UI ab, schreibt den Config-Bucket, beantwortet
+            # Abfragen der Services (vp.catalog.*).
+            # ------------------------------------------------------------------
+            {
+              user: catalog
+              password: $$VP_NATS_CATALOG_PASSWORD
+              permissions: {
+                publish: {
+                  allow: [
+                    "vp.encode.requested.*"
+                    "vp.artist.added"
+                    "vp.artist.renamed"
+                    "vp.artist.merged"
+                    "vp.artist.removed"
+                    "vp.artist.alias_added"
+                    "vp.artist.alias_removed"
+                    "vp.artist.prerun"
+                    "vp.artist.import"
+                    "vp.sort.assign"
+                    "vp.trash.added"
+                    "vp.trash.restored"
+                    "vp.trash.purged"
+                    "vp.trash.purge"
+                    "vp.trash.restore"
+                    "vp.reject.trash"
+                    "vp.duplicate.resolve"
+                    "vp.job.retry"
+                    "vp.job.cancel"
+                    "vp.config.changed"
+                    "vp.service.heartbeat"
+                    "vp.service.pause"
+                    "vp.service.resume"
+                    # Abfrage beim Matcher (Request/Reply, „Erneut prüfen“)
+                    "vp.matcher.recheck"
+                    "$$JS.API.INFO"
+                    "$$JS.API.STREAM.INFO.*"
+                    "$$JS.API.STREAM.CREATE.VP_EVENTS"
+                    "$$JS.API.STREAM.CREATE.VP_HASH"
+                    "$$JS.API.STREAM.CREATE.VP_ENCODE"
+                    "$$JS.API.STREAM.UPDATE.VP_EVENTS"
+                    "$$JS.API.STREAM.UPDATE.VP_HASH"
+                    "$$JS.API.STREAM.UPDATE.VP_ENCODE"
+                    # JetStream-Consumer: nur feste Namen (Katalog, Verbraucher), generiert
+                    # BEGIN generated consumers catalog (deploy/nats/gen_permissions.py)
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.catalog-all"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.catalog-all.>"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.catalog-all"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.catalog-all"
+                    "$$JS.ACK.VP_EVENTS.catalog-all.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.catalog-replay"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.catalog-replay.>"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.catalog-replay"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.catalog-replay"
+                    "$$JS.API.CONSUMER.DELETE.VP_EVENTS.catalog-replay"
+                    "$$JS.ACK.VP_EVENTS.catalog-replay.>"
+                    # END generated consumers catalog
+                    # KV vp-config: anlegen, schreiben, Versionsverlauf
+                    "$$JS.API.STREAM.CREATE.KV_vp-config"
+                    "$$JS.API.STREAM.UPDATE.KV_vp-config"
+                    "$$KV.vp-config.>"
+                    "$$JS.API.STREAM.MSG.GET.KV_vp-config"
+                    "$$JS.API.DIRECT.GET.KV_vp-config"
+                    "$$JS.API.DIRECT.GET.KV_vp-config.>"
+                    "$$JS.API.CONSUMER.CREATE.KV_vp-config"
+                    "$$JS.API.CONSUMER.CREATE.KV_vp-config.>"
+                    "$$JS.API.CONSUMER.INFO.KV_vp-config.*"
+                    "$$JS.FC.>"
+                  ]
+                }
+                subscribe: {
+                  allow: [
+                    "_INBOX.>"
+                    "vp.service.heartbeat"
+                    "vp.encode.progress"
+                    # Request/Reply-Responder (queue group erlaubt)
+                    "vp.catalog.>"
+                  ]
+                }
+                # Antworten auf vp.catalog.*-Anfragen an beliebige Reply-Subjects
+                allow_responses: true
+              }
+            }
+
+            # Download-Service (Phase 2, Design-Doc 3.1) – erst mit dem Service aktivieren:
+            # {
+            #   user: download
+            #   password: $$VP_NATS_DOWNLOAD_PASSWORD
+            #   permissions: {
+            #     publish: { allow: ["vp.file.available", "vp.service.heartbeat", "$$JS.API.INFO", "$$JS.API.STREAM.INFO.*"] }
+            #     subscribe: { allow: ["_INBOX.>"] }
+            #   }
+            # }
+          ]
+        }
+      }
+  init-storage:
+    content: |
+      #!/bin/sh
+      # Legt die Ordnerstruktur aus Design-Doc 3.2 an (idempotent).
+      # Umgebung: VP_DATA_DIR (Default /data), VP_UID/VP_GID (Default 568).
+      set -eu
+
+      root="$${VP_DATA_DIR:-/data}"
+      uid="$${VP_UID:-568}"
+      gid="$${VP_GID:-568}"
+
+      [ -d "$$root" ] || { echo "init-storage: $$root existiert nicht" >&2; exit 1; }
+
+      dirs="inbox work staging duplicates rejected trash library library/_Unsortiert"
+      for g in abc def ghi jkl mno pqrs tuv wxyz 0-9; do
+        dirs="$$dirs library/$$g"
+      done
+
+      for d in $$dirs; do
+        mkdir -p "$$root/$$d"
+      done
+
+      # Rename-Atomarität: alle Ordner müssen auf demselben Dateisystem liegen.
+      ref=$$(stat -c %d "$$root")
+      for d in $$dirs; do
+        dev=$$(stat -c %d "$$root/$$d")
+        if [ "$$dev" != "$$ref" ]; then
+          echo "init-storage: $$root/$$d liegt auf einem anderen Dateisystem als $$root (atomares rename unmöglich)" >&2
+          exit 1
+        fi
+      done
+
+      # setgid, damit per SMB geschriebene Dateien die Gruppe behalten
+      chown "$$uid:$$gid" "$$root"
+      chmod 2775 "$$root"
+      for d in $$dirs; do
+        chown "$$uid:$$gid" "$$root/$$d"
+        chmod 2775 "$$root/$$d"
+      done
+      echo "init-storage: ok ($$root)"
