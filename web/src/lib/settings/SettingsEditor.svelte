@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
   import { beforeNavigate } from '$app/navigation';
-  import { ApiError } from '$lib/api';
-  import { formatRelative } from '$lib/format';
-  import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+  import { ApiError } from '#lib/api';
+  import { formatRelative } from '#lib/format';
+  import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
   import SchemaField from './form/SchemaField.svelte';
   import JsonField from './form/JsonField.svelte';
   import { collectFields, unclaimedIssues, type FormCtx } from './form/widgets';

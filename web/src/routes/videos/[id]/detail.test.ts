@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { server } from '../../../mocks/node';
 import { resetMockSession } from '../../../mocks/handlers';
 import * as d from '../../../mocks/data';
-import type { DeliveredMessage } from '$lib/live';
+import type { DeliveredMessage } from '#lib/live';
 
 const h = vi.hoisted(() => ({
   handler: null as null | ((m: unknown) => void),
@@ -14,8 +14,8 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/api/client', async (orig) => {
-  const m = await orig<typeof import('$lib/api/client')>();
+vi.mock('#lib/api/client', async (orig) => {
+  const m = await orig<typeof import('#lib/api/client')>();
   return {
     ...m,
     api: m.createApi({
@@ -24,7 +24,7 @@ vi.mock('$lib/api/client', async (orig) => {
     })
   };
 });
-vi.mock('$lib/live', () => ({
+vi.mock('#lib/live', () => ({
   live: {
     get status() {
       return h.status;

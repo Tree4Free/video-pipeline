@@ -1,8 +1,8 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { ApiError } from '$lib/api';
-  import { login, safeNext } from '$lib/session.svelte';
+  import { ApiError } from '#lib/api';
+  import { login, safeNext } from '#lib/session.svelte';
 
   let username = $state('');
   let password = $state('');

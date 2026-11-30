@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultFilters, parseFilters, toSearch } from '$lib/url-state';
+import { defaultFilters, parseFilters, toSearch } from '#lib/url-state';
 import {
   EVENT_FILTER_SPEC as SPEC,
   liveBlocker,

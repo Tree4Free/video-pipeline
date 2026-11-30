@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { api, ApiError, idempotencyHeaders, unwrap } from '$lib/api';
-  import type { Schemas } from '$lib/api';
-  import { live } from '$lib/live';
-  import { formatRelative } from '$lib/format';
-  import { rejectReasonLabel } from '$lib/labels';
-  import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+  import { api, ApiError, idempotencyHeaders, unwrap } from '#lib/api';
+  import type { Schemas } from '#lib/api';
+  import { live } from '#lib/live';
+  import { formatRelative } from '#lib/format';
+  import { rejectReasonLabel } from '#lib/labels';
+  import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 
   type Reject = Schemas['Reject'];
   type Filter = 'open' | 'RETRIED' | 'DELETED' | 'any';

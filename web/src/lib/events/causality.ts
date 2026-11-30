@@ -1,4 +1,4 @@
-import type { EventEnvelope } from '$lib/api';
+import type { EventEnvelope } from '#lib/api';
 
 export interface CausalNode {
   event: EventEnvelope;

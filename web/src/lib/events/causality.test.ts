@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { EventEnvelope } from '$lib/api';
+import type { EventEnvelope } from '#lib/api';
 import { ancestors, buildTree, descendants, flatten, summarizeData } from './causality';
 
 let t = 0;

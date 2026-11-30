@@ -1,4 +1,4 @@
-import type { Schemas } from '$lib/api';
+import type { Schemas } from '#lib/api';
 
 /** German labels for reject reason codes (design doc 5.2). */
 export const rejectReasonLabel = {

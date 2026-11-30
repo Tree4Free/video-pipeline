@@ -1,8 +1,8 @@
 <script lang="ts">
   import { page } from '$app/state';
-  import SettingsEditor from '$lib/settings/SettingsEditor.svelte';
-  import SortTester from '$lib/settings/tools/SortTester.svelte';
-  import RecheckPanel from '$lib/settings/tools/RecheckPanel.svelte';
+  import SettingsEditor from '#lib/settings/SettingsEditor.svelte';
+  import SortTester from '#lib/settings/tools/SortTester.svelte';
+  import RecheckPanel from '#lib/settings/tools/RecheckPanel.svelte';
 
   const key = $derived(page.params.key ?? '');
 </script>

@@ -2,9 +2,9 @@
   import { onMount, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { api } from '$lib/api';
-  import type { Schemas } from '$lib/api';
-  import { countActive, parseFilters, toSearch } from '$lib/url-state';
+  import { api } from '#lib/api';
+  import type { Schemas } from '#lib/api';
+  import { countActive, parseFilters, toSearch } from '#lib/url-state';
   import {
     ADVANCED_KEYS,
     ORIGINS,
@@ -13,9 +13,9 @@
     VIDEO_FILTER_SPEC as SPEC,
     VIDEO_STATUSES,
     type VideoFilters
-  } from '$lib/videos/filters';
-  import { VideoList } from '$lib/videos/list.svelte';
-  import { formatBytes, formatDuration, formatRelative } from '$lib/format';
+  } from '#lib/videos/filters';
+  import { VideoList } from '#lib/videos/list.svelte';
+  import { formatBytes, formatDuration, formatRelative } from '#lib/format';
 
   const list = new VideoList();
   const initial = parseFilters<VideoFilters>(page.url, SPEC);
@@ -57,7 +57,7 @@
         /* storage unavailable */
       }
       if (k !== page.url.search) {
-        void goto(page.url.pathname + k, { replaceState: true, keepFocus: true, noScroll: true });
+        void goto(page.url.pathname + k, { replace: true, reset: false });
       }
       void list.reload($state.snapshot(filters));
     });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { page } from '$app/state';
-  import { CONFIG_DEFS } from '$lib/settings/schemas';
+  import { CONFIG_DEFS } from '#lib/settings/schemas';
 
   let { children } = $props();
 </script>

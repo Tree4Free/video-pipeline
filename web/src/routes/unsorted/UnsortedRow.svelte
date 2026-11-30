@@ -1,6 +1,6 @@
 <script lang="ts">
-  import ArtistPicker, { type PickerResult } from '$lib/components/ArtistPicker.svelte';
-  import type { UnsortedItem } from '$lib/artists/api';
+  import ArtistPicker, { type PickerResult } from '#lib/components/ArtistPicker.svelte';
+  import type { UnsortedItem } from '#lib/artists/api';
 
   interface Props {
     item: UnsortedItem;

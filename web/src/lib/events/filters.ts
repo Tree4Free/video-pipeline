@@ -1,6 +1,6 @@
-import type { Schemas } from '$lib/api';
-import type { paths } from '$lib/api/schema';
-import type { FilterSpec } from '$lib/url-state';
+import type { Schemas } from '#lib/api';
+import type { paths } from '#lib/api/schema';
+import type { FilterSpec } from '#lib/url-state';
 
 export const SERVICES: Schemas['ServiceName'][] = [
   'analyzer',

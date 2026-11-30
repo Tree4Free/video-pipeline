@@ -1,5 +1,5 @@
-import { api, unwrap } from '$lib/api';
-import type { Schemas } from '$lib/api';
+import { api, unwrap } from '#lib/api';
+import type { Schemas } from '#lib/api';
 import { toApiQuery, type VideoFilters } from './filters';
 
 export const PAGE_SIZE = 50;

@@ -4,9 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/login') } }));
-vi.mock('$lib/session.svelte', async () => {
-  const { ApiError } = await import('$lib/api/errors');
-  const { safeNext } = await import('$lib/session-events');
+vi.mock('#lib/session.svelte', async () => {
+  const { ApiError } = await import('#lib/api/errors');
+  const { safeNext } = await import('#lib/session-events');
   return {
     safeNext,
     login: vi

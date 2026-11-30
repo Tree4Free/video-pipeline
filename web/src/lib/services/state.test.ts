@@ -6,8 +6,8 @@ import * as d from '../../mocks/data';
 import { ServicesState, upsertInstance } from './state.svelte';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/api/client', async (orig) => {
-  const m = await orig<typeof import('$lib/api/client')>();
+vi.mock('#lib/api/client', async (orig) => {
+  const m = await orig<typeof import('#lib/api/client')>();
   // Resolve fetch at call time so MSW can intercept it; jsdom needs an absolute base URL.
   return {
     ...m,

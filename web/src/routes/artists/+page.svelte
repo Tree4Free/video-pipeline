@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { formatNumber } from '$lib/format';
+  import { formatNumber } from '#lib/format';
   import {
     addAlias,
     ARTIST_GROUPS,
@@ -12,11 +12,11 @@
     removeAlias,
     renameArtist,
     type Artist
-  } from '$lib/artists/api';
-  import { api, unwrap } from '$lib/api';
-  import { previewMerge, type MergePreview } from '$lib/artists/merge';
-  import ArtistPicker, { type PickerResult } from '$lib/components/ArtistPicker.svelte';
-  import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+  } from '#lib/artists/api';
+  import { api, unwrap } from '#lib/api';
+  import { previewMerge, type MergePreview } from '#lib/artists/merge';
+  import ArtistPicker, { type PickerResult } from '#lib/components/ArtistPicker.svelte';
+  import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 
   type Dialog =
     | { kind: 'create' }
