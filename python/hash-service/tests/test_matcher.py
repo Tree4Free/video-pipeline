@@ -453,3 +453,82 @@ def test_query_indexed_exact_match_by_sha(rng: np.random.Generator) -> None:
     matcher.add(1, frames, sha(1))
     matcher.add(2, frames, sha(1))
     assert matcher.query_indexed(2, T) == [Match(1, "exact", 100.0, 100.0, 0)]
+
+
+def _arrays(frames: list[FrameHash]) -> tuple[np.ndarray, np.ndarray]:
+    codes = np.stack([np.frombuffer(f.hash, dtype=np.uint8) for f in frames])
+    return codes, np.array([f.quality for f in frames], dtype=np.uint8)
+
+
+def test_add_arrays_equals_add(rng: np.random.Generator, tmp_path: Path) -> None:
+    videos = {i: random_video(rng, 90, quality=40 + 10 * i) for i in (1, 2, 3)}
+    a, b = Matcher(), Matcher()
+    for vid, frames in videos.items():
+        assert a.add(vid, frames, sha(vid)) is True
+        assert b.add_arrays(vid, *_arrays(frames), sha(vid)) is True
+        assert a.revision == b.revision
+    probe = reencode(rng, videos[2])
+    assert a.query(probe, sha(9), T) == b.query(probe, sha(9), T)
+    a.save_snapshot(tmp_path / "a")
+    b.save_snapshot(tmp_path / "b")
+    assert (tmp_path / "a").read_bytes() == (tmp_path / "b").read_bytes()
+
+
+def test_add_arrays_idempotent_and_replaces(rng: np.random.Generator) -> None:
+    matcher = Matcher()
+    frames, other = random_video(rng, 80), random_video(rng, 80)
+    assert matcher.add_arrays(1, *_arrays(frames), sha(1)) is True
+    revision = matcher.revision
+    assert matcher.add_arrays(1, *_arrays(frames), sha(1)) is False
+    assert matcher.revision == revision
+    assert matcher.add_arrays(1, *_arrays(other), sha(5)) is True
+    assert len(matcher) == 1
+    assert matcher.query(frames, sha(2), T, video_id=2) == []
+    assert [m.existing_id for m in matcher.query(reencode(rng, other), sha(2), T, 2)] == [1]
+
+
+def test_add_arrays_empty_video() -> None:
+    matcher = Matcher()
+    assert matcher.add_arrays(1, np.empty((0, 32), np.uint8), np.empty(0, np.uint8), sha(1))
+    assert 1 in matcher
+    assert matcher.total_frames == 0
+
+
+@pytest.mark.parametrize(
+    ("codes", "qualities"),
+    [
+        (np.zeros((3, 31), np.uint8), np.zeros(3, np.uint8)),
+        (np.zeros(32, np.uint8), np.zeros(1, np.uint8)),
+        (np.zeros((3, 32), np.float32), np.zeros(3, np.uint8)),
+        (np.full((3, 32), 256, np.int32), np.zeros(3, np.uint8)),
+        (np.full((3, 32), -1, np.int16), np.zeros(3, np.uint8)),
+        (np.zeros((3, 32), np.uint8), np.zeros(2, np.uint8)),
+        (np.zeros((3, 32), np.uint8), np.zeros((3, 1), np.uint8)),
+        (np.zeros((3, 32), np.uint8), np.array(["a", "b", "c"])),
+    ],
+)
+def test_add_arrays_rejects_invalid_input(codes: np.ndarray, qualities: np.ndarray) -> None:
+    matcher = Matcher()
+    with pytest.raises(ValueError):
+        matcher.add_arrays(1, codes, qualities, sha(1))
+    assert len(matcher) == 0
+    assert matcher.revision == 0
+
+
+def test_add_arrays_clamps_qualities_and_accepts_lossless_dtype(rng: np.random.Generator) -> None:
+    frames = random_video(rng, 40)
+    codes, _ = _arrays(frames)
+    matcher = Matcher()
+    matcher.add_arrays(1, codes.astype(np.int64), np.array([-5, 300] * 20), sha(1))
+    assert matcher._qualities.view.tolist() == [0, 255] * 20  # noqa: SLF001
+
+
+def test_add_arrays_copies_input(rng: np.random.Generator) -> None:
+    frames = random_video(rng, 80)
+    codes, qualities = _arrays(frames)
+    matcher = Matcher()
+    matcher.add_arrays(1, codes, qualities, sha(1))
+    codes[:] = 0
+    qualities[:] = 0
+    assert matcher._qualities.view.min() == 100  # noqa: SLF001
+    assert [m.existing_id for m in matcher.query(reencode(rng, frames), sha(2), T, 2)] == [1]

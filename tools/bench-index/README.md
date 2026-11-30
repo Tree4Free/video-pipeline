@@ -43,8 +43,10 @@ docker run --rm --memory=1536m --memory-swap=1536m -v "$PWD:/repo" -w /repo/tool
 
 ## Hinweise
 
-- `Matcher.add` hat keinen Bulk-Pfad für Arrays; der Benchmark übergibt `FrameHash`-ähnliche
-  Objekte. Gemessen wird nur der `add`-Aufruf, nicht das Erzeugen der Objekte.
+- Der Benchmark nutzt den Bulk-Pfad `Matcher.add_arrays` (Arrays statt `FrameHash`-Objekten).
+  Messungen ab dieser Version laufen ohne Objekt-Erzeugung; ältere Werte nutzten `Matcher.add`
+  mit Objekten und sind nur eingeschränkt vergleichbar. Nur `Full query` erzeugt weiterhin
+  Objekte, weil `Matcher.query` keinen Array-Pfad hat.
 - „Candidates“ ist die FAISS-Kandidatenstufe (bei `multihash` über `Matcher._candidate_hits`,
   bewusst privat genutzt, damit beide Typen vergleichbar sind); „Full query“ ist die echte
   `Matcher.query` inklusive exaktem Vergleich und existiert nur für `multihash`.

@@ -61,4 +61,5 @@ Vergleich; nur für `multihash` gemessen.
 - [ ] Der Lauf unter Docker mit Speicherlimit wurde hier nicht ausgeführt (kein Docker im
   Container); das Limit-Verhalten (`OOM`-Eintrag) ist nur per Test mit simuliertem Kindprozess
   abgedeckt.
-- [ ] Folge-Issue: `Matcher.add_arrays` als Bulk-Pfad ohne `FrameHash`-Objekte.
+- [x] `Matcher.add_arrays` als Bulk-Pfad ohne `FrameHash`-Objekte (#187). Messungen ab dieser
+  Version laufen ohne Objekt-Erzeugung; vorhandene Werte stammen noch aus `Matcher.add`.

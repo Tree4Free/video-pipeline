@@ -35,7 +35,7 @@ class Index(Protocol):
 
 @dataclass(slots=True)
 class _Frame:
-    """Duck-typed `FrameHash`; `Matcher.add` has no bulk path (see README)."""
+    """Duck-typed `FrameHash`; only for `Matcher.query`, which has no array path."""
 
     hash: bytes
     quality: int
@@ -60,10 +60,10 @@ class MultiHashIndex:
         self.add_seconds = 0.0
 
     def add_video(self, video_id: int, codes: np.ndarray, qualities: np.ndarray) -> None:
-        # Building the frame objects is not part of the matcher; only `add` is timed.
-        frames = [_Frame(c.tobytes(), int(q)) for c, q in zip(codes, qualities, strict=True)]
         start = time.perf_counter()
-        self.matcher.add(self.ids.intern(f"v{video_id}"), frames, f"{video_id:064x}")
+        self.matcher.add_arrays(
+            self.ids.intern(f"v{video_id}"), codes, qualities, f"{video_id:064x}"
+        )
         self.add_seconds += time.perf_counter() - start
 
     def candidates(self, codes: np.ndarray, qualities: np.ndarray, t: Thresholds) -> set[int]:
