@@ -82,7 +82,7 @@ impl Fx {
 
     fn up_to_encoding(&mut self) {
         self.up_to_hashed();
-        for t in ["encode.requested", "encode.started"] {
+        for t in ["video.unique", "encode.started"] {
             self.put(t);
         }
     }
@@ -248,7 +248,7 @@ fn chunked_hashes_complete_from_probed() {
     });
     assert_eq!(fx.status(VID), S::Hashed);
     assert_eq!(frames::count_for_video(&fx.conn, id).unwrap(), 3);
-    assert_eq!(fx.video(VID).warnings, None);
+    assert_no_transition_warning(&fx);
 }
 
 #[test]
@@ -300,8 +300,8 @@ fn projects_video_duplicate_detected() {
 fn projects_duplicate_resolve_all_actions() {
     for (action, expected) in [
         ("discard", S::Discarded),
-        ("replace", S::Duplicate),
-        ("not_duplicate", S::Duplicate),
+        ("replace", S::EncodeQueued),
+        ("not_duplicate", S::EncodeQueued),
         ("defer", S::Duplicate),
     ] {
         let mut fx = Fx::new();
@@ -316,7 +316,7 @@ fn projects_duplicate_resolve_all_actions() {
 fn projects_encode_requested_started_completed() {
     let mut fx = Fx::new();
     fx.up_to_hashed();
-    fx.put("encode.requested");
+    fx.put("video.unique");
     assert_eq!(fx.status(VID), S::EncodeQueued);
     fx.put("encode.started");
     assert_eq!(fx.status(VID), S::Encoding);
@@ -444,7 +444,7 @@ fn projects_video_rejected_without_video() {
 }
 
 #[test]
-fn encode_requested_after_reject_queues_and_marks_reject_retried() {
+fn job_retry_after_encode_reject_queues_and_marks_reject_retried() {
     let mut fx = Fx::new();
     fx.put("video.ingested");
     fx.send("video.rejected", |d| {
@@ -463,20 +463,78 @@ fn encode_requested_after_reject_queues_and_marks_reject_retried() {
     };
     assert_eq!(open(&fx, rejects::ResolvedFilter::Open), 1);
 
-    let retry = fx.env("encode.requested", |_| {});
+    let retry = fx.env("job.retry", |d| d["stage"] = json!("encode"));
     apply(&fx.conn, &retry, &Naming::default()).unwrap();
     assert_eq!(fx.status(VID), S::EncodeQueued);
     assert_eq!(open(&fx, rejects::ResolvedFilter::Open), 0);
     assert_eq!(open(&fx, rejects::ResolvedFilter::Retried), 1);
 
-    // Double delivery and a later request change nothing.
+    // Double delivery and a second retry (new id) change nothing.
     assert!(matches!(
         apply(&fx.conn, &retry, &Naming::default()).unwrap(),
         Outcome::Duplicate
     ));
-    fx.put("encode.requested");
+    fx.send("job.retry", |d| d["stage"] = json!("encode"));
     assert_eq!(fx.status(VID), S::EncodeQueued);
     assert_eq!(open(&fx, rejects::ResolvedFilter::Retried), 1);
+    // The queued video then runs to STORED without a warning.
+    for t in ["encode.started", "encode.completed", "verify.completed"] {
+        fx.put(t);
+    }
+    fx.put("sort.completed");
+    assert_eq!(fx.status(VID), S::Stored);
+    assert_no_transition_warning(&fx);
+}
+
+/// Number of `invalid_transition` warnings (fixture payloads add unrelated ones).
+fn transition_warnings(fx: &Fx) -> usize {
+    fx.video(VID)
+        .warnings
+        .map(|w| w.matches("invalid_transition").count())
+        .unwrap_or(0)
+}
+
+fn assert_no_transition_warning(fx: &Fx) {
+    assert_eq!(transition_warnings(fx), 0, "{:?}", fx.video(VID).warnings);
+}
+
+#[test]
+fn unique_path_to_stored_without_warnings() {
+    let mut fx = Fx::new();
+    fx.up_to_hashed();
+    for t in [
+        "video.unique",
+        "encode.started",
+        "encode.completed",
+        "verify.completed",
+        "sort.completed",
+    ] {
+        fx.put(t);
+    }
+    assert_eq!(fx.status(VID), S::Stored);
+    assert_no_transition_warning(&fx);
+}
+
+#[test]
+fn job_retry_does_not_warn() {
+    let mut fx = Fx::new();
+    fx.up_to_hashed();
+    fx.send("job.retry", |d| d["stage"] = json!("encode"));
+    assert_eq!(fx.status(VID), S::Hashed);
+    fx.put("video.unique");
+    fx.put("encode.started");
+    fx.send("job.retry", |d| d["stage"] = json!("encode"));
+    assert_eq!(fx.status(VID), S::Encoding);
+    assert_no_transition_warning(&fx);
+}
+
+#[test]
+fn encode_started_from_hashed_still_warns() {
+    let mut fx = Fx::new();
+    fx.up_to_hashed();
+    fx.put("encode.started");
+    assert_eq!(fx.status(VID), S::Hashed);
+    assert!(transition_warnings(&fx) > 0);
 }
 
 #[test]
@@ -538,9 +596,8 @@ fn full_lifecycle_to_stored() {
     let mut fx = Fx::new();
     fx.put("video.ingested");
     fx.put("video.probed");
-    fx.put("hash.requested");
     fx.put("video.hashed");
-    fx.put("encode.requested"); // video.unique-Pfad: kein Duplikat
+    fx.put("video.unique");
     fx.put("encode.started");
     fx.put("encode.completed");
     fx.put("verify.completed");
@@ -562,7 +619,6 @@ fn duplicate_replace_path() {
     fx.up_to_hashed();
     fx.put("video.duplicate_detected");
     fx.put("duplicate.resolve"); // replace
-    fx.put("encode.requested");
     assert_eq!(fx.status(VID), S::EncodeQueued);
     fx.put("encode.started");
     fx.put("encode.completed");
@@ -589,8 +645,13 @@ fn duplicate_not_duplicate_path() {
     fx.send("duplicate.resolve", |d| {
         d["action"] = json!("not_duplicate")
     });
-    fx.put("encode.requested");
     assert_eq!(fx.status(VID), S::EncodeQueued);
+    for t in ["encode.started", "encode.completed", "verify.completed"] {
+        fx.put(t);
+    }
+    fx.put("sort.completed");
+    assert_eq!(fx.status(VID), S::Stored);
+    assert_no_transition_warning(&fx);
 }
 
 #[test]
@@ -656,7 +717,6 @@ fn rebuild_reproduces_tables() {
     fx.up_to_hashed();
     fx.put("video.duplicate_detected");
     fx.put("duplicate.resolve");
-    fx.put("encode.requested");
     fx.put("encode.started");
     fx.put("encode.completed");
     fx.put("verify.completed");
@@ -727,6 +787,8 @@ fn stalled_query() {
         assert_eq!(page.items.len() as u64, n);
         a
     };
+    // A video queued by `video.unique` (#245) waits in VP_ENCODE: not stalled by default.
+    assert!(!check(S::EncodeQueued, 10_000_000, &policy));
     // PROBED stands in for HASH_QUEUED, which is ignored by default.
     assert!(!check(S::Probed, 10_000_000, &policy));
     assert!(check(

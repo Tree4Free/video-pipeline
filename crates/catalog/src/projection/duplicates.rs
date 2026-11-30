@@ -7,7 +7,7 @@
 //!   nothing. The status of `videos` is set by the state machine, not here.
 //! * `match.completed` has no table of its own: `duplicates` has no column for the candidate
 //!   list. Its values are kept in the stored event and reach the table via `duplicate_detected`.
-//! * `video.unique` only changes `videos.status` (state machine). It follows a `match.completed`
+//! * `video.unique` only changes `videos.status` (state machine: `HASHED` → `ENCODE_QUEUED`, #245). It follows a `match.completed`
 //!   without candidates, so there should be no open case. If there is one anyway (e.g. after
 //!   re-hashing) it stays open and is logged: closing it would pre-empt a user decision.
 //!
