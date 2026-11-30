@@ -10,7 +10,11 @@ from hash_service.models import Capabilities, Status
 
 
 class ServiceState:
-    """Statuspriorität: `stopping` > `paused` > `degraded` > `running`.
+    """Statuspriorität: `stopping` > `starting` > `paused` > `degraded` > `running`.
+
+    Wie in Rust (`crates/common/src/heartbeat.rs`). `starting` umfasst nur die
+    Laufzeit-Initialisierung bis `set_running()`; Dienste mit langer Anlaufphase (Matcher)
+    melden danach `degraded` mit Grund.
 
     Pause gilt nur zur Laufzeit (kein Persistieren über Neustarts).
     """
@@ -18,6 +22,7 @@ class ServiceState:
     def __init__(self) -> None:
         self.degraded: str | None = None
         self.stopping: bool = False
+        self.starting: bool = True
         self.active_jobs: int = 0
         self.capabilities: Capabilities | None = None
         self._paused = False
@@ -33,6 +38,8 @@ class ServiceState:
     def status(self) -> Status:
         if self.stopping:
             return Status.stopping
+        if self.starting:
+            return Status.starting
         if self._paused:
             return Status.paused
         if self.degraded is not None:
@@ -51,6 +58,11 @@ class ServiceState:
         if reason != self.degraded:
             self.degraded = reason
             self.changed.set()
+
+    def set_running(self) -> None:
+        """Beendet die Startphase."""
+        self.starting = False
+        self.changed.set()
 
     def set_stopping(self) -> None:
         self.stopping = True

@@ -51,6 +51,8 @@ class ServiceRuntime:
     started_at: datetime
     interval_s: float
     tasks: list[asyncio.Task[None]] = field(default_factory=list)
+    _reported: set[asyncio.Task[None]] = field(default_factory=set, repr=False)
+    _bg: set[asyncio.Task[None]] = field(default_factory=set, repr=False)
 
     @classmethod
     async def start(
@@ -117,8 +119,42 @@ class ServiceRuntime:
         except BaseException:
             await nc.close()
             raise
+        for task in rt.tasks:
+            task.add_done_callback(rt._on_task_done)
+        rt.state.set_running()
         logger.info("service started", extra={"instance": str(source), "version": version})
         return rt
+
+    def _on_task_done(self, task: asyncio.Task[None]) -> None:
+        """Reports a failed background task immediately (log + `degraded`)."""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is None:
+            return
+        name = task.get_name()
+        self._reported.add(task)
+        logger.error(
+            "background task failed", extra={"task": name, "error": repr(exc)}, exc_info=exc
+        )
+        if self.state.stopping:
+            return
+        self.state.set_degraded(f"Hintergrund-Task {name} ausgefallen: {exc}"[:200])
+        if name == "heartbeat":
+            logger.critical("heartbeat task died; trying one last heartbeat")
+            t = asyncio.create_task(
+                send_heartbeat(
+                    self.publisher,
+                    self.service,
+                    self.version,
+                    self.started_at,
+                    self.interval_s,
+                    self.state,
+                ),
+                name="heartbeat-last",
+            )
+            self._bg.add(t)
+            t.add_done_callback(self._bg.discard)
 
     async def run_until_stopped(self) -> None:
         """Wartet auf `stop`, sendet den letzten Heartbeat (`stopping`) und schließt sauber."""
@@ -126,8 +162,8 @@ class ServiceRuntime:
         logger.info("stopping")
         self.state.set_stopping()
         results = await asyncio.gather(*self.tasks, return_exceptions=True)
-        for r in results:
-            if isinstance(r, Exception):
+        for task, r in zip(self.tasks, results, strict=True):
+            if isinstance(r, Exception) and task not in self._reported:
                 logger.error("background task failed", extra={"error": str(r)})
         await send_heartbeat(
             self.publisher, self.service, self.version, self.started_at, self.interval_s, self.state
