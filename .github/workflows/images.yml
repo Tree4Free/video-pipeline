@@ -27,7 +27,7 @@ env:
 
 jobs:
   lint:
-    runs-on: [self-hosted, linux, X64]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: hadolint
@@ -47,7 +47,7 @@ jobs:
   build:
     needs: lint
     name: build (${{ matrix.service }}, ${{ matrix.platform }})
-    runs-on: [self-hosted, linux, X64]
+    runs-on: ${{ matrix.platform == 'linux/arm64' && (vars.ARM64_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     timeout-minutes: 120
     permissions:
       contents: read
@@ -151,7 +151,7 @@ jobs:
   merge:
     if: github.event_name != 'pull_request'
     needs: build
-    runs-on: [self-hosted, linux, X64]
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
