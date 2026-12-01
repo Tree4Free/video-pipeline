@@ -6,8 +6,9 @@ use super::{
 };
 use crate::config::Backend;
 use crate::mapping::main_video_spec;
-use crate::plan::{PlanError, PlanWarning, ProcessSpec, ProgressSource, Requirements, Step, Tool};
-use crate::probe_ext;
+use crate::plan::{
+    PlanError, PlanWarning, ProcessSpec, ProgressChannel, ProgressSource, Requirements, Step, Tool,
+};
 use crate::svt_color;
 
 /// Pixelformat der Pipe (Essential erzwingt 10 Bit; das Schema kennt dafür keine Einstellung).
@@ -37,7 +38,7 @@ impl EncoderBackend for SvtAv1EssentialBackend {
         let input = path_arg(&ctx.io.input);
 
         let mut warnings = Vec::new();
-        let mut decode = ffmpeg_prelude(false);
+        let mut decode = ffmpeg_prelude(Some(ProgressChannel::Stderr));
         decode.extend(["-i".into(), input, "-map".into(), main_video_spec(0)]);
         // y4m/IVF carry one constant frame rate only. Variable frame rate sources
         // (`vfr`, heuristic: r_frame_rate != avg_frame_rate, so telecined material
@@ -82,9 +83,12 @@ impl EncoderBackend for SvtAv1EssentialBackend {
                 ProcessSpec::new(Tool::Ffmpeg, decode),
                 ProcessSpec::new(Tool::SvtAv1EncApp, svt),
             ],
-            progress: ProgressSource::SvtAv1 {
-                process: 1,
-                total_frames: probe_ext::estimated_frames(ctx.probe),
+            // SvtAv1EncApp reports only the first frames when fed via stdin, so
+            // progress comes from the decoding ffmpeg (stderr; stdout carries y4m).
+            progress: ProgressSource::FfmpegProgress {
+                process: 0,
+                duration_s: Some(ctx.probe.duration_s),
+                channel: ProgressChannel::Stderr,
             },
             weight: 0.95,
         };
@@ -132,6 +136,31 @@ mod tests {
     fn lines(p: &ProbeInfo) -> (Vec<String>, Vec<PlanWarning>) {
         let plan = plan(&profile(), p, &EncoderConfig::default(), &io()).unwrap();
         (plan.command_lines(), plan.warnings)
+    }
+
+    #[test]
+    fn decode_reports_progress_on_stderr() {
+        let p = probe();
+        let plan = plan(&profile(), &p, &EncoderConfig::default(), &io()).unwrap();
+        let encode = &plan.steps[0];
+        let decode = &encode.pipeline[0];
+        assert!(
+            decode
+                .args
+                .windows(3)
+                .any(|w| w == ["-nostats", "-progress", "pipe:2"]),
+            "{:?}",
+            decode.args
+        );
+        assert_eq!(
+            encode.progress,
+            ProgressSource::FfmpegProgress {
+                process: 0,
+                duration_s: Some(p.duration_s),
+                channel: ProgressChannel::Stderr,
+            }
+        );
+        assert_eq!(encode.weight, 0.95);
     }
 
     #[test]

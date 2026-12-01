@@ -18,7 +18,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, watch};
 
 use crate::config::ToolPaths;
-use crate::plan::{EncodePlan, ProgressSource, Step, Tool};
+use crate::plan::{EncodePlan, ProgressChannel, ProgressSource, Step, Tool};
 use crate::progress::{FfmpegProgressParser, StepProgress, SvtAv1ProgressParser};
 
 /// Anzahl der stderr-Zeilen, die je Prozess für Fehlermeldungen behalten werden.
@@ -217,6 +217,15 @@ enum Parser {
 }
 
 impl Parser {
+    /// Progress lines the parser consumes even without producing a snapshot;
+    /// they must not end up in the stderr tail.
+    fn consumes(&self, line: &str) -> bool {
+        match self {
+            Self::Ffmpeg(_) => FfmpegProgressParser::is_progress_line(line),
+            Self::Svt(_) => false,
+        }
+    }
+
     fn push_line(&mut self, line: &str) -> Option<StepProgress> {
         match self {
             Self::Ffmpeg(p) => p.push_line(line),
@@ -246,20 +255,37 @@ async fn run_pipeline(
         ProgressSource::FfmpegProgress {
             process,
             duration_s,
+            channel,
         } => {
-            if process != n - 1 {
-                return Err(RunError::InvalidStep(
-                    "FFmpeg-Fortschritt nur auf dem letzten Prozess der Pipe möglich".into(),
-                ));
+            if process >= n {
+                return Err(RunError::InvalidStep(format!(
+                    "Fortschrittsprozess {process} existiert nicht (Schritt `{}`)",
+                    step.label
+                )));
             }
-            (Some((process, FfmpegProgressParser::new(duration_s))), None)
+            let parser = FfmpegProgressParser::new(duration_s);
+            match channel {
+                ProgressChannel::Stdout => {
+                    if process != n - 1 {
+                        return Err(RunError::InvalidStep(
+                            "FFmpeg-Fortschritt auf stdout nur auf dem letzten Prozess der Pipe möglich"
+                                .into(),
+                        ));
+                    }
+                    (Some((process, parser)), None)
+                }
+                ProgressChannel::Stderr => (None, Some((process, Parser::Ffmpeg(parser)))),
+            }
         }
         ProgressSource::SvtAv1 {
             process,
             total_frames,
         } => (
             None,
-            Some((process, SvtAv1ProgressParser::new(total_frames))),
+            Some((
+                process,
+                Parser::Svt(SvtAv1ProgressParser::new(total_frames)),
+            )),
         ),
     };
     let mut stdout_progress = stdout_progress;
@@ -312,7 +338,7 @@ async fn run_pipeline(
 
         let err = child.stderr.take().expect("stderr ist gepipet");
         let parser = match stderr_progress.take() {
-            Some((p, parser)) if p == i => Some(Parser::Svt(parser)),
+            Some((p, parser)) if p == i => Some(parser),
             other => {
                 stderr_progress = other;
                 None
@@ -425,6 +451,9 @@ async fn read_lines<R: AsyncRead + Unpin>(
         }
         if let Some(p) = parser.as_mut().and_then(|p| p.push_line(line)) {
             let _ = tx.send(p);
+            return;
+        }
+        if parser.as_ref().is_some_and(|p| p.consumes(line)) {
             return;
         }
         if tail_lines > 0 {
@@ -582,5 +611,143 @@ mod tests {
         .await;
         assert_eq!(tail, "b\nc\nd");
         assert_eq!(rx.recv().await.unwrap().fraction, Some(0.5));
+    }
+
+    #[cfg(unix)]
+    mod stand_ins {
+        use super::*;
+        use crate::plan::{ProgressChannel, Tool};
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::{Path, PathBuf};
+
+        fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+
+        /// Stand-in ffmpeg: `pipe:2` → progress blocks on stderr + data on stdout;
+        /// `pipe:1` (mux) → one block and `progress=end` on stdout.
+        const FFMPEG: &str = r#"
+case "$*" in
+*pipe:2*)
+  i=1
+  while [ $i -le 10 ]; do
+    printf 'frame=%d\nfps=30.00\nstream_0_0_q=-0.0\nbitrate=N/A\nout_time_us=%d\nspeed=1x\nprogress=continue\n' "$((i*54))" "$((i*18000000))" >&2
+    printf 'y4m-data'
+    i=$((i+1))
+  done
+  printf 'frame=540\nfps=30.00\nout_time_us=180000000\nprogress=end\n' >&2
+  ;;
+*)
+  printf 'frame=1\nfps=1.0\nout_time_us=1000000\nprogress=continue\nprogress=end\n'
+  ;;
+esac
+"#;
+
+        const SVT: &str = r#"
+cat >/dev/null
+printf 'Encoding:    1 Frames @ 3.75 fps | 127.51 kb/s | Size: 0.09 MB | Time: 0:00:00\r' >&2
+printf 'Encoding:    2 Frames @ 6.01 fps | 130.03 kb/s | Size: 0.10 MB | Time: 0:00:00\r' >&2
+"#;
+
+        fn encode_step(channel: ProgressChannel, process: usize) -> Step {
+            Step {
+                label: "encode".into(),
+                pipeline: vec![
+                    ProcessSpec::new(Tool::Ffmpeg, vec!["-progress".into(), "pipe:2".into()]),
+                    ProcessSpec::new(Tool::SvtAv1EncApp, vec![]),
+                ],
+                progress: ProgressSource::FfmpegProgress {
+                    process,
+                    duration_s: Some(180.0),
+                    channel,
+                },
+                weight: 0.95,
+            }
+        }
+
+        fn runner(dir: &Path, ffmpeg_body: &str) -> TokioProcessRunner {
+            TokioProcessRunner::new(ToolPaths {
+                ffmpeg: script(dir, "ffmpeg", ffmpeg_body),
+                svtav1: script(dir, "SvtAv1EncApp", SVT),
+                ..Default::default()
+            })
+        }
+
+        #[tokio::test]
+        async fn essential_progress_from_decoder_stderr() {
+            let dir = tempfile::tempdir().unwrap();
+            let runner = runner(dir.path(), FFMPEG);
+            let mut plan = plan_with_steps(&[("encode", 0.95), ("mux", 0.05)]);
+            plan.steps[0] = encode_step(ProgressChannel::Stderr, 0);
+            plan.steps[1] = Step {
+                label: "mux".into(),
+                pipeline: vec![ProcessSpec::new(
+                    Tool::Ffmpeg,
+                    vec!["-progress".into(), "pipe:1".into()],
+                )],
+                progress: ProgressSource::FfmpegProgress {
+                    process: 0,
+                    duration_s: Some(180.0),
+                    channel: ProgressChannel::Stdout,
+                },
+                weight: 0.05,
+            };
+            let mut seen: Vec<PlanProgress> = Vec::new();
+            execute_plan(&runner, &plan, &mut |p| seen.push(p), &CancelToken::new())
+                .await
+                .unwrap();
+
+            let overall: Vec<f64> = seen.iter().filter_map(|p| p.overall).collect();
+            assert!(overall.windows(2).all(|w| w[0] <= w[1]), "{overall:?}");
+            let encode: Vec<&PlanProgress> =
+                seen.iter().filter(|p| p.step_label == "encode").collect();
+            assert!(encode.len() >= 10, "{}", encode.len());
+            // Strictly increasing while encoding, not stuck near zero.
+            assert!(encode[0].overall.unwrap() > 0.05);
+            assert!(encode[4].overall.unwrap() > encode[1].overall.unwrap());
+            let last = encode.last().unwrap();
+            assert!((last.overall.unwrap() - 0.95).abs() < 1e-9, "{last:?}");
+            assert!(encode.iter().all(|p| p.step.fps == Some(30.0)));
+            assert!(encode.iter().all(|p| p.step.out_time_s.is_some()));
+            assert!((seen.last().unwrap().overall.unwrap() - 1.0).abs() < 1e-9);
+        }
+
+        #[tokio::test]
+        async fn stderr_progress_lines_not_in_tail() {
+            let dir = tempfile::tempdir().unwrap();
+            let runner = runner(
+                dir.path(),
+                r#"printf 'frame=1\nfps=1.0\nout_time_us=1000000\nprogress=continue\n' >&2
+printf 'boom\n' >&2
+exit 1"#,
+            );
+            let step = encode_step(ProgressChannel::Stderr, 0);
+            let err = runner
+                .run_step(&step, &mut |_| {}, &CancelToken::new())
+                .await
+                .unwrap_err();
+            let RunError::Failed { failures, .. } = err else {
+                panic!("expected Failed, got {err:?}");
+            };
+            let tail = &failures[0].stderr_tail;
+            assert!(tail.contains("boom"), "{tail}");
+            assert!(!tail.contains("out_time_us="), "{tail}");
+            assert!(!tail.contains("progress="), "{tail}");
+        }
+
+        #[tokio::test]
+        async fn stdout_progress_on_inner_process_is_invalid() {
+            let dir = tempfile::tempdir().unwrap();
+            let runner = runner(dir.path(), FFMPEG);
+            let step = encode_step(ProgressChannel::Stdout, 0);
+            let err = runner
+                .run_step(&step, &mut |_| {}, &CancelToken::new())
+                .await
+                .unwrap_err();
+            assert!(matches!(err, RunError::InvalidStep(_)), "{err:?}");
+        }
     }
 }

@@ -12,7 +12,7 @@ use vp_common::config::effective_config;
 use vp_common::generated::{AudioConfig, SubtitleConfig};
 use vp_common::probe::{ProbeInfo, parse_probe_json};
 use vp_encoder::config::{Backend, EncoderConfig, ImageSubtitlePolicy};
-use vp_encoder::plan::{EncodePlan, PlanIo, ProgressSource};
+use vp_encoder::plan::{EncodePlan, PlanIo, ProgressChannel, ProgressSource};
 use vp_encoder::{PlanError, plan};
 
 fn fixture(name: &str) -> String {
@@ -97,7 +97,16 @@ fn render(name: &str, plan: &EncodePlan) -> String {
     for (step, line) in plan.steps.iter().zip(plan.command_lines()) {
         let progress = match &step.progress {
             ProgressSource::None => "none".to_string(),
-            ProgressSource::FfmpegProgress { process, .. } => format!("ffmpeg@{process}"),
+            ProgressSource::FfmpegProgress {
+                process,
+                channel: ProgressChannel::Stdout,
+                ..
+            } => format!("ffmpeg@{process}"),
+            ProgressSource::FfmpegProgress {
+                process,
+                channel: ProgressChannel::Stderr,
+                ..
+            } => format!("ffmpeg@{process}:stderr"),
             ProgressSource::SvtAv1 {
                 process,
                 total_frames,

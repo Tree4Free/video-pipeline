@@ -13,7 +13,7 @@ use vp_common::config::effective_config;
 use vp_common::probe::{FfprobeRunner, ProbeInfo, Prober};
 use vp_encoder::capabilities::{self, TokioToolInvoker};
 use vp_encoder::config::{Backend, EncoderConfig, ToolPaths};
-use vp_encoder::plan::{PlanIo, ProcessSpec, ProgressSource, Step, Tool};
+use vp_encoder::plan::{PlanIo, ProcessSpec, ProgressChannel, ProgressSource, Step, Tool};
 use vp_encoder::runner::{
     CancelToken, PlanProgress, ProcessRunner, RunError, TokioProcessRunner, execute_plan,
 };
@@ -491,6 +491,7 @@ fn endless_step() -> Step {
         progress: ProgressSource::FfmpegProgress {
             process: 0,
             duration_s: None,
+            channel: ProgressChannel::Stdout,
         },
         weight: 1.0,
     }
