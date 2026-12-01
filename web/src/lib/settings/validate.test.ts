@@ -48,6 +48,12 @@ describe('validateConfig', () => {
       { stuck_jobs: { state_timeouts_s: { ENCODING: 5 } } },
       '/stuck_jobs/state_timeouts_s/ENCODING',
       'mindestens 60'
+    ],
+    [
+      'catalog',
+      { stuck_jobs: { watchdog: { encoding_liveness_s: 5 } } },
+      '/stuck_jobs/watchdog/encoding_liveness_s',
+      'mindestens 300'
     ]
   ];
 

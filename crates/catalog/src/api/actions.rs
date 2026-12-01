@@ -272,6 +272,7 @@ async fn retry_video_job(
             .map_err(|_| ApiError::bad_request("`reason` too long"))?;
         let vid = video_id(&corr)?;
         let cmd = JobRetryV1 {
+            orphaned: false,
             video_id: vid.clone(),
             stage,
             requested_by: user(&ctx)?,
@@ -424,6 +425,7 @@ async fn retry_reject(
             .await??;
         let vid = video_id(&corr)?;
         let cmd = JobRetryV1 {
+            orphaned: false,
             video_id: vid.clone(),
             stage,
             requested_by: user(&ctx)?,

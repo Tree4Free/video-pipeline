@@ -3791,6 +3791,9 @@ pub struct JobCancelV1 {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct JobRetryV1 {
+    ///Nur bei stage: encode. Der Absender (Catalog-API oder Watchdog) hat geprüft, dass kein Encoder an diesem Job arbeitet (kein lebendiger Fortschritt, kein aktuelles Event). Empfänger dürfen das Video dann auch in ENCODING/ENCODE_QUEUED neu einreihen (#269). Ohne das Flag bleibt das Verhalten unverändert: Der Encoder bricht einen lokalen Job ab und NATS stellt erneut zu.
+    #[serde(default)]
+    pub orphaned: bool,
     ///Nur bei stage: encode: anderes Encoder-Profil für die Wiederholung.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<EncodeProfile>,
@@ -6600,6 +6603,8 @@ pub struct StuckJobsConfig {
     ///Abweichende Zeiten je Zustand, z. B. länger für ENCODING.
     #[serde(default = "defaults::stuck_jobs_config_state_timeouts_s")]
     pub state_timeouts_s: ::std::collections::HashMap<CatalogConfigIntermediateState, i64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub watchdog: ::std::option::Option<StuckJobsWatchdogConfig>,
 }
 impl ::std::default::Default for StuckJobsConfig {
     fn default() -> Self {
@@ -6614,6 +6619,34 @@ impl ::std::default::Default for StuckJobsConfig {
             state_timeouts_s: [(CatalogConfigIntermediateState::Encoding, 86400_i64)]
                 .into_iter()
                 .collect(),
+            watchdog: Default::default(),
+        }
+    }
+}
+///Automatische Behandlung verwaister Encodes (#269): Ein Video in ENCODING/ENCODE_QUEUED ohne Event und ohne lebendigen vp.encode.progress seit encoding_liveness_s wird automatisch wiederholt (job.retry mit orphaned: true), höchstens max_auto_retries-mal; danach weist der Analyzer es ab.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct StuckJobsWatchdogConfig {
+    ///Watchdog für verwaiste Encodes aktivieren.
+    #[serde(default = "defaults::default_bool::<true>")]
+    pub enabled: bool,
+    ///Zeit ohne Event und ohne lebendigen vp.encode.progress, nach der ein Video in ENCODING/ENCODE_QUEUED als verwaist gilt. Mindestens 300 s, weil ein Progress-Eintrag im Catalog nach 300 s ohne Fortschritt verfällt (der Encoder sendet alle 2 s); kleinere Werte könnten einen laufenden Job als verwaist erscheinen lassen.
+    #[serde(default = "defaults::default_u64::<i64, 900>")]
+    pub encoding_liveness_s: i64,
+    ///Wie oft der Watchdog läuft.
+    #[serde(default = "defaults::default_u64::<i64, 60>")]
+    pub interval_s: i64,
+    ///Wie oft der Watchdog ein Video automatisch wiederholt, bevor er aufgibt.
+    #[serde(default = "defaults::default_u64::<i64, 2>")]
+    pub max_auto_retries: i64,
+}
+impl ::std::default::Default for StuckJobsWatchdogConfig {
+    fn default() -> Self {
+        StuckJobsWatchdogConfig {
+            enabled: true,
+            encoding_liveness_s: 900_i64,
+            interval_s: 60_i64,
+            max_auto_retries: 2_i64,
         }
     }
 }

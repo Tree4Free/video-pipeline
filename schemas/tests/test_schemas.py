@@ -316,6 +316,15 @@ def test_envelope_rejects_unknown_field() -> None:
     assert errors(ENVELOPE, message)
 
 
+def test_job_retry_orphaned_flag_is_optional_boolean() -> None:
+    v = validator_for("commands/job.retry.v1.schema.json")
+    base = {"video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V", "stage": "encode", "requested_by": "admin"}
+    assert errors(v, base) == []
+    assert errors(v, {**base, "orphaned": True}) == []
+    assert errors(v, {**base, "orphaned": False}) == []
+    assert errors(v, {**base, "orphaned": "yes"})
+
+
 def test_trash_purge_requires_exactly_one_target() -> None:
     v = validator_for("commands/trash.purge.v1.schema.json")
     assert errors(v, {"requested_by": "admin", "all": True}) == []
