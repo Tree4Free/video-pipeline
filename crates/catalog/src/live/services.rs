@@ -8,6 +8,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use tokio::sync::broadcast;
 use vp_common::generated::{ServiceHeartbeatV1, ServiceHeartbeatV1Status};
+use vp_common::runtime::is_pausable;
 
 use super::Clock;
 
@@ -61,6 +62,8 @@ pub struct ServiceInstance {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_detail: Option<String>,
     pub paused: bool,
+    /// `false` for services without pause/resume consumers (catalog, #254).
+    pub pausable: bool,
     pub last_heartbeat_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
@@ -150,6 +153,7 @@ impl ServiceRegistry {
             status,
             status_detail: hb.status_detail.clone(),
             paused: hb.status == ServiceHeartbeatV1Status::Paused,
+            pausable: is_pausable(hb.service),
             last_heartbeat_at: rfc3339(e.received_at),
             started_at: hb
                 .started_at
@@ -269,6 +273,17 @@ mod tests {
         assert_eq!(load.mem_bytes, Some(1024));
         assert_eq!(s.service, "encoder");
         assert!(r.get("encoder@other").is_none());
+    }
+
+    #[test]
+    fn view_sets_pausable_from_service() {
+        let (r, _) = setup();
+        rec(&r, ServiceHeartbeatV1Status::Running);
+        let mut c = hb(ServiceHeartbeatV1Status::Running);
+        c.service = ServiceName::Catalog;
+        r.record("catalog@nas", c, (r.clock)());
+        assert!(r.get("encoder@nas").unwrap().pausable);
+        assert!(!r.get("catalog@nas").unwrap().pausable);
     }
 
     #[test]

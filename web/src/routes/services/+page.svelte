@@ -80,7 +80,9 @@
             {#if i.load?.max_jobs !== undefined}{i.load.active_jobs ?? 0}/{i.load.max_jobs}{/if}
           </td>
           <td>
-            {#if view.pending.has(i.instance)}
+            {#if !i.pausable}
+              <!-- catalog etc. have no pause/resume consumers (#254) -->
+            {:else if view.pending.has(i.instance)}
               <button disabled>angefordert …</button>
             {:else if i.paused}
               <button disabled={offline} onclick={() => void view.resume(i.instance)}>

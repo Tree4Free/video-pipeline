@@ -54,6 +54,13 @@ describe('services page', () => {
     server.close();
   });
 
+  it('non_pausable_instance_has_no_pause_button', async () => {
+    render(Services);
+    const row = await screen.findByRole('row', { name: 'catalog@nas-01' });
+    expect(row).not.toHaveTextContent('Pausieren');
+    expect(row).not.toHaveTextContent('Fortsetzen');
+  });
+
   it('renders_all_fields', async () => {
     render(Services);
     const row = await screen.findByRole('row', { name: 'encoder@macmini' });

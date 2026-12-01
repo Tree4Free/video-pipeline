@@ -53,6 +53,7 @@ export const services: Schemas['ServiceInstance'][] = [
     status: 'online',
     status_detail: null,
     paused: false,
+    pausable: true,
     last_heartbeat_at: now,
     capabilities: {
       platform: 'aarch64-apple-darwin',
@@ -69,6 +70,7 @@ export const services: Schemas['ServiceInstance'][] = [
     status: 'degraded',
     status_detail: 'SMB-Freigabe nicht erreichbar',
     paused: false,
+    pausable: true,
     last_heartbeat_at: now
   },
   {
@@ -79,6 +81,7 @@ export const services: Schemas['ServiceInstance'][] = [
     status: 'offline',
     status_detail: 'Heartbeat ausgeblieben',
     paused: false,
+    pausable: true,
     last_heartbeat_at: '2026-11-23T18:55:00Z',
     started_at: '2026-11-22T08:00:00Z'
   },
@@ -90,9 +93,22 @@ export const services: Schemas['ServiceInstance'][] = [
     status: 'online',
     status_detail: null,
     paused: true,
+    pausable: true,
     last_heartbeat_at: now,
     started_at: '2026-11-22T08:00:00Z',
     load: { active_jobs: 0, max_jobs: 1 }
+  },
+  {
+    instance: 'catalog@nas-01',
+    service: 'catalog',
+    host: 'nas-01',
+    version: '0.1.0',
+    status: 'online',
+    status_detail: null,
+    paused: false,
+    pausable: false,
+    last_heartbeat_at: now,
+    started_at: '2026-11-22T08:00:00Z'
   }
 ];
 

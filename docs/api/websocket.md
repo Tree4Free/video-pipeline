@@ -122,6 +122,7 @@ Nicht persistent (`vp.service.heartbeat`, Design-Doc 4.3). Der Catalog reicht je
     "status": "online",
     "status_detail": null,
     "paused": false,
+    "pausable": true,
     "last_heartbeat_at": "2026-11-23T19:44:12.381Z",
     "capabilities": { "platform": "aarch64-apple-darwin", "profiles": ["av1-svt-essential", "hevc-videotoolbox"], "hwaccel": ["videotoolbox"], "parallel_jobs": 3 },
     "load": { "active_jobs": 2, "max_jobs": 3 }
