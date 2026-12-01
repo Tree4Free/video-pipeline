@@ -778,6 +778,18 @@ fn rejected_response(status: &str) -> CatalogVideoGetResponseV1 {
     serde_json::from_value(v).unwrap()
 }
 
+fn queued_response(status: &str, event_id: Option<&str>) -> CatalogVideoGetResponseV1 {
+    let mut v = serde_json::to_value(rejected_response(status)).unwrap();
+    if let Some(e) = event_id {
+        v["status_event_id"] = json!(e);
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+fn fixture_for_response(resp: CatalogVideoGetResponseV1) -> Fixture {
+    fixture(MockQueryClient::new().with_response::<CatalogVideoGetRequestV1>(resp))
+}
+
 fn retry_cmd(stage: &str, profile: Option<&str>) -> (Envelope, JobRetryV1) {
     let mut v = json!({ "video_id": NEW_ID, "stage": stage, "requested_by": "tester" });
     if let Some(p) = profile {
@@ -846,8 +858,15 @@ async fn retry_with_unknown_profile_sends_video_rejected() {
 
 #[tokio::test]
 async fn retry_of_non_rejected_video_is_not_applicable() {
-    for status in ["ENCODING", "ENCODE_QUEUED", "STORED"] {
-        let f = rejected_fixture(status);
+    let foreign = "01JZ0000000000000000000000";
+    for (status, event_id) in [
+        ("ENCODING", None),
+        ("ENCODING", Some(foreign)),
+        ("ENCODE_QUEUED", None),
+        ("ENCODE_QUEUED", Some(foreign)),
+        ("STORED", None),
+    ] {
+        let f = fixture_for_response(queued_response(status, event_id));
         let (env, cmd) = retry_cmd("encode", None);
         let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
         assert_eq!(
@@ -856,8 +875,40 @@ async fn retry_of_non_rejected_video_is_not_applicable() {
                 video_id: NEW_ID.into()
             }
         );
-        assert!(f.emit.sent().is_empty(), "{status}");
+        assert!(f.emit.sent().is_empty(), "{status} {event_id:?}");
     }
+}
+
+#[tokio::test]
+async fn retry_of_encoding_video_with_own_event_id_is_not_applicable() {
+    let (env, cmd) = retry_cmd("encode", None);
+    let own = env.id.to_string();
+    let f = fixture_for_response(queued_response("ENCODING", Some(&own)));
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::NotApplicable { .. }), "{out:?}");
+    assert!(f.emit.sent().is_empty());
+}
+
+#[tokio::test]
+async fn retry_after_catalog_projection_requests_encoding() {
+    let (env, cmd) = retry_cmd("encode", None);
+    let own = env.id.to_string();
+    let f = fixture_for_response(queued_response("ENCODE_QUEUED", Some(&own)));
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
+    assert_eq!(f.emit.sent().len(), 1);
+    assert!(subjects(&f)[0].starts_with("vp.encode.requested."));
+}
+
+#[tokio::test]
+async fn retry_after_projection_without_original_sends_video_rejected() {
+    let (env, cmd) = retry_cmd("encode", None);
+    let own = env.id.to_string();
+    let f = fixture_for_response(queued_response("ENCODE_QUEUED", Some(&own)));
+    fs::remove_file(f.dir.path().join(format!("work/{NEW_ID}/original.mkv"))).unwrap();
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Rejected { .. }), "{out:?}");
+    assert_eq!(subjects(&f), vec!["vp.video.rejected"]);
 }
 
 #[tokio::test]
