@@ -40,23 +40,29 @@ fn outcomes_map_to_ack_or_retry() {
     let completed = Ok(JobOutcome::Completed {
         staging_path: "staging/x/out.mp4".parse().unwrap(),
     });
-    assert_eq!(disposition(&completed, None), Disposition::Ack);
+    assert_eq!(disposition(&completed, None, false), Disposition::Ack);
     assert_eq!(
-        disposition(&Ok(JobOutcome::Rejected), None),
+        disposition(&Ok(JobOutcome::Rejected), None, false),
         Disposition::Ack
     );
     assert_eq!(
-        disposition(&Ok(JobOutcome::Failed { will_retry: false }), None),
+        disposition(&Ok(JobOutcome::Failed { will_retry: false }), None, false),
         Disposition::Ack
     );
     assert!(matches!(
-        disposition(&Ok(JobOutcome::Failed { will_retry: true }), None),
+        disposition(&Ok(JobOutcome::Failed { will_retry: true }), None, false),
         Disposition::Retry(_)
     ));
     let infra = Err(JobError::StorageUnavailable("weg".into()));
-    assert!(matches!(disposition(&infra, None), Disposition::Retry(_)));
+    assert!(matches!(
+        disposition(&infra, None, false),
+        Disposition::Retry(_)
+    ));
     let emit = Err(JobError::Emit(EmitError("nats".into())));
-    assert!(matches!(disposition(&emit, None), Disposition::Retry(_)));
+    assert!(matches!(
+        disposition(&emit, None, false),
+        Disposition::Retry(_)
+    ));
 }
 
 #[test]
@@ -67,18 +73,19 @@ fn cancel_reason_decides_between_user_cancel_and_redelivery() {
             &cancelled,
             Some(CancelReason::User {
                 requested_by: "lena".into()
-            })
+            }),
+            false
         ),
         Disposition::UserCancelled {
             requested_by: "lena".into()
         }
     );
     assert!(matches!(
-        disposition(&cancelled, Some(CancelReason::Shutdown)),
+        disposition(&cancelled, Some(CancelReason::Shutdown), false),
         Disposition::Retry(_)
     ));
     assert!(matches!(
-        disposition(&cancelled, None),
+        disposition(&cancelled, None, false),
         Disposition::Retry(_)
     ));
 }
@@ -269,4 +276,90 @@ fn running_job_keeps_its_config_snapshot() {
     tx.send_replace(Arc::new(changed));
     assert_eq!(snapshot.max_retries, before);
     assert_eq!(rx.borrow().max_retries, before + 5);
+}
+
+#[test]
+fn last_attempt_turns_retry_into_give_up() {
+    let infra = Err(JobError::StorageUnavailable("weg".into()));
+    assert!(matches!(
+        disposition(&infra, None, true),
+        Disposition::GiveUp(_)
+    ));
+    let emit = Err(JobError::Emit(EmitError("nats".into())));
+    assert!(matches!(
+        disposition(&emit, None, true),
+        Disposition::GiveUp(_)
+    ));
+    let cancelled = Ok(JobOutcome::Cancelled);
+    assert!(matches!(
+        disposition(&cancelled, Some(CancelReason::Shutdown), true),
+        Disposition::GiveUp(_)
+    ));
+    assert!(matches!(
+        disposition(&Ok(JobOutcome::Failed { will_retry: true }), None, true),
+        Disposition::GiveUp(_)
+    ));
+    // Unchanged on the last attempt.
+    assert_eq!(
+        disposition(&Ok(JobOutcome::Rejected), None, true),
+        Disposition::Ack
+    );
+    assert_eq!(
+        disposition(
+            &cancelled,
+            Some(CancelReason::User {
+                requested_by: "lena".into()
+            }),
+            true
+        ),
+        Disposition::UserCancelled {
+            requested_by: "lena".into()
+        }
+    );
+}
+
+#[derive(Default)]
+struct Record(Mutex<Vec<JobEvent>>);
+
+impl JobEmitter for Record {
+    async fn emit(&self, ev: JobEvent) -> Result<(), EmitError> {
+        self.0.lock().unwrap().push(ev);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn give_up_emits_failed_then_rejected() {
+    let req: EncodeRequestedV1 = serde_json::from_value(json!({
+        "video_id": VIDEO,
+        "path": format!("work/{VIDEO}/original.mp4"),
+        "original_name": "Sommerlied.mp4",
+        "inbox_relpath": "Konzerte/2024/Sommerlied.mp4",
+        "profile": "av1-balanced",
+        "source_probe": vp_common::probe::parse_probe_json(
+            include_bytes!("../../../common/tests/fixtures/probe/h264_mp4.json")
+        ).unwrap(),
+    }))
+    .unwrap();
+    let rec = Record::default();
+    give_up(&rec, &req, 4, "redelivery_exhausted", "storage gone")
+        .await
+        .unwrap();
+    let evs = rec.0.lock().unwrap();
+    assert_eq!(evs.len(), 2);
+    let JobEvent::EncodeFailed(f) = &evs[0] else {
+        panic!("first event must be encode.failed")
+    };
+    assert!(!f.will_retry);
+    assert_eq!(f.attempt.get(), 4);
+    assert_eq!(f.error.to_string(), "redelivery_exhausted");
+    let JobEvent::Rejected(r) = &evs[1] else {
+        panic!("second event must be video.rejected")
+    };
+    assert_eq!(r.reason.to_string(), "ENCODE_FAILED");
+    assert_eq!(r.original_name.to_string(), "Sommerlied.mp4");
+    assert_eq!(
+        r.inbox_relpath.as_ref().unwrap().to_string(),
+        "Konzerte/2024/Sommerlied.mp4"
+    );
 }

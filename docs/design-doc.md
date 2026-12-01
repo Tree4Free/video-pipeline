@@ -394,6 +394,16 @@ Jede Aktion ist ein Command `vp.duplicate.resolve` mit Benutzer und Zeitstempel 
 5. Ergebnis als `.part` nach `/data/staging/<id>/` kopieren und umbenennen.
 6. `vp.verify.completed` mit allen Metadaten des Ergebnisses senden, oder `failed` mit Grund.
 
+**Kein Hängenbleiben in `ENCODING` (#267):** Endet die *letzte* JetStream-Zustellung eines Jobs
+(`max_deliver`) ohne Ergebnis – Infrastrukturfehler, Shutdown-Abbruch oder nicht erreichbarer
+Speicher –, sendet der Encoder `vp.encode.failed` (`will_retry: false`) und `vp.video.rejected`
+(`ENCODE_FAILED`) und bestätigt die Nachricht, statt sie still zu verwerfen. Das Original bleibt in
+`work/`; der REJECTED-Retry-Pfad kann es neu einreihen. Für Abstürze während der letzten Zustellung
+legt der Encoder je laufendem Job eine lokale Lease-Datei unter `<VP_WORKDIR>/.leases/<video_id>.json`
+an. Beim Start (vor den Consumern) räumt er die Leases der eigenen Instanz auf: lokales
+Arbeitsverzeichnis entfernen und nur dann die Abschlussereignisse senden, wenn keine Zustellung mehr
+übrig ist. Leases anderer Instanzen bleiben unberührt; unter `/data` wird nichts verändert.
+
 ### 6.2 Hardware: was wo möglich ist
 
 | | NAS: Intel N95 (Alder Lake-N, 4 E-Kerne, 8 GB) | Mac Mini: Apple M6 (12 CPU-Kerne, 32 GB) |

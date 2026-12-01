@@ -14,6 +14,10 @@
 //! **Zustellzähler:** JetStream zählt jede Zustellung, auch nach Shutdown oder
 //! Infrastrukturfehlern. Daher `max_deliver = max_retries + 2`; häufige Neustarts oder eine
 //! lange Speicherstörung können einen Job trotzdem früher endgültig verwerfen lassen.
+//! Damit ein Video dabei nie in `ENCODING` hängen bleibt, endet die **letzte** Zustellung nie
+//! still: bei Infrastrukturfehler, Shutdown-Abbruch oder Speicherausfall sendet der Encoder
+//! `encode.failed` (`will_retry: false`) + `video.rejected` ([`give_up`]) und bestätigt.
+//! Stirbt der Prozess währenddessen, holt [`crate::lease::reconcile`] das beim Start nach.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -39,8 +43,9 @@ use crate::capabilities::{Capabilities, TokioToolInvoker, detect};
 use crate::config::{Backend, EncoderConfig, ToolPaths};
 use crate::job::{
     EmitError, JobDeps, JobEmitter, JobEnv, JobError, JobEvent, JobInput, JobOutcome, ToolVersions,
-    check_storage, run_job,
+    build, check_storage, rejected_event, run_job,
 };
+use crate::lease::{self, JobLease, LeaseGuard};
 use crate::runner::{CancelToken, TokioProcessRunner};
 use crate::verify::FfmpegDecodeRunner;
 
@@ -221,11 +226,26 @@ pub(crate) enum Disposition {
     Ack,
     /// Nicht bestätigen (nak mit Backoff), Neuzustellung.
     Retry(String),
+    /// Last delivery and the job did not finish: report `encode.failed` + `video.rejected`
+    /// ([`give_up`]) instead of leaving the video in `ENCODING`.
+    GiveUp(String),
     /// Benutzerabbruch: `EncodeFailed(CANCELLED)` melden, Arbeitsverzeichnis verwerfen, bestätigen.
     UserCancelled { requested_by: String },
 }
 
 pub(crate) fn disposition(
+    result: &Result<JobOutcome, JobError>,
+    reason: Option<CancelReason>,
+    last_attempt: bool,
+) -> Disposition {
+    let d = disposition_inner(result, reason);
+    match d {
+        Disposition::Retry(r) if last_attempt => Disposition::GiveUp(r),
+        d => d,
+    }
+}
+
+fn disposition_inner(
     result: &Result<JobOutcome, JobError>,
     reason: Option<CancelReason>,
 ) -> Disposition {
@@ -243,6 +263,32 @@ pub(crate) fn disposition(
         },
         Err(e) => Disposition::Retry(e.to_string()),
     }
+}
+
+/// Terminal report for a job NATS will not redeliver: `encode.failed` (`will_retry: false`)
+/// followed by `video.rejected` (`ENCODE_FAILED`). `error` is a short code (`redelivery_exhausted`,
+/// `interrupted`), `detail` the human-readable cause. Never touches `/data`; the original stays
+/// in `work/` and the REJECTED retry path can requeue it.
+pub(crate) async fn give_up<E: JobEmitter>(
+    emitter: &E,
+    req: &EncodeRequestedV1,
+    attempt: u64,
+    error: &str,
+    detail: &str,
+) -> Result<(), EmitError> {
+    let to_emit = |e: JobError| EmitError(e.to_string());
+    let failed = build(json!({
+        "video_id": req.video_id,
+        "profile": req.profile,
+        "attempt": attempt,
+        "error": error,
+        "detail": detail,
+        "will_retry": false,
+    }))
+    .map_err(to_emit)?;
+    let rejected = rejected_event(req, "ENCODE_FAILED", detail).map_err(to_emit)?;
+    emitter.emit(JobEvent::EncodeFailed(failed)).await?;
+    emitter.emit(JobEvent::Rejected(rejected)).await
 }
 
 // ------------------------------------------------------------------ Fähigkeiten
@@ -370,6 +416,17 @@ impl NatsJobEmitter {
             ctx: EventContext::caused_by(cause),
         }
     }
+
+    /// Without a causing envelope (startup reconcile): correlated by video id.
+    pub(crate) fn for_video(
+        publisher: Publisher,
+        video_id: &vp_common::generated::VideoId,
+    ) -> Self {
+        Self {
+            publisher,
+            ctx: EventContext::for_video(video_id),
+        }
+    }
 }
 
 impl JobEmitter for NatsJobEmitter {
@@ -409,6 +466,7 @@ struct Ctx {
     publisher: Publisher,
     global: Arc<Semaphore>,
     shutdown: tokio_util::sync::CancellationToken,
+    instance: String,
 }
 
 async fn handle_encode(
@@ -416,10 +474,17 @@ async fn handle_encode(
     incoming: Incoming<EncodeRequestedV1>,
     delivery: Delivery,
 ) -> Result<(), HandlerError> {
-    // 1. Speicher: sonst kein Event, nak mit Backoff.
-    ensure_storage(&ctx.storage, &ctx.health)
-        .await
-        .map_err(|e| HandlerError::Retry(format!("Freigabe nicht erreichbar: {e}")))?;
+    // 1. Speicher: sonst kein Event, nak mit Backoff; auf der letzten Zustellung dagegen
+    //    Abschlussmeldung, weil NATS nicht mehr zustellt.
+    if let Err(e) = ensure_storage(&ctx.storage, &ctx.health).await {
+        let msg = format!("Freigabe nicht erreichbar: {e}");
+        if !delivery.is_last_attempt() {
+            return Err(HandlerError::Retry(msg));
+        }
+        let request = incoming.payload;
+        let emitter = NatsJobEmitter::new(ctx.publisher.clone(), &incoming.envelope);
+        return finish_give_up(ctx, &emitter, &request, delivery.attempt(), &msg).await;
+    }
     let _permit = ctx
         .global
         .acquire()
@@ -438,6 +503,16 @@ async fn handle_encode(
     let video_id = request.video_id.to_string();
     let profile = request.profile.clone();
     let guard = ctx.running.register(&video_id);
+    let _lease = LeaseGuard::write(
+        &ctx.workdir_root,
+        &JobLease {
+            request: request.clone(),
+            attempt: delivery.attempt(),
+            max_deliver: delivery.max_deliver(),
+            instance: ctx.instance.clone(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+        },
+    );
     if ctx.shutdown.is_cancelled() {
         ctx.running.cancel(&video_id, CancelReason::Shutdown);
     }
@@ -452,6 +527,7 @@ async fn handle_encode(
     };
     let emitter = NatsJobEmitter::new(ctx.publisher.clone(), &incoming.envelope);
     let attempt = delivery.attempt();
+    let input_request = request.clone();
     let input = JobInput {
         request,
         attempt: u32::try_from(attempt).unwrap_or(u32::MAX),
@@ -462,8 +538,16 @@ async fn handle_encode(
         ctx.health
             .set(SRC_STORAGE, Some(format!("Freigabe nicht erreichbar: {e}")));
     }
-    match disposition(&result, guard.reason()) {
+    match disposition(&result, guard.reason(), delivery.is_last_attempt()) {
         Disposition::Ack => Ok(()),
+        Disposition::GiveUp(reason) => {
+            let cause = match &result {
+                Err(e) => e.to_string(),
+                Ok(_) => reason,
+            };
+            tracing::warn!(%video_id, %cause, "Last delivery failed, rejecting");
+            finish_give_up(ctx, &emitter, &input_request, attempt, &cause).await
+        }
         Disposition::Retry(reason) => {
             if let Err(e) = &result {
                 tracing::warn!(%video_id, error = %e, "Job nicht abgeschlossen, Neuzustellung");
@@ -488,6 +572,30 @@ async fn handle_encode(
             let _ = std::fs::remove_dir_all(ctx.workdir_root.join(&video_id));
             tracing::info!(%video_id, %requested_by, "Job auf Wunsch abgebrochen");
             Ok(())
+        }
+    }
+}
+
+/// Last-delivery path of the handler: emit the terminal events, drop the local workdir, ack.
+/// If emitting fails the consumer terminates the message; reconcile/#269 pick that up.
+async fn finish_give_up<E: JobEmitter>(
+    ctx: &Ctx,
+    emitter: &E,
+    request: &EncodeRequestedV1,
+    attempt: u64,
+    cause: &str,
+) -> Result<(), HandlerError> {
+    let video_id = request.video_id.to_string();
+    match give_up(emitter, request, attempt, "redelivery_exhausted", cause).await {
+        Ok(()) => {
+            // Only the local workdir; never anything under /data.
+            let _ = std::fs::remove_dir_all(ctx.workdir_root.join(&video_id));
+            tracing::error!(%video_id, attempt, %cause, "Redeliveries exhausted, video rejected");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::error!(%video_id, error = %e, "Could not report exhausted job");
+            Err(HandlerError::Retry(format!("{video_id}: {e}")))
         }
     }
 }
@@ -600,7 +708,15 @@ pub async fn run(runtime: Runtime, tools: ToolPaths) -> anyhow::Result<()> {
             usize::try_from(parallel).unwrap_or(usize::MAX),
         )),
         shutdown: shutdown.clone(),
+        instance: runtime.instance().to_string(),
     });
+
+    // Handle jobs a previous process of this instance left behind, before any consumer starts.
+    let publisher = runtime.publisher.clone();
+    lease::reconcile(&ctx.workdir_root, &ctx.instance, |req| {
+        NatsJobEmitter::for_video(publisher.clone(), &req.video_id)
+    })
+    .await;
 
     // Work-Queue je Profil.
     for slot in &selection.supported {
