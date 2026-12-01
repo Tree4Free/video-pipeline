@@ -349,6 +349,9 @@ pub(crate) fn work_queue_spec(profile: &str, max_retries: u64) -> ConsumerSpec {
     let mut spec = ConsumerSpec::work_queue("encoder", &format!("vp.encode.requested.{profile}"));
     spec.ack_wait = ACK_WAIT;
     spec.max_deliver = i64::try_from(max_retries.saturating_add(2)).unwrap_or(i64::MAX);
+    // NATS requires max_deliver > backoff.len() (error 10116), and a non-empty backoff would
+    // override `ack_wait` with backoff[0]. Redelivery delays come from `Params::backoff_for`.
+    spec.backoff = Vec::new();
     spec
 }
 

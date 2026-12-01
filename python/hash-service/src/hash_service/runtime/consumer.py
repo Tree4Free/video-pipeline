@@ -70,6 +70,16 @@ class ConsumerSpec:
     inactive_threshold: float | None = None
     deliver_policy: DeliverPolicy = field(default=DeliverPolicy.ALL)
 
+    def __post_init__(self) -> None:
+        # NATS rule (error 10116): max_deliver == -1 or max_deliver > len(backoff).
+        if self.max_deliver != -1 and (
+            self.max_deliver <= 0 or self.max_deliver <= len(self.backoff)
+        ):
+            raise ValueError(
+                f"consumer {self.name}: max_deliver {self.max_deliver} must be -1 "
+                f"or > len(backoff) ({len(self.backoff)})"
+            )
+
     @classmethod
     def durable(cls, service: str, subject: str, stream: str | None = None) -> ConsumerSpec:
         return cls(stream or stream_for_subject(subject), consumer_name(service, subject), subject)

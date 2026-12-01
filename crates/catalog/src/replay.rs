@@ -258,6 +258,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replay_spec_is_valid() {
+        spec(500).validate().unwrap();
+    }
+
+    #[test]
     fn empty_db_is_accepted_and_filled_db_rejected() {
         let (writer, _r) = crate::db::open_in_memory(1).unwrap();
         assert!(

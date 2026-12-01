@@ -151,3 +151,11 @@ pub async fn run(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn consumer_spec_is_valid() {
+        super::consumer_spec().validate().unwrap();
+    }
+}

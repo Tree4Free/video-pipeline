@@ -626,3 +626,40 @@ async fn permissions_allow_analyzer_conventions() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn invalid_consumer_spec_rejected_before_server() {
+    let server = server!();
+    let e = env(&server).await;
+    let mut spec = ConsumerSpec::durable("analyzer", "vp.match.completed");
+    spec.max_deliver = 4; // default backoff has 5 entries
+    let name = spec.name.clone();
+    let err = get_or_create_consumer(&e.js, &spec).await.err().unwrap();
+    assert!(matches!(err, NatsError::Config(_)), "{err:?}");
+    let stream = e.js.get_stream(&spec.stream).await.unwrap();
+    assert!(
+        stream
+            .get_consumer::<jetstream::consumer::pull::Config>(&name)
+            .await
+            .is_err()
+    );
+}
+
+/// Same form as the encoder's `work_queue_spec` (#257): empty backoff keeps `ack_wait` and the
+/// server accepts any `max_deliver`.
+#[tokio::test]
+async fn encoder_style_work_queue_consumer_is_created() {
+    let server = server!();
+    let e = env(&server).await;
+    for max_retries in [0_i64, 2] {
+        let mut spec = ConsumerSpec::work_queue("encoder", "vp.encode.requested.hevc-x265");
+        spec.ack_wait = Duration::from_secs(60);
+        spec.max_deliver = max_retries + 2;
+        spec.backoff = Vec::new();
+        let c = get_or_create_consumer(&e.js, &spec).await.unwrap();
+        let cfg = &c.cached_info().config;
+        assert_eq!(cfg.ack_wait, Duration::from_secs(60));
+        assert!(cfg.backoff.is_empty());
+        assert_eq!(cfg.max_deliver, max_retries + 2);
+    }
+}
