@@ -148,6 +148,7 @@ fn cfg() -> DecideConfig {
         .unwrap(),
         default_profile: "standard".into(),
         profiles: vec!["standard".into(), "uhd".into(), "archive".into()],
+        max_auto_retries: 2,
         ..Default::default()
     }
 }
@@ -985,6 +986,113 @@ async fn retry_twice_with_same_command_sends_same_event_id() {
     assert_eq!(sent[0].1.id, sent[1].1.id);
     assert_eq!(marker_in(&f, "work").retries.len(), 1);
     assert_eq!(f.queries.calls("vp.catalog.video.get"), 1);
+}
+
+// ---------------------------------------------------------------- orphaned encodes (#269)
+
+fn orphaned_cmd(requested_by: &str) -> (Envelope, JobRetryV1) {
+    let cmd: JobRetryV1 = serde_json::from_value(json!({
+        "video_id": NEW_ID, "stage": "encode", "requested_by": requested_by, "orphaned": true
+    }))
+    .unwrap();
+    let env = build_envelope(&cmd, &source(), &EventContext::for_video(&cmd.video_id)).unwrap();
+    (env, cmd)
+}
+
+#[tokio::test]
+async fn orphaned_retry_of_encoding_video_requests_encoding_again() {
+    let f = fixture_for_response(queued_response("ENCODING", None));
+    let (env, cmd) = orphaned_cmd("watchdog");
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
+    assert_eq!(subjects(&f), ["vp.encode.requested.standard"]);
+    let m = marker_in(&f, "work");
+    assert_eq!(m.retries.len(), 1);
+    assert!(m.retries[0].automatic);
+    // The marker names the new request, so an older queued message is recognised as stale.
+    assert_eq!(
+        m.last_event_id.as_deref(),
+        Some(f.emit.sent()[0].1.id.to_string().as_str())
+    );
+}
+
+#[tokio::test]
+async fn orphaned_retry_redelivery_resends_identical_envelope() {
+    let f = fixture_for_response(queued_response("ENCODING", None));
+    let (env, cmd) = orphaned_cmd("watchdog");
+    f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Requeued { .. }));
+    let sent = f.emit.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].1.id, sent[1].1.id);
+    assert_eq!(marker_in(&f, "work").retries.len(), 1);
+}
+
+#[tokio::test]
+async fn automatic_retries_are_limited_then_video_rejected() {
+    let f = fixture_for_response(queued_response("ENCODING", None));
+    for _ in 0..2 {
+        let (env, cmd) = orphaned_cmd("watchdog");
+        let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+        assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
+    }
+    let (env, cmd) = orphaned_cmd("watchdog");
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Rejected { .. }), "{out:?}");
+    let d = data_of(&f, "vp.video.rejected");
+    assert_eq!(d["reason"], "ENCODE_FAILED");
+    assert_eq!(d["service"], "analyzer");
+    assert!(d["detail"].as_str().unwrap().contains("verwaist"));
+    assert_eq!(marker_in(&f, "work").retries.len(), 2);
+    // Redelivery of the give-up re-sends the same reject.
+    f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    let rejects: Vec<_> = f
+        .emit
+        .sent()
+        .into_iter()
+        .filter(|(s, _)| s == "vp.video.rejected")
+        .collect();
+    assert_eq!(rejects.len(), 2);
+    assert_eq!(rejects[0].1.id, rejects[1].1.id);
+}
+
+#[tokio::test]
+async fn manual_retry_after_give_up_resets_the_budget() {
+    let f = fixture_for_response(queued_response("ENCODING", None));
+    for _ in 0..3 {
+        let (env, cmd) = orphaned_cmd("watchdog");
+        f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    }
+    // The user retries the rejected video by hand (here still reported as orphaned).
+    let (env, cmd) = orphaned_cmd("tester");
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
+    assert!(!marker_in(&f, "work").retries.last().unwrap().automatic);
+    // ...and the watchdog gets a fresh budget.
+    for _ in 0..2 {
+        let (env, cmd) = orphaned_cmd("watchdog");
+        let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+        assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
+    }
+    let (env, cmd) = orphaned_cmd("watchdog");
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Rejected { .. }), "{out:?}");
+}
+
+#[tokio::test]
+async fn old_marker_without_automatic_flag_still_loads() {
+    let f = fixture_for_response(queued_response("ENCODING", None));
+    let (env, cmd) = orphaned_cmd("watchdog");
+    f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    let dir = f.dir.path().join(format!("work/{NEW_ID}"));
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("ingest.json")).unwrap()).unwrap();
+    v["retries"][0].as_object_mut().unwrap().remove("automatic");
+    fs::write(dir.join("ingest.json"), serde_json::to_vec(&v).unwrap()).unwrap();
+    let m = IngestMarker::load(&dir).unwrap();
+    assert_eq!(m.retries.len(), 1);
+    assert!(!m.retries[0].automatic);
 }
 
 // ---------------------------------------------------------------- permanent rejects (#248)

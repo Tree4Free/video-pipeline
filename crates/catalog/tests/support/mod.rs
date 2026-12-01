@@ -124,6 +124,8 @@ pub struct TestApp {
     pub naming: vp_catalog::naming::SharedNaming,
     pub stuck_policy: vp_catalog::db::videos::SharedStuckPolicy,
     pub events: vp_catalog::live::events::EventBus,
+    /// Same state the router uses (for components that run outside HTTP, e.g. the watchdog).
+    pub state: AppState,
     /// KV bucket `vp-config` (in memory) behind the settings API.
     pub config_store: Arc<vp_catalog::settings::MemoryConfigStore>,
     _thumb_dir: tempfile::TempDir,
@@ -269,7 +271,10 @@ fn build_app_with_store(
         readers,
         writer: writer.clone(),
         auth: Arc::new(auth),
-        started_at: std::time::Instant::now(),
+        // Pretend the catalog has been up for an hour (the orphan check needs uptime).
+        started_at: std::time::Instant::now()
+            .checked_sub(Duration::from_secs(3600))
+            .unwrap_or_else(std::time::Instant::now),
         thumbnails: Arc::new(ThumbnailService::new(
             custom.unwrap_or_else(|| extractor.clone()),
             thumb_dir.path().to_owned(),
@@ -287,7 +292,8 @@ fn build_app_with_store(
         ws,
     };
     TestApp {
-        router: api::router(state, web_dir),
+        router: api::router(state.clone(), web_dir),
+        state,
         writer,
         clock,
         extractor,

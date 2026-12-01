@@ -24,3 +24,5 @@ pub mod pause;
 pub mod probe;
 pub mod runtime;
 pub mod telemetry;
+
+pub use message::WATCHDOG_REQUESTER;

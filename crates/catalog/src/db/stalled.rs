@@ -13,7 +13,9 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 use tokio_util::sync::CancellationToken;
 use vp_common::config::ConfigWatch;
-use vp_common::generated::{CatalogConfig, CatalogConfigIntermediateState as Cfg, StuckJobsConfig};
+use vp_common::generated::{
+    CatalogConfig, CatalogConfigIntermediateState as Cfg, StuckJobsConfig, StuckJobsWatchdogConfig,
+};
 
 use super::videos::{COLUMNS, Video, VideoStatus, map_row};
 use super::{Page, PageRequest, Result};
@@ -51,11 +53,13 @@ fn status_of(s: Cfg) -> VideoStatus {
 const QUEUE_ALIASES: [(VideoStatus, VideoStatus); 1] =
     [(VideoStatus::Probed, VideoStatus::HashQueued)];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StuckPolicy {
     pub default_timeout_s: u64,
     pub state_timeouts_s: HashMap<VideoStatus, u64>,
     pub ignored: Vec<VideoStatus>,
+    /// Orphaned-encode watchdog settings (`stuck_jobs.watchdog`, defaults when omitted).
+    pub watchdog: StuckJobsWatchdogConfig,
 }
 
 impl StuckPolicy {
@@ -83,6 +87,7 @@ impl StuckPolicy {
             default_timeout_s: s.default_timeout_s.max(0) as u64,
             state_timeouts_s,
             ignored,
+            watchdog: s.watchdog.clone().unwrap_or_default(),
         }
     }
 
@@ -189,6 +194,44 @@ pub(crate) fn condition(now: DateTime<Utc>, policy: &StuckPolicy) -> Option<(Str
         ));
     }
     (!parts.is_empty()).then(|| (format!("({})", parts.join(" OR ")), params))
+}
+
+/// `ENCODING` videos whose last event is older than `liveness_s`, oldest first.
+///
+/// Candidates for the orphaned-encode watchdog; whether an encoder still reports progress
+/// is decided by the caller (live progress is in memory only).
+pub fn encoding_candidates(
+    conn: &Connection,
+    now: DateTime<Utc>,
+    liveness_s: u64,
+) -> Result<Vec<StalledVideo>> {
+    let cutoff = now - Duration::seconds(i64::try_from(liveness_s).unwrap_or(i64::MAX / 4));
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS}, {LAST_EVENT} AS last_event_at FROM videos \
+         WHERE status = ? AND {LAST_EVENT} < ? ORDER BY last_event_at, id"
+    ))?;
+    let items = stmt
+        .query_map(
+            rusqlite::params![
+                VideoStatus::Encoding.as_str(),
+                cutoff.to_rfc3339_opts(SecondsFormat::Millis, true)
+            ],
+            |r| {
+                Ok(StalledVideo {
+                    video: map_row(r)?,
+                    last_event_at: r.get("last_event_at")?,
+                })
+            },
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(items)
+}
+
+/// Time of the video's latest event (`updated_at` if it has none); `None` for unknown ids.
+pub fn last_event_at(conn: &Connection, video_id: i64) -> Result<Option<String>> {
+    let mut stmt = conn.prepare(&format!("SELECT {LAST_EVENT} FROM videos WHERE id = ?"))?;
+    let mut rows = stmt.query_map([video_id], |r| r.get::<_, String>(0))?;
+    Ok(rows.next().transpose()?)
 }
 
 /// Hängende Videos, am längsten ohne Event zuerst.
@@ -307,5 +350,97 @@ mod tests {
         let other = shared.clone();
         other.set(StuckPolicy::default());
         assert_eq!(*shared.get(), StuckPolicy::default());
+    }
+
+    fn db_with(videos: &[(&str, VideoStatus, &str)]) -> (crate::db::Writer, crate::db::Readers) {
+        let (w, r) = crate::db::open_in_memory(1).unwrap();
+        for (corr, status, at) in videos {
+            let nv = crate::db::videos::NewVideo {
+                correlation_id: (*corr).into(),
+                original_name: "x.mkv".into(),
+                origin: "manual".into(),
+                origin_ref: None,
+                status: *status,
+                sha256_original: (*corr).into(),
+                created_at: (*at).into(),
+            };
+            w.call_blocking(move |c| crate::db::videos::insert(c, &nv))
+                .unwrap();
+        }
+        (w, r)
+    }
+
+    #[test]
+    fn encoding_candidates_only_old_encoding_videos() {
+        let now: DateTime<Utc> = "2026-06-01T12:00:00Z".parse().unwrap();
+        let (_w, r) = db_with(&[
+            (
+                "01JD7W3K5Q8Z9X2M4N6P8R0T1A",
+                VideoStatus::Encoding,
+                "2026-06-01T10:00:00.000Z",
+            ),
+            (
+                "01JD7W3K5Q8Z9X2M4N6P8R0T1B",
+                VideoStatus::Encoding,
+                "2026-06-01T11:59:00.000Z",
+            ),
+            (
+                "01JD7W3K5Q8Z9X2M4N6P8R0T1C",
+                VideoStatus::EncodeQueued,
+                "2026-06-01T10:00:00.000Z",
+            ),
+            (
+                "01JD7W3K5Q8Z9X2M4N6P8R0T1D",
+                VideoStatus::Encoding,
+                "2026-06-01T09:00:00.000Z",
+            ),
+        ]);
+        let got = r
+            .read_blocking(|c| encoding_candidates(c, now, 900))
+            .unwrap();
+        let ids: Vec<_> = got
+            .iter()
+            .map(|s| s.video.correlation_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["01JD7W3K5Q8Z9X2M4N6P8R0T1D", "01JD7W3K5Q8Z9X2M4N6P8R0T1A"],
+            "oldest first, only ENCODING older than the window"
+        );
+        assert_eq!(got[0].last_event_at, "2026-06-01T09:00:00.000Z");
+    }
+
+    #[test]
+    fn last_event_at_falls_back_to_updated_at() {
+        let (_w, r) = db_with(&[(
+            "01JD7W3K5Q8Z9X2M4N6P8R0T1A",
+            VideoStatus::Encoding,
+            "2026-06-01T10:00:00.000Z",
+        )]);
+        let known = r.read_blocking(|c| last_event_at(c, 1)).unwrap();
+        assert_eq!(known.as_deref(), Some("2026-06-01T10:00:00.000Z"));
+        assert_eq!(r.read_blocking(|c| last_event_at(c, 99)).unwrap(), None);
+    }
+
+    #[test]
+    fn policy_carries_watchdog_settings_with_defaults() {
+        let d = StuckPolicy::default().watchdog;
+        assert_eq!(
+            (
+                d.enabled,
+                d.encoding_liveness_s,
+                d.max_auto_retries,
+                d.interval_s
+            ),
+            (true, 900, 2, 60)
+        );
+        let p = StuckPolicy::from_config(&cfg(serde_json::json!({
+            "watchdog": { "enabled": false, "encoding_liveness_s": 120, "max_auto_retries": 4 }
+        })));
+        assert!(!p.watchdog.enabled);
+        assert_eq!(
+            (p.watchdog.encoding_liveness_s, p.watchdog.max_auto_retries),
+            (120, 4)
+        );
     }
 }

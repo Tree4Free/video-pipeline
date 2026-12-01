@@ -99,6 +99,8 @@ pub async fn run(
         );
     }
     let js_for_backup = js.clone();
+    let has_nats = js.is_some();
+    let started_wall = SystemTime::now();
     let events = crate::live::events::EventBus::default();
     let state = AppState {
         readers: readers.clone(),
@@ -133,6 +135,7 @@ pub async fn run(
         events: events.clone(),
         ws: crate::api::ws::WsConfig::default(),
     };
+    let watchdog_state = state.clone();
     if !config.web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %config.web_dir.display(), "web UI not found; serving API only");
     }
@@ -182,6 +185,15 @@ pub async fn run(
             None
         }
     };
+    // Orphaned-encode watchdog; it publishes commands, so it needs NATS.
+    let watchdog = has_nats.then(|| {
+        Arc::new(crate::watchdog::Watchdog::new(
+            watchdog_state,
+            crate::live::system_clock(),
+            started_wall,
+        ))
+        .spawn(shutdown.clone())
+    });
     let app = api::router(state, Some(config.web_dir.clone()));
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
@@ -208,6 +220,9 @@ pub async fn run(
     }
     if let Some(b) = backup {
         let _ = b.await;
+    }
+    if let Some(w) = watchdog {
+        let _ = w.await;
     }
     Ok(())
 }

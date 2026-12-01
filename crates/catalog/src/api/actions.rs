@@ -233,11 +233,17 @@ async fn retry_video_job(
         let id = parse_id(&id)?;
         let req: JobRetryRequest = opt_body(&b)?;
         check_reason(&req.reason)?;
-        let (corr, stage) = state
+        let (corr, stage, orphan_probe) = state
             .readers
             .read(move |conn| {
                 Ok((|| {
                     let v = load_video(conn, id)?;
+                    // For ENCODING videos the orphan check needs the last event time.
+                    let probe = if v.status == VideoStatus::Encoding {
+                        crate::db::stalled::last_event_at(conn, id)?
+                    } else {
+                        None
+                    };
                     let reject = if v.status == VideoStatus::Rejected {
                         latest_open_reject(conn, id)?
                     } else {
@@ -247,7 +253,7 @@ async fn retry_video_job(
                         v.status,
                         reject.as_ref().map(|(s, r)| (s.as_str(), r.as_str())),
                     ) {
-                        Some(stage) => Ok((v.correlation_id, stage)),
+                        Some(stage) => Ok((v.correlation_id, stage, probe)),
                         None => conflict(format!("video in state {} cannot be retried", v.status)),
                     }
                 })())
@@ -271,8 +277,25 @@ async fn retry_video_job(
             .transpose()
             .map_err(|_| ApiError::bad_request("`reason` too long"))?;
         let vid = video_id(&corr)?;
+        // An ENCODING video without recent event or progress has lost its encoder: tell the
+        // analyzer to re-queue it although the encode is "running" (#269).
+        let orphaned = stage == JobStage::Encode
+            && orphan_probe
+                .as_deref()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .is_some_and(|last| {
+                    crate::watchdog::is_orphaned(
+                        std::time::SystemTime::now(),
+                        last.with_timezone(&chrono::Utc),
+                        state.progress.last_seen(&corr),
+                        state.started_at.elapsed(),
+                        std::time::Duration::from_secs(
+                            state.stuck_policy.get().watchdog.encoding_liveness_s.max(0) as u64,
+                        ),
+                    )
+                });
         let cmd = JobRetryV1 {
-            orphaned: false,
+            orphaned,
             video_id: vid.clone(),
             stage,
             requested_by: user(&ctx)?,

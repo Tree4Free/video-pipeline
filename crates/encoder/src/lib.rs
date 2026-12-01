@@ -26,6 +26,7 @@ pub mod probe_ext;
 pub mod progress;
 pub mod runner;
 pub mod service;
+pub mod supersede;
 pub mod svt_color;
 pub mod verify;
 

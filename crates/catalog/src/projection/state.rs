@@ -73,7 +73,7 @@ pub const HASHED_FROM: &[VideoStatus] = &[S::Probed, S::HashQueued];
 /// `encode.requested` lives in the work queue `VP_ENCODE`, which the catalog does not read
 /// (a second consumer would steal jobs; Design-Doc 4.3). The catalog derives `ENCODE_QUEUED`
 /// from these triggers instead: `video.unique`, `duplicate.resolve` (replace / not_duplicate)
-/// and `job.retry` with stage `encode` (from `REJECTED`).
+/// and `job.retry` with stage `encode` (from `REJECTED`, or `orphaned` from `ENCODING`).
 pub const ENCODE_QUEUE_TRIGGERS: &[&str] = &["video.unique", "duplicate.resolve", "job.retry"];
 
 /// Quellen von `video.rejected`: alles außer Endzuständen.
@@ -123,14 +123,20 @@ pub fn transition(event_type: &str, data: &Value, from: Option<VideoStatus>) -> 
                 },
             },
         },
-        // Only an encode retry of a rejected video queues a job (analyzer checks REJECTED, or
+        // An encode retry of a rejected video queues a job, and so does an `orphaned` encode retry
+        // of an `ENCODING`/`ENCODE_QUEUED` video (analyzer checks REJECTED, or
         // ENCODE_QUEUED with `status_event_id` == this command's id, since the catalog may project
         // the retry before the analyzer queries the status; #249).
         // Any other retry is not an invalid transition and must not warn.
         "job.retry" => {
             let encode = data.get("stage").and_then(Value::as_str) == Some("encode");
+            let orphaned = data.get("orphaned").and_then(Value::as_bool) == Some(true);
             match from {
                 Some(S::Rejected) if encode => Transition::To(S::EncodeQueued),
+                // Watchdog / orphan-aware manual retry: the analyzer re-queues the encode.
+                Some(S::Encoding | S::EncodeQueued) if encode && orphaned => {
+                    Transition::To(S::EncodeQueued)
+                }
                 _ => Transition::Keep,
             }
         }
@@ -304,6 +310,39 @@ mod tests {
 
     fn retry(stage: &str, from: Option<VideoStatus>) -> Transition {
         transition("job.retry", &json!({ "stage": stage }), from)
+    }
+
+    fn retry_orphaned(stage: &str, from: Option<VideoStatus>) -> Transition {
+        transition(
+            "job.retry",
+            &json!({ "stage": stage, "orphaned": true }),
+            from,
+        )
+    }
+
+    #[test]
+    fn orphaned_encode_retry_requeues_encoding_and_queued() {
+        for from in [S::Encoding, S::EncodeQueued] {
+            assert_eq!(
+                retry_orphaned("encode", Some(from)),
+                Transition::To(S::EncodeQueued),
+                "{from:?}"
+            );
+        }
+        assert_eq!(
+            retry_orphaned("encode", Some(S::Rejected)),
+            Transition::To(S::EncodeQueued)
+        );
+        for from in [Some(S::Hashed), Some(S::Probed), Some(S::Stored), None] {
+            assert_eq!(retry_orphaned("encode", from), Transition::Keep, "{from:?}");
+        }
+        assert_eq!(retry_orphaned("hash", Some(S::Encoding)), Transition::Keep);
+        let explicit_false = transition(
+            "job.retry",
+            &json!({ "stage": "encode", "orphaned": false }),
+            Some(S::Encoding),
+        );
+        assert_eq!(explicit_false, Transition::Keep);
     }
 
     #[test]
