@@ -255,6 +255,61 @@ async fn retry_encode_passes_profile_and_reason() {
     assert_eq!(env["data"]["reason"], "Qualität");
 }
 
+async fn record_progress_for(f: &Fx, corr: &str) {
+    let p = format!(
+        "{}/../../schemas/examples/encode.progress.v1.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let env: vp_common::generated::Envelope =
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+    let mut data = serde_json::to_value(&env.data).unwrap();
+    data["video_id"] = json!(corr);
+    let msg: vp_common::generated::EncodeProgressV1 = serde_json::from_value(data).unwrap();
+    f.app
+        .progress
+        .record(&msg, "encoder@nas", std::time::SystemTime::now())
+        .await;
+}
+
+#[tokio::test]
+async fn retry_of_encoding_video_without_events_or_progress_is_orphaned() {
+    let f = fx().await;
+    // `updated_at` is far in the past and no encoder reports progress.
+    let id = f.video(1, VideoStatus::Encoding).await;
+    let r = f
+        .post(&format!("/api/v1/videos/{id}/jobs/retry"), None)
+        .await;
+    accepted(&f, "retryVideoJob", &r);
+    let (_, env) = f.one_command();
+    assert_eq!(env["data"]["stage"], "encode");
+    assert_eq!(env["data"]["orphaned"], true);
+}
+
+#[tokio::test]
+async fn retry_of_encoding_video_with_live_progress_is_not_orphaned() {
+    let f = fx().await;
+    let id = f.video(1, VideoStatus::Encoding).await;
+    record_progress_for(&f, &ulid(1)).await;
+    let r = f
+        .post(&format!("/api/v1/videos/{id}/jobs/retry"), None)
+        .await;
+    accepted(&f, "retryVideoJob", &r);
+    let (_, env) = f.one_command();
+    assert_eq!(env["data"]["orphaned"], false);
+}
+
+#[tokio::test]
+async fn retry_of_other_states_is_never_orphaned() {
+    let f = fx().await;
+    let id = f.video(1, VideoStatus::EncodeQueued).await;
+    let r = f
+        .post(&format!("/api/v1/videos/{id}/jobs/retry"), None)
+        .await;
+    accepted(&f, "retryVideoJob", &r);
+    let (_, env) = f.one_command();
+    assert_eq!(env["data"]["orphaned"], false);
+}
+
 #[tokio::test]
 async fn retry_invalid_options_are_400() {
     let f = fx().await;

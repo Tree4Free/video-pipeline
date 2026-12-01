@@ -3,6 +3,10 @@
 //! Der Trait [`Message`] und die Tabelle [`CatalogEntry`] werden für jeden Eintrag aus
 //! `schemas/catalog.json` in [`crate::generated`] implementiert bzw. gefüllt.
 
+/// `requested_by` of commands the catalog watchdog sends on its own (`job.retry` for orphaned
+/// encodes). Shared by the catalog (sender) and the analyzer (retry budget).
+pub const WATCHDOG_REQUESTER: &str = "watchdog";
+
 /// Art einer Nachricht.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageKind {

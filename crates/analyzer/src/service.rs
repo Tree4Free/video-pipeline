@@ -7,8 +7,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use tokio_util::sync::CancellationToken;
 use vp_common::generated::{
-    AnalyzerConfig, DuplicateResolveV1, EncoderConfig, FileAvailableV1, JobRetryV1,
-    MatchCompletedV1,
+    AnalyzerConfig, CatalogConfig, DuplicateResolveV1, EncoderConfig, FileAvailableV1, JobRetryV1,
+    MatchCompletedV1, StuckJobsWatchdogConfig,
 };
 use vp_common::nats::{
     ConsumerSpec, DEFAULT_QUERY_TIMEOUT, HandlerError, MemoryProcessedStore, NatsQueryClient,
@@ -43,7 +43,11 @@ fn rules_from(cfg: &AnalyzerConfig) -> RejectRules {
 
 /// Entscheidungs-Konfiguration aus Analyzer- und Encoder-Konfiguration. Ungültige
 /// Qualitätskonfiguration fällt mit Warnung auf die Startwerte zurück.
-fn decide_config(analyzer: &AnalyzerConfig, encoder: &EncoderConfig) -> DecideConfig {
+fn decide_config(
+    analyzer: &AnalyzerConfig,
+    encoder: &EncoderConfig,
+    catalog: &CatalogConfig,
+) -> DecideConfig {
     let quality = analyzer
         .quality_comparison
         .as_ref()
@@ -62,6 +66,15 @@ fn decide_config(analyzer: &AnalyzerConfig, encoder: &EncoderConfig) -> DecideCo
         default_profile: encoder.default_profile.to_string(),
         profiles: encoder.profiles.keys().map(|k| (**k).clone()).collect(),
         quality,
+        max_auto_retries: catalog
+            .stuck_jobs
+            .as_ref()
+            .and_then(|s| s.watchdog.as_ref())
+            .map_or_else(
+                || StuckJobsWatchdogConfig::default().max_auto_retries,
+                |w| w.max_auto_retries,
+            )
+            .clamp(0, i64::from(u32::MAX)) as u32,
     }
 }
 
@@ -234,6 +247,8 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
 
     // 4. vp.match.completed: Duplikat-Entscheidung (Parallelität 1).
     let encoder_watch = Arc::new(runtime.config_watch::<EncoderConfig>().await?);
+    // The watchdog's retry budget lives in the catalog config (#269).
+    let catalog_watch = Arc::new(runtime.config_watch::<CatalogConfig>().await?);
     let cfg_watch = Arc::new(cfg_watch);
     let decider = Arc::new(Decider::new(
         root.clone(),
@@ -250,14 +265,26 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     let gate = runtime.pause_gate();
     let store = MemoryProcessedStore::default();
     let sd = shutdown.clone();
-    let (resolve_cfg, resolve_encoder, resolve_decider) =
-        (cfg_watch.clone(), encoder_watch.clone(), decider.clone());
-    let (retry_cfg, retry_encoder, retry_decider) =
-        (cfg_watch.clone(), encoder_watch.clone(), decider.clone());
+    let (resolve_cfg, resolve_encoder, resolve_catalog, resolve_decider) = (
+        cfg_watch.clone(),
+        encoder_watch.clone(),
+        catalog_watch.clone(),
+        decider.clone(),
+    );
+    let (retry_cfg, retry_encoder, retry_catalog, retry_decider) = (
+        cfg_watch.clone(),
+        encoder_watch.clone(),
+        catalog_watch.clone(),
+        decider.clone(),
+    );
     tokio::spawn(async move {
         // Beide Watches leben so lange wie der Consumer.
         let handler = |incoming: vp_common::nats::Incoming<MatchCompletedV1>, _d| {
-            let cfg = decide_config(&cfg_watch.current().value, &encoder_watch.current().value);
+            let cfg = decide_config(
+                &cfg_watch.current().value,
+                &encoder_watch.current().value,
+                &catalog_watch.current().value,
+            );
             let decider = decider.clone();
             async move {
                 let id = incoming.payload.video_id.0.to_string();
@@ -295,6 +322,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
             let cfg = decide_config(
                 &resolve_cfg.current().value,
                 &resolve_encoder.current().value,
+                &resolve_catalog.current().value,
             );
             let decider = resolve_decider.clone();
             async move {
@@ -327,7 +355,11 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     let sd = shutdown.clone();
     tokio::spawn(async move {
         let handler = |incoming: vp_common::nats::Incoming<JobRetryV1>| {
-            let cfg = decide_config(&retry_cfg.current().value, &retry_encoder.current().value);
+            let cfg = decide_config(
+                &retry_cfg.current().value,
+                &retry_encoder.current().value,
+                &retry_catalog.current().value,
+            );
             let decider = retry_decider.clone();
             async move {
                 let id = incoming.payload.video_id.0.to_string();
@@ -373,9 +405,25 @@ mod tests {
         }))
         .unwrap();
         let encoder: EncoderConfig = serde_json::from_value(serde_json::json!({})).unwrap();
-        let cfg = decide_config(&analyzer, &encoder);
+        let catalog: CatalogConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        let cfg = decide_config(&analyzer, &encoder, &catalog);
+        assert_eq!(cfg.max_auto_retries, 2);
         assert_eq!(cfg.quality, QualityConfig::default());
         assert_eq!(cfg.default_profile, encoder.default_profile.to_string());
         assert!(cfg.rules.is_empty());
+    }
+
+    #[test]
+    fn max_auto_retries_follows_catalog_watchdog_config() {
+        let analyzer: AnalyzerConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        let encoder: EncoderConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        let catalog: CatalogConfig = serde_json::from_value(serde_json::json!({
+            "stuck_jobs": { "watchdog": { "max_auto_retries": 5 } }
+        }))
+        .unwrap();
+        assert_eq!(
+            decide_config(&analyzer, &encoder, &catalog).max_auto_retries,
+            5
+        );
     }
 }

@@ -159,12 +159,24 @@ pub(crate) fn apply_cancel(running: &RunningJobs, cmd: &JobCancelV1) -> bool {
 }
 
 /// `vp.job.retry`: läuft der Job hier, wird er abgebrochen und neu zugestellt (neuer Versuch).
+/// Bei `orphaned` (der Analyzer stellt den Encode selbst neu in die Queue, #269) endet der Job
+/// dagegen wie bei einem Nutzer-Abbruch (`CANCELLED`, keine Neuzustellung), damit nur die neue
+/// Anfrage läuft.
 /// Ein bereits abgewiesener Job liegt nicht mehr in der Work-Queue. `profile`/`reason` werden
 /// hier ignoriert: abgewiesene Encodes stößt der Analyzer neu an und wertet dabei das Profil
 /// aus (#127).
 pub(crate) fn apply_retry(running: &RunningJobs, cmd: &JobRetryV1) -> bool {
     matches!(cmd.stage, JobStage::Encode | JobStage::Verify)
-        && running.cancel(&cmd.video_id.to_string(), CancelReason::Shutdown)
+        && running.cancel(
+            &cmd.video_id.to_string(),
+            if cmd.orphaned {
+                CancelReason::User {
+                    requested_by: cmd.requested_by.to_string(),
+                }
+            } else {
+                CancelReason::Shutdown
+            },
+        )
 }
 
 // ------------------------------------------------------------------ Gesundheit
@@ -484,6 +496,16 @@ async fn handle_encode(
         let request = incoming.payload;
         let emitter = NatsJobEmitter::new(ctx.publisher.clone(), &incoming.envelope);
         return finish_give_up(ctx, &emitter, &request, delivery.attempt(), &msg).await;
+    }
+    // A newer `encode.requested` for this video exists (orphaned retry): this message is stale.
+    let request_id = incoming.envelope.id.to_string();
+    if crate::supersede::is_superseded(&ctx.storage, &incoming.payload, &request_id) {
+        tracing::info!(
+            video_id = incoming.payload.video_id.to_string(),
+            request_id,
+            "encode.requested superseded by a newer request; skipped"
+        );
+        return Ok(());
     }
     let _permit = ctx
         .global

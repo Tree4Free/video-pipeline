@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
+use vp_common::WATCHDOG_REQUESTER;
 use vp_common::generated::{
     AnalyzerConfigProfileRule, CatalogVideoGetRequestV1, CatalogVideoGetResponseV1,
     DuplicateResolution, DuplicateResolveV1, EncodeProfile, EncodeRequestedV1, Envelope,
@@ -38,6 +39,9 @@ pub struct DecideConfig {
     /// Names of the configured encoder profiles (validates `job.retry.profile`).
     pub profiles: Vec<String>,
     pub quality: QualityConfig,
+    /// Automatic (watchdog) retries of an orphaned encode in a row before the analyzer gives up
+    /// (`stuck_jobs.watchdog.max_auto_retries`).
+    pub max_auto_retries: u32,
 }
 
 /// Ergebnis einer Entscheidung.
@@ -87,17 +91,24 @@ pub enum RetryOutcome {
 }
 
 /// `REJECTED`, or `ENCODE_QUEUED` set by this very command (the catalog projected the retry
-/// before the analyzer queried it, #249). `ENCODE_QUEUED` from anything else, and `ENCODING`,
-/// belong to the encoder.
-fn retry_applicable(video: &CatalogVideoGetResponseV1, command_id: &str) -> bool {
+/// before the analyzer queried it, #249), or `ENCODING` when the command says the encode is
+/// `orphaned` (no encoder works on it any more, #269). `ENCODE_QUEUED` from anything else, and
+/// `ENCODING` otherwise, belong to the encoder.
+fn retry_applicable(video: &CatalogVideoGetResponseV1, command_id: &str, orphaned: bool) -> bool {
     match video.status.as_str() {
         "REJECTED" => true,
+        "ENCODING" => orphaned,
         "ENCODE_QUEUED" => video
             .status_event_id
             .as_ref()
             .is_some_and(|e| e.as_str() == command_id),
         _ => false,
     }
+}
+
+/// Automatic retries since the last manual one (a manual retry gives a fresh budget).
+fn automatic_retries_in_a_row(m: &IngestMarker) -> usize {
+    m.retries.iter().rev().take_while(|r| r.automatic).count()
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -449,7 +460,8 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
     }
 
     /// Handles `vp.job.retry` with `stage: encode` for a video the encoder rejected (#127),
-    /// accepting `REJECTED` or `ENCODE_QUEUED` set by this command (#249):
+    /// accepting `REJECTED`, `ENCODE_QUEUED` set by this command (#249), or `ENCODING` when the
+    /// command is `orphaned` (#269; watchdog retries are limited by `max_auto_retries`):
     /// sends `encode.requested.<profile>` again; the catalog projection marks the reject `RETRIED`.
     ///
     /// The envelope is stored in the marker before sending, so a redelivered command re-sends the
@@ -502,7 +514,7 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
             })
             .await
             .map_err(|e| query_error(&e))?;
-        if !retry_applicable(&video, &command_id) {
+        if !retry_applicable(&video, &command_id, cmd.orphaned) {
             tracing::debug!(
                 video_id = %id,
                 status = video.status.as_str(),
@@ -512,12 +524,20 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
             return Ok(RetryOutcome::NotApplicable { video_id: id });
         }
         let mut marker = marker;
-        let detail = match self
-            .requeue_rejected(env, cmd, cfg, &work, &mut marker, &command_id)
-            .await
-        {
-            Err(DecideError::Permanent(detail)) => format!("job.retry abgelehnt: {detail}"),
-            other => return other,
+        let automatic = cmd.orphaned && cmd.requested_by.as_str() == WATCHDOG_REQUESTER;
+        let used = marker.as_ref().map_or(0, automatic_retries_in_a_row);
+        let detail = if automatic && used >= cfg.max_auto_retries as usize {
+            format!(
+                "Encode verwaist (kein Fortschritt); {used} automatische Wiederholungen ausgeschöpft"
+            )
+        } else {
+            match self
+                .requeue_encode(env, cmd, cfg, &work, &mut marker, &command_id, automatic)
+                .await
+            {
+                Err(DecideError::Permanent(detail)) => format!("job.retry abgelehnt: {detail}"),
+                other => return other,
+            }
         };
         let rejected = self.command_reject(
             env,
@@ -544,9 +564,10 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         })
     }
 
-    /// Builds the `encode.requested` plan for a rejected video, stores it in the marker and sends
-    /// it. `Permanent` errors are turned into `video.rejected` by the caller.
-    async fn requeue_rejected(
+    /// Builds the `encode.requested` plan for a rejected or orphaned video, stores it in the
+    /// marker and sends it. `Permanent` errors are turned into `video.rejected` by the caller.
+    #[allow(clippy::too_many_arguments)]
+    async fn requeue_encode(
         &self,
         env: &Envelope,
         cmd: &JobRetryV1,
@@ -554,6 +575,7 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         work: &Path,
         marker: &mut Option<IngestMarker>,
         command_id: &str,
+        automatic: bool,
     ) -> Result<RetryOutcome, DecideError> {
         let id = cmd.video_id.0.to_string();
         let Some(m) = marker.as_mut() else {
@@ -597,6 +619,7 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
             command_id: command_id.to_owned(),
             profile: profile.clone(),
             encode: Box::new(encode.clone()),
+            automatic,
         });
         m.save(work).map_err(io_err(work))?;
         self.emit

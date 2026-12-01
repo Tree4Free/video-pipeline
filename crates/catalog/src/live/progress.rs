@@ -15,6 +15,9 @@ use crate::progress::{EncodeProgress, ProgressSource};
 /// Einträge ohne Meldung verfallen nach dieser Zeit.
 pub const EXPIRY: Duration = Duration::from_secs(300);
 
+/// How long `last_seen` is kept for videos that never reported `finish`.
+const SEEN_RETENTION: Duration = Duration::from_secs(24 * 3600);
+
 struct Entry {
     progress: EncodeProgress,
     attempt: Option<u64>,
@@ -27,6 +30,9 @@ pub struct LiveProgress {
     /// ULID → `(videos.id, original_name)`; unbekannte ULIDs werden nicht gecacht.
     resolved: Mutex<HashMap<String, (i64, String)>>,
     entries: Mutex<HashMap<String, Entry>>,
+    /// Last progress message per video ULID. Unlike `entries` it survives [`EXPIRY`] (the
+    /// watchdog's liveness window is longer) and is only dropped by `finish` or after a day.
+    last_seen: Mutex<HashMap<String, SystemTime>>,
     tx: broadcast::Sender<EncodeProgress>,
 }
 
@@ -37,6 +43,7 @@ impl LiveProgress {
             clock,
             resolved: Mutex::default(),
             entries: Mutex::default(),
+            last_seen: Mutex::default(),
             tx: broadcast::channel(256).0,
         }
     }
@@ -89,6 +96,10 @@ impl LiveProgress {
                 eta_s: p.eta_s,
                 started_at,
             };
+            self.last_seen
+                .lock()
+                .expect("lock")
+                .insert(ulid.clone(), received_at);
             entries.insert(
                 ulid,
                 Entry {
@@ -105,11 +116,26 @@ impl LiveProgress {
     /// Entfernt den Eintrag (Encode beendet oder fehlgeschlagen).
     pub fn finish(&self, video_ulid: &str) {
         self.entries.lock().expect("lock").remove(video_ulid);
+        self.last_seen.lock().expect("lock").remove(video_ulid);
+    }
+
+    /// When the last progress message for the video arrived, if any since start or `finish`.
+    pub fn last_seen(&self, video_ulid: &str) -> Option<SystemTime> {
+        self.last_seen
+            .lock()
+            .expect("lock")
+            .get(video_ulid)
+            .copied()
     }
 
     /// Entfernt Einträge ohne Meldung seit [`EXPIRY`].
     pub fn sweep(&self) {
         let now = (self.clock)();
+        self.last_seen.lock().expect("lock").retain(|_, t| {
+            now.duration_since(*t)
+                .map(|age| age <= SEEN_RETENTION)
+                .unwrap_or(true)
+        });
         self.entries.lock().expect("lock").retain(|_, e| {
             now.duration_since(e.last_seen)
                 .map(|age| age <= EXPIRY)
@@ -234,6 +260,25 @@ mod tests {
         fx.secs.fetch_add(1, Ordering::SeqCst);
         fx.lp.sweep();
         assert!(fx.lp.active().is_empty());
+    }
+
+    #[tokio::test]
+    async fn last_seen_survives_expiry_until_finish() {
+        let fx = setup().await;
+        let key = fx.ulid.to_string();
+        assert_eq!(fx.lp.last_seen(&key), None);
+        let received = at(&fx);
+        fx.lp
+            .record(&msg(fx.ulid, 1, 10.0), "encoder@nas", received)
+            .await;
+        assert_eq!(fx.lp.last_seen(&key), Some(received));
+        // The live entry expires after five minutes, the watchdog's last-seen time does not.
+        fx.secs.fetch_add(EXPIRY.as_secs() + 1, Ordering::SeqCst);
+        fx.lp.sweep();
+        assert!(fx.lp.active().is_empty());
+        assert_eq!(fx.lp.last_seen(&key), Some(received));
+        fx.lp.finish(&key);
+        assert_eq!(fx.lp.last_seen(&key), None);
     }
 
     #[tokio::test]

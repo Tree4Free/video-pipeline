@@ -130,6 +130,29 @@ fn first_reason_wins_and_guard_unregisters() {
 }
 
 #[test]
+fn orphaned_retry_cancels_like_a_user_cancel() {
+    let running = Arc::new(RunningJobs::default());
+    let a = running.register(VIDEO);
+    let mut cmd = retry_cmd(VIDEO, "encode");
+    cmd.orphaned = true;
+    assert!(apply_retry(&running, &cmd));
+    assert_eq!(
+        a.reason(),
+        Some(CancelReason::User {
+            requested_by: "lena".into()
+        })
+    );
+}
+
+#[test]
+fn plain_retry_still_uses_shutdown_reason() {
+    let running = Arc::new(RunningJobs::default());
+    let a = running.register(VIDEO);
+    assert!(apply_retry(&running, &retry_cmd(VIDEO, "encode")));
+    assert_eq!(a.reason(), Some(CancelReason::Shutdown));
+}
+
+#[test]
 fn retry_for_job_not_running_does_nothing() {
     let running = Arc::new(RunningJobs::default());
     assert!(!apply_retry(&running, &retry_cmd(VIDEO, "encode")));

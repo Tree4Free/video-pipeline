@@ -122,6 +122,10 @@ pub struct RetryPlan {
     pub command_id: String,
     pub profile: String,
     pub encode: Box<Envelope>,
+    /// Sent by the catalog watchdog for an orphaned encode (counts against
+    /// `max_auto_retries`); old markers without the field count as manual.
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 /// Permanently rejected `vp.job.retry` (#248): command and the finished `video.rejected` envelope
