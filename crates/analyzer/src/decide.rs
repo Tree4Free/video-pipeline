@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use vp_common::generated::{
-    AnalyzerConfigProfileRule, CatalogVideoGetRequestV1, DuplicateResolution, DuplicateResolveV1,
-    EncodeProfile, EncodeRequestedV1, Envelope, JobRetryV1, JobStage, MatchCandidate,
-    MatchCompletedV1, QualityComparison, RejectReason, ServiceName, VideoDuplicateDetectedV1,
-    VideoId, VideoRejectedV1, VideoUniqueV1,
+    AnalyzerConfigProfileRule, CatalogVideoGetRequestV1, CatalogVideoGetResponseV1,
+    DuplicateResolution, DuplicateResolveV1, EncodeProfile, EncodeRequestedV1, Envelope,
+    JobRetryV1, JobStage, MatchCandidate, MatchCompletedV1, QualityComparison, RejectReason,
+    ServiceName, VideoDuplicateDetectedV1, VideoId, VideoRejectedV1, VideoUniqueV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{EventContext, NatsError, QueryClient, QueryError, Source, build_envelope};
@@ -79,10 +79,25 @@ pub enum RetryOutcome {
     Requeued { video_id: String, profile: String },
     /// Other stage than `encode`; not the analyzer's job.
     NotMine,
-    /// The catalog does not report the video as `REJECTED` (running jobs are the encoder's).
+    /// The catalog reports neither `REJECTED` nor `ENCODE_QUEUED` set by this very command
+    /// (waiting/running jobs are the encoder's).
     NotApplicable { video_id: String },
     /// The retry is permanently impossible: `video.rejected` sent instead (#248).
     Rejected { video_id: String, detail: String },
+}
+
+/// `REJECTED`, or `ENCODE_QUEUED` set by this very command (the catalog projected the retry
+/// before the analyzer queried it, #249). `ENCODE_QUEUED` from anything else, and `ENCODING`,
+/// belong to the encoder.
+fn retry_applicable(video: &CatalogVideoGetResponseV1, command_id: &str) -> bool {
+    match video.status.as_str() {
+        "REJECTED" => true,
+        "ENCODE_QUEUED" => video
+            .status_event_id
+            .as_ref()
+            .is_some_and(|e| e.as_str() == command_id),
+        _ => false,
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -433,7 +448,8 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         })
     }
 
-    /// Handles `vp.job.retry` with `stage: encode` for a video the encoder rejected (#127):
+    /// Handles `vp.job.retry` with `stage: encode` for a video the encoder rejected (#127),
+    /// accepting `REJECTED` or `ENCODE_QUEUED` set by this command (#249):
     /// sends `encode.requested.<profile>` again; the catalog projection marks the reject `RETRIED`.
     ///
     /// The envelope is stored in the marker before sending, so a redelivered command re-sends the
@@ -486,8 +502,13 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
             })
             .await
             .map_err(|e| query_error(&e))?;
-        if video.status.as_str() != "REJECTED" {
-            tracing::debug!(video_id = %id, status = video.status.as_str(), "job.retry(encode): video not rejected, ignored");
+        if !retry_applicable(&video, &command_id) {
+            tracing::debug!(
+                video_id = %id,
+                status = video.status.as_str(),
+                status_event_id = ?video.status_event_id.as_ref().map(|e| e.as_str()),
+                "job.retry(encode): video not rejected, ignored"
+            );
             return Ok(RetryOutcome::NotApplicable { video_id: id });
         }
         let mut marker = marker;
