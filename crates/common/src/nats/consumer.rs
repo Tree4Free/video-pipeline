@@ -184,6 +184,11 @@ impl Delivery {
         self.attempt
     }
 
+    /// Configured `max_deliver` of the consumer (`-1`: unlimited).
+    pub fn max_deliver(&self) -> i64 {
+        self.max_deliver
+    }
+
     /// Letzter Versuch? Danach wird nicht mehr zugestellt.
     pub fn is_last_attempt(&self) -> bool {
         self.max_deliver > 0 && self.attempt >= self.max_deliver as u64

@@ -19,6 +19,7 @@ pub mod config;
 pub mod devfaults;
 pub(crate) mod durable;
 pub mod job;
+pub(crate) mod lease;
 pub mod mapping;
 pub mod plan;
 pub mod probe_ext;

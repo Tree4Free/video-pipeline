@@ -261,8 +261,25 @@ pub fn publish_to_staging(
     Ok((logical, sha))
 }
 
-fn build<T: DeserializeOwned>(v: Value) -> Result<T, JobError> {
+pub(crate) fn build<T: DeserializeOwned>(v: Value) -> Result<T, JobError> {
     serde_json::from_value(v).map_err(|e| JobError::Event(e.to_string()))
+}
+
+/// `video.rejected` for the original described by `req`, emitted by the encoder.
+pub(crate) fn rejected_event(
+    req: &EncodeRequestedV1,
+    reason: &str,
+    detail: &str,
+) -> Result<VideoRejectedV1, JobError> {
+    build(json!({
+        "video_id": req.video_id,
+        "path": req.path,
+        "original_name": req.original_name,
+        "inbox_relpath": req.inbox_relpath,
+        "reason": reason,
+        "service": "encoder",
+        "detail": detail,
+    }))
 }
 
 fn io_err(msg: impl Into<String>) -> JobError {
@@ -297,16 +314,7 @@ impl<E: JobEmitter> Job<'_, E> {
     }
 
     async fn reject(&self, reason: &str, detail: &str) -> Result<(), JobError> {
-        let req = self.req();
-        let ev = build(json!({
-            "video_id": req.video_id,
-            "path": req.path,
-            "original_name": req.original_name,
-            "inbox_relpath": req.inbox_relpath,
-            "reason": reason,
-            "service": "encoder",
-            "detail": detail,
-        }))?;
+        let ev = rejected_event(self.req(), reason, detail)?;
         self.emit(JobEvent::Rejected(ev)).await
     }
 
