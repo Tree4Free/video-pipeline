@@ -62,6 +62,9 @@ pub struct ConsumerSpec {
     pub filter_subject: String,
     pub ack_wait: Duration,
     pub max_deliver: i64,
+    /// Redelivery delays. NATS requires `max_deliver == -1 || max_deliver > backoff.len()`
+    /// (error 10116 otherwise; see [`ConsumerSpec::validate`]). A non-empty backoff also makes the
+    /// server override `ack_wait` with `backoff[0]`.
     pub backoff: Vec<Duration>,
     pub max_ack_pending: i64,
     pub inactive_threshold: Option<Duration>,
@@ -109,6 +112,23 @@ impl ConsumerSpec {
         }
     }
 
+    /// Checks the NATS rule `max_deliver == -1 || max_deliver > backoff.len()` before the
+    /// server rejects the consumer with error 10116.
+    pub fn validate(&self) -> Result<(), NatsError> {
+        let ok = self.max_deliver == -1
+            || (self.max_deliver > 0 && self.max_deliver > self.backoff.len() as i64);
+        if ok {
+            Ok(())
+        } else {
+            Err(NatsError::Config(format!(
+                "Consumer {}: max_deliver {} muss -1 oder > Länge der Backoff-Liste ({}) sein",
+                self.name,
+                self.max_deliver,
+                self.backoff.len()
+            )))
+        }
+    }
+
     fn pull_config(&self) -> pull::Config {
         pull::Config {
             name: Some(self.name.clone()),
@@ -131,6 +151,7 @@ pub async fn get_or_create_consumer(
     js: &jetstream::Context,
     spec: &ConsumerSpec,
 ) -> Result<PullConsumer, NatsError> {
+    spec.validate()?;
     let stream = js.get_stream(&spec.stream).await.map_err(js_err)?;
     stream
         .create_consumer(spec.pull_config())
@@ -433,6 +454,36 @@ mod tests {
         assert!(d.max_deliver > d.backoff.len() as i64);
         let w = ConsumerSpec::work_queue("hash-worker", "vp.hash.requested");
         assert_eq!(w.stream, "VP_HASH");
+    }
+
+    fn spec_with(max_deliver: i64, backoff_len: usize) -> ConsumerSpec {
+        let mut s = ConsumerSpec::durable("analyzer", "vp.match.completed");
+        s.max_deliver = max_deliver;
+        s.backoff = vec![Duration::from_secs(1); backoff_len];
+        s
+    }
+
+    #[test]
+    fn validate_enforces_max_deliver_rule() {
+        for (md, bl) in [(6, 5), (-1, 5), (-1, 0), (1, 0)] {
+            assert!(spec_with(md, bl).validate().is_ok(), "{md}/{bl}");
+        }
+        for (md, bl) in [(4, 5), (5, 5), (0, 0), (-2, 0)] {
+            assert!(
+                matches!(spec_with(md, bl).validate(), Err(NatsError::Config(_))),
+                "{md}/{bl}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_specs_are_valid() {
+        ConsumerSpec::durable("analyzer", "vp.match.completed")
+            .validate()
+            .unwrap();
+        ConsumerSpec::work_queue("hash-worker", "vp.hash.requested")
+            .validate()
+            .unwrap();
     }
 
     #[test]

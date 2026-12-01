@@ -191,6 +191,25 @@ fn work_queue_spec_follows_convention() {
     assert_eq!(spec.filter_subject, "vp.encode.requested.hevc-x265");
     assert_eq!(spec.ack_wait, ACK_WAIT);
     assert_eq!(spec.max_deliver, 4);
+    assert!(spec.backoff.is_empty());
+    spec.validate().unwrap();
+}
+
+#[test]
+fn work_queue_spec_valid_for_all_profiles_and_retries() {
+    for profile in ["hevc-x265", "av1-svt-essential", "av1_svt_essential"] {
+        for r in [0, 1, 2, 3, 4, 10, u64::MAX] {
+            let spec = work_queue_spec(profile, r);
+            spec.validate()
+                .unwrap_or_else(|e| panic!("{profile}/{r}: {e}"));
+            assert!(spec.backoff.is_empty());
+            assert_eq!(spec.ack_wait, ACK_WAIT);
+            assert_eq!(
+                spec.max_deliver,
+                i64::try_from(r.saturating_add(2)).unwrap_or(i64::MAX)
+            );
+        }
+    }
 }
 
 // ------------------------------------------------------------ Speicher / Gesundheit
