@@ -1248,6 +1248,9 @@ pub struct CatalogVideoGetResponseV1 {
     pub sha256_stored: ::std::option::Option<Sha256>,
     pub source: CatalogVideoGetResponseV1Media,
     pub status: CatalogVideoGetResponseV1Status,
+    ///ID des Events/Commands, das `status` zuletzt geändert hat; fehlt bei Altbeständen.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub status_event_id: ::std::option::Option<Ulid>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub stored_path: ::std::option::Option<LogicalPath>,
     pub video_id: VideoId,

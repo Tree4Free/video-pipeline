@@ -54,6 +54,7 @@ async fn real_ffmpeg_produces_jpeg() {
         origin: "manual".into(),
         origin_ref: None,
         status: VideoStatus::Stored,
+        status_event_id: None,
         stored_path: Some("clip.mp4".into()),
         replaced_by: None,
         sha256_original: "x".into(),

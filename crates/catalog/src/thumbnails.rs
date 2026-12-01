@@ -220,6 +220,7 @@ mod tests {
             origin: "manual".into(),
             origin_ref: None,
             status: VideoStatus::Stored,
+            status_event_id: None,
             stored_path: stored.map(str::to_owned),
             replaced_by: None,
             sha256_original: "x".into(),

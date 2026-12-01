@@ -143,6 +143,17 @@ fn projects_video_ingested() {
 }
 
 #[test]
+fn ingest_sets_status_event_id() {
+    let mut fx = Fx::new();
+    let e = fx.env("video.ingested", |_| {});
+    apply(&fx.conn, &e, &Naming::default()).unwrap();
+    assert_eq!(
+        fx.video(VID).status_event_id.as_deref(),
+        Some(e.id.as_str())
+    );
+}
+
+#[test]
 fn projects_video_probed() {
     let mut fx = Fx::new();
     fx.put("video.ingested");
@@ -393,6 +404,24 @@ fn projects_sort_completed_with_replacement() {
 }
 
 #[test]
+fn replaced_video_carries_sort_completed_event_id() {
+    let mut fx = Fx::new();
+    fx.old_stored();
+    fx.up_to_verified();
+    let e = fx.env("sort.completed", |_| {});
+    apply(&fx.conn, &e, &Naming::default()).unwrap();
+    assert_eq!(fx.video(OLD).status, S::Replaced);
+    assert_eq!(
+        fx.video(OLD).status_event_id.as_deref(),
+        Some(e.id.as_str())
+    );
+    assert_eq!(
+        fx.video(VID).status_event_id.as_deref(),
+        Some(e.id.as_str())
+    );
+}
+
+#[test]
 fn projects_sort_unorganized() {
     let mut fx = Fx::new();
     fx.up_to_verified();
@@ -484,6 +513,47 @@ fn job_retry_after_encode_reject_queues_and_marks_reject_retried() {
     fx.put("sort.completed");
     assert_eq!(fx.status(VID), S::Stored);
     assert_no_transition_warning(&fx);
+}
+
+#[test]
+fn job_retry_sets_status_event_id_and_keep_does_not_touch_it() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.send("video.rejected", |d| {
+        d["service"] = json!("encoder");
+        d["reason"] = json!("ENCODE_FAILED");
+    });
+    let rejected_id = fx.video(VID).status_event_id.clone();
+    let retry = fx.env("job.retry", |d| d["stage"] = json!("encode"));
+    apply(&fx.conn, &retry, &Naming::default()).unwrap();
+    let v = fx.video(VID);
+    assert_eq!(v.status, S::EncodeQueued);
+    assert_eq!(v.status_event_id.as_deref(), Some(retry.id.as_str()));
+    assert_ne!(v.status_event_id, rejected_id);
+
+    // The query reports the same id.
+    let req = serde_json::from_value(json!({ "video_id": VID })).unwrap();
+    let r = vp_catalog::queries::video_get(&fx.conn, &req).unwrap();
+    assert_eq!(
+        serde_json::to_value(&r).unwrap()["status_event_id"],
+        json!(&*retry.id)
+    );
+
+    // Redelivery, a second retry (new id) and encode.requested (already ENCODE_QUEUED) keep it.
+    apply(&fx.conn, &retry, &Naming::default()).unwrap();
+    fx.send("job.retry", |d| d["stage"] = json!("encode"));
+    fx.put("encode.requested");
+    let v = fx.video(VID);
+    assert_eq!(v.status, S::EncodeQueued);
+    assert_eq!(v.status_event_id.as_deref(), Some(retry.id.as_str()));
+
+    // A real status change takes the new event id.
+    let started = fx.env("encode.started", |_| {});
+    apply(&fx.conn, &started, &Naming::default()).unwrap();
+    assert_eq!(
+        fx.video(VID).status_event_id.as_deref(),
+        Some(started.id.as_str())
+    );
 }
 
 #[test]

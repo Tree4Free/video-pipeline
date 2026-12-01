@@ -20,6 +20,10 @@
       "type": "string",
       "minLength": 1
     },
+    "status_event_id": {
+      "$ref": "../defs/ulid.schema.json",
+      "description": "ID des Events/Commands, das `status` zuletzt geändert hat; fehlt bei Altbeständen."
+    },
     "original_name": {
       "type": "string",
       "minLength": 1

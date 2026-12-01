@@ -145,9 +145,30 @@ mod tests {
         let a = add(&conn, "a");
         let b = add(&conn, "b");
         let c = add(&conn, "c");
-        videos::set_status(&conn, a, VideoStatus::Encoding, "2026-01-02T00:00:00.000Z").unwrap();
-        videos::set_status(&conn, b, VideoStatus::Encoding, "2026-01-01T00:00:00.000Z").unwrap();
-        videos::set_status(&conn, c, VideoStatus::Stored, "2026-01-01T00:00:00.000Z").unwrap();
+        videos::set_status(
+            &conn,
+            a,
+            VideoStatus::Encoding,
+            "2026-01-02T00:00:00.000Z",
+            None,
+        )
+        .unwrap();
+        videos::set_status(
+            &conn,
+            b,
+            VideoStatus::Encoding,
+            "2026-01-01T00:00:00.000Z",
+            None,
+        )
+        .unwrap();
+        videos::set_status(
+            &conn,
+            c,
+            VideoStatus::Stored,
+            "2026-01-01T00:00:00.000Z",
+            None,
+        )
+        .unwrap();
         let q = queues(&conn).unwrap();
         assert_eq!(
             q,
@@ -217,7 +238,7 @@ mod tests {
         sizes(&conn, c, 900, Some(100)); // nicht STORED
         sizes(&conn, d, 900, None); // ohne Ergebnisgröße
         for id in [a, b, d] {
-            videos::set_status(&conn, id, VideoStatus::Stored, "t").unwrap();
+            videos::set_status(&conn, id, VideoStatus::Stored, "t", None).unwrap();
         }
         assert_eq!(storage_saved_bytes(&conn).unwrap(), 600 - 50);
     }
@@ -261,7 +282,7 @@ mod tests {
         use crate::db::rejects::{self, NewReject};
         let conn = testutil::conn();
         let (a, b) = (add(&conn, "a"), add(&conn, "b"));
-        videos::set_status(&conn, a, VideoStatus::Unorganized, "t").unwrap();
+        videos::set_status(&conn, a, VideoStatus::Unorganized, "t", None).unwrap();
         duplicates::insert(
             &conn,
             &NewDuplicate {

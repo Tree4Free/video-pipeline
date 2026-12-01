@@ -303,7 +303,7 @@ fn sort_completed(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
                     // stored_path ist eindeutig: der Pfad wandert zum neuen Video.
                     videos::set_stored(c.tx, old.id, None, old.sha256_stored.as_deref(), &c.at)?;
                 }
-                videos::set_status(c.tx, old.id, VideoStatus::Replaced, &c.at)?;
+                videos::set_status(c.tx, old.id, VideoStatus::Replaced, &c.at, Some(&c.env.id))?;
                 videos::set_replaced_by(c.tx, old.id, Some(v.id), &c.at)?;
             }
             other => {

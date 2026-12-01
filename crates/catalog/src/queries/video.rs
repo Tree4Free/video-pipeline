@@ -2,7 +2,9 @@
 
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
-use vp_common::generated::{CatalogVideoGetRequestV1, CatalogVideoGetResponseV1, EncodeProfile};
+use vp_common::generated::{
+    CatalogVideoGetRequestV1, CatalogVideoGetResponseV1, EncodeProfile, Ulid,
+};
 
 use super::QueryError;
 use crate::db::videos::{self, MediaInfo};
@@ -94,6 +96,13 @@ pub fn video_get(
         if let Some(val) = val {
             o.insert(k.into(), json!(val));
         }
+    }
+    // A corrupt value must not make the whole query fail: omit it instead.
+    if let Some(id) = v
+        .status_event_id
+        .filter(|id| serde_json::from_value::<Ulid>(json!(id)).is_ok())
+    {
+        o.insert("status_event_id".into(), json!(id));
     }
     if let Some(p) = v
         .encode

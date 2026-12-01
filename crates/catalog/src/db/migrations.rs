@@ -15,6 +15,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0002_trash_ulid.sql"),
     include_str!("migrations/0003_config_revisions.sql"),
     include_str!("migrations/0004_src_audio_video_bitrate.sql"),
+    include_str!("migrations/0005_status_event_id.sql"),
 ];
 
 /// Schema-Version, die dieses Programm erzeugt.

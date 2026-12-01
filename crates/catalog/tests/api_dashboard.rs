@@ -87,7 +87,13 @@ async fn seeded() -> (TestApp, String) {
                     created_at: ago(Duration::hours(1)),
                 },
             )?;
-            videos::set_status(conn, id, VideoStatus::Encoding, "2026-01-01T00:00:00.000Z")?;
+            videos::set_status(
+                conn,
+                id,
+                VideoStatus::Encoding,
+                "2026-01-01T00:00:00.000Z",
+                None,
+            )?;
             events::insert(
                 conn,
                 &event(30, "video.rejected", &corr, ago(Duration::hours(2)), "{}"),

@@ -207,6 +207,46 @@ fn video_get_fields() {
     assert_eq!(v["duration_s"], 12.5);
     assert_eq!(v["stored_path"], "library/a/v1.mkv");
     assert_eq!(v["sha256_stored"], "b".repeat(64));
+    assert!(
+        v.get("status_event_id").is_none(),
+        "legacy row has no status_event_id"
+    );
+}
+
+#[test]
+fn video_get_status_event_id() {
+    let (_d, w, r) = setup();
+    let vid = ulid(1);
+    let ev = ulid(77);
+    let get = |r: &Readers| {
+        let body = json!({ "video_id": vid }).to_string();
+        let bytes = r
+            .read_blocking(|c| {
+                Ok(queries::dispatch("vp.catalog.video.get", body.as_bytes(), c).unwrap())
+            })
+            .unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    let ev2 = ev.clone();
+    w.call_blocking(move |conn| {
+        let id = videos::insert(conn, &new_video(1, VideoStatus::Ingested))?;
+        videos::set_status(conn, id, VideoStatus::Probed, TS, Some(&ev2))?;
+        Ok(())
+    })
+    .unwrap();
+    let v = get(&r);
+    assert_schema("catalog.video.get.response.v1", &v);
+    assert_eq!(v["status_event_id"], json!(ev));
+
+    // A corrupt value is omitted instead of failing the query.
+    w.call_blocking(|conn| {
+        conn.execute("UPDATE videos SET status_event_id = 'not-a-ulid'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    let v = get(&r);
+    assert_schema("catalog.video.get.response.v1", &v);
+    assert!(v.get("status_event_id").is_none());
 }
 
 #[test]
