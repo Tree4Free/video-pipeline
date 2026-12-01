@@ -351,3 +351,102 @@ async fn shutdown_sends_stopping() {
     })
     .await;
 }
+
+/// Collects tracing events that report a NATS permissions violation.
+#[derive(Clone, Default)]
+struct ViolationLog(Arc<std::sync::Mutex<Vec<String>>>);
+
+struct FieldText(String);
+
+impl tracing::field::Visit for FieldText {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push_str(&format!("{}={value:?} ", field.name()));
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ViolationLog {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut text = FieldText(String::new());
+        event.record(&mut text);
+        if text.0.contains("Permissions Violation") {
+            self.0.lock().unwrap().push(text.0);
+        }
+    }
+}
+
+const PROD_ENV: [(&str, &str); 8] = [
+    ("VP_NATS_SYS_PASSWORD", "dev-sys"),
+    ("VP_NATS_ADMIN_PASSWORD", "dev-admin"),
+    ("VP_NATS_ANALYZER_PASSWORD", "dev-analyzer"),
+    ("VP_NATS_HASH_WORKER_PASSWORD", "dev-hash-worker"),
+    ("VP_NATS_MATCHER_PASSWORD", "dev-matcher"),
+    ("VP_NATS_ENCODER_PASSWORD", "dev-encoder"),
+    ("VP_NATS_SORTER_PASSWORD", "dev-sorter"),
+    ("VP_NATS_CATALOG_PASSWORD", "dev-catalog"),
+];
+
+fn prod_server() -> Option<NatsServer> {
+    let conf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/nats/nats.conf");
+    NatsServer::start_with(Some(&conf), &PROD_ENV)
+}
+
+/// The detector must see a denied subscription, otherwise the test below proves nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn violation_detector_sees_denied_subscription() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let Some(server) = prod_server() else { return };
+    let log = ViolationLog::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(log.clone()));
+    let cfg = NatsConfig::new(server.url(), "catalog").with_credentials("catalog", "dev-catalog");
+    let client = vp_common::nats::connect(&cfg).await.unwrap();
+    let _ = client.subscribe("vp.service.pause").await;
+    client.flush().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        log.0.lock().unwrap().len(),
+        1,
+        "{:?}",
+        log.0.lock().unwrap()
+    );
+}
+
+/// Starting the runtime under the production NATS permissions must not trigger violations (#254).
+#[tokio::test(flavor = "current_thread")]
+async fn runtime_start_respects_production_permissions() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let Some(server) = prod_server() else { return };
+    let log = ViolationLog::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(log.clone()));
+    let cases = [
+        (ServiceName::Catalog, "catalog", "dev-catalog"),
+        (ServiceName::Analyzer, "analyzer", "dev-analyzer"),
+        (ServiceName::Encoder, "encoder", "dev-encoder"),
+        (ServiceName::Sorter, "sorter", "dev-sorter"),
+    ];
+    for (service, user, password) in cases {
+        let runtime = Runtime::start_with(
+            ServiceInfo {
+                service,
+                version: "0.0.0-test",
+                stream_setup: if service == ServiceName::Catalog {
+                    StreamSetup::CreateOrUpdate
+                } else {
+                    StreamSetup::CreateOnly
+                },
+            },
+            args(),
+            NatsConfig::new(server.url(), user).with_credentials(user, password),
+            Source::new(user, "test").unwrap(),
+        )
+        .await
+        .unwrap();
+        runtime.client.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let seen = log.0.lock().unwrap().clone();
+        assert!(seen.is_empty(), "{service}: {seen:?}");
+    }
+}
