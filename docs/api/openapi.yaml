@@ -229,6 +229,7 @@ paths:
       description: |
         Die Instanz nimmt keine neuen Jobs mehr an; laufende Jobs werden zu Ende
         geführt. Der Zustand erscheint im nächsten Heartbeat (`paused: true`).
+        Nicht pausierbare Dienste (Catalog, #254; `pausable: false`) → 409.
       x-ui-area: Services
       x-nats-command:
         subject: vp.service.pause
@@ -246,6 +247,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /services/{instance}/resume:
@@ -253,6 +256,7 @@ paths:
       tags: [services]
       operationId: resumeService
       summary: Instanz fortsetzen
+      description: Nicht pausierbare Dienste (Catalog, #254; `pausable: false`) → 409.
       x-ui-area: Services
       x-nats-command:
         subject: vp.service.resume
@@ -270,6 +274,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
@@ -2242,7 +2248,7 @@ components:
       description: Zusammengefasster Stand aus `vp.service.heartbeat`
       type: object
       additionalProperties: false
-      required: [instance, service, host, version, status, last_heartbeat_at, paused]
+      required: [instance, service, host, version, status, last_heartbeat_at, paused, pausable]
       properties:
         instance:
           description: '`<service>@<host>`'
@@ -2261,6 +2267,9 @@ components:
           description: z. B. „SMB-Freigabe nicht erreichbar“ (Design-Doc 3.3)
           type: [string, 'null']
         paused:
+          type: boolean
+        pausable:
+          description: '`false` für Dienste ohne pause/resume (Catalog, #254) – UI blendet die Steuerung aus'
           type: boolean
         last_heartbeat_at:
           type: string

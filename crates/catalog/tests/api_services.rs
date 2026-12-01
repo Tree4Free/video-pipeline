@@ -57,10 +57,21 @@ async fn list_services_empty_and_filled() {
         hb(ServiceHeartbeatV1Status::Degraded),
         now(&app),
     );
+    let mut cat = hb(ServiceHeartbeatV1Status::Running);
+    cat.service = ServiceName::Catalog;
+    app.services.record("catalog@nas", cat, now(&app));
     let r = get(&app.router, "/api/v1/services", Some(&c)).await;
     let b = check(&api, "listServices", &r, StatusCode::OK);
     let items = b["items"].as_array().unwrap();
-    assert_eq!(items.len(), 2);
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["pausable"], true);
+    assert_eq!(items[1]["instance"], "catalog@nas");
+    assert_eq!(items[1]["pausable"], false);
+    let items = &items[..1]
+        .iter()
+        .chain(items[2..].iter())
+        .cloned()
+        .collect::<Vec<_>>();
     assert_eq!(items[0]["instance"], "analyzer@nas");
     assert_eq!(items[0]["status"], "degraded");
     assert_eq!(items[1]["paused"], true);

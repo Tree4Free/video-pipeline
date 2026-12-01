@@ -128,6 +128,7 @@ export interface paths {
          * Instanz pausieren
          * @description Die Instanz nimmt keine neuen Jobs mehr an; laufende Jobs werden zu Ende
          *     geführt. Der Zustand erscheint im nächsten Heartbeat (`paused: true`).
+         *     Nicht pausierbare Dienste (Catalog, #254; `pausable: false`) → 409.
          */
         post: operations["pauseService"];
         delete?: never;
@@ -145,7 +146,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Instanz fortsetzen */
+        /**
+         * Instanz fortsetzen
+         * @description Nicht pausierbare Dienste (Catalog,
+         */
         post: operations["resumeService"];
         delete?: never;
         options?: never;
@@ -1123,6 +1127,8 @@ export interface components {
             /** @description z. B. „SMB-Freigabe nicht erreichbar“ (Design-Doc 3.3) */
             status_detail?: string | null;
             paused: boolean;
+            /** @description `false` für Dienste ohne pause/resume (Catalog, #254) – UI blendet die Steuerung aus */
+            pausable: boolean;
             /** Format: date-time */
             last_heartbeat_at: string;
             /** Format: date-time */
@@ -1849,6 +1855,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };
@@ -1871,6 +1878,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };

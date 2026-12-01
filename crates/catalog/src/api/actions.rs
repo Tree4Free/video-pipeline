@@ -24,6 +24,7 @@ use vp_common::generated::{
 };
 use vp_common::message::Message;
 use vp_common::nats::EventContext;
+use vp_common::runtime::is_pausable;
 
 use super::AppState;
 use super::artists::{clean_name, match_key, publish_and_apply};
@@ -164,6 +165,9 @@ async fn pause_service(
 ) -> Result<Accepted, ApiError> {
     idempotent(&state, &ctx, &format!("pause:{instance}"), || async {
         let (service, inst) = parse_instance(&instance)?;
+        if !is_pausable(service) {
+            return conflict(format!("service `{service}` cannot be paused"));
+        }
         let ReasonBody { reason } = opt_body(&b)?;
         let cmd = ServicePauseV1 {
             service,
@@ -184,6 +188,9 @@ async fn resume_service(
 ) -> Result<Accepted, ApiError> {
     idempotent(&state, &ctx, &format!("resume:{instance}"), || async {
         let (service, inst) = parse_instance(&instance)?;
+        if !is_pausable(service) {
+            return conflict(format!("service `{service}` cannot be paused"));
+        }
         let ReasonBody { reason } = opt_body(&b)?;
         let cmd = ServiceResumeV1 {
             service,

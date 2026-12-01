@@ -191,6 +191,18 @@ async fn pause_and_resume_publish_one_valid_command() {
 }
 
 #[tokio::test]
+async fn pause_and_resume_non_pausable_service_409() {
+    let f = fx().await;
+    for (op, id) in [("pause", "pauseService"), ("resume", "resumeService")] {
+        let r = f
+            .post(&format!("/api/v1/services/catalog@testhost/{op}"), None)
+            .await;
+        check(&f.api, id, &r, StatusCode::CONFLICT);
+    }
+    f.none_sent();
+}
+
+#[tokio::test]
 async fn pause_invalid_instance_404() {
     let f = fx().await;
     for inst in ["encoder", "nope@host", "@host", "encoder@"] {
