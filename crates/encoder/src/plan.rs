@@ -70,16 +70,37 @@ fn shell_quote(arg: &str) -> String {
     }
 }
 
+/// Kanal, auf dem FFmpeg `-progress` schreibt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressChannel {
+    Stdout,
+    Stderr,
+}
+
+impl ProgressChannel {
+    /// Wert für `-progress`.
+    pub fn ffmpeg_pipe(self) -> &'static str {
+        match self {
+            Self::Stdout => "pipe:1",
+            Self::Stderr => "pipe:2",
+        }
+    }
+}
+
 /// Woher der Fortschritt eines Schritts gelesen wird.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProgressSource {
     /// Kein Fortschritt (nur Ende).
     None,
-    /// `-progress pipe:1` auf stdout des Prozesses `process` (letzter der Pipe).
+    /// FFmpeg `-progress` des Prozesses `process`. Auf stdout nur für den
+    /// letzten Prozess der Pipe (stdout trägt sonst die Nutzdaten), auf stderr
+    /// für jeden.
     FfmpegProgress {
         process: usize,
         duration_s: Option<f64>,
+        channel: ProgressChannel,
     },
     /// Fortschrittszeilen von `SvtAv1EncApp` auf stderr.
     SvtAv1 {
@@ -353,7 +374,7 @@ pub fn plan(
     }
 
     if !stream_map.sidecars.is_empty() {
-        let mut args = backend::ffmpeg_prelude(false);
+        let mut args = backend::ffmpeg_prelude(None);
         args.extend(["-i".into(), io.input.to_string_lossy().into_owned()]);
         args.extend(mapping::sidecar_args(&stream_map.sidecars));
         steps.push(Step {

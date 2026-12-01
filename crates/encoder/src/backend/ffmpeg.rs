@@ -4,7 +4,9 @@
 use super::{BackendBuild, BackendContext, EncoderBackend, ffmpeg_prelude, mismatch, path_arg};
 use crate::config::{Backend, FfmpegProfile};
 use crate::mapping::{MuxInputs, codec_of_encoder, main_video_spec, output_args};
-use crate::plan::{PlanError, ProcessSpec, ProgressSource, Requirements, Step, Tool};
+use crate::plan::{
+    PlanError, ProcessSpec, ProgressChannel, ProgressSource, Requirements, Step, Tool,
+};
 
 pub struct FfmpegBackend;
 
@@ -54,7 +56,7 @@ impl EncoderBackend for FfmpegBackend {
         let video_codec = codec_of_encoder(&s.vcodec);
         let codec_args = video_codec_args(s);
 
-        let mut args = ffmpeg_prelude(true);
+        let mut args = ffmpeg_prelude(Some(ProgressChannel::Stdout));
         args.extend(["-i".into(), path_arg(&ctx.io.input)]);
         args.extend(output_args(
             ctx.stream_map,
@@ -75,6 +77,7 @@ impl EncoderBackend for FfmpegBackend {
                 progress: ProgressSource::FfmpegProgress {
                     process: 0,
                     duration_s: Some(ctx.probe.duration_s),
+                    channel: ProgressChannel::Stdout,
                 },
                 weight: 1.0,
             }],

@@ -4,7 +4,9 @@
 use super::{BackendBuild, BackendContext, EncoderBackend, ffmpeg_prelude, mismatch, path_arg};
 use crate::config::Backend;
 use crate::mapping::{MuxInputs, main_video_spec, output_args};
-use crate::plan::{PlanError, ProcessSpec, ProgressSource, Requirements, Step, Tool};
+use crate::plan::{
+    PlanError, ProcessSpec, ProgressChannel, ProgressSource, Requirements, Step, Tool,
+};
 
 pub struct RemuxBackend;
 
@@ -27,7 +29,7 @@ impl EncoderBackend for RemuxBackend {
         let video_codec = ctx.probe.video_codec.clone();
         let copy = ["-c:v".to_string(), "copy".to_string()];
 
-        let mut args = ffmpeg_prelude(true);
+        let mut args = ffmpeg_prelude(Some(ProgressChannel::Stdout));
         args.extend(["-i".into(), path_arg(&ctx.io.input)]);
         args.extend(output_args(
             ctx.stream_map,
@@ -48,6 +50,7 @@ impl EncoderBackend for RemuxBackend {
                 progress: ProgressSource::FfmpegProgress {
                     process: 0,
                     duration_s: Some(ctx.probe.duration_s),
+                    channel: ProgressChannel::Stdout,
                 },
                 weight: 1.0,
             }],

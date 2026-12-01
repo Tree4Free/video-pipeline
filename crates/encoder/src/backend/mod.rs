@@ -23,7 +23,8 @@ use vp_common::probe::ProbeInfo;
 use crate::config::{Backend, EncoderConfig};
 use crate::mapping::{MuxInputs, StreamMap, output_args};
 use crate::plan::{
-    PlanError, PlanIo, PlanWarning, ProcessSpec, ProgressSource, Requirements, Step, Tool,
+    PlanError, PlanIo, PlanWarning, ProcessSpec, ProgressChannel, ProgressSource, Requirements,
+    Step, Tool,
 };
 
 /// Alles, was ein Backend zum Planen braucht.
@@ -72,13 +73,13 @@ pub fn backend_for(profile: &Backend) -> Result<&'static dyn EncoderBackend, Pla
 }
 
 /// Gemeinsamer Anfang jedes FFmpeg-Aufrufs. Mit `progress` schreibt FFmpeg
-/// maschinenlesbaren Fortschritt auf stdout (`-progress pipe:1`).
-pub fn ffmpeg_prelude(progress: bool) -> Vec<String> {
+/// maschinenlesbaren Fortschritt auf den Kanal (`-progress pipe:1` / `pipe:2`).
+pub fn ffmpeg_prelude(progress: Option<ProgressChannel>) -> Vec<String> {
     let mut a: Vec<String> = ["-hide_banner", "-nostdin", "-y", "-loglevel", "error"]
         .map(String::from)
         .to_vec();
-    if progress {
-        a.extend(["-nostats", "-progress", "pipe:1"].map(String::from));
+    if let Some(channel) = progress {
+        a.extend(["-nostats", "-progress", channel.ffmpeg_pipe()].map(String::from));
     }
     a
 }
@@ -88,7 +89,7 @@ pub fn ffmpeg_prelude(progress: bool) -> Vec<String> {
 /// nach `ctx.output` (Design-Doc 6.3).
 pub(crate) fn mux_step(ctx: &BackendContext<'_>, video: &Path) -> Step {
     let copy = ["-c:v".to_string(), "copy".to_string()];
-    let mut mux = ffmpeg_prelude(true);
+    let mut mux = ffmpeg_prelude(Some(ProgressChannel::Stdout));
     mux.extend([
         "-i".into(),
         path_arg(video),
@@ -112,6 +113,7 @@ pub(crate) fn mux_step(ctx: &BackendContext<'_>, video: &Path) -> Step {
         progress: ProgressSource::FfmpegProgress {
             process: 0,
             duration_s: Some(ctx.probe.duration_s),
+            channel: ProgressChannel::Stdout,
         },
         weight: 0.05,
     }

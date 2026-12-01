@@ -36,6 +36,28 @@ impl FfmpegProgressParser {
         }
     }
 
+    /// Ob `line` eine `key=value`-Zeile eines `-progress`-Blocks ist (feste
+    /// Schlüsselliste), damit sie nicht im stderr-Auszug landet.
+    pub fn is_progress_line(line: &str) -> bool {
+        let Some((key, _)) = line.trim().split_once('=') else {
+            return false;
+        };
+        matches!(
+            key,
+            "frame"
+                | "fps"
+                | "bitrate"
+                | "total_size"
+                | "out_time_us"
+                | "out_time_ms"
+                | "out_time"
+                | "dup_frames"
+                | "drop_frames"
+                | "speed"
+                | "progress"
+        ) || (key.starts_with("stream_") && key.ends_with("_q"))
+    }
+
     pub fn push_line(&mut self, line: &str) -> Option<StepProgress> {
         let (key, value) = line.trim().split_once('=')?;
         let value = value.trim();
@@ -84,7 +106,8 @@ impl SvtAv1ProgressParser {
     }
 
     pub fn push_line(&mut self, line: &str) -> Option<StepProgress> {
-        let rest = &line[line.find("Encoding")? + "Encoding".len()..];
+        // Only status lines start with `Encoding`; `Total Encoding Time: … ms` must not match.
+        let rest = line.trim_start().strip_prefix("Encoding")?;
         let rest = rest.trim_start_matches(|c: char| !c.is_ascii_digit());
         let (frames, rest) = take_number(rest)?;
         let frames: u64 = frames.parse().ok()?;
@@ -184,6 +207,58 @@ mod tests {
             .unwrap();
         assert_eq!(s.frames, Some(50));
         assert_eq!(s.fraction, Some(0.25));
+    }
+
+    #[test]
+    fn svt_progress_real_essential_lines() {
+        // Real output of SvtAv1EncApp (Essential) fed via stdin on the Mac Mini.
+        let mut p = SvtAv1ProgressParser::new(Some(5400));
+        assert_eq!(p.push_line("Encoding"), None);
+        let s1 = p
+            .push_line(
+                "Encoding:    1 Frames @ 3.75 fps | 127.51 kb/s | Size: 0.09 MB | Time: 0:00:00",
+            )
+            .unwrap();
+        assert_eq!(s1.frames, Some(1));
+        assert_eq!(s1.fps, Some(3.75));
+        assert_eq!(s1.fraction, Some(1.0 / 5400.0));
+        let s2 = p
+            .push_line(
+                "Encoding:    2 Frames @ 6.01 fps | 130.03 kb/s | Size: 0.10 MB | Time: 0:00:00",
+            )
+            .unwrap();
+        assert_eq!(s2.frames, Some(2));
+        assert_eq!(s2.fps, Some(6.01));
+        assert_eq!(s2.fraction, Some(2.0 / 5400.0));
+        assert_eq!(p.push_line("Total Encoding Time:\t125272 ms"), None);
+    }
+
+    #[test]
+    fn ffmpeg_is_progress_line() {
+        for l in [
+            "frame=125",
+            "fps=50.0",
+            "stream_0_0_q=-0.0",
+            "bitrate=N/A",
+            "total_size=N/A",
+            "out_time_us=5000000",
+            "out_time_ms=5000000",
+            "out_time=00:00:05.000000",
+            "dup_frames=0",
+            "drop_frames=0",
+            "speed=2x",
+            "progress=continue",
+        ] {
+            assert!(FfmpegProgressParser::is_progress_line(l), "{l}");
+        }
+        for l in [
+            "Error while decoding stream #0:0: Invalid data",
+            "[vist#0:0/h264 @ 0x1] decode=failed",
+            "stream_0=bad",
+            "",
+        ] {
+            assert!(!FfmpegProgressParser::is_progress_line(l), "{l}");
+        }
     }
 
     #[test]

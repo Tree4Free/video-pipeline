@@ -5,12 +5,14 @@ container: Mkv
 video_codec: av1
 output: /var/lib/vp/encoder/01JABCDEF/out.mkv
 steps:
-  - encode (weight 0.95, progress svtav1@1 total_frames=Some(15000))
+  - encode (weight 0.95, progress ffmpeg@0:stderr)
     ffmpeg \
       -hide_banner \
       -nostdin \
       -y \
       -loglevel error \
+      -nostats \
+      -progress pipe:2 \
       -i /data/work/01JABCDEF/original.mkv \
       -map 0:V:0 \
       -pix_fmt yuv420p10le \
