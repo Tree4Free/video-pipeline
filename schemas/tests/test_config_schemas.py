@@ -193,6 +193,11 @@ INVALID = [
     ("sorter", {"trash": {"auto_purge_after_days": 0}}),
     ("catalog", {"stuck_jobs": {"state_timeouts_s": {"STORED": 3600}}}),
     ("catalog", {"stuck_jobs": {"default_timeout_s": 10}}),
+    ("catalog", {"stuck_jobs": {"watchdog": {"encoding_liveness_s": 120}}}),
+    ("catalog", {"stuck_jobs": {"watchdog": {"max_auto_retries": -1}}}),
+    ("catalog", {"stuck_jobs": {"watchdog": {"interval_s": 5}}}),
+    ("catalog", {"stuck_jobs": {"watchdog": {"enabled": "yes"}}}),
+    ("catalog", {"stuck_jobs": {"watchdog": {"unknown": 1}}}),
 ]
 
 

@@ -218,6 +218,22 @@ class CatalogArtistsListRequestV1(SchemaModel):
     )
 
 
+class StuckJobsWatchdogConfig(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    enabled: bool | None = Field(True, description="Watchdog für verwaiste Encodes aktivieren.")
+    encoding_liveness_s: conint(ge=300) | None = Field(
+        900,
+        description="Zeit ohne Event und ohne lebendigen vp.encode.progress, nach der ein Video in ENCODING/ENCODE_QUEUED als verwaist gilt. Mindestens 300 s, weil ein Progress-Eintrag im Catalog nach 300 s ohne Fortschritt verfällt (der Encoder sendet alle 2 s); kleinere Werte könnten einen laufenden Job als verwaist erscheinen lassen.",
+    )
+    interval_s: conint(ge=10, le=3600) | None = Field(60, description="Wie oft der Watchdog läuft.")
+    max_auto_retries: conint(ge=0, le=10) | None = Field(
+        2,
+        description="Wie oft der Watchdog ein Video automatisch wiederholt, bevor er aufgibt.",
+    )
+
+
 class CatalogConfigIntermediateState(StrEnum):
     DISCOVERED = "DISCOVERED"
     INGESTED = "INGESTED"
@@ -1217,6 +1233,12 @@ class StuckJobsConfig(SchemaModel):
         {"ENCODING": 86400},
         description="Abweichende Zeiten je Zustand, z. B. länger für ENCODING.",
     )
+    watchdog: StuckJobsWatchdogConfig | None = Field(
+        {},
+        description="Automatische Behandlung verwaister Encodes (#269): Ein Video in ENCODING/ENCODE_QUEUED ohne Event und ohne lebendigen vp.encode.progress seit encoding_liveness_s wird automatisch wiederholt (job.retry mit orphaned: true), höchstens max_auto_retries-mal; danach weist der Analyzer es ab.",
+        title="StuckJobsWatchdogConfig",
+        validate_default=True,
+    )
 
 
 class CatalogConfig(SchemaModel):
@@ -1491,6 +1513,10 @@ class JobCancelV1(SchemaModel):
 class JobRetryV1(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
+    )
+    orphaned: bool | None = Field(
+        False,
+        description="Nur bei stage: encode. Der Absender (Catalog-API oder Watchdog) hat geprüft, dass kein Encoder an diesem Job arbeitet (kein lebendiger Fortschritt, kein aktuelles Event). Empfänger dürfen das Video dann auch in ENCODING/ENCODE_QUEUED neu einreihen (#269). Ohne das Flag bleibt das Verhalten unverändert: Der Encoder bricht einen lokalen Job ab und NATS stellt erneut zu.",
     )
     profile: EncodeProfile | None = Field(
         None,

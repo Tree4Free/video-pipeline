@@ -7,6 +7,12 @@
     "ignored_states": [
       "HASH_QUEUED",
       "ENCODE_QUEUED"
-    ]
+    ],
+    "watchdog": {
+      "enabled": true,
+      "encoding_liveness_s": 900,
+      "max_auto_retries": 2,
+      "interval_s": 60
+    }
   }
 }

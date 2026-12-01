@@ -263,6 +263,30 @@ mod tests {
     }
 
     #[test]
+    fn watchdog_defaults_apply_when_omitted() {
+        let c = cfg(serde_json::json!({}));
+        assert!(c.stuck_jobs.unwrap().watchdog.is_none());
+        let w: vp_common::generated::StuckJobsWatchdogConfig =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(w.enabled);
+        assert_eq!(
+            (w.encoding_liveness_s, w.max_auto_retries, w.interval_s),
+            (900, 2, 60)
+        );
+    }
+
+    #[test]
+    fn old_job_retry_payload_defaults_orphaned_to_false() {
+        let r: vp_common::generated::JobRetryV1 = serde_json::from_value(serde_json::json!({
+            "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+            "stage": "encode",
+            "requested_by": "admin"
+        }))
+        .unwrap();
+        assert!(!r.orphaned);
+    }
+
+    #[test]
     fn shared_policy_set_get_and_apply_config() {
         let shared = SharedStuckPolicy::default();
         assert_eq!(*shared.get(), StuckPolicy::default());
