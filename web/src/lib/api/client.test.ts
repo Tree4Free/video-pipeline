@@ -9,6 +9,8 @@ import { resetMockSession } from '../../mocks/handlers';
 import { setSessionClearHandler } from '../session-events';
 import { ApiError, createApi, idempotencyHeaders, unwrap } from '.';
 
+const V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 // fetch erst beim Aufruf auflösen, damit MSW (server.listen) es abfangen kann
 const api = createApi({
   baseUrl: `${location.origin}/api/v1`,
@@ -84,6 +86,18 @@ describe('api client', () => {
       body: {}
     });
     expect(unwrap(res).subject).toBe('vp.job.retry');
-    expect(key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(key).toMatch(V4);
+  });
+
+  it('idempotency_key_without_random_uuid', () => {
+    // insecure context (plain HTTP): crypto.randomUUID is undefined
+    vi.stubGlobal('crypto', {
+      getRandomValues: globalThis.crypto.getRandomValues.bind(globalThis.crypto)
+    });
+    try {
+      expect(idempotencyHeaders()['Idempotency-Key']).toMatch(V4);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
