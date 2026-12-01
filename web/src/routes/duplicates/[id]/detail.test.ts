@@ -89,6 +89,29 @@ describe('duplicate detail', () => {
     expect(second[1]).toHaveAttribute('src', expect.stringContaining('t=96&'));
   });
 
+  it('criteria_with_unknown_names_do_not_crash', async () => {
+    server.use(
+      http.get('/api/v1/duplicates/:id', () => {
+        const base = d.duplicateDetails[0]!;
+        const item = { new_value: 1, existing_value: 2, winner: 'bogus' };
+        return HttpResponse.json({
+          ...base,
+          comparison: {
+            new_is_better: true,
+            criteria: [
+              { ...item, name: undefined },
+              { ...item, name: undefined },
+              { ...item, name: 'mystery' }
+            ]
+          }
+        });
+      })
+    );
+    render(Detail);
+    const table = await screen.findByTestId('criteria');
+    expect(within(table).getAllByRole('row').slice(1)).toHaveLength(3);
+  });
+
   it('comparison_null_shows_hint', async () => {
     h.id = '3';
     render(Detail);
