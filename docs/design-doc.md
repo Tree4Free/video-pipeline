@@ -396,6 +396,12 @@ Jede Aktion ist ein Command `vp.duplicate.resolve` mit Benutzer und Zeitstempel 
 5. Ergebnis als `.part` nach `/data/staging/<id>/` kopieren und umbenennen.
 6. `vp.verify.completed` mit allen Metadaten des Ergebnisses senden, oder `failed` mit Grund.
 
+**Lebenszeichen (#274):** Von `vp.encode.started` bis zum Ende des Jobs sendet der Encoder mindestens
+alle 30 s ein `vp.encode.progress` – auch während Dekodier-Durchlauf, Verifikation und Staging-Kopie
+(dort mit `percent: 100`, ohne `fps`/`eta`). So hält der Watchdog für verwaiste Encodes (#269) einen
+gesunden Job nie für verwaist. Ein Abbruch (Cancel) unterbricht auch Verifikation und Staging
+(die Kopie nach spätestens einem 1-MiB-Block, `.part` wird entfernt).
+
 **Kein Hängenbleiben in `ENCODING` (#267):** Endet die *letzte* JetStream-Zustellung eines Jobs
 (`max_deliver`) ohne Ergebnis – Infrastrukturfehler, Shutdown-Abbruch oder nicht erreichbarer
 Speicher –, sendet der Encoder `vp.encode.failed` (`will_retry: false`) und `vp.video.rejected`

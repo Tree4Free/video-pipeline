@@ -142,6 +142,8 @@ async fn happy_path_real_ffmpeg() {
         tool_versions: ToolVersions::from_capabilities(&caps),
         storage: StorageRoot::new(&data).unwrap(),
         workdir_root: dir.path().join("ssd"),
+        liveness_interval: std::time::Duration::from_secs(30),
+        stage_hook: None,
     };
     let ffmpeg = tools.ffmpeg.clone();
     let deps = JobDeps {

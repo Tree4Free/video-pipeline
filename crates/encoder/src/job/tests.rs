@@ -123,11 +123,14 @@ impl ProbeRunner for FakeProbe {
 struct FakeDecode {
     fail: AtomicBool,
     timeouts: Mutex<Vec<Duration>>,
+    delay: Mutex<Duration>,
 }
 
 impl DecodeRunner for &FakeDecode {
     async fn decode(&self, _path: &Path) -> Result<DecodeOutput, VerifyError> {
         let ok = !self.fail.load(Ordering::SeqCst);
+        let delay = *self.delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
         Ok(DecodeOutput {
             exit_code: Some(i32::from(!ok)),
             success: ok,
@@ -210,6 +213,8 @@ fn fixture(config: EncoderConfig) -> Fixture {
         },
         storage: StorageRoot::new(&storage_dir).unwrap(),
         workdir_root: dir.path().join("ssd"),
+        liveness_interval: Duration::from_secs(30),
+        stage_hook: None,
     };
     Fixture {
         original_hash: hash_file(&original),
@@ -220,6 +225,7 @@ fn fixture(config: EncoderConfig) -> Fixture {
         decode: FakeDecode {
             fail: AtomicBool::new(false),
             timeouts: Mutex::new(Vec::new()),
+            delay: Mutex::new(Duration::ZERO),
         },
     }
 }
@@ -747,6 +753,179 @@ async fn larger_result_is_replaced_by_remux() {
     assert_original_untouched(&fx);
 }
 
+// ------------------------------------------------------- liveness (#274)
+
+fn progress_between(events: &[JobEvent], from: &str, to: &str) -> Vec<f64> {
+    let kind = |e: &JobEvent| match e {
+        JobEvent::EncodeCompleted(_) => "encode_completed",
+        JobEvent::VerifyCompleted(_) => "verify_completed",
+        _ => "",
+    };
+    let a = events.iter().position(|e| kind(e) == from).unwrap();
+    let b = events.iter().position(|e| kind(e) == to).unwrap();
+    events[a..b]
+        .iter()
+        .filter_map(|e| match e {
+            JobEvent::Progress(p) => Some(p.percent.0),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn liveness_ticks_during_verify() {
+    let mut fx = fixture(config());
+    fx.env.liveness_interval = Duration::from_millis(100);
+    *fx.decode.delay.lock().unwrap() = Duration::from_millis(600);
+    let emitter = Collect::default();
+    let out = run(
+        &fx,
+        PROFILE,
+        1,
+        &FakeRunner::new([ok_hevc()]),
+        &emitter,
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(out, JobOutcome::Completed { .. }));
+    let ticks = progress_between(&emitter.events(), "encode_completed", "verify_completed");
+    assert!(ticks.len() >= 4, "{ticks:?}");
+    assert!(ticks.iter().all(|p| *p == 100.0), "{ticks:?}");
+}
+
+#[tokio::test]
+async fn liveness_ticks_during_staging() {
+    let mut fx = fixture(config());
+    fx.env.liveness_interval = Duration::from_millis(100);
+    fx.env.stage_hook = Some(StageHook(Arc::new(|| {
+        std::thread::sleep(Duration::from_millis(600));
+    })));
+    let emitter = Collect::default();
+    run(
+        &fx,
+        PROFILE,
+        1,
+        &FakeRunner::new([ok_hevc()]),
+        &emitter,
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    let ticks = progress_between(&emitter.events(), "encode_completed", "verify_completed");
+    assert!(ticks.len() >= 4, "{ticks:?}");
+    assert!(ticks.iter().all(|p| *p == 100.0), "{ticks:?}");
+}
+
+#[tokio::test]
+async fn with_liveness_quiet_when_progress_flows() {
+    let fx = fixture(config());
+    let emitter = Collect::default();
+    let input = JobInput {
+        request: request(PROFILE),
+        attempt: 1,
+    };
+    let job = Job {
+        input: &input,
+        config: Arc::clone(&fx.env.config),
+        emitter: &emitter,
+        liveness_interval: Duration::from_millis(200),
+        last_signal: Mutex::new(Instant::now()),
+        last_pct: Mutex::new(0.0),
+    };
+    // A signal every 50 ms (< interval / 2) keeps the ticker silent.
+    job.with_liveness(async {
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            *job.last_signal.lock().unwrap() = Instant::now();
+        }
+    })
+    .await;
+    assert!(emitter.events().is_empty(), "{:?}", emitter.events());
+}
+
+#[tokio::test]
+async fn cancel_during_verify_returns_cancelled() {
+    let fx = fixture(config());
+    *fx.decode.delay.lock().unwrap() = Duration::from_secs(60);
+    let emitter = Collect::default();
+    let cancel = CancelToken::new();
+    let c2 = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        c2.cancel();
+    });
+    let out = run(
+        &fx,
+        PROFILE,
+        1,
+        &FakeRunner::new([ok_hevc()]),
+        &emitter,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, JobOutcome::Cancelled);
+    assert!(!emitter.kinds().contains(&"verify_completed"));
+    assert!(staging_files(&fx).is_empty());
+}
+
+#[tokio::test]
+async fn cancel_during_staging_returns_cancelled() {
+    let mut fx = fixture(config());
+    let cancel = CancelToken::new();
+    let c2 = cancel.clone();
+    fx.env.stage_hook = Some(StageHook(Arc::new(move || c2.cancel())));
+    let emitter = Collect::default();
+    let out = run(
+        &fx,
+        PROFILE,
+        1,
+        &FakeRunner::new([ok_hevc()]),
+        &emitter,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, JobOutcome::Cancelled);
+    assert!(!emitter.kinds().contains(&"verify_completed"));
+    assert!(staging_files(&fx).is_empty());
+}
+
+#[test]
+fn stage_file_with_cancel_removes_part() {
+    use std::cell::Cell;
+    use std::io::ErrorKind;
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src.bin");
+    std::fs::write(&src, vec![7u8; COPY_BUF * 3 + 5]).unwrap();
+    let dir = tmp.path().join("staging");
+    let ls = || -> Vec<_> {
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect()
+    };
+    // Calls: one per copy chunk (4), then one per read-back chunk (4), then before rename.
+    for cancel_at in [1usize, 5] {
+        let calls = Cell::new(0usize);
+        let err = stage_file_with(
+            &src,
+            &dir,
+            "out.bin".as_ref(),
+            &OsSync,
+            &AtomicBool::new(false),
+            &|| {
+                calls.set(calls.get() + 1);
+                calls.get() >= cancel_at
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Interrupted);
+        assert!(ls().is_empty(), "cancel_at {cancel_at}: {:?}", ls());
+    }
+}
+
 // ------------------------------------------------------- publish_to_staging
 
 #[test]
@@ -759,7 +938,8 @@ fn publish_replaces_existing_target() {
     let src = fx._dir.path().join("out.mp4");
     std::fs::write(&src, b"neu").unwrap();
 
-    let (logical, sha) = publish_to_staging(&src, &fx.env.storage, &id).unwrap();
+    let (logical, sha) =
+        publish_to_staging(&src, &fx.env.storage, &id, &CancelToken::new()).unwrap();
     assert_eq!(logical.as_str(), format!("staging/{VIDEO_ID}/out.mp4"));
     assert_eq!(std::fs::read(dir.join("out.mp4")).unwrap(), b"neu");
     assert_eq!(sha.as_str().len(), 64);
@@ -771,7 +951,7 @@ fn publish_failure_leaves_no_part_and_no_target() {
     let fx = fixture(config());
     let id: VideoId = VIDEO_ID.parse().unwrap();
     let missing = fx._dir.path().join("gibt-es-nicht.mp4");
-    let err = publish_to_staging(&missing, &fx.env.storage, &id).unwrap_err();
+    let err = publish_to_staging(&missing, &fx.env.storage, &id, &CancelToken::new()).unwrap_err();
     assert!(matches!(err, JobError::Io(_)), "{err}");
     assert!(staging_files(&fx).is_empty());
 }
@@ -817,7 +997,7 @@ mod sync_tolerance {
         let src = tmp.path().join("src.bin");
         std::fs::write(&src, b"payload").unwrap();
         let dir = tmp.path().join("staging");
-        let r = stage_file_with(&src, &dir, "out.bin".as_ref(), sync, warned);
+        let r = stage_file_with(&src, &dir, "out.bin".as_ref(), sync, warned, &|| false);
         (r, tmp, dir)
     }
 
@@ -909,6 +1089,7 @@ mod sync_tolerance {
             "out.bin".as_ref(),
             &sync,
             &AtomicBool::new(false),
+            &|| false,
         )
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
