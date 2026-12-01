@@ -663,6 +663,7 @@ CREATE TABLE videos (
     origin            TEXT NOT NULL,         -- manual | download
     origin_ref        TEXT,                  -- z. B. URL (Phase 2)
     status            TEXT NOT NULL,         -- siehe Abschnitt 10
+    status_event_id   TEXT,                  -- ID des Events/Commands, das status zuletzt geändert hat (NULL bei Altbeständen bis Rebuild)
     stored_path       TEXT UNIQUE,
     replaced_by       INTEGER REFERENCES videos(id),
     sha256_original   TEXT NOT NULL,

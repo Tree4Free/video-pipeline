@@ -123,7 +123,9 @@ pub fn transition(event_type: &str, data: &Value, from: Option<VideoStatus>) -> 
                 },
             },
         },
-        // Only an encode retry of a rejected video queues a job (analyzer checks REJECTED too).
+        // Only an encode retry of a rejected video queues a job (analyzer checks REJECTED, or
+        // ENCODE_QUEUED with `status_event_id` == this command's id, since the catalog may project
+        // the retry before the analyzer queries the status; #249).
         // Any other retry is not an invalid transition and must not warn.
         "job.retry" => {
             let encode = data.get("stage").and_then(Value::as_str) == Some("encode");

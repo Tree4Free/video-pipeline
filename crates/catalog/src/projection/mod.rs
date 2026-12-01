@@ -151,9 +151,9 @@ pub fn project(tx: &Connection, env: &Envelope, naming: &Naming) -> Result<(), P
     let applied = handlers::dispatch(&ctx)?;
     if let (true, Transition::To(status)) = (applied, tr)
         && let Some(v) = ctx.current()?
-        && v.status != status
+        && from != Some(status)
     {
-        videos::set_status(tx, v.id, status, &ctx.at)?;
+        videos::set_status(tx, v.id, status, &ctx.at, Some(&env.id))?;
     }
     duplicates::project(&ctx)?;
     sorting::project(&ctx)?;

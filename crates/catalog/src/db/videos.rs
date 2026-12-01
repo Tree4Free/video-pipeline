@@ -144,6 +144,8 @@ pub struct Video {
     pub origin: String,
     pub origin_ref: Option<String>,
     pub status: VideoStatus,
+    /// ID of the event/command that last changed `status` (`None` for rows predating migration 5).
+    pub status_event_id: Option<String>,
     pub stored_path: Option<String>,
     pub replaced_by: Option<i64>,
     pub sha256_original: String,
@@ -172,7 +174,7 @@ pub struct NewVideo {
     pub created_at: String,
 }
 
-pub(crate) const COLUMNS: &str = "id, correlation_id, original_name, origin, origin_ref, status, stored_path, \
+pub(crate) const COLUMNS: &str = "id, correlation_id, original_name, origin, origin_ref, status, status_event_id, stored_path, \
     replaced_by, sha256_original, sha256_stored, \
     src_container, src_video_codec, src_audio_codecs, src_size_bytes, src_bitrate, \
     src_width, src_height, src_fps, src_bit_depth, src_hdr, \
@@ -189,6 +191,7 @@ pub(crate) fn map_row(r: &Row<'_>) -> rusqlite::Result<Video> {
         origin: r.get("origin")?,
         origin_ref: r.get("origin_ref")?,
         status: r.get("status")?,
+        status_event_id: r.get("status_event_id")?,
         stored_path: r.get("stored_path")?,
         replaced_by: r.get("replaced_by")?,
         sha256_original: r.get("sha256_original")?,
@@ -305,11 +308,18 @@ fn expect_one(n: usize) -> Result<bool> {
     Ok(n == 1)
 }
 
-/// Setzt den Status. Liefert `false`, wenn es das Video nicht gibt.
-pub fn set_status(conn: &Connection, id: i64, status: VideoStatus, at: &str) -> Result<bool> {
+/// Setzt den Status und die ID des auslösenden Events (`None` setzt die Spalte auf NULL).
+/// Liefert `false`, wenn es das Video nicht gibt.
+pub fn set_status(
+    conn: &Connection,
+    id: i64,
+    status: VideoStatus,
+    at: &str,
+    event_id: Option<&str>,
+) -> Result<bool> {
     expect_one(conn.execute(
-        "UPDATE videos SET status = ?2, updated_at = ?3 WHERE id = ?1",
-        params![id, status, at],
+        "UPDATE videos SET status = ?2, updated_at = ?3, status_event_id = ?4 WHERE id = ?1",
+        params![id, status, at, event_id],
     )?)
 }
 
@@ -680,8 +690,14 @@ pub(crate) mod tests {
         let id = add(&conn, "c1");
         let t = "2026-01-02T00:00:00.000Z";
 
-        assert!(set_status(&conn, id, VideoStatus::Probed, t).unwrap());
-        assert!(!set_status(&conn, 999, VideoStatus::Probed, t).unwrap());
+        assert!(set_status(&conn, id, VideoStatus::Probed, t, Some("EV1")).unwrap());
+        assert_eq!(
+            get(&conn, id).unwrap().unwrap().status_event_id.as_deref(),
+            Some("EV1")
+        );
+        assert!(set_status(&conn, id, VideoStatus::Probed, t, None).unwrap());
+        assert_eq!(get(&conn, id).unwrap().unwrap().status_event_id, None);
+        assert!(!set_status(&conn, 999, VideoStatus::Probed, t, None).unwrap());
 
         let src = MediaInfo {
             container: Some("mkv".into()),
@@ -756,7 +772,7 @@ pub(crate) mod tests {
         nv.sha256_original = "sha-c1".into();
         let b = insert(&conn, &nv).unwrap();
         add(&conn, "c3");
-        set_status(&conn, b, VideoStatus::Duplicate, "t").unwrap();
+        set_status(&conn, b, VideoStatus::Duplicate, "t", None).unwrap();
         let found: Vec<_> = find_by_sha256_original(&conn, "sha-c1")
             .unwrap()
             .into_iter()
@@ -776,7 +792,14 @@ pub(crate) mod tests {
         let a = add(&conn, "alpha");
         let b = add(&conn, "beta_100%");
         let c = add(&conn, "gamma");
-        set_status(&conn, c, VideoStatus::Stored, "2026-01-03T00:00:00.000Z").unwrap();
+        set_status(
+            &conn,
+            c,
+            VideoStatus::Stored,
+            "2026-01-03T00:00:00.000Z",
+            None,
+        )
+        .unwrap();
         let src = MediaInfo {
             video_codec: Some("hevc".into()),
             height: Some(2160),

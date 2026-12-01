@@ -1288,6 +1288,10 @@ class CatalogVideoGetResponseV1(SchemaModel):
     sha256_stored: Sha256 | None = None
     source: CatalogVideoGetResponseV1Media
     status: constr(min_length=1)
+    status_event_id: Ulid | None = Field(
+        None,
+        description="ID des Events/Commands, das `status` zuletzt geändert hat; fehlt bei Altbeständen.",
+    )
     stored_path: LogicalPath | None = None
     video_id: VideoId
 
