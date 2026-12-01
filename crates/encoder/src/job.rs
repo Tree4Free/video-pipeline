@@ -9,14 +9,19 @@
 //! - Ein laufender Job liest die Konfiguration nie erneut ([`JobEnv::config`] ist ein Snapshot).
 //! - Im Staging ist nie ein halbes Ergebnis unter dem Endnamen sichtbar (`.part` + `rename`).
 //! - Der SHA-256 im `vp.verify.completed` entspricht der aus dem Staging zurückgelesenen Datei.
+//! - Von `encode.started` bis zum Ende sendet der Job mindestens alle [`JobEnv::liveness_interval`]
+//!   (30 s) ein `vp.encode.progress` (auch während Verifikation und Staging), damit der
+//!   Watchdog (#269) einen gesunden Job nie für verwaist hält. Ein Abbruch unterbricht auch
+//!   Verifikation und Staging (Staging läuft in `spawn_blocking`; ein hängender
+//!   `read`/`write` auf einem toten Mount lässt sich nicht unterbrechen).
 //! - Infrastrukturfehler ([`JobError`]) erzeugen **keine** Events; #107 bestätigt die Nachricht dann nicht.
 
 use std::fs::{self, File};
 use std::future::Future;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
@@ -50,6 +55,9 @@ const MIN_DECODE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Zeitgrenze = Vielfaches der Videodauer (mindestens [`MIN_DECODE_TIMEOUT`]).
 const DECODE_TIMEOUT_FACTOR: f64 = 3.0;
 const COPY_BUF: usize = 1024 * 1024;
+/// Maximaler Abstand zwischen zwei Lebenszeichen (Design-Doc 6.1); deutlich unter
+/// `encoding_liveness_s / 2` (Schema-Minimum 300 s).
+pub const LIVENESS_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Eingabe eines Jobs.
 #[derive(Debug, Clone)]
@@ -86,6 +94,20 @@ pub struct JobEnv {
     pub storage: StorageRoot,
     /// Lokales Arbeitsverzeichnis (SSD, **nicht** unter `storage`).
     pub workdir_root: PathBuf,
+    /// Maximaler Abstand zwischen zwei Lebenszeichen ([`LIVENESS_INTERVAL`]; Tests verkürzen ihn).
+    pub liveness_interval: Duration,
+    /// Test seam: runs at the start of the blocking staging section.
+    pub stage_hook: Option<StageHook>,
+}
+
+/// Callback that runs inside the blocking staging section (test seam).
+#[derive(Clone)]
+pub struct StageHook(pub Arc<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for StageHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StageHook")
+    }
 }
 
 /// Austauschbare Werkzeuge. `make_decoder` erhält die Zeitgrenze für den
@@ -170,13 +192,19 @@ pub fn check_storage(storage: &StorageRoot) -> Result<(), JobError> {
 /// Auf SMB-Mounts (macOS) liefert `sync_all` (`F_FULLFSYNC`) `ENOTSUP`; siehe
 /// [`crate::durable`]. Deshalb wird die `.part`-Datei vor dem `rename` zurückgelesen
 /// und gegen den SHA-256 der Quellbytes geprüft.
-fn stage_file(src: &Path, dir: &Path, name: &std::ffi::OsStr) -> Result<String, std::io::Error> {
+fn stage_file(
+    src: &Path,
+    dir: &Path,
+    name: &std::ffi::OsStr,
+    cancel: &CancelToken,
+) -> Result<String, std::io::Error> {
     stage_file_with(
         src,
         dir,
         name,
         &OsSync,
         &crate::durable::SYNC_UNSUPPORTED_WARNED,
+        &|| cancel.is_cancelled(),
     )
 }
 
@@ -190,7 +218,18 @@ fn stage_file_with(
     name: &std::ffi::OsStr,
     sync: &impl SyncOps,
     warned: &AtomicBool,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<String, std::io::Error> {
+    let check_cancel = || {
+        if cancelled() {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "staging cancelled",
+            ))
+        } else {
+            Ok(())
+        }
+    };
     fs::create_dir_all(dir)?;
     let dest = dir.join(name);
     let mut part_name = name.to_os_string();
@@ -209,6 +248,7 @@ fn stage_file_with(
             }
             hasher.update(&buf[..n]);
             out.write_all(&buf[..n])?;
+            check_cancel()?;
         }
         let expected = hex(&hasher.finalize());
         sync_tolerant(SyncKind::File, &part, sync.sync_file(&out), warned)?;
@@ -223,6 +263,7 @@ fn stage_file_with(
                 break;
             }
             hasher.update(&buf[..n]);
+            check_cancel()?;
         }
         let got = hex(&hasher.finalize());
         if got != expected {
@@ -233,6 +274,7 @@ fn stage_file_with(
         }
         drop(check);
 
+        check_cancel()?;
         fs::rename(&part, &dest)?;
         sync_tolerant(SyncKind::Dir, dir, sync.sync_dir(dir), warned)?;
         Ok(expected)
@@ -248,12 +290,13 @@ pub fn publish_to_staging(
     src: &Path,
     storage: &StorageRoot,
     video_id: &VideoId,
+    cancel: &CancelToken,
 ) -> Result<(LogicalPath, Sha256), JobError> {
     let name = src.file_name().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "Quelle ohne Dateinamen")
     })?;
     let dir = storage.root().join("staging").join(video_id.to_string());
-    let hex = stage_file(src, &dir, name)?;
+    let hex = stage_file(src, &dir, name, cancel)?;
     let logical = storage
         .to_logical(&dir.join(name))
         .map_err(|e: PathError| JobError::Event(e.to_string()))?;
@@ -290,9 +333,49 @@ struct Job<'a, E> {
     input: &'a JobInput,
     config: Arc<EncoderConfig>,
     emitter: &'a E,
+    liveness_interval: Duration,
+    /// Time of the last event sent (any kind).
+    last_signal: Mutex<Instant>,
+    /// Percent of the last progress event; liveness ticks repeat it.
+    last_pct: Mutex<f64>,
 }
 
 impl<E: JobEmitter> Job<'_, E> {
+    fn set_pct(&self, pct: f64) {
+        *self.last_pct.lock().unwrap() = pct;
+    }
+
+    /// Runs `fut` and emits a bare `encode.progress` whenever nothing was sent for
+    /// half a liveness interval (so the gap never exceeds the interval). Emission
+    /// errors are ignored: progress is volatile.
+    async fn with_liveness<F: Future>(&self, fut: F) -> F::Output {
+        let half = (self.liveness_interval / 2).max(Duration::from_millis(1));
+        let mut tick = tokio::time::interval(half);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await; // the first tick completes immediately
+        tokio::pin!(fut);
+        loop {
+            tokio::select! {
+                out = &mut fut => return out,
+                _ = tick.tick() => {
+                    let quiet = self.last_signal.lock().unwrap().elapsed() >= half;
+                    if !quiet {
+                        continue;
+                    }
+                    let pct = *self.last_pct.lock().unwrap();
+                    if let Ok(ev) = build(json!({
+                        "video_id": self.req().video_id,
+                        "profile": self.profile(),
+                        "attempt": self.attempt(),
+                        "percent": pct,
+                    })) {
+                        let _ = self.emit(JobEvent::Progress(ev)).await;
+                    }
+                }
+            }
+        }
+    }
+
     fn req(&self) -> &EncodeRequestedV1 {
         &self.input.request
     }
@@ -310,6 +393,7 @@ impl<E: JobEmitter> Job<'_, E> {
     }
 
     async fn emit(&self, ev: JobEvent) -> Result<(), JobError> {
+        *self.last_signal.lock().unwrap() = Instant::now();
         self.emitter.emit(ev).await.map_err(JobError::from)
     }
 
@@ -391,6 +475,7 @@ impl<E: JobEmitter> Job<'_, E> {
                 }
                 last_at = Some(Instant::now());
                 last_pct = pct;
+                self.set_pct(pct);
                 let ev = build(json!({
                     "video_id": self.req().video_id,
                     "profile": self.profile(),
@@ -477,6 +562,33 @@ fn prepare_workdir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)
 }
 
+/// Stages the sidecars first and the result last (the sorter looks at `out.*`) in one
+/// blocking task, so the async runtime is never blocked by file I/O.
+async fn stage_all(
+    sidecars: Vec<PathBuf>,
+    output: PathBuf,
+    storage: StorageRoot,
+    video_id: VideoId,
+    cancel: CancelToken,
+    hook: Option<StageHook>,
+) -> Result<(LogicalPath, Sha256), JobError> {
+    tokio::task::spawn_blocking(move || {
+        if let Some(h) = hook {
+            (h.0)();
+        }
+        let staging_dir = storage.root().join("staging").join(video_id.to_string());
+        for sidecar in &sidecars {
+            let name = sidecar
+                .file_name()
+                .ok_or_else(|| io_err("Sidecar ohne Dateinamen"))?;
+            stage_file(sidecar, &staging_dir, name, &cancel)?;
+        }
+        publish_to_staging(&output, &storage, &video_id, &cancel)
+    })
+    .await
+    .map_err(|e| io_err(format!("staging task failed: {e}")))?
+}
+
 /// Führt einen Job (einen Versuch) vollständig aus.
 ///
 /// Ablauf nach Design-Doc 6.1: Speicher prüfen → Arbeitsverzeichnis → Plan →
@@ -503,6 +615,9 @@ where
         input: &input,
         config: Arc::clone(&env.config),
         emitter,
+        liveness_interval: env.liveness_interval,
+        last_signal: Mutex::new(Instant::now()),
+        last_pct: Mutex::new(0.0),
     };
     let config = Arc::clone(&job.config);
     let req = job.req();
@@ -592,11 +707,16 @@ where
     let mut kept_original_larger = false;
     let mut used_backend = backend;
     let verified = loop {
-        match job.execute(&deps.runner, &encode_plan, cancel).await? {
+        job.set_pct(0.0);
+        let executed = job
+            .with_liveness(job.execute(&deps.runner, &encode_plan, cancel))
+            .await?;
+        match executed {
             Ok(()) => {}
             Err(RunError::Cancelled) => return Ok(JobOutcome::Cancelled),
             Err(e) => return job.fail_encode("encode_failed", e.detail(), false).await,
         }
+        job.set_pct(100.0);
         let size_bytes = fs::metadata(&encode_plan.output)?.len();
         let encode_seconds = started.elapsed().as_secs_f64();
         let remux_only = encode_plan.mode == PlanMode::Remux;
@@ -625,15 +745,17 @@ where
             req.original_name.as_str(),
             &encode_plan.output,
         )?;
-        let report = verifier
-            .verify(VerifyInput {
-                original: &original,
-                original_bytes,
-                result: &encode_plan.output,
-                mode: encode_plan.mode,
-                expect: &expect,
-            })
-            .await?;
+        let verify = job.with_liveness(verifier.verify(VerifyInput {
+            original: &original,
+            original_bytes,
+            result: &encode_plan.output,
+            mode: encode_plan.mode,
+            expect: &expect,
+        }));
+        let report = tokio::select! {
+            r = verify => r?,
+            () = cancel.cancelled() => return Ok(JobOutcome::Cancelled),
+        };
         match report {
             VerifyReport::Failed {
                 failed_checks,
@@ -664,19 +786,25 @@ where
     }
 
     // Staging: Sidecars zuerst, das Ergebnis zuletzt (der Sorter schaut auf `out.*`).
-    let staging_dir = env
-        .storage
-        .root()
-        .join("staging")
-        .join(req.video_id.to_string());
-    for sidecar in &encode_plan.sidecars {
-        let name = sidecar
-            .file_name()
-            .ok_or_else(|| io_err("Sidecar ohne Dateinamen"))?;
-        stage_file(sidecar, &staging_dir, name)?;
-    }
-    let (staging_path, sha256) =
-        publish_to_staging(&encode_plan.output, &env.storage, &req.video_id)?;
+    let staged = job
+        .with_liveness(stage_all(
+            encode_plan.sidecars.clone(),
+            encode_plan.output.clone(),
+            env.storage.clone(),
+            req.video_id.clone(),
+            cancel.clone(),
+            env.stage_hook.clone(),
+        ))
+        .await;
+    let (staging_path, sha256) = match staged {
+        Ok(v) => v,
+        Err(JobError::Io(e))
+            if e.kind() == std::io::ErrorKind::Interrupted && cancel.is_cancelled() =>
+        {
+            return Ok(JobOutcome::Cancelled);
+        }
+        Err(e) => return Err(e),
+    };
 
     job.emit(JobEvent::VerifyCompleted(Box::new(build(json!({
         "video_id": req.video_id,

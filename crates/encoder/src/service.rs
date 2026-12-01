@@ -42,8 +42,8 @@ use vp_common::runtime::{HealthHandle, Runtime};
 use crate::capabilities::{Capabilities, TokioToolInvoker, detect};
 use crate::config::{Backend, EncoderConfig, ToolPaths};
 use crate::job::{
-    EmitError, JobDeps, JobEmitter, JobEnv, JobError, JobEvent, JobInput, JobOutcome, ToolVersions,
-    build, check_storage, rejected_event, run_job,
+    EmitError, JobDeps, JobEmitter, JobEnv, JobError, JobEvent, JobInput, JobOutcome,
+    LIVENESS_INTERVAL, ToolVersions, build, check_storage, rejected_event, run_job,
 };
 use crate::lease::{self, JobLease, LeaseGuard};
 use crate::runner::{CancelToken, TokioProcessRunner};
@@ -520,6 +520,8 @@ async fn handle_encode(
         tool_versions: ctx.versions.clone(),
         storage: ctx.storage.clone(),
         workdir_root: ctx.workdir_root.clone(),
+        liveness_interval: LIVENESS_INTERVAL,
+        stage_hook: None,
     };
     let request = incoming.payload;
     let video_id = request.video_id.to_string();
