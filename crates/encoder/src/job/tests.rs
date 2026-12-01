@@ -775,3 +775,143 @@ fn publish_failure_leaves_no_part_and_no_target() {
     assert!(matches!(err, JobError::Io(_)), "{err}");
     assert!(staging_files(&fx).is_empty());
 }
+
+// ------------------------------------------- stage_file_with (fsync tolerance, #262)
+
+#[cfg(unix)]
+mod sync_tolerance {
+    use std::fs::File;
+    use std::io;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use rustix::io::Errno as E;
+
+    use super::super::stage_file_with;
+    use crate::durable::SyncOps;
+
+    struct FailingSync {
+        file: Option<i32>,
+        dir: Option<i32>,
+        tamper: Option<std::path::PathBuf>,
+    }
+
+    impl SyncOps for FailingSync {
+        fn sync_file(&self, _f: &File) -> io::Result<()> {
+            if let Some(p) = &self.tamper {
+                std::fs::write(p, b"corrupted").unwrap();
+            }
+            self.file
+                .map_or(Ok(()), |c| Err(io::Error::from_raw_os_error(c)))
+        }
+        fn sync_dir(&self, _d: &std::path::Path) -> io::Result<()> {
+            self.dir
+                .map_or(Ok(()), |c| Err(io::Error::from_raw_os_error(c)))
+        }
+    }
+
+    fn run(
+        sync: &FailingSync,
+        warned: &AtomicBool,
+    ) -> (io::Result<String>, tempfile::TempDir, std::path::PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src.bin");
+        std::fs::write(&src, b"payload").unwrap();
+        let dir = tmp.path().join("staging");
+        let r = stage_file_with(&src, &dir, "out.bin".as_ref(), sync, warned);
+        (r, tmp, dir)
+    }
+
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn unsupported_sync_is_tolerated() {
+        let expected = {
+            use sha2::Digest;
+            super::super::hex(&sha2::Sha256::digest(b"payload"))
+        };
+        for (f, d) in [
+            (
+                Some(E::NOTSUP.raw_os_error()),
+                Some(E::NOTSUP.raw_os_error()),
+            ),
+            (Some(E::OPNOTSUPP.raw_os_error()), None),
+            (None, Some(E::INVAL.raw_os_error())),
+            (
+                Some(E::INVAL.raw_os_error()),
+                Some(E::OPNOTSUPP.raw_os_error()),
+            ),
+        ] {
+            let warned = AtomicBool::new(false);
+            let (r, _tmp, dir) = run(
+                &FailingSync {
+                    file: f,
+                    dir: d,
+                    tamper: None,
+                },
+                &warned,
+            );
+            assert_eq!(r.unwrap(), expected);
+            assert_eq!(names(&dir), ["out.bin"]);
+            assert_eq!(std::fs::read(dir.join("out.bin")).unwrap(), b"payload");
+            assert!(warned.load(Ordering::Relaxed));
+        }
+    }
+
+    #[test]
+    fn real_sync_errors_fail_without_leftovers() {
+        for c in [E::IO.raw_os_error(), E::NOSPC.raw_os_error()] {
+            let (r, _tmp, dir) = run(
+                &FailingSync {
+                    file: Some(c),
+                    dir: None,
+                    tamper: None,
+                },
+                &AtomicBool::new(false),
+            );
+            assert_eq!(r.unwrap_err().raw_os_error(), Some(c));
+            assert!(names(&dir).is_empty());
+        }
+        // Directory sync fails after the rename: error is propagated.
+        let (r, _tmp, _dir) = run(
+            &FailingSync {
+                file: None,
+                dir: Some(E::IO.raw_os_error()),
+                tamper: None,
+            },
+            &AtomicBool::new(false),
+        );
+        assert_eq!(r.unwrap_err().raw_os_error(), Some(E::IO.raw_os_error()));
+    }
+
+    #[test]
+    fn read_back_mismatch_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src.bin");
+        std::fs::write(&src, b"payload").unwrap();
+        let dir = tmp.path().join("staging");
+        let sync = FailingSync {
+            file: None,
+            dir: None,
+            tamper: Some(dir.join("out.bin.part")),
+        };
+        let err = stage_file_with(
+            &src,
+            &dir,
+            "out.bin".as_ref(),
+            &sync,
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(names(&dir).is_empty());
+    }
+}

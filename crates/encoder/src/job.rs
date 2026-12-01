@@ -8,6 +8,7 @@
 //! - Das Original wird nie verändert.
 //! - Ein laufender Job liest die Konfiguration nie erneut ([`JobEnv::config`] ist ein Snapshot).
 //! - Im Staging ist nie ein halbes Ergebnis unter dem Endnamen sichtbar (`.part` + `rename`).
+//! - Der SHA-256 im `vp.verify.completed` entspricht der aus dem Staging zurückgelesenen Datei.
 //! - Infrastrukturfehler ([`JobError`]) erzeugen **keine** Events; #107 bestätigt die Nachricht dann nicht.
 
 use std::fs::{self, File};
@@ -15,6 +16,7 @@ use std::future::Future;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
@@ -31,6 +33,7 @@ use vp_common::probe::{ProbeInfo, ProbeRunner, Prober};
 
 use crate::capabilities::Capabilities;
 use crate::config::{Backend, EncoderConfig, EncoderConfigExt};
+use crate::durable::{OsSync, SyncKind, SyncOps, sync_tolerant};
 use crate::plan::{EncodePlan, PlanIo, PlanMode, plan};
 use crate::runner::{CancelToken, PlanProgress, ProcessRunner, RunError, execute_plan};
 use crate::verify::{
@@ -163,7 +166,31 @@ pub fn check_storage(storage: &StorageRoot) -> Result<(), JobError> {
 
 /// Kopiert `src` nach `dir/<name>` über `<name>.part` und atomares `rename`.
 /// Gibt den SHA-256 (hex) zurück. Ein vorhandenes Ziel wird ersetzt.
+///
+/// Auf SMB-Mounts (macOS) liefert `sync_all` (`F_FULLFSYNC`) `ENOTSUP`; siehe
+/// [`crate::durable`]. Deshalb wird die `.part`-Datei vor dem `rename` zurückgelesen
+/// und gegen den SHA-256 der Quellbytes geprüft.
 fn stage_file(src: &Path, dir: &Path, name: &std::ffi::OsStr) -> Result<String, std::io::Error> {
+    stage_file_with(
+        src,
+        dir,
+        name,
+        &OsSync,
+        &crate::durable::SYNC_UNSUPPORTED_WARNED,
+    )
+}
+
+fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn stage_file_with(
+    src: &Path,
+    dir: &Path,
+    name: &std::ffi::OsStr,
+    sync: &impl SyncOps,
+    warned: &AtomicBool,
+) -> Result<String, std::io::Error> {
     fs::create_dir_all(dir)?;
     let dest = dir.join(name);
     let mut part_name = name.to_os_string();
@@ -183,15 +210,32 @@ fn stage_file(src: &Path, dir: &Path, name: &std::ffi::OsStr) -> Result<String, 
             hasher.update(&buf[..n]);
             out.write_all(&buf[..n])?;
         }
-        out.sync_all()?;
+        let expected = hex(&hasher.finalize());
+        sync_tolerant(SyncKind::File, &part, sync.sync_file(&out), warned)?;
         drop(out);
+
+        // Read back what the (possibly network) filesystem actually holds.
+        let mut check = File::open(&part)?;
+        let mut hasher = Hasher::new();
+        loop {
+            let n = check.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        let got = hex(&hasher.finalize());
+        if got != expected {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("staged copy hash mismatch: expected {expected}, got {got}"),
+            ));
+        }
+        drop(check);
+
         fs::rename(&part, &dest)?;
-        File::open(dir)?.sync_all()?;
-        Ok(hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect())
+        sync_tolerant(SyncKind::Dir, dir, sync.sync_dir(dir), warned)?;
+        Ok(expected)
     };
     copy().inspect_err(|_| {
         // Eigene Temp-Datei aufräumen; der Endname wurde nie angelegt.
