@@ -182,7 +182,7 @@ Den Ausschlag geben die 8 GB RAM des NAS und der native Encoder auf dem Mac. Fä
 | RabbitMQ | Ausgereift, aber schwerer im Betrieb; Wiederabspielen nur mit Streams-Plugin. |
 | MQTT | Kein Wiederabspielen der Historie; ungeeignet als Event-Log. |
 
-**Rechte und Consumer (#76):** Jeder Service darf JetStream-Consumer nur unter festen Namen `<service>-<subject>` anlegen, lesen und bestätigen (Rechte in `deploy/nats/nats.conf`, aus dem Event-Katalog generiert); `STREAM.UPDATE` darf nur der Catalog. Nachrichten, die **jede Instanz** sehen muss (`vp.service.pause/resume`, `vp.job.retry/cancel`, Künstler-Events beim Sorter; `vp.job.retry` auch beim Sorter), lesen die Services per Core-NATS-Abo statt über Consumer je Instanz: höchstens einmal, ohne Nachlieferung nach einem Reconnect (der Sorter lädt die Künstlerliste dann neu). Details: `deploy/nats/README.md`.
+**Rechte und Consumer (#76):** Jeder Service darf JetStream-Consumer nur unter festen Namen `<service>-<subject>` anlegen, lesen und bestätigen (Rechte in `deploy/nats/nats.conf`, aus dem Event-Katalog generiert); `STREAM.UPDATE` darf nur der Catalog. Nachrichten, die **jede Instanz** sehen muss (`vp.service.pause/resume` – nur bei den verarbeitenden Diensten, nicht beim Catalog (#254) –, `vp.job.retry/cancel`, Künstler-Events beim Sorter; `vp.job.retry` auch beim Sorter), lesen die Services per Core-NATS-Abo statt über Consumer je Instanz: höchstens einmal, ohne Nachlieferung nach einem Reconnect (der Sorter lädt die Künstlerliste dann neu). Details: `deploy/nats/README.md`.
 
 ### 4.2 Event-Format
 
@@ -248,7 +248,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
   - `vp.encode.requested.<profil>` enthält optional `replaces_video_id` (Ersetzen-Ablauf 5.8); Encoder und Sorter reichen das Feld über `vp.verify.completed` bis zur Ablage durch, `vp.sort.completed` meldet es als `replaced_video_id`.
   - Nachsortieren (7.3): `vp.sort.suggested` je passendem Video in `_Unsortiert`; bestätigt wird mit `vp.sort.assign`.
   - Vorlauf (7.2): `vp.artist.prerun` → `vp.artist.prerun_completed` (Kandidatenliste mit Häufigkeit, Beispielen und Prognose für `_Unsortiert`) → `vp.artist.import` (bestätigte Liste) → `vp.artist.added` mit `source: import`.
-  - Service-Steuerung (UI-Bereich „Services“): `vp.service.pause` / `vp.service.resume` für einen Service oder eine einzelne Instanz.
+  - Service-Steuerung (UI-Bereich „Services“): `vp.service.pause` / `vp.service.resume` für einen Service oder eine einzelne Instanz (nicht für den Catalog, #254).
 - **Abfragen (Request/Reply):** Lesende Abfragen laufen über Core-NATS-Request/Reply ohne Umschlag und ohne Event-Log: `vp.catalog.*` beim Catalog (Hash-Export, Videozeile, Künstlerliste) und `vp.matcher.recheck` beim Matcher („Erneut prüfen“, 5.5; Anfragender ist der Catalog). Schemas unter `schemas/queries/`, Zuordnung in `schemas/catalog.json` (`queries`), Details in `schemas/README.md`.
 - **Zustellung „mindestens einmal“:** Jeder Handler ist idempotent und merkt sich bereits verarbeitete Event-IDs.
 - **Ablauf als Choreografie:** Jeder Service reagiert auf das vorherige Event. Ein zentraler Orchestrator entfällt. Den Gesamtzustand eines Videos hält der Catalog, indem er die Events zu einer Zustandsmaschine verdichtet (siehe 10).

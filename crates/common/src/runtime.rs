@@ -8,7 +8,8 @@
 //! 3. `storage_root` prüfen (`VP_STORAGE_ROOT`, optional)
 //! 4. Signalbehandlung: SIGTERM/SIGINT lösen `shutdown` aus
 //! 5. Heartbeat-Task (Status `starting`, nach erfolgreichem Start `running`) und die
-//!    Core-Abos auf `vp.service.pause`/`vp.service.resume` (siehe [`crate::pause`])
+//!    Core-Abos auf `vp.service.pause`/`vp.service.resume` (siehe [`crate::pause`]), nur für
+//!    pausierbare Dienste ([`is_pausable`])
 //!
 //! [`Runtime::run_until_shutdown`] wartet auf das Ende, sendet einen letzten Heartbeat mit
 //! `stopping` und leert die Verbindung.
@@ -64,6 +65,21 @@ pub struct ServiceInfo {
     pub service: ServiceName,
     pub version: &'static str,
     pub stream_setup: StreamSetup,
+}
+
+/// Whether a service consumes `vp.service.pause`/`vp.service.resume`.
+///
+/// Must match the consumers of both subjects in `schemas/catalog.json` and `BROADCAST` in
+/// `deploy/nats/gen_permissions.py`; the catalog is only a producer and is not pausable.
+pub fn is_pausable(service: ServiceName) -> bool {
+    matches!(
+        service,
+        ServiceName::Analyzer
+            | ServiceName::HashWorker
+            | ServiceName::Matcher
+            | ServiceName::Encoder
+            | ServiceName::Sorter
+    )
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -167,17 +183,25 @@ impl Runtime {
             instance: instance.clone(),
             state: state.clone(),
         };
-        // Core subscriptions (no per-instance consumers, see `nats::broadcast`).
-        tasks.push(spawn_pause_listener(
-            subscribe_broadcast::<ServicePauseV1>(&client, "vp.service.pause").await?,
-            target.clone(),
-            shutdown.clone(),
-        ));
-        tasks.push(spawn_resume_listener(
-            subscribe_broadcast::<ServiceResumeV1>(&client, "vp.service.resume").await?,
-            target.clone(),
-            shutdown.clone(),
-        ));
+        // Core subscriptions (no per-instance consumers, see `nats::broadcast`). Only services
+        // that consume pause/resume may subscribe; NATS permissions deny it for the others (#254).
+        if is_pausable(info.service) {
+            tasks.push(spawn_pause_listener(
+                subscribe_broadcast::<ServicePauseV1>(&client, "vp.service.pause").await?,
+                target.clone(),
+                shutdown.clone(),
+            ));
+            tasks.push(spawn_resume_listener(
+                subscribe_broadcast::<ServiceResumeV1>(&client, "vp.service.resume").await?,
+                target.clone(),
+                shutdown.clone(),
+            ));
+        } else {
+            tracing::debug!(
+                service = %info.service,
+                "service is not pausable, skipping pause/resume subscriptions"
+            );
+        }
 
         let interval = Duration::from_secs(args.heartbeat_interval_s.max(1));
         let heartbeat_task = tokio::spawn(heartbeat_loop(
@@ -347,4 +371,44 @@ async fn heartbeat_loop(
     }
     state.set_stopping();
     send().await;
+}
+
+#[cfg(test)]
+mod pausable_tests {
+    use super::*;
+
+    #[test]
+    fn is_pausable_matches_event_catalog() {
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../../../schemas/catalog.json")).unwrap();
+        let events = catalog["entries"].as_array().expect("entries");
+        let variants = [
+            ServiceName::Analyzer,
+            ServiceName::HashWorker,
+            ServiceName::Matcher,
+            ServiceName::Encoder,
+            ServiceName::Sorter,
+            ServiceName::Catalog,
+            ServiceName::Download,
+        ];
+        for subject in ["vp.service.pause", "vp.service.resume"] {
+            let entry = events
+                .iter()
+                .find(|e| e["subject"] == subject)
+                .unwrap_or_else(|| panic!("{subject} missing in catalog"));
+            let consumers: Vec<&str> = entry["consumers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c.as_str().unwrap())
+                .collect();
+            for v in variants {
+                assert_eq!(
+                    is_pausable(v),
+                    consumers.contains(&v.to_string().as_str()),
+                    "{subject}: {v}"
+                );
+            }
+        }
+    }
 }
