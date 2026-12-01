@@ -11,7 +11,10 @@ use vp_catalog::db::duplicates::{self, DuplicateStatus, NewDuplicate};
 use vp_catalog::db::events::{self, EventRecord};
 use vp_catalog::db::frames::{self, VpdqFrame};
 use vp_catalog::db::videos::{self, MediaInfo, NewVideo, VideoStatus};
-use vp_common::generated::{MatcherRecheckRequestV1, MatcherRecheckResponseV1};
+use vp_common::generated::{
+    MatcherRecheckRequestV1, MatcherRecheckResponseV1, QualityComparison,
+    QualityComparisonCriteriaItem, QualityComparisonCriteriaItemResult, QualityComparisonCriterion,
+};
 use vp_common::nats::query::{MockQueryClient, QueryError};
 
 fn frame(n: i64, t: f64) -> VpdqFrame {
@@ -97,16 +100,68 @@ async fn seeded_with(app: TestApp) -> (TestApp, String, Vec<i64>) {
                 },
             )?;
             let mut a = nd(v[0], v[1], "perceptual");
-            a.comparison = Some(
-                json!({"new_is_better": true, "criteria": [
-                    {"name": "resolution", "new_value": 1080, "existing_value": 720, "winner": "new"}
-                ]})
-                .to_string(),
-            );
+            // Stored exactly as the projection does (event-schema shape).
+            let item = |criterion, new_value, existing_value, result, weight| {
+                QualityComparisonCriteriaItem {
+                    criterion,
+                    existing_value,
+                    new_value,
+                    result,
+                    weight: Some(weight),
+                }
+            };
+            let stored = QualityComparison {
+                criteria: vec![
+                    item(
+                        QualityComparisonCriterion::Resolution,
+                        2_073_600.0,
+                        921_600.0,
+                        QualityComparisonCriteriaItemResult::NewBetter,
+                        16.0,
+                    ),
+                    item(
+                        QualityComparisonCriterion::Duration,
+                        60.0,
+                        60.0,
+                        QualityComparisonCriteriaItemResult::Equal,
+                        8.0,
+                    ),
+                    item(
+                        QualityComparisonCriterion::ColorDepth,
+                        10.0,
+                        8.0,
+                        QualityComparisonCriteriaItemResult::NewBetter,
+                        4.0,
+                    ),
+                    item(
+                        QualityComparisonCriterion::EffectiveQuality,
+                        0.1,
+                        0.2,
+                        QualityComparisonCriteriaItemResult::ExistingBetter,
+                        2.0,
+                    ),
+                    item(
+                        QualityComparisonCriterion::Audio,
+                        2.0,
+                        2.0,
+                        QualityComparisonCriteriaItemResult::Equal,
+                        1.0,
+                    ),
+                ],
+                decisive_criterion: Some(QualityComparisonCriterion::Resolution),
+                new_is_better: true,
+            };
+            a.comparison = Some(serde_json::to_string(&stored).unwrap());
             a.thresholds = Some(json!({"distance_tolerance": 31, "min_match_pct": 70}).to_string());
             let d1 = duplicates::insert(conn, &a)?;
             let d2 = duplicates::insert(conn, &nd(v[2], v[1], "exact"))?;
-            duplicates::resolve(conn, d2, DuplicateStatus::Replaced, "admin", "2026-03-03T00:00:00.000Z")?;
+            duplicates::resolve(
+                conn,
+                d2,
+                DuplicateStatus::Replaced,
+                "admin",
+                "2026-03-03T00:00:00.000Z",
+            )?;
             let d3 = duplicates::insert(conn, &nd(v[2], v[0], "partial"))?;
             Ok(vec![d1, d2, d3])
         })
@@ -193,6 +248,14 @@ async fn detail_fields() {
     .await;
     let b = check(&OpenApi::load(), "getDuplicate", &r, StatusCode::OK);
     assert_eq!(b["comparison"]["new_is_better"], true);
+    assert!(b["comparison"].get("decisive_criterion").is_none());
+    let crit = b["comparison"]["criteria"].as_array().unwrap();
+    assert_eq!(crit.len(), 5);
+    assert_eq!(crit[0]["name"], "resolution");
+    assert_eq!(crit[0]["winner"], "new");
+    assert_eq!(crit[0]["new_value"], json!({"width": 1920, "height": 1080}));
+    assert_eq!(crit[2]["name"], "bit_depth_hdr");
+    assert_eq!(crit[3]["winner"], "existing");
     assert_eq!(b["thresholds"]["distance_tolerance"], 31);
     assert_eq!(b["new_source"]["video_codec"], "h264");
     assert_eq!(b["new_source"]["audio_codecs"], json!(["aac"]));
@@ -227,6 +290,8 @@ async fn unknown_400_401() {
     let r = get(&app.router, "/api/v1/duplicates/999", Some(&c)).await;
     check(&api, "getDuplicate", &r, StatusCode::NOT_FOUND);
     let r = get(&app.router, "/api/v1/duplicates/0", Some(&c)).await;
+    check(&api, "getDuplicate", &r, StatusCode::BAD_REQUEST);
+    let r = get(&app.router, "/api/v1/duplicates/abc", Some(&c)).await;
     check(&api, "getDuplicate", &r, StatusCode::BAD_REQUEST);
     let r = get(&app.router, "/api/v1/duplicates/1", None).await;
     check(&api, "getDuplicate", &r, StatusCode::UNAUTHORIZED);
@@ -583,4 +648,36 @@ async fn recheck_route_does_not_shadow_detail() {
     )
     .await;
     check(&OpenApi::load(), "getDuplicate", &r, StatusCode::OK);
+}
+
+async fn detail_with_comparison(raw: &str) -> Value {
+    let (app, c, _) = seeded().await;
+    let raw = raw.to_owned();
+    let id = app
+        .writer
+        .call(move |conn| {
+            let mut n = nd(1, 3, "perceptual");
+            n.comparison = Some(raw);
+            duplicates::insert(conn, &n)
+        })
+        .await
+        .unwrap();
+    let r = get(&app.router, &format!("/api/v1/duplicates/{id}"), Some(&c)).await;
+    check(&OpenApi::load(), "getDuplicate", &r, StatusCode::OK)
+}
+
+#[tokio::test]
+async fn detail_legacy_api_shaped_comparison_passes_through() {
+    let legacy = json!({"new_is_better": true, "criteria": [
+        {"name": "resolution", "new_value": 1080, "existing_value": 720, "winner": "new"}]});
+    let b = detail_with_comparison(&legacy.to_string()).await;
+    assert_eq!(b["comparison"], legacy);
+}
+
+#[tokio::test]
+async fn detail_malformed_comparison_is_null() {
+    for raw in ["not json", r#"{"foo":1}"#] {
+        let b = detail_with_comparison(raw).await;
+        assert!(b["comparison"].is_null(), "{raw}");
+    }
 }

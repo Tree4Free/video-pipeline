@@ -115,9 +115,9 @@
         <tr><th>Kriterium</th><th>Neu</th><th>Bestand</th><th>Gewicht</th><th>Gewinner</th></tr>
       </thead>
       <tbody>
-        {#each detail.comparison.criteria as c (c.name)}
-          <tr data-winner={c.winner} aria-label={criterionLabel[c.name]}>
-            <td>{criterionLabel[c.name]}</td>
+        {#each detail.comparison.criteria as c, i (i)}
+          <tr data-winner={c.winner} aria-label={criterionLabel[c.name] ?? c.name}>
+            <td>{criterionLabel[c.name] ?? c.name}</td>
             <td class:win={c.winner === 'new'}>
               {formatCriterionValue(c.name, c.new_value, formatDuration)}
             </td>
@@ -125,7 +125,7 @@
               {formatCriterionValue(c.name, c.existing_value, formatDuration)}
             </td>
             <td>{c.weight ?? '–'}</td>
-            <td>{winnerText[c.winner]}</td>
+            <td>{winnerText[c.winner] ?? '–'}</td>
           </tr>
         {/each}
       </tbody>

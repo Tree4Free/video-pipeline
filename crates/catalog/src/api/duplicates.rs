@@ -11,6 +11,10 @@ use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use vp_common::generated::{
+    QualityComparison, QualityComparisonCriteriaItemResult as Outcome,
+    QualityComparisonCriterion as Criterion,
+};
 
 use super::AppState;
 use super::error::ApiError;
@@ -20,7 +24,7 @@ use super::query::QueryParams;
 use super::videos::{artist_ref, probe_info};
 use crate::db::duplicates::{self, Duplicate, DuplicateFilter, DuplicateStatus};
 use crate::db::frames::{self, VpdqFrame};
-use crate::db::videos::{StuckPolicy, Video, is_stalled};
+use crate::db::videos::{MediaInfo, StuckPolicy, Video, is_stalled};
 use crate::db::{DbError, Page, sort_info, videos};
 
 /// Höchstzahl Stellen in `matched_segments`.
@@ -204,6 +208,72 @@ fn json_text(raw: Option<&str>) -> Option<Value> {
     raw.and_then(|r| serde_json::from_str(r).ok())
 }
 
+/// True for an object already in the API shape (`criteria[].name` + `winner`), e.g. legacy rows.
+fn is_api_shaped(v: &Value) -> bool {
+    v.get("new_is_better").is_some_and(Value::is_boolean)
+        && v.get("criteria")
+            .and_then(Value::as_array)
+            .is_some_and(|c| {
+                c.iter()
+                    .all(|i| i.get("name").is_some() && i.get("winner").is_some())
+            })
+}
+
+/// Maps the stored comparison (event schema `QualityComparison`) to the OpenAPI shape.
+/// Malformed input yields `Value::Null` instead of an error.
+fn api_comparison(raw: Option<&str>, new_src: &MediaInfo, existing_src: &MediaInfo) -> Value {
+    let Some(v) = json_text(raw) else {
+        return Value::Null;
+    };
+    if is_api_shaped(&v) {
+        return v;
+    }
+    let Ok(stored) = serde_json::from_value::<QualityComparison>(v) else {
+        return Value::Null;
+    };
+    let dims = |m: &MediaInfo| match (m.width, m.height) {
+        (Some(w), Some(h)) => Some(json!({"width": w, "height": h})),
+        _ => None,
+    };
+    let criteria: Vec<Value> = stored
+        .criteria
+        .iter()
+        .map(|c| {
+            let name = match c.criterion {
+                Criterion::Resolution => "resolution",
+                Criterion::Duration => "duration",
+                Criterion::ColorDepth => "bit_depth_hdr",
+                Criterion::EffectiveQuality => "effective_quality",
+                Criterion::Audio => "audio",
+            };
+            let winner = match c.result {
+                Outcome::NewBetter => "new",
+                Outcome::ExistingBetter => "existing",
+                Outcome::Equal => "equal",
+            };
+            let (new_value, existing_value) = if c.criterion == Criterion::Resolution {
+                (
+                    dims(new_src).unwrap_or_else(|| json!(c.new_value)),
+                    dims(existing_src).unwrap_or_else(|| json!(c.existing_value)),
+                )
+            } else {
+                (json!(c.new_value), json!(c.existing_value))
+            };
+            let mut m = json!({
+                "name": name,
+                "new_value": new_value,
+                "existing_value": existing_value,
+                "winner": winner,
+            });
+            if let Some(w) = c.weight {
+                m["weight"] = json!(w);
+            }
+            m
+        })
+        .collect();
+    json!({"new_is_better": stored.new_is_better, "criteria": criteria})
+}
+
 async fn get_duplicate(
     State(state): State<AppState>,
     Path(duplicate_id): Path<String>,
@@ -242,10 +312,14 @@ async fn get_duplicate(
                 tolerance,
                 MAX_SEGMENTS,
             );
-            let comparison = match json_text(d.comparison.as_deref()) {
-                Some(v @ Value::Object(_)) => v,
-                _ => Value::Null,
-            };
+            let comparison =
+                api_comparison(d.comparison.as_deref(), &new_v.source, &existing_v.source);
+            if comparison.is_null() && d.comparison.is_some() {
+                tracing::warn!(
+                    duplicate_id = d.id,
+                    "stored comparison is malformed, omitting"
+                );
+            }
             m.insert(
                 "new_source".into(),
                 probe_info(&new_v.source, new_v.src_hdr.as_deref(), new_v.duration_s),
@@ -271,6 +345,75 @@ async fn get_duplicate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stored() -> String {
+        json!({"new_is_better": true, "decisive_criterion": "resolution", "criteria": [
+            {"criterion": "resolution", "new_value": 2073600.0, "existing_value": 921600.0, "result": "new_better", "weight": 16.0},
+            {"criterion": "duration", "new_value": 60.0, "existing_value": 61.0, "result": "existing_better"},
+            {"criterion": "color_depth", "new_value": 8.0, "existing_value": 8.0, "result": "equal"},
+            {"criterion": "effective_quality", "new_value": 1.0, "existing_value": 1.0, "result": "equal"},
+            {"criterion": "audio", "new_value": 2.0, "existing_value": 2.0, "result": "equal"}
+        ]})
+        .to_string()
+    }
+
+    fn dims(w: Option<i64>, h: Option<i64>) -> MediaInfo {
+        MediaInfo {
+            width: w,
+            height: h,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn api_comparison_maps_names_winners_and_resolution() {
+        let v = api_comparison(
+            Some(&stored()),
+            &dims(Some(1920), Some(1080)),
+            &dims(Some(1280), Some(720)),
+        );
+        assert_eq!(v["new_is_better"], true);
+        assert!(v.get("decisive_criterion").is_none());
+        let c = v["criteria"].as_array().unwrap();
+        let names: Vec<_> = c.iter().map(|i| i["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            [
+                "resolution",
+                "duration",
+                "bit_depth_hdr",
+                "effective_quality",
+                "audio"
+            ]
+        );
+        assert_eq!(c[0]["winner"], "new");
+        assert_eq!(c[1]["winner"], "existing");
+        assert_eq!(c[2]["winner"], "equal");
+        assert_eq!(c[0]["weight"], 16.0);
+        assert_eq!(c[0]["new_value"], json!({"width": 1920, "height": 1080}));
+        assert_eq!(
+            c[0]["existing_value"],
+            json!({"width": 1280, "height": 720})
+        );
+    }
+
+    #[test]
+    fn api_comparison_resolution_falls_back_to_pixels() {
+        let v = api_comparison(Some(&stored()), &dims(Some(1920), None), &dims(None, None));
+        assert_eq!(v["criteria"][0]["new_value"], 2073600.0);
+        assert_eq!(v["criteria"][0]["existing_value"], 921600.0);
+    }
+
+    #[test]
+    fn api_comparison_passes_legacy_and_nulls_garbage() {
+        let m = dims(None, None);
+        let legacy = json!({"new_is_better": false, "criteria": [
+            {"name": "audio", "new_value": 1, "existing_value": 2, "winner": "existing"}]});
+        assert_eq!(api_comparison(Some(&legacy.to_string()), &m, &m), legacy);
+        for bad in [None, Some("not json"), Some(r#"{"foo":1}"#), Some("[]")] {
+            assert!(api_comparison(bad, &m, &m).is_null(), "{bad:?}");
+        }
+    }
 
     fn frame(n: i64, t: f64, seed: u8) -> VpdqFrame {
         let mut h = [0u8; 32];
