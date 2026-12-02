@@ -152,6 +152,31 @@ async fn wait_for_status(
         .unwrap_or_else(|_| panic!("kein Heartbeat mit Status {statuses:?}"));
 }
 
+/// SIGKILLs the service process on drop (e.g. on panic paths), so a failing test never leaves an
+/// orphan behind. Killing an already gone PID is harmless.
+#[cfg(unix)]
+struct KillOnDrop(u32);
+
+#[cfg(unix)]
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-KILL", &self.0.to_string()])
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Waits until the process is gone (or a zombie); panics after `timeout`.
+#[cfg(unix)]
+async fn wait_gone(pid: u32, timeout: Duration, what: &str) {
+    let deadline = Instant::now() + timeout;
+    while process_alive(pid) {
+        assert!(Instant::now() <= deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// `true` while the process exists and is not a zombie.
 #[cfg(unix)]
 fn process_alive(pid: u32) -> bool {
@@ -180,18 +205,15 @@ pub async fn exits_when_parent_dies(
     envs: &[(&str, String)],
 ) {
     let (mut sub, pid, mut parent) = start_under_parent(server, bin, service, envs, true).await;
+    let _guard = KillOnDrop(pid);
     sigkill(&mut parent);
     wait_for_status(&mut sub, service, &["stopping"], Duration::from_secs(15)).await;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while process_alive(pid) {
-        if Instant::now() > deadline {
-            let _ = Command::new("kill")
-                .args(["-KILL", &pid.to_string()])
-                .status();
-            panic!("Dienst beendet sich nicht nach Wegfall des Elternprozesses");
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    wait_gone(
+        pid,
+        Duration::from_secs(10),
+        "Dienst beendet sich nicht nach Wegfall des Elternprozesses",
+    )
+    .await;
 }
 
 /// Without the variable the service keeps running after its parent was killed.
@@ -203,6 +225,7 @@ pub async fn keeps_running_without_flag_when_parent_dies(
     envs: &[(&str, String)],
 ) {
     let (mut sub, pid, mut parent) = start_under_parent(server, bin, service, envs, false).await;
+    let _guard = KillOnDrop(pid);
     sigkill(&mut parent);
     // Allow more than one watch interval, then expect a further `running` heartbeat.
     tokio::time::sleep(Duration::from_secs(3)).await;
