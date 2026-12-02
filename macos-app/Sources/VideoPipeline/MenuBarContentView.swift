@@ -19,6 +19,9 @@ struct MenuBarContentView: View {
                 ServiceRowView(role: role, showSettings: showSettings)
             }
             storageSection
+            if !system.legacyPlists.isEmpty {
+                legacySection
+            }
             if system.isPreventingSleep {
                 Text("Preventing sleep")
                     .font(.caption)
@@ -68,6 +71,25 @@ struct MenuBarContentView: View {
                 Text("Storage not reachable – mount the share in Finder.")
                     .font(.caption)
                     .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private static let migrationGuideURL = URL(
+        string: "https://github.com/Tree4Free/video-pipeline/blob/main/deploy/macos/README.md#migration-von-launchd")
+
+    @ViewBuilder
+    private var legacySection: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Old launchd services installed – they may run the encoder twice.")
+                .font(.caption)
+                .foregroundStyle(.orange)
+            if let url = MenuBarContentView.migrationGuideURL {
+                Button("See migration guide") {
+                    NSWorkspace.shared.open(url)
+                }
+                .buttonStyle(.link)
+                .font(.caption)
             }
         }
     }

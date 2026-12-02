@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# DEPRECATED (#284): fallback until the macOS app is verified (#286); use the app, see deploy/macos/README.md. Removed in #308.
 # Loads the env file (default /opt/vp/etc/vp.env) and replaces itself with the given command.
 # launchd does not read env files, so the plists start services through this wrapper.
 set -euo pipefail

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# DEPRECATED (#284): fallback until the macOS app is verified (#286); use the app, see deploy/macos/README.md. Removed in #308.
 # Installs the native encoder and hash worker on macOS (Apple Silicon) as launchd services.
 # Idempotent: can be re-run for updates. Does not touch secrets; env files are only created
 # from the example if missing.
@@ -9,6 +10,7 @@
 #   --encoder-binary   prebuilt vp-encoder (CI artifact); default: cargo build --release
 set -euo pipefail
 
+dep_msg="DEPRECATED (#284): fallback until the macOS app is verified (#286); use the app, see deploy/macos/README.md."
 PREFIX="${PREFIX:-/opt/vp}"
 WORKDIR_ENC="${VP_WORKDIR:-/var/lib/vp/encoder}"
 SYSTEM=0 ENCODER_BIN="" BREW=1 HASH=1 START=1
@@ -24,11 +26,12 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
+echo "warning: $dep_msg" >&2
 [ "$(uname -s)" = Darwin ] || { echo "error: macOS only" >&2; exit 1; }
 [ "$(uname -m)" = arm64 ] || echo "warning: not Apple Silicon (arm64)" >&2
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-repo="$(cd "$here/../.." && pwd)"
+repo="$(cd "$here/../../.." && pwd)"
 owner="${SUDO_USER:-$(id -un)}"
 home_dir="$(eval echo "~$owner")"
 
@@ -69,7 +72,7 @@ if [ -z "$ENCODER_BIN" ]; then
 fi
 install -m 0755 "$ENCODER_BIN" "$PREFIX/bin/vp-encoder"
 if [ ! -x "$PREFIX/bin/SvtAv1EncApp" ]; then
-  PREFIX="$PREFIX" "$here/build-svtav1-essential.sh"
+  PREFIX="$PREFIX" "$here/../build-svtav1-essential.sh"
 fi
 install -m 0755 "$here/run-with-env.sh" "$PREFIX/bin/run-with-env.sh"
 

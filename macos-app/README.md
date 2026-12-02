@@ -1,6 +1,6 @@
 # macos-app
 
-Native macOS-Menüleisten-App (SwiftUI), die Encoder und Hash-Worker als Kindprozesse startet. Konzept: Design-Doc 11.2.
+Native macOS-Menüleisten-App (SwiftUI), die Encoder und Hash-Worker als Kindprozesse startet. Konzept: Design-Doc 11.2. **Anwenderanleitung** (Installation, Einstellungen, Betrieb, Migration von launchd): [`../deploy/macos/README.md`](../deploy/macos/README.md).
 
 | Pfad | Inhalt |
 |---|---|
@@ -8,7 +8,7 @@ Native macOS-Menüleisten-App (SwiftUI), die Encoder und Hash-Worker als Kindpro
 | `Sources/VideoPipelineCore/Settings` | Einstellungsmodell, Validierung, `UserDefaults`-Store, `SecretStore`-Protokoll, Einstellungen → Umgebung (`ChildEnvironment`); für das Einstellungsfenster `IssueLookup`, `NatsServerInfo` (`INFO`-Zeile), `PEM`, `BlockingTimeout`, `StorageRootCheck` |
 | `Sources/VideoPipelineCore/Supervisor` | Prozess-Supervisor ohne UI (#279): `SupervisorMachine` (reiner Zustandsautomat), `ServiceSupervisor`/`SupervisorGroup`, `ProcessLauncher`-Protokoll, `ServiceLog` (Logdatei mit Rotation, Ringpuffer), `LineSplitter`, `supervisedEnvironment` (`VP_EXIT_WITH_PARENT=1`); für die UI (#300) `launchSpec` (Befehl + Umgebung eines Dienstes) und `Presentation` (`OverallStatus`, Zustandstexte, `rolesToRestore`, `needsRestart`) |
 | `Sources/VideoPipelineCore/Live` | Live-Status (#283): `StatusLine` (Parser für die Zeilen der Status-Pipe `VP_STATUS_PIPE`, #303), `LiveStatus` (reiner Reducer: Heartbeat, Jobs, Zähler, Frische, Anzeigetexte) |
-| `Sources/VideoPipelineCore/System` | Systemanbindung ohne UI (#282): `StorageMonitor` (periodischer `storage_root`-Check mit Timeout, höchstens eine hängende Prüfung je Pfad), `PowerAssertionController`/`PowerAssertionAPI`, `shouldPreventSleep` |
+| `Sources/VideoPipelineCore/System` | Systemanbindung ohne UI (#282): `StorageMonitor` (periodischer `storage_root`-Check mit Timeout, höchstens eine hängende Prüfung je Pfad), `PowerAssertionController`/`PowerAssertionAPI`, `shouldPreventSleep`; `LegacyServices` (#284, erkennt Plists der alten launchd-Dienste für die Warnung in der Menüleiste) |
 | `Sources/VideoPipeline` | SwiftUI-App (nur macOS); `KeychainSecretStore`, `SettingsModel`, Einstellungsfenster (`SettingsView`, `SettingsSections`, `CheckResultText`), NATS-Prüfung (`NatsProbe`, Network.framework), `PosixProcessLauncher` (`posix_spawn`, legt je Start die Status-FIFO an); Live-Anzeige (#283): `LiveStatusView` im Dienstblock; Menüleiste und Supervisor-Anbindung (#300): `AppDelegate` (Start, Beenden mit Rückfrage), `SupervisorModel` (Zustände, Schalter, Wiederherstellung, `LaunchInputs`), `MenuBarContentView`, `ServiceRowView`, `StatusIcon`, `LogWindow`; Speicher, Ruhezustand, Login-Item (#282): `SystemModel`, `IOKitPowerAssertion` (IOKit), `SMAppService.mainApp` |
 | `Tests/VideoPipelineCoreTests` | XCTest |
 | `Resources/Info.plist` | Vorlage (`@VERSION@`, `@BUILD@`), `LSUIElement = true` |

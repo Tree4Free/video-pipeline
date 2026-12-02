@@ -16,7 +16,7 @@ Modulare, eventgesteuerte Video-Pipeline (Ingest → Hashing/Duplikate → AV1/H
 | `python/hash-service` | vPDQ-Hash-Worker und FAISS-Matcher | Python |
 | `web/` | Web-UI (SPA) | TypeScript |
 | `macos-app/` | Native macOS-Menüleisten-App (SwiftUI), startet Encoder und Hash-Worker als Kindprozesse | Swift |
-| `deploy/` | Dockerfiles, TrueNAS-Compose, launchd, NATS-Config | – |
+| `deploy/` | Dockerfiles, TrueNAS-Compose, macOS-Anleitung/Build-Skripte, NATS-Config | – |
 
 ## Befehle
 
