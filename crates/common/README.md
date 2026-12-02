@@ -10,6 +10,13 @@ Alle Rust-Services starten über `Runtime::start(ServiceInfo, RuntimeArgs)` und 
 Heartbeat und Pause/Resume-Consumer starten. Beim Beenden geht ein letzter Heartbeat mit
 `stopping` raus, danach wird die Verbindung geleert.
 
+**Shutdown (#299):** Jeder NATS-abhängige Schritt ist zeitlich begrenzt, damit der Prozess auch
+ohne erreichbaren Server endet: letzter Heartbeat 2 s, Task-Joins je 5 s, finaler Flush 2 s,
+Flush nach Core-Publish 5 s (`Publisher::with_flush_timeout`). Übersprungene Schritte werden als
+Warnung geloggt. Als letzte Instanz beendet eine harte Frist von 20 s nach dem ersten
+SIGTERM/SIGINT (oder Wegfall des Elternprozesses) den Prozess mit Exit-Code 1; ein zweites
+Signal beendet sofort. Ein sauberer Shutdown endet mit Exit-Code 0.
+
 | Variable | Bedeutung | Default |
 |---|---|---|
 | `VP_NATS_URL` | NATS-Server | `nats://127.0.0.1:4222` |
