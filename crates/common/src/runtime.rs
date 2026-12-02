@@ -22,6 +22,7 @@
 //! | `VP_STORAGE_ROOT` | Wurzel der Medienablage | – |
 //! | `VP_INSTANCE` | Host-Teil des Instanznamens | `HOSTNAME`, `/etc/hostname` |
 //! | `VP_HEARTBEAT_INTERVAL_S` | Heartbeat-Abstand in Sekunden | `10` |
+//! | `VP_EXIT_WITH_PARENT` | `1`/`true`: geordneter Shutdown, sobald der Elternprozess endet (Mac-App); wird der Prozess direkt von `init`/`launchd` gestartet (PPID 1), endet er sofort | aus |
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -41,6 +42,7 @@ use crate::nats::{
     BroadcastSubscription, EventContext, MemoryProcessedStore, NatsConfig, NatsError, Publisher,
     Source, StreamSetup, connect, ensure_streams, subscribe_broadcast, wait_connected,
 };
+use crate::parent::{PARENT_POLL_INTERVAL, spawn_parent_watch};
 use crate::paths::{PathError, StorageRoot};
 use crate::pause::{PauseGate, Target};
 
@@ -57,6 +59,25 @@ pub struct RuntimeArgs {
     /// Abstand der Heartbeats in Sekunden.
     #[arg(long, env = "VP_HEARTBEAT_INTERVAL_S", default_value_t = 10)]
     pub heartbeat_interval_s: u64,
+    /// Shut down gracefully when the parent process exits (Mac app, #277).
+    #[arg(
+        long,
+        env = "VP_EXIT_WITH_PARENT",
+        default_value = "false",
+        value_parser = parse_exit_with_parent,
+        action = clap::ArgAction::Set
+    )]
+    pub exit_with_parent: bool,
+}
+
+/// Parses `VP_EXIT_WITH_PARENT`: empty/`0`/`false`/`no`/`off`/`n`/`f` are off,
+/// `1`/`true`/`yes`/`on`/`y`/`t` are on (case-insensitive); anything else is an error.
+fn parse_exit_with_parent(value: &str) -> Result<bool, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" | "0" | "false" | "no" | "off" | "n" | "f" => Ok(false),
+        "1" | "true" | "yes" | "on" | "y" | "t" => Ok(true),
+        other => Err(format!("invalid boolean value '{other}'")),
+    }
 }
 
 /// Statische Angaben des Services.
@@ -143,7 +164,7 @@ pub struct Runtime {
     pub publisher: Publisher,
     pub source: Source,
     pub storage_root: Option<StorageRoot>,
-    /// Wird bei SIGTERM/SIGINT ausgelöst; Services beenden daran ihre Schleifen.
+    /// Wird bei SIGTERM/SIGINT (oder Wegfall des Elternprozesses) ausgelöst; Services beenden daran ihre Schleifen.
     pub shutdown: CancellationToken,
     state: Arc<ServiceState>,
     heartbeat_task: JoinHandle<()>,
@@ -170,6 +191,7 @@ impl Runtime {
         wait_connected(&client, CONNECT_TIMEOUT).await?;
         let js = jetstream::new(client.clone());
         ensure_streams(&js, info.stream_setup).await?;
+        let exit_with_parent = args.exit_with_parent;
         let storage_root = args.storage_root.map(StorageRoot::new).transpose()?;
         let publisher = Publisher::new(client.clone(), source.clone());
 
@@ -177,6 +199,10 @@ impl Runtime {
         let state = Arc::new(ServiceState::default());
         let instance: Arc<str> = source.as_str().into();
         let mut tasks = vec![spawn_signal_handler(shutdown.clone())];
+        if exit_with_parent {
+            tasks.push(spawn_parent_watch(shutdown.clone(), PARENT_POLL_INTERVAL));
+            tracing::info!("watching parent process (VP_EXIT_WITH_PARENT)");
+        }
 
         let target = Target {
             service: info.service,
@@ -410,5 +436,49 @@ mod pausable_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{CommandFactory, Parser};
+
+    use super::*;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        runtime: RuntimeArgs,
+    }
+
+    fn parse(value: Option<&str>) -> Result<bool, clap::Error> {
+        let mut argv = vec!["test"];
+        if let Some(v) = value {
+            argv.extend(["--exit-with-parent", v]);
+        }
+        Cli::try_parse_from(argv).map(|c| c.runtime.exit_with_parent)
+    }
+
+    #[test]
+    fn exit_with_parent_values() {
+        // Flag absent: default off (the env var is not set by this test; env races are avoided
+        // by passing values via the flag).
+        for v in ["0", "false", "no", "off", "FALSE", ""] {
+            assert!(!parse(Some(v)).unwrap(), "{v:?} should be off");
+        }
+        for v in ["1", "true", "yes", "on", "True"] {
+            assert!(parse(Some(v)).unwrap(), "{v:?} should be on");
+        }
+        assert!(parse(Some("maybe")).is_err());
+    }
+
+    #[test]
+    fn exit_with_parent_env_name() {
+        let cmd = Cli::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "exit_with_parent")
+            .unwrap();
+        assert_eq!(arg.get_env().unwrap(), "VP_EXIT_WITH_PARENT");
     }
 }

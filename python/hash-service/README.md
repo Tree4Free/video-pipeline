@@ -35,6 +35,8 @@ Tests mit echtem FFmpeg tragen den Marker `native` und werden ohne `ffmpeg` bzw.
 
 NATS-Grundlagen, die Hash-Worker und Matcher gemeinsam nutzen und die sich wie das Rust-Gegenstück (`vp-common`) verhalten: `connect` (Env `VP_NATS_URL`, `VP_NATS_USER`, `VP_NATS_PASSWORD`, `VP_NATS_CA_FILE`), `build_envelope`/`Publisher` (generierte Modelle, `Nats-Msg-Id` = Event-ID), `decode`, `ensure_streams` (nur anlegen, nie ändern), `ConsumerSpec`/`ensure_consumer`/`run_consumer` (Ack/Nak/`in_progress`, Doppel-Schutz über `ProcessedStore`), `StorageRoot` (logische ↔ physische Pfade), `ConfigWatch` (KV `vp-config` → `hash-service`). Heartbeat, Pause/Resume, Shutdown und CLI folgen in #86.
 
+`VP_EXIT_WITH_PARENT=1` (auch `true`/`yes`/`on`; Standard aus, ungültige Werte brechen den Start ab) aktiviert die Überwachung des Elternprozesses (Mac-App, #277): Die Eltern-PID wird jede Sekunde geprüft, und sobald sie sich ändert (Elternprozess beendet, Prozess wurde an `init`/`launchd` übergeben), startet derselbe geordnete Shutdown wie bei SIGTERM (Log `parent process exited, shutting down`). Der Elternprozess muss den Dienst direkt oder per `exec` starten, nicht über eine weiterlaufende Shell; Start mit PPID 1 beendet sofort. Rust-Gegenstück: `vp_common::parent`.
+
 Die Integrationstests (Marker `nats`) starten einen echten `nats-server` (`NATS_SERVER_BIN` oder `PATH`; ohne Binary übersprungen, mit `VP_REQUIRE_NATS_SERVER=1` Fehler).
 
 ## Matcher: Snapshot und Neuaufbau

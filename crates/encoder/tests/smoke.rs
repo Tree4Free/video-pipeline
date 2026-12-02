@@ -11,11 +11,42 @@ async fn starts_sends_heartbeat_and_stops() {
     let Some(server) = nats_server::NatsServer::start() else {
         return;
     };
+    let dir = tempfile::tempdir().unwrap();
     service_smoke::starts_sends_heartbeat_and_stops(
         &server,
         env!("CARGO_BIN_EXE_vp-encoder"),
         "encoder",
-        &[],
+        &[("VP_STORAGE_ROOT", dir.path().display().to_string())],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn exits_when_parent_dies() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    service_smoke::exits_when_parent_dies(
+        &server,
+        env!("CARGO_BIN_EXE_vp-encoder"),
+        "encoder",
+        &[("VP_STORAGE_ROOT", dir.path().display().to_string())],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn keeps_running_without_flag_when_parent_dies() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    service_smoke::keeps_running_without_flag_when_parent_dies(
+        &server,
+        env!("CARGO_BIN_EXE_vp-encoder"),
+        "encoder",
+        &[("VP_STORAGE_ROOT", dir.path().display().to_string())],
     )
     .await;
 }

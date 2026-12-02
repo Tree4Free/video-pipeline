@@ -218,3 +218,49 @@ async def test_permissions_worker_and_matcher(nats_server_with_auth, service):
         assert not [t for t in rt.tasks if t.done()], "Hintergrundtask abgestürzt (Rechte?)"
     finally:
         await stop(rt)
+
+
+def _task_names(rt: ServiceRuntime) -> set[str]:
+    return {t.get_name() for t in rt.tasks}
+
+
+async def test_no_parent_watch_without_flag(nats_server):
+    rt = await ServiceRuntime.start(
+        "matcher",
+        version="1",
+        heartbeat_interval_s=30,
+        env=env_for(nats_server),
+        install_signal_handlers=False,
+    )
+    try:
+        assert "parent-watch" not in _task_names(rt)
+    finally:
+        await stop(rt)
+
+
+async def test_parent_watch_with_flag(nats_server):
+    rt = await ServiceRuntime.start(
+        "matcher",
+        version="1",
+        heartbeat_interval_s=30,
+        env=env_for(nats_server, VP_EXIT_WITH_PARENT="1"),
+        install_signal_handlers=False,
+    )
+    try:
+        assert "parent-watch" in _task_names(rt)
+    finally:
+        await stop(rt)
+
+
+async def test_invalid_exit_with_parent_fails_before_connecting():
+    # Unreachable NATS URL: the ValueError must come first (no connection attempt, no timeout).
+    with pytest.raises(ValueError, match="VP_EXIT_WITH_PARENT"):
+        await asyncio.wait_for(
+            ServiceRuntime.start(
+                "matcher",
+                version="1",
+                env={"VP_NATS_URL": "nats://127.0.0.1:1", "VP_EXIT_WITH_PARENT": "maybe"},
+                install_signal_handlers=False,
+            ),
+            2,
+        )
