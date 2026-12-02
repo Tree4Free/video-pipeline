@@ -1,0 +1,45 @@
+name: macOS App
+
+# Menu-bar app (#276): lint, test, build and ad-hoc-sign VideoPipeline.app.
+# #280/#281 extend `paths` with the bundled components.
+on:
+  pull_request:
+    paths:
+      - "macos-app/**"
+      - ".github/workflows/macos-app.yml"
+  push:
+    branches: [main]
+    paths:
+      - "macos-app/**"
+      - ".github/workflows/macos-app.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-app:
+    runs-on: macos-14 # arm64
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: brew install swift-format
+      - name: Lint
+        run: swift-format lint --strict --recursive macos-app/Package.swift macos-app/Sources macos-app/Tests
+      - name: Test
+        run: swift test --package-path macos-app
+      - name: Build, bundle and ad-hoc sign
+        run: macos-app/scripts/build-app.sh
+      - name: Launch smoke test
+        run: |
+          macos-app/build/VideoPipeline.app/Contents/MacOS/VideoPipeline &
+          pid=$!
+          sleep 5
+          kill -0 "$pid"
+          kill "$pid"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VideoPipeline-macos-arm64
+          path: macos-app/build/VideoPipeline-macos-arm64.zip
+          if-no-files-found: error

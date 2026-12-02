@@ -22,3 +22,8 @@ deploy/truenas/vp.env
 
 # E2E-Tests: Service-Logs fehlgeschlagener Läufe
 tests/e2e/.logs/
+
+# Mac-App
+macos-app/.build/
+macos-app/.swiftpm/
+macos-app/build/
