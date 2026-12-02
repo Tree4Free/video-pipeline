@@ -1,7 +1,7 @@
 name: macOS App
 
 # Menu-bar app (#276): lint, test, build and ad-hoc-sign VideoPipeline.app.
-# #280 bundles vp-encoder, SvtAv1EncApp, ffmpeg, ffprobe; #281 extends this with Python.
+# #280 bundles vp-encoder, SvtAv1EncApp, ffmpeg, ffprobe; #281 adds the embedded Python with the hash worker.
 on:
   pull_request:
     paths:
@@ -13,6 +13,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "schemas/**"
+      - "python/hash-service/**"
   push:
     branches: [main]
     paths:
@@ -24,6 +25,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "schemas/**"
+      - "python/hash-service/**"
   workflow_dispatch:
 
 concurrency:
@@ -48,11 +50,18 @@ jobs:
           shellcheck -x macos-app/scripts/*.sh macos-app/scripts/tests/*.sh
           macos-app/scripts/check-versions.sh
           macos-app/scripts/tests/test-check-linkage.sh
+          python3 macos-app/scripts/hasher-requirements.py
+          macos-app/scripts/tests/test-hasher-requirements.sh
       - name: Cache bundled tools
         uses: actions/cache@v4
         with:
           path: macos-app/build/tools
           key: macos-tools-${{ hashFiles('macos-app/scripts/versions.env', 'macos-app/scripts/build-tools.sh', 'deploy/macos/build-svtav1-essential.sh') }}
+      - name: Cache embedded Python
+        uses: actions/cache@v4
+        with:
+          path: macos-app/build/python
+          key: macos-python-${{ hashFiles('macos-app/scripts/versions.env', 'macos-app/scripts/build-python.sh', 'macos-app/scripts/hasher-requirements.py', 'python/hash-service/pyproject.toml') }}
       - name: Lint
         run: swift-format lint --strict --recursive macos-app/Package.swift macos-app/Sources macos-app/Tests
       - name: Test
@@ -84,6 +93,33 @@ jobs:
           "$bin/ffprobe" -hide_banner "$tmp/out.ivf"
           test -s macos-app/build/VideoPipeline.app/Contents/Resources/licenses/SOURCES.txt
           codesign --verify --strict --deep macos-app/build/VideoPipeline.app
+      - name: Embedded Python smoke test
+        run: |
+          set -euxo pipefail
+          app="$PWD/macos-app/build/VideoPipeline.app"
+          bin="$app/Contents/Resources/bin"
+          py="$app/Contents/Resources/python/bin/python3"
+          # Scrubbed environment: no Homebrew, no PYTHON* variables.
+          run() { env -i PATH="$bin:/usr/bin:/bin" HOME="$HOME" "$@"; }
+          run "$py" -I -B -m hash_service --version
+          run "$py" -I -B -m hash_service --help
+          # sys.path must stay inside the bundle.
+          run "$py" -I -B -c 'import sys; assert sys.prefix.startswith(sys.argv[1]), sys.prefix; assert all(p.startswith(sys.prefix) for p in sys.path if p), sys.path' "$app"
+          # Every image loaded by the worker's imports must come from the app or the system.
+          log="$(mktemp)"
+          run DYLD_PRINT_LIBRARIES=1 "$py" -I -B \
+            -c 'import numpy, pdqhash, pydantic_core, nats, hash_service.worker' 2>"$log"
+          # dyld prints "dyld[pid]: <UUID> /path/to/image"; keep the trailing absolute path.
+          loaded="$(sed -n 's/^dyld.* \(\/[^ ]*\)$/\1/p' "$log")"
+          test -n "$loaded"
+          outside="$(grep -Ev "^($app/|/usr/lib/|/System/Library/)" <<<"$loaded" || true)"
+          if [ -n "$outside" ]; then echo "images outside the app:" >&2; echo "$outside" >&2; exit 1; fi
+          # Hash a real clip without NATS.
+          tmp="$(mktemp -d)"
+          "$bin/ffmpeg" -hide_banner -loglevel error -f lavfi -i testsrc2=d=3:s=320x240 -c:v mpeg4 "$tmp/smoke.mp4"
+          run "$py" -I -B macos-app/scripts/smoke-hasher.py "$tmp/smoke.mp4"
+          test -s "$app/Contents/Resources/licenses/python/CPython-LICENSE.txt"
+          codesign --verify --strict --deep "$app"
       - name: Launch smoke test
         run: |
           macos-app/build/VideoPipeline.app/Contents/MacOS/VideoPipeline &

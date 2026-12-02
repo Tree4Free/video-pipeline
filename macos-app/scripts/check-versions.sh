@@ -21,7 +21,7 @@ for pair in "rust.Dockerfile:$docker_v" "build-svtav1-essential.sh:$script_v"; d
     status=1
   fi
 done
-for var in FFMPEG_SHA256 DAV1D_SHA256 OPUS_SHA256; do
+for var in FFMPEG_SHA256 DAV1D_SHA256 OPUS_SHA256 PBS_SHA256; do
   if [[ "${!var}" == "UNVERIFIED" ]]; then
     echo "warning: $var is still UNVERIFIED in versions.env" >&2
   fi

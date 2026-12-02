@@ -935,20 +935,22 @@ Bewusst nicht gesetzt: `VP_HEARTBEAT_INTERVAL_S`, `VP_NATS_CONNECT_TIMEOUT_S` (D
 - Stürzt die App ab (auch `kill -9`), beenden sich die Kindprozesse selbst über `VP_EXIT_WITH_PARENT=1` (#277); JetStream stellt nicht bestätigte Jobs neu zu.
 - Kein automatischer Start eines versteckten Dienstes; optional „Beim Anmelden starten“ nur für die sichtbare App (#282).
 
-**Bundle-Layout** (`Resources/bin` und `Resources/licenses` sind festgelegt, #280; `Resources/python` folgt mit #281):
+**Bundle-Layout** (`Resources/bin`, `Resources/licenses` und `Resources/python` sind festgelegt, #280/#281):
 
 ```
 VideoPipeline.app/Contents/
   Info.plist
   MacOS/VideoPipeline
   Resources/bin/{vp-encoder,SvtAv1EncApp,ffmpeg,ffprobe}
-  Resources/python/          # eingebettete Laufzeit mit hash-service
+  Resources/python/          # eingebettete Laufzeit (bin/python3, lib/…) mit hash-service
   Resources/licenses/
 ```
 
 Logs unter `~/Library/Logs/VideoPipeline/`, Arbeitsverzeichnis des Encoders unter `~/Library/Application Support/VideoPipeline/` (lokale Platte).
 
 **Werkzeuge und Lizenzen:** `build-app.sh` baut `vp-encoder` (`cargo build --release -p vp-encoder --target aarch64-apple-darwin`) und ruft `macos-app/scripts/build-tools.sh` auf. Dieses baut `ffmpeg`/`ffprobe` **aus dem Quelltext** als LGPL-2.1+-Build (ohne `--enable-gpl`/`--enable-nonfree`) mit VideoToolbox/AudioToolbox, statisch gelinktem dav1d (AV1-Dekodierung) und libopus sowie `SvtAv1EncApp` über `deploy/macos/build-svtav1-essential.sh` (gleiche Version wie das Docker-Image, `check-versions.sh` prüft das). Gepinnte Quellen samt SHA-256 stehen in `macos-app/scripts/versions.env`; `--disable-autodetect` und ein auf private Abhängigkeiten beschränktes `PKG_CONFIG_LIBDIR` halten Homebrew-Bibliotheken fern, `check-linkage.sh` (`otool -L`) erzwingt, dass nur `/usr/lib` und `/System/Library` gelinkt sind. **Auf dem Mac gibt es kein `libx265`:** das Profil `hevc-x265` steht dort nicht zur Verfügung (der Encoder protokolliert das beim Capability-Check); HEVC läuft über `hevc-videotoolbox`, AV1 über `av1-svt-essential` (Standard). Nicht gebündelt sind außerdem `libsvtav1` in ffmpeg (`av1-svt-mainline`) und `xav`. Alle eingebetteten Binärdateien werden ad hoc signiert, ihre Lizenztexte und `SOURCES.txt` (Quellen, Versionen, ffmpeg-Konfiguration) liegen in `Resources/licenses/`. Wer x265 auf dem Mac will, ändert nur die Configure-Flags (`--enable-gpl --enable-libx265`) und die Lizenztexte; das Bundle wäre dann GPL.
+
+**Eingebettetes Python (#281):** `macos-app/scripts/build-python.sh` entpackt eine relocatable CPython-3.13-Laufzeit (python-build-standalone, `aarch64-apple-darwin`, Version und SHA-256 in `versions.env`) nach `Resources/python/` und installiert `vp-hash-service` samt `pdqhash`; die Umgebung ist bereinigt (`env -i`, nur Systempfade), pdqhash wird ohne Wheel mit Apple clang gebaut, Homebrew wird nie benötigt. Gestartet wird der Worker als `python3 -I -B -u -m hash_service worker` (`LaunchCommand.hasher`): `-I` ignoriert `PYTHON*` und das Nutzer-Site-Verzeichnis, `-B` verhindert `.pyc`-Schreiben ins signierte Bundle (sie entstehen beim Build), das Konsolenskript `vp-hash-service` wird nicht genutzt, weil sein Shebang auf den absoluten Build-Pfad zeigt. **Abweichung vom Extra `hashing`:** `vpdq` und `faiss-cpu` sind nicht im Bundle. Der Worker braucht nur ffmpeg, `pdqhash` und `numpy`; `vpdq` dient nur dem Referenzwerkzeug (`hash_service.reference`) und linkt gegen gemeinsam genutzte libav-Bibliotheken, `faiss-cpu` nur dem Matcher, der auf dem NAS läuft. `hasher-requirements.py` leitet die Liste aus dem Extra ab und schlägt fehl, wenn ein Ausschluss veraltet. Der Worker findet `ffmpeg`/`ffprobe` über `PATH` (`ChildEnvironment` stellt das gebündelte `bin/` voran). Alle `.so`/`.dylib` werden ad hoc signiert; `check-linkage.sh --bundle-root` lässt neben `/usr/lib` und `/System/Library` nur Abhängigkeiten zu, die innerhalb der App liegen, und der CI-Smoke-Test prüft zur Laufzeit per `DYLD_PRINT_LIBRARIES`, dass kein Image von außerhalb geladen wird, und hasht einen Testclip ohne NATS.
 
 **Build und Verteilung:** CI-Job `macos-app` (`.github/workflows/macos-app.yml`, `macos-14`/arm64) führt Lint, Tests und `build-app.sh` aus und lädt die ad-hoc signierte `.app` (`codesign -s -`) als Zip-Artefakt hoch. Kein Apple-Developer-Konto, keine Notarisierung: Gatekeeper setzt die Quarantäne, daher beim ersten Start Rechtsklick → Öffnen oder `xattr -dr com.apple.quarantine VideoPipeline.app`.
 

@@ -2,11 +2,13 @@
 # Builds VideoPipeline.app (arm64), signs it ad hoc and zips it. macOS only.
 #
 # Output: macos-app/build/VideoPipeline.app and macos-app/build/VideoPipeline-macos-arm64.zip
-# Bundles vp-encoder, SvtAv1EncApp, ffmpeg and ffprobe into Contents/Resources/bin (plus license
-# texts in Contents/Resources/licenses). Further components (python, ...) must be copied into
-# Contents/Resources BEFORE the signing step below.
+# Bundles vp-encoder, SvtAv1EncApp, ffmpeg and ffprobe into Contents/Resources/bin, the embedded
+# Python with the hash worker into Contents/Resources/python (plus license texts in
+# Contents/Resources/licenses). Further components must be copied into Contents/Resources BEFORE
+# the signing step below.
 #
 # Env: VP_TOOLS_PREFIX   prefix of the tool build (default macos-app/build/tools)
+#      VP_PYTHON_PREFIX  prefix of the Python build (default macos-app/build/python)
 #      VP_APP_SKIP_TOOLS=1  app-only build for quick local UI work (CI never sets this)
 set -euo pipefail
 
@@ -29,6 +31,7 @@ build_no="${GITHUB_RUN_NUMBER:-$(git -C "$repo" rev-list --count HEAD)}"
 source "$here/versions.env"
 export MACOSX_DEPLOYMENT_TARGET
 tools="${VP_TOOLS_PREFIX:-$build/tools}"
+pyprefix="${VP_PYTHON_PREFIX:-$build/python}"
 skip_tools="${VP_APP_SKIP_TOOLS:-0}"
 
 swift build --package-path "$pkg" -c release --arch arm64 --product VideoPipeline
@@ -64,7 +67,21 @@ if [[ "$skip_tools" != "1" ]]; then
 
   "$here/check-linkage.sh" "$app/Contents/Resources/bin"
 
-  # Sign inside-out: embedded binaries first, then the app.
+  # Embedded Python (layout must match BundleLayout.pythonRelativePath).
+  VP_PYTHON_PREFIX="$pyprefix" "$here/build-python.sh"
+  ditto "$pyprefix/python" "$app/Contents/Resources/python"
+  mkdir -p "$app/Contents/Resources/licenses/python"
+  cp "$pyprefix"/licenses/python/* "$app/Contents/Resources/licenses/python/"
+  cat "$pyprefix/SOURCES-python.txt" >>"$app/Contents/Resources/licenses/SOURCES.txt"
+
+  "$here/check-linkage.sh" --bundle-root "$app" "$app/Contents/Resources/python"
+
+  # Sign inside-out: every embedded Mach-O (.so, .dylib, python3.x) first, then bin/*, then the app.
+  while IFS= read -r -d '' f; do
+    if file "$f" | grep -q 'Mach-O'; then
+      codesign --force --sign - --timestamp=none "$f"
+    fi
+  done < <(find "$app/Contents/Resources/python" -type f -print0)
   for f in "$app/Contents/Resources/bin/"*; do
     codesign --force --sign - --timestamp=none "$f"
   done
