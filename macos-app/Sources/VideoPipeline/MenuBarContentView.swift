@@ -2,6 +2,9 @@ import SwiftUI
 import VideoPipelineCore
 
 struct MenuBarContentView: View {
+    @EnvironmentObject var model: SettingsModel
+    @Environment(\.openSettings) private var openSettings
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Video Pipeline").font(.headline)
@@ -17,6 +20,17 @@ struct MenuBarContentView: View {
                 }
             }
             Divider()
+            if !model.validationIssues.isEmpty {
+                Text("Settings incomplete")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            Button("Settings…") {
+                // An LSUIElement app is not active by default; without this the window opens behind others.
+                NSApp.activate()
+                openSettings()
+            }
+            .keyboardShortcut(",")
             Button("Quit Video Pipeline") {
                 NSApplication.shared.terminate(nil)
             }
