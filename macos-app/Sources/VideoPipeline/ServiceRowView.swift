@@ -26,6 +26,9 @@ struct ServiceRowView: View {
             Text(state.label)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if state.isActive {
+                LiveStatusView(role: role)
+            }
             if state.isActive && system.storageChecked && system.storage != .ok {
                 Text("Storage not reachable – service will report degraded")
                     .font(.caption)

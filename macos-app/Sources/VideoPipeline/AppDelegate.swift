@@ -39,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return .terminateNow
         }
         // Only our own Quit button asks; logout, shutdown and restart must not be held up by a dialog.
-        if userQuit && !confirmQuit(roles: active) {
+        if userQuit && !confirmQuit(roles: active, runningEncodes: runningEncodePercents(model)) {
             return .terminateCancel
         }
         // `stopAll` always ends (SIGKILL after the grace period, hard cap in `SupervisorGroup`).
@@ -49,13 +49,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    private func confirmQuit(roles: [ServiceRole]) -> Bool {
+    /// Progress of the encodes that a quit would abort (empty if the encoder is off or idle).
+    private func runningEncodePercents(_ model: SupervisorModel) -> [Int] {
+        model.liveStatus(for: .encoder).sortedJobs().map { Int($0.percent.rounded()) }
+    }
+
+    private func confirmQuit(roles: [ServiceRole], runningEncodes: [Int]) -> Bool {
         let names = roles.map { $0.displayName }.joined(separator: " and ")
         let alert = NSAlert()
         alert.messageText = "Stop \(names) and quit?"
-        alert.informativeText =
-            "A running encode is aborted and redelivered later. The services you left on start again "
-            + "at the next launch."
+        let restart = "The services you left on start again at the next launch."
+        if runningEncodes.isEmpty {
+            alert.informativeText = "A running encode is aborted and redelivered later. " + restart
+        } else {
+            let noun = runningEncodes.count == 1 ? "encode" : "encodes"
+            let progress = runningEncodes.map { "\($0) %" }.joined(separator: ", ")
+            alert.informativeText =
+                "\(runningEncodes.count) \(noun) at \(progress) will be aborted and redelivered later. " + restart
+        }
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Stop and Quit")
         alert.addButton(withTitle: "Cancel")

@@ -40,16 +40,71 @@
         }
     }
 
+    /// Set by the exit thread, read by the status reader (which must keep polling until the child is gone).
+    private final class ExitFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+
+        var isSet: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+
+        func set() {
+            lock.lock()
+            value = true
+            lock.unlock()
+        }
+    }
+
     /// Starts services with `posix_spawn`, **directly** (no shell, no wrapper): `VP_EXIT_WITH_PARENT`
     /// (#277) watches the parent PID, which must be the app. The child gets its own process group so
     /// SIGKILL can reach leftover grandchildren (ffmpeg, SvtAv1EncApp). stdin is `/dev/null`, stdout and
     /// stderr share one pipe (one ordered log stream), and no other file descriptor of the app leaks into
     /// the child (POSIX_SPAWN_CLOEXEC_DEFAULT).
+    ///
+    /// Status channel (#283): with a `status` handler, a private FIFO (mode 0600) is created per launch in
+    /// the temporary directory, its read end is opened *before* the spawn (the services open the write end
+    /// non-blocking and give up when nobody reads), and `VP_STATUS_PIPE` carries its path. The FIFO is
+    /// removed after the child exited. If it cannot be created the child starts without a status channel.
     final class PosixProcessLauncher: ProcessLauncher {
+        private static let counterLock = NSLock()
+        private static var counter = 0
+
+        /// Creates the FIFO and opens its read end (blocking mode). Nil on any failure.
+        private static func openStatusPipe() -> (path: String, fd: Int32)? {
+            counterLock.lock()
+            counter += 1
+            let number = counter
+            counterLock.unlock()
+            let name = "videopipeline-\(getpid())-\(number).status"
+            let path = (NSTemporaryDirectory() as NSString).appendingPathComponent(name)
+            // A leftover from a crashed run with the same process id.
+            unlink(path)
+            guard mkfifo(path, 0o600) == 0 else {
+                NSLog("VideoPipeline: cannot create status pipe %@: errno %d", path, errno)
+                return nil
+            }
+            let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else {
+                NSLog("VideoPipeline: cannot open status pipe %@: errno %d", path, errno)
+                unlink(path)
+                return nil
+            }
+            // Reads must block (the reader thread polls on EOF); only the open had to be non-blocking.
+            let flags = fcntl(fd, F_GETFL)
+            if flags >= 0 {
+                _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK)
+            }
+            return (path, fd)
+        }
+
         func launch(
             _ command: LaunchCommand,
             environment: [String: String],
             output: @escaping (Data) -> Void,
+            status: ((Data) -> Void)?,
             exit onExit: @escaping (ExitStatus) -> Void
         ) throws -> ChildProcess {
             var fds: [Int32] = [0, 0]
@@ -70,8 +125,23 @@
                 posix_spawn_file_actions_destroy(&actions)
             }
 
+            var statusPipe: (path: String, fd: Int32)?
+            if status != nil {
+                statusPipe = PosixProcessLauncher.openStatusPipe()
+            }
+            func discardStatusPipe() {
+                if let fifo = statusPipe {
+                    close(fifo.fd)
+                    unlink(fifo.path)
+                }
+            }
+            var childEnvironment = environment
+            if let fifo = statusPipe {
+                childEnvironment["VP_STATUS_PIPE"] = fifo.path
+            }
+
             let argvStrings = [command.executable] + command.arguments
-            let envStrings = environment.map { "\($0.key)=\($0.value)" }
+            let envStrings = childEnvironment.map { "\($0.key)=\($0.value)" }
             var argv: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) } + [nil]
             var envp: [UnsafeMutablePointer<CChar>?] = envStrings.map { strdup($0) } + [nil]
             defer {
@@ -88,6 +158,7 @@
             if rc != 0 {
                 close(readFD)
                 close(writeFD)
+                discardStatusPipe()
                 throw PosixLaunchError.setupFailed("spawn attributes", rc)
             }
 
@@ -101,11 +172,40 @@
             close(writeFD)
             if rc != 0 {
                 close(readFD)
+                discardStatusPipe()
                 throw PosixLaunchError.spawnFailed(command.executable, rc)
             }
 
             let childPID = pid
             let readerDone = DispatchSemaphore(value: 0)
+            let exitFlag = ExitFlag()
+            let activeFifo = statusPipe
+
+            if let fifo = activeFifo, let handler = status {
+                DispatchQueue.global(qos: .utility).async {
+                    let capacity = 8192
+                    var buffer = [UInt8](repeating: 0, count: capacity)
+                    while true {
+                        let count = read(fifo.fd, &buffer, capacity)
+                        if count > 0 {
+                            handler(Data(buffer[0..<count]))
+                        } else if count < 0 && errno == EINTR {
+                            continue
+                        } else if count < 0 {
+                            break
+                        } else if exitFlag.isSet {
+                            // EOF and the child is gone: everything it wrote has been read.
+                            break
+                        } else {
+                            // EOF while no writer is connected (before the service opened the pipe, or
+                            // between two writers): wait a little and try again.
+                            usleep(200_000)
+                        }
+                    }
+                    close(fifo.fd)
+                    unlink(fifo.path)
+                }
+            }
 
             DispatchQueue.global(qos: .utility).async {
                 let capacity = 8192
@@ -125,12 +225,19 @@
             }
 
             DispatchQueue.global(qos: .utility).async {
-                var status: Int32 = 0
+                var waitStatus: Int32 = 0
                 var result: pid_t
                 repeat {
-                    result = waitpid(childPID, &status, 0)
+                    result = waitpid(childPID, &waitStatus, 0)
                 } while result < 0 && errno == EINTR
-                let exitStatus: ExitStatus = result < 0 ? .exited(-1) : ExitStatus(waitStatus: status)
+                let exitStatus: ExitStatus = result < 0 ? .exited(-1) : ExitStatus(waitStatus: waitStatus)
+                exitFlag.set()
+                if let fifo = activeFifo {
+                    // Backstop if the status reader is stuck on a writer that is still open somewhere.
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) {
+                        unlink(fifo.path)
+                    }
+                }
                 // A grandchild that still holds the pipe must not delay the exit report forever.
                 _ = readerDone.wait(timeout: .now() + 1)
                 onExit(exitStatus)

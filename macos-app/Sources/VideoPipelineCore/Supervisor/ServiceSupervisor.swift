@@ -15,11 +15,14 @@ public final class ServiceSupervisor {
     private let callbackQueue: DispatchQueue
     private let prepare: () throws -> (LaunchCommand, [String: String])
     private let onChange: (ServiceState) -> Void
+    private let onStatus: ((StatusLine) -> Void)?
 
     private var machine: SupervisorMachine
     private var child: ChildProcess?
     private var launchID = 0
     private var splitter = LineSplitter()
+    private var statusSplitter = LineSplitter()
+    private var droppedStatusLines = 0
     private var lastLine: String?
     private var timers: [TimerHandle] = []
     private var stopWaiters: [() -> Void] = []
@@ -37,7 +40,8 @@ public final class ServiceSupervisor {
         now: @escaping () -> Date = Date.init,
         callbackQueue: DispatchQueue = .main,
         prepare: @escaping () throws -> (LaunchCommand, [String: String]),
-        onChange: @escaping (ServiceState) -> Void = { _ in }
+        onChange: @escaping (ServiceState) -> Void = { _ in },
+        onStatus: ((StatusLine) -> Void)? = nil
     ) {
         let policy = stop ?? StopPolicy.default(for: role)
         self.role = role
@@ -49,6 +53,7 @@ public final class ServiceSupervisor {
         self.callbackQueue = callbackQueue
         self.prepare = prepare
         self.onChange = onChange
+        self.onStatus = onStatus
         self.queue = DispatchQueue(label: "videopipeline.supervisor.\(role.serviceName)")
         self.machine = SupervisorMachine(restart: restart, stop: policy)
     }
@@ -134,17 +139,25 @@ public final class ServiceSupervisor {
         do {
             let (command, environment) = try prepare()
             splitter = LineSplitter()
+            statusSplitter = LineSplitter()
             lastLine = nil
             launchID += 1
             let id = launchID
             // Only command and arguments are logged, never the environment (it holds the NATS password).
             log.appendSupervisor("starting: " + ([command.executable] + command.arguments).joined(separator: " "))
+            var statusHandler: ((Data) -> Void)?
+            if onStatus != nil {
+                statusHandler = { [weak self] data in
+                    self?.queue.async { self?.consumeStatus(data, launchID: id) }
+                }
+            }
             let process = try launcher.launch(
                 command,
                 environment: environment,
                 output: { [weak self] data in
                     self?.queue.async { self?.consume(data) }
                 },
+                status: statusHandler,
                 exit: { [weak self] status in
                     self?.queue.async { self?.childExited(status, launchID: id) }
                 })
@@ -158,6 +171,22 @@ public final class ServiceSupervisor {
     private func consume(_ data: Data) {
         for line in splitter.append(data) {
             record(line)
+        }
+    }
+
+    /// Status-pipe chunks: whole lines are parsed and handed to `onStatus` on the callback queue. Chunks of
+    /// an earlier launch are ignored; lines that do not parse are dropped (counted in the log).
+    private func consumeStatus(_ data: Data, launchID id: Int) {
+        guard id == launchID, let handler = onStatus else { return }
+        for line in statusSplitter.append(data) where !line.isEmpty {
+            if let parsed = StatusLine.parse(line) {
+                callbackQueue.async { handler(parsed) }
+            } else {
+                droppedStatusLines += 1
+                if droppedStatusLines % 100 == 1 {
+                    log.appendSupervisor("dropped unparseable status line(s): \(droppedStatusLines) so far")
+                }
+            }
         }
     }
 
