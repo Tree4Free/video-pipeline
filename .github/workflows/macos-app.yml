@@ -1,0 +1,98 @@
+name: macOS App
+
+# Menu-bar app (#276): lint, test, build and ad-hoc-sign VideoPipeline.app.
+# #280 bundles vp-encoder, SvtAv1EncApp, ffmpeg, ffprobe; #281 extends this with Python.
+on:
+  pull_request:
+    paths:
+      - "macos-app/**"
+      - ".github/workflows/macos-app.yml"
+      - "deploy/macos/build-svtav1-essential.sh"
+      - "crates/common/**"
+      - "crates/encoder/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "schemas/**"
+  push:
+    branches: [main]
+    paths:
+      - "macos-app/**"
+      - ".github/workflows/macos-app.yml"
+      - "deploy/macos/build-svtav1-essential.sh"
+      - "crates/common/**"
+      - "crates/encoder/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "schemas/**"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-app:
+    runs-on: macos-14 # arm64
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: brew install swift-format
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build tools
+        run: brew install nasm meson ninja cmake pkg-config shellcheck
+      - name: Script checks
+        run: |
+          shellcheck -x macos-app/scripts/*.sh macos-app/scripts/tests/*.sh
+          macos-app/scripts/check-versions.sh
+          macos-app/scripts/tests/test-check-linkage.sh
+      - name: Cache bundled tools
+        uses: actions/cache@v4
+        with:
+          path: macos-app/build/tools
+          key: macos-tools-${{ hashFiles('macos-app/scripts/versions.env', 'macos-app/scripts/build-tools.sh', 'deploy/macos/build-svtav1-essential.sh') }}
+      - name: Lint
+        run: swift-format lint --strict --recursive macos-app/Package.swift macos-app/Sources macos-app/Tests
+      - name: Test
+        run: swift test --package-path macos-app
+      - name: Build, bundle and ad-hoc sign
+        run: macos-app/scripts/build-app.sh
+      - name: Bundled tools smoke test
+        run: |
+          set -euo pipefail
+          bin=macos-app/build/VideoPipeline.app/Contents/Resources/bin
+          "$bin/ffmpeg" -hide_banner -version
+          "$bin/ffprobe" -hide_banner -version
+          "$bin/SvtAv1EncApp" --version | grep -i essential
+          "$bin/vp-encoder" --help
+          # hevc_videotoolbox listed => encoder reports hwaccel=videotoolbox in its heartbeat.
+          # No real VT encode here: the runner VM may lack the hardware.
+          encoders="$("$bin/ffmpeg" -hide_banner -encoders)"
+          for enc in hevc_videotoolbox aac libopus; do
+            grep -q " $enc " <<<"$encoders" || { echo "missing encoder: $enc" >&2; exit 1; }
+          done
+          if grep -q " libx265 " <<<"$encoders"; then echo "libx265 must not be bundled" >&2; exit 1; fi
+          if "$bin/ffmpeg" -hide_banner -buildconf | grep -q -- --enable-gpl; then
+            echo "ffmpeg must be an LGPL build" >&2; exit 1
+          fi
+          tmp="$(mktemp -d)"
+          "$bin/ffmpeg" -hide_banner -loglevel error -f lavfi -i testsrc2=d=1:s=320x240 \
+            -pix_fmt yuv420p10le -f yuv4mpegpipe -strict -1 - |
+            "$bin/SvtAv1EncApp" -i stdin --preset 12 -b "$tmp/out.ivf"
+          "$bin/ffprobe" -hide_banner "$tmp/out.ivf"
+          test -s macos-app/build/VideoPipeline.app/Contents/Resources/licenses/SOURCES.txt
+          codesign --verify --strict --deep macos-app/build/VideoPipeline.app
+      - name: Launch smoke test
+        run: |
+          macos-app/build/VideoPipeline.app/Contents/MacOS/VideoPipeline &
+          pid=$!
+          sleep 5
+          kill -0 "$pid"
+          kill "$pid"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VideoPipeline-macos-arm64
+          path: macos-app/build/VideoPipeline-macos-arm64.zip
+          if-no-files-found: error

@@ -2,10 +2,12 @@
 
 | | |
 |---|---|
-| **Status** | Entwurf v0.5 |
+| **Status** | Entwurf v0.6 |
 | **Autor** | _[Name]_ |
-| **Stand** | 23.11.2026 |
+| **Stand** | 02.12.2026 |
 | **Reviewer** | _[Namen]_ |
+
+**Änderungen gegenüber v0.5:** Mac-App (Menüleiste) als Ablösung der launchd-Dienste auf dem Mac Mini (Abschnitt 11.2).
 
 **Änderungen gegenüber v0.4:** Buchstabengruppen nach der Telefontastatur (`abc` … `pqrs`, `tuv`, `wxyz`) plus `0-9`; Ordner für nicht zuordenbare Videos heißt `_Unsortiert` und liegt neben den Gruppen; Rust bestätigt. Keine offenen Fragen mehr.
 
@@ -853,7 +855,7 @@ DISCOVERED → INGESTED → PROBED → HASH_QUEUED → HASHED ─┬─→ ENCOD
 ## 11. Deployment
 
 - Ein Container-Image pro Service, Multi-Arch (`linux/amd64`, `linux/arm64`). Rust-Services als statisch gelinkte Binärdatei in einem minimalen Image plus FFmpeg, wo nötig.
-- **Mac Mini:** Encoder als native Rust-Binärdatei (`aarch64-apple-darwin`) unter launchd (empfohlen) oder als Container; Verbindung zu NATS auf dem NAS; NAS-Freigabe per SMB eingehängt (siehe 3.3). Für den Erstbestand zusätzlich ein Hash-Worker (Python, nativ in einer virtuellen Umgebung).
+- **Mac Mini:** Encoder und Hash-Worker (Python, eingebettete Laufzeit) laufen nativ als Kindprozesse der Menüleisten-App (11.2); Verbindung zu NATS auf dem NAS; NAS-Freigabe per SMB vom Nutzer eingehängt (siehe 3.3). Die launchd-Dienste unter `deploy/macos/` bleiben nur als Altbestand, bis die Doku umgestellt ist (#284).
 
 ### 11.1 NAS mit TrueNAS Scale
 
@@ -898,6 +900,58 @@ services:
 - **Versionierung:** Event-Schemas versioniert (`version`-Feld); Services akzeptieren mindestens die aktuelle und die vorherige Version.
 - **Backups:** `catalog.db` per SQLite-Online-Backup täglich, NATS-Datenverzeichnis, Konfigurations-Bucket.
 
+### 11.2 Mac-App (Menüleiste)
+
+Eine native Menüleisten-App ersetzt die launchd-Dienste auf dem Mac Mini. Sie macht sichtbar, ob und was im Hintergrund läuft, und bündelt alle Einstellungen in einer UI. Code: `macos-app/`.
+
+**Leitlinien:**
+- Native **SwiftUI**-App in der **Menüleiste** (`MenuBarExtra`, Stil `.window`, kein Dock-Icon, `LSUIElement = YES`). Zielplattform macOS 14+, Apple Silicon.
+- Encoder (`vp-encoder`) und Hash-Worker (`vp-hash-service worker`) laufen **nur als Kindprozesse der App** und nur, solange sie läuft. Kein launchd-Dienst, nichts unsichtbar im Hintergrund.
+- Der gesamte Code liegt in `macos-app/` und vermischt sich nicht mit `crates/`, `python/`, `web/`.
+- **Vollständig gebündelt:** `vp-encoder`, `SvtAv1EncApp`, `ffmpeg`/`ffprobe` und eine eingebettete Python-Laufzeit mit `hash-service` liegen im `.app`-Bundle.
+- Die **SMB-Freigabe hängt der Nutzer selbst ein**; die App prüft nur, ob `storage_root` erreichbar ist, und zeigt den Zustand.
+- Verbindung zur Pipeline wie bisher ausschließlich über NATS auf dem NAS (TLS, Benutzer `encoder` bzw. `hash-worker`). Die Instanzen erscheinen über `vp.service.heartbeat` in der Service-Registry des Catalog (`crates/catalog/src/live/services.rs`) und in der Web-UI; es gibt keine neuen Subjects.
+
+**Architektur:** Die App ist Supervisor für zwei Kindprozesse. Einstellungen werden als `VP_*`-Umgebungsvariablen an die Kindprozesse übergeben (die Abbildung ist eine reine Funktion im Core-Modul, #278). Passwörter liegen nur im Schlüsselbund und gelangen ausschließlich über die Umgebung des Kindprozesses an diesen. Das Swift-Package trennt ein UI-freies Core-Modul (`VideoPipelineCore`, testbar auch unter Linux), das App-Target (`VideoPipeline`) und die Tests. Ein Swift Package statt Xcode-Projekt, weil es ohne GUI mit `swift build`/`swift test` baut und reviewbar bleibt; das `.app`-Bundle setzt `macos-app/scripts/build-app.sh` zusammen.
+
+**Einstellungen und Umgebung (#278):** Die Einstellungen (`AppSettings`) liegen als JSON in `UserDefaults` (Schlüssel `settings.v1`); der Typ hat kein Passwortfeld. Passwörter liegen nur im Schlüsselbund (Login-Schlüsselbund, Dienst `com.tree4free.videopipeline.nats`, Konto = Dienstrolle `encoder`/`hash-worker`), werden nur beim Start eines Kindprozesses gelesen, ausschließlich über dessen Umgebung (`VP_NATS_PASSWORD`) übergeben und nie geloggt oder in Dateien geschrieben (bei `kill -9` der App bleiben sie nur in der Umgebung des Kindprozesses, für denselben Nutzer per `ps eww` sichtbar – wie zuvor bei `vp.env`). Die Abbildung Einstellungen → Umgebung ist die reine Funktion `ChildEnvironment.make` im Core-Modul; von der App-Umgebung werden nur `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG` übernommen, `PATH` enthält das gebündelte `bin/` und die System-Pfade (kein Homebrew).
+
+| Variable | Encoder | Hash-Worker | Quelle |
+|---|---|---|---|
+| `VP_NATS_URL`, `VP_INSTANCE`, `VP_LOG_FORMAT=json` | ja | ja | Einstellungen |
+| `VP_NATS_CA_FILE`, `VP_STORAGE_ROOT` | wenn gesetzt | wenn gesetzt | Einstellungen |
+| `VP_NATS_USER`, `VP_NATS_PASSWORD` | ja (nur zusammen) | ja (nur zusammen) | Einstellungen, Schlüsselbund |
+| `RUST_LOG`, `VP_WORKDIR`, `VP_FFMPEG`, `VP_FFPROBE`, `VP_SVTAV1` | ja | – | Log-Level, Einstellungen, Bundle bzw. Override |
+| `VP_XAV` | nur mit Override | – | Override |
+| `VP_LOG_LEVEL` | – | ja | Log-Level |
+
+Bewusst nicht gesetzt: `VP_HEARTBEAT_INTERVAL_S`, `VP_NATS_CONNECT_TIMEOUT_S` (Defaults), `VP_DEV_FAULTS`, `VP_STATE_DIR`, `VP_MATCHER_*` (nur NAS). `VP_EXIT_WITH_PARENT` setzt der Supervisor (#279). Ein Test gleicht die im Code gelesenen `VP_*`-Variablen mit der Liste in `ChildEnvironment` ab. Das Einstellungsfenster folgt in #287.
+
+**Lebenszyklus:**
+- Start/Stopp pro Dienst in der UI: Start = Prozess starten, Stopp = SIGTERM, nach einer Frist SIGKILL.
+- Beenden der App stoppt beide Dienste geordnet.
+- Stürzt die App ab (auch `kill -9`), beenden sich die Kindprozesse selbst über `VP_EXIT_WITH_PARENT=1` (#277); JetStream stellt nicht bestätigte Jobs neu zu.
+- Kein automatischer Start eines versteckten Dienstes; optional „Beim Anmelden starten“ nur für die sichtbare App (#282).
+
+**Bundle-Layout** (`Resources/bin` und `Resources/licenses` sind festgelegt, #280; `Resources/python` folgt mit #281):
+
+```
+VideoPipeline.app/Contents/
+  Info.plist
+  MacOS/VideoPipeline
+  Resources/bin/{vp-encoder,SvtAv1EncApp,ffmpeg,ffprobe}
+  Resources/python/          # eingebettete Laufzeit mit hash-service
+  Resources/licenses/
+```
+
+Logs unter `~/Library/Logs/VideoPipeline/`, Arbeitsverzeichnis des Encoders unter `~/Library/Application Support/VideoPipeline/` (lokale Platte).
+
+**Werkzeuge und Lizenzen:** `build-app.sh` baut `vp-encoder` (`cargo build --release -p vp-encoder --target aarch64-apple-darwin`) und ruft `macos-app/scripts/build-tools.sh` auf. Dieses baut `ffmpeg`/`ffprobe` **aus dem Quelltext** als LGPL-2.1+-Build (ohne `--enable-gpl`/`--enable-nonfree`) mit VideoToolbox/AudioToolbox, statisch gelinktem dav1d (AV1-Dekodierung) und libopus sowie `SvtAv1EncApp` über `deploy/macos/build-svtav1-essential.sh` (gleiche Version wie das Docker-Image, `check-versions.sh` prüft das). Gepinnte Quellen samt SHA-256 stehen in `macos-app/scripts/versions.env`; `--disable-autodetect` und ein auf private Abhängigkeiten beschränktes `PKG_CONFIG_LIBDIR` halten Homebrew-Bibliotheken fern, `check-linkage.sh` (`otool -L`) erzwingt, dass nur `/usr/lib` und `/System/Library` gelinkt sind. **Auf dem Mac gibt es kein `libx265`:** das Profil `hevc-x265` steht dort nicht zur Verfügung (der Encoder protokolliert das beim Capability-Check); HEVC läuft über `hevc-videotoolbox`, AV1 über `av1-svt-essential` (Standard). Nicht gebündelt sind außerdem `libsvtav1` in ffmpeg (`av1-svt-mainline`) und `xav`. Alle eingebetteten Binärdateien werden ad hoc signiert, ihre Lizenztexte und `SOURCES.txt` (Quellen, Versionen, ffmpeg-Konfiguration) liegen in `Resources/licenses/`. Wer x265 auf dem Mac will, ändert nur die Configure-Flags (`--enable-gpl --enable-libx265`) und die Lizenztexte; das Bundle wäre dann GPL.
+
+**Build und Verteilung:** CI-Job `macos-app` (`.github/workflows/macos-app.yml`, `macos-14`/arm64) führt Lint, Tests und `build-app.sh` aus und lädt die ad-hoc signierte `.app` (`codesign -s -`) als Zip-Artefakt hoch. Kein Apple-Developer-Konto, keine Notarisierung: Gatekeeper setzt die Quarantäne, daher beim ersten Start Rechtsklick → Öffnen oder `xattr -dr com.apple.quarantine VideoPipeline.app`.
+
+**Abgrenzung zu launchd:** Die App löst `deploy/macos/` ab. Bis zur Umstellung der Doku (#284) bleiben die launchd-Dateien als Altbestand bestehen; die Abschnitte 3.3, 6.2 und 13 werden dort angepasst.
+
 ## 12. Alternativen
 
 | Alternative | Warum (vorerst) nicht |
@@ -921,7 +975,7 @@ services:
 - **RAM des NAS** (8 GB für TrueNAS, ZFS-Cache, FAISS-Index und Services) → Rust statt JVM, feste Memory-Limits, Index-Größe in M3 messen; bei Bedarf Abtastrate senken oder ARC begrenzen.
 - **Quick Sync unter TrueNAS** funktioniert nicht immer auf Anhieb im Container (Gerät, Gruppenrechte, Treiber nach Updates) → früher Test in M2; Software-Dekodierung als Rückfallebene.
 - **Zwei Sprachen** (Rust und Python) bedeuten zwei Toolchains → gemeinsame JSON-Schemas mit Code-Erzeugung; Python bleibt auf den Hash-Service beschränkt.
-- **Lizenzen:** PDQ/vPDQ unter eigener Lizenz im ThreatExchange-Repo; x265 ist GPL → vor Weitergabe der Images prüfen.
+- **Lizenzen:** PDQ/vPDQ unter eigener Lizenz im ThreatExchange-Repo; x265 ist GPL → vor Weitergabe der Images prüfen. Das Mac-Bundle enthält deshalb nur LGPL-ffmpeg (ohne x265) mit dav1d/opus (BSD) und SVT-AV1-Essential (BSD-3-Clause-Clear + Patentlizenz); Lizenztexte liegen im Bundle (11.2).
 
 ## 14. Umsetzungsplan
 

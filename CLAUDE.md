@@ -15,6 +15,7 @@ Modulare, eventgesteuerte Video-Pipeline (Ingest → Hashing/Duplikate → AV1/H
 | `crates/catalog` | SQLite, Event-Log, REST/WS-API, liefert Web-UI aus | Rust |
 | `python/hash-service` | vPDQ-Hash-Worker und FAISS-Matcher | Python |
 | `web/` | Web-UI (SPA) | TypeScript |
+| `macos-app/` | Native macOS-Menüleisten-App (SwiftUI), startet Encoder und Hash-Worker als Kindprozesse | Swift |
 | `deploy/` | Dockerfiles, TrueNAS-Compose, launchd, NATS-Config | – |
 
 ## Befehle
@@ -29,6 +30,13 @@ cd python/hash-service && pip install -e '.[dev]' && ruff check . && ruff format
 
 ```bash
 cd web && npm ci && npm run lint && npm run check && npm test && npm run build
+```
+
+```bash
+# nur macOS (Xcode 15+/Swift 5.9+, brew install swift-format)
+cd macos-app && swift-format lint --strict --recursive Package.swift Sources Tests && swift test && scripts/build-app.sh
+# Core-Modul + Tests auch unter Linux
+cd macos-app && docker run --rm -v "$PWD/..:/src" -w /src/macos-app swift:5.10 swift test
 ```
 
 Nach Änderungen an `docs/api/openapi.yaml` in `web/` zusätzlich `npm run gen:api` ausführen und `src/lib/api/schema.d.ts` mit einchecken.
