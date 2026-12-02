@@ -12,10 +12,9 @@ struct VideoPipelineApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        // Placeholder: the settings window itself is #287.
         Settings {
-            Text("Settings: see #287")
-                .padding(24)
+            SettingsView()
+                .environmentObject(settingsModel)
         }
     }
 }
