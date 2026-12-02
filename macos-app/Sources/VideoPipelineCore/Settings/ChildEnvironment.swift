@@ -97,7 +97,7 @@ public struct ResolvedTools: Equatable, Sendable {
 /// | `VP_NATS_CONNECT_TIMEOUT_S` | hasher | no | default is right |
 /// | `VP_DEV_FAULTS` | all | no | fault injection, never in the app |
 /// | `VP_STATE_DIR`, `VP_MATCHER_INDEX`, `VP_MATCHER_SNAPSHOT_INTERVAL_S` | matcher | no | matcher runs on the NAS |
-/// | `VP_EXIT_WITH_PARENT` | all | no | added by the supervisor (#279) |
+/// | `VP_EXIT_WITH_PARENT` | all | no | added by `supervisedEnvironment` (#279) |
 ///
 /// In addition `RUST_LOG` is set for the encoder (log level) and `PATH` for both (bundled `ffmpeg`/`ffprobe`
 /// are found by name by the hasher, which has no `VP_FFMPEG` variable; no Homebrew paths).

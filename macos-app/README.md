@@ -6,7 +6,8 @@ Native macOS-Menüleisten-App (SwiftUI), die Encoder und Hash-Worker als Kindpro
 |---|---|
 | `Sources/VideoPipelineCore` | Logik ohne UI (Foundation), baut auch unter Linux |
 | `Sources/VideoPipelineCore/Settings` | Einstellungsmodell, Validierung, `UserDefaults`-Store, `SecretStore`-Protokoll, Einstellungen → Umgebung (`ChildEnvironment`); für das Einstellungsfenster `IssueLookup`, `NatsServerInfo` (`INFO`-Zeile), `PEM`, `BlockingTimeout`, `StorageRootCheck` |
-| `Sources/VideoPipeline` | SwiftUI-App (nur macOS); `KeychainSecretStore`, `SettingsModel`, Einstellungsfenster (`SettingsView`, `SettingsSections`, `CheckResultText`), NATS-Prüfung (`NatsProbe`, Network.framework) |
+| `Sources/VideoPipelineCore/Supervisor` | Prozess-Supervisor ohne UI (#279): `SupervisorMachine` (reiner Zustandsautomat), `ServiceSupervisor`/`SupervisorGroup`, `ProcessLauncher`-Protokoll, `ServiceLog` (Logdatei mit Rotation, Ringpuffer), `LineSplitter`, `supervisedEnvironment` (`VP_EXIT_WITH_PARENT=1`) |
+| `Sources/VideoPipeline` | SwiftUI-App (nur macOS); `KeychainSecretStore`, `SettingsModel`, Einstellungsfenster (`SettingsView`, `SettingsSections`, `CheckResultText`), NATS-Prüfung (`NatsProbe`, Network.framework), `PosixProcessLauncher` (`posix_spawn`) |
 | `Tests/VideoPipelineCoreTests` | XCTest |
 | `Resources/Info.plist` | Vorlage (`@VERSION@`, `@BUILD@`), `LSUIElement = true` |
 | `scripts/build-app.sh` | baut, bündelt (Werkzeuge in `Resources/bin`, Lizenzen in `Resources/licenses`), signiert ad hoc, zippt (`build/`) |
