@@ -243,3 +243,70 @@ pub async fn keeps_running_without_flag_when_parent_dies(
         .args(["-TERM", &pid.to_string()])
         .status();
 }
+
+/// With the NATS server killed (SIGKILL), SIGTERM still ends the service within a few seconds
+/// via the bounded graceful path (exit code 0, not the hard deadline), see #299. Takes the
+/// server by value so it can be killed.
+#[cfg(unix)]
+pub async fn exits_after_sigterm_while_nats_down(
+    server: NatsServer,
+    bin: &str,
+    service: &str,
+    envs: &[(&str, String)],
+) {
+    let client = async_nats::connect(server.url()).await.unwrap();
+    let mut sub = client.subscribe("vp.service.heartbeat").await.unwrap();
+    async_nats::jetstream::new(client.clone())
+        .query_account()
+        .await
+        .unwrap();
+
+    let mut cmd = Command::new(bin);
+    cmd.env("VP_NATS_URL", server.url())
+        .env("VP_INSTANCE", "smoke")
+        .env("VP_HEARTBEAT_INTERVAL_S", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("Binary starten");
+    let _guard = KillOnDrop(child.id());
+
+    wait_for_status(
+        &mut sub,
+        service,
+        &["running", "degraded"],
+        Duration::from_secs(30),
+    )
+    .await;
+
+    // The `running` heartbeat comes from the runtime start; services (encoder) still set up
+    // consumers afterwards, and a NATS outage during that setup is a startup failure (exit 1),
+    // not the shutdown path under test. Give the setup time to finish.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    // Dropping the server SIGKILLs it; the service then sits in its reconnect loop.
+    drop(client);
+    drop(server);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let status = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let exit = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("Prozess beendet sich nicht innerhalb von 10 s nach SIGTERM ohne NATS");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(exit.code(), Some(0), "Exit-Code nach SIGTERM ohne NATS");
+}

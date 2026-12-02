@@ -24,7 +24,15 @@ pub fn spawn_parent_watch(shutdown: CancellationToken, interval: Duration) -> Jo
     {
         let ppid = std::os::unix::process::parent_id;
         let initial = ppid();
-        tokio::spawn(watch_parent(initial, ppid, interval, shutdown))
+        let stop = shutdown.clone();
+        tokio::spawn(watch_parent(
+            initial,
+            ppid,
+            interval,
+            shutdown,
+            // Also arms the hard shutdown deadline (#299).
+            move || crate::runtime::request_stop(&stop),
+        ))
     }
     #[cfg(not(unix))]
     {
@@ -35,19 +43,21 @@ pub fn spawn_parent_watch(shutdown: CancellationToken, interval: Duration) -> Jo
 }
 
 /// Testable core: `ppid` is the PID source. Returns when `shutdown` is cancelled (by anyone) or
-/// when the parent PID differs from `initial` (then cancels `shutdown` itself).
+/// when the parent PID differs from `initial` (then calls `on_lost`, which must cancel
+/// `shutdown`).
 pub(crate) async fn watch_parent(
     initial: u32,
     mut ppid: impl FnMut() -> u32,
     interval: Duration,
     shutdown: CancellationToken,
+    on_lost: impl FnOnce(),
 ) {
     if initial == 1 {
         tracing::warn!(
             initial_ppid = initial,
             "parent process exited, shutting down"
         );
-        shutdown.cancel();
+        on_lost();
         return;
     }
     loop {
@@ -61,7 +71,7 @@ pub(crate) async fn watch_parent(
                         current_ppid = current,
                         "parent process exited, shutting down"
                     );
-                    shutdown.cancel();
+                    on_lost();
                     return;
                 }
             }
@@ -88,6 +98,10 @@ mod tests {
             move || src.load(Ordering::SeqCst),
             TICK,
             shutdown.clone(),
+            {
+                let s = shutdown.clone();
+                move || s.cancel()
+            },
         ));
         tokio::time::sleep(TICK * 3).await;
         assert!(!shutdown.is_cancelled());
@@ -101,7 +115,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn unchanged_parent_keeps_running_until_external_shutdown() {
         let shutdown = CancellationToken::new();
-        let task = tokio::spawn(watch_parent(4242, || 4242, TICK, shutdown.clone()));
+        let task = tokio::spawn(watch_parent(4242, || 4242, TICK, shutdown.clone(), || {}));
         tokio::time::sleep(TICK * 20).await;
         assert!(!shutdown.is_cancelled());
         assert!(!task.is_finished());
@@ -115,7 +129,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn initial_ppid_one_shuts_down_immediately() {
         let shutdown = CancellationToken::new();
-        watch_parent(1, || 1, TICK, shutdown.clone()).await;
+        let s = shutdown.clone();
+        watch_parent(1, || 1, TICK, shutdown.clone(), move || s.cancel()).await;
         assert!(shutdown.is_cancelled());
     }
 }

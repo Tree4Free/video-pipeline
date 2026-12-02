@@ -931,6 +931,7 @@ Bewusst nicht gesetzt: `VP_HEARTBEAT_INTERVAL_S`, `VP_NATS_CONNECT_TIMEOUT_S` (D
 
 **Lebenszyklus:**
 - Start/Stopp pro Dienst in der UI: Start = Prozess starten, Stopp = SIGTERM, nach einer Frist SIGKILL.
+- Rust-Dienste beenden sich nach SIGTERM spätestens nach 20 s, auch ohne NATS; ein zweites SIGTERM beendet sofort (#299). Die SIGKILL-Frist des Supervisors sollte daher ≥ 20 s sein.
 - Beenden der App stoppt beide Dienste geordnet.
 - Stürzt die App ab (auch `kill -9`), beenden sich die Kindprozesse selbst über `VP_EXIT_WITH_PARENT=1` (#277); JetStream stellt nicht bestätigte Jobs neu zu.
 - Kein automatischer Start eines versteckten Dienstes; optional „Beim Anmelden starten“ nur für die sichtbare App (#282).
