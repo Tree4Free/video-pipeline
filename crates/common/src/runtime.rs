@@ -12,7 +12,11 @@
 //!    pausierbare Dienste ([`is_pausable`])
 //!
 //! [`Runtime::run_until_shutdown`] wartet auf das Ende, sendet einen letzten Heartbeat mit
-//! `stopping` und leert die Verbindung.
+//! `stopping` und leert die Verbindung. Jeder dieser NATS-Schritte ist zeitlich begrenzt
+//! (#299): ohne erreichbaren Server endet der Prozess trotzdem. Als letzte Instanz erzwingt
+//! eine Frist von [`SHUTDOWN_DEADLINE`] nach dem ersten Signal bzw. Wegfall des
+//! Elternprozesses den Exit (Code [`SHUTDOWN_FORCED_EXIT_CODE`]); ein zweites Signal beendet
+//! sofort.
 //!
 //! | Variable | Bedeutung | Default |
 //! |---|---|---|
@@ -50,6 +54,14 @@ use crate::status_pipe::{StatusMirror, StatusPipeError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Upper bound for the final `stopping` heartbeat (publish + flush) during shutdown.
+const FINAL_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Upper bound for the final connection flush at the end of [`Runtime::run_until_shutdown`].
+const FINAL_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Last resort: this long after the first stop request the process exits regardless of state.
+pub const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(20);
+/// Exit code used when the shutdown was forced (deadline or second signal).
+pub const SHUTDOWN_FORCED_EXIT_CODE: i32 = 1;
 
 /// Gemeinsame Kommandozeilen-/Env-Optionen; per `#[command(flatten)]` in die CLI des Services.
 /// Die NATS-Verbindung kommt aus [`NatsConfig::from_env`], die Instanz aus [`Source::from_env`].
@@ -216,7 +228,9 @@ impl Runtime {
         let shutdown = CancellationToken::new();
         let state = Arc::new(ServiceState::default());
         let instance: Arc<str> = source.as_str().into();
-        let mut tasks = vec![spawn_signal_handler(shutdown.clone())];
+        // Detached on purpose: it keeps listening for a second signal during the shutdown.
+        drop(spawn_signal_handler(shutdown.clone()));
+        let mut tasks = Vec::new();
         if exit_with_parent {
             tasks.push(spawn_parent_watch(shutdown.clone(), PARENT_POLL_INTERVAL));
             tracing::info!("watching parent process (VP_EXIT_WITH_PARENT)");
@@ -305,52 +319,124 @@ impl Runtime {
         ActiveJobGuard::new(self.state.clone())
     }
 
-    /// Wartet auf `shutdown`, sendet den letzten Heartbeat (`stopping`) und leert die Verbindung.
+    /// Waits for `shutdown`, sends the final heartbeat (`stopping`) and flushes the connection.
+    ///
+    /// Every NATS-dependent step is time-bounded; with NATS unreachable the steps are skipped
+    /// with a warning and `Ok(())` is returned (#299).
     pub async fn run_until_shutdown(self) -> Result<(), RuntimeError> {
         self.shutdown.cancelled().await;
         tracing::info!("shutting down");
         self.state.set_stopping();
-        join_or_abort(self.heartbeat_task).await;
+        join_or_abort("heartbeat", self.heartbeat_task).await;
         for task in self.tasks {
-            join_or_abort(task).await;
+            join_or_abort("background", task).await;
         }
-        self.client
-            .flush()
-            .await
-            .map_err(|e| NatsError::Publish(e.to_string()))?;
+        flush_bounded(&self.client, FINAL_FLUSH_TIMEOUT).await;
         Ok(())
     }
 }
 
-async fn join_or_abort(mut task: JoinHandle<()>) {
+async fn join_or_abort(name: &'static str, mut task: JoinHandle<()>) {
     if tokio::time::timeout(TASK_JOIN_TIMEOUT, &mut task)
         .await
         .is_err()
     {
+        tracing::warn!(task = name, "task did not stop in time, aborted");
         task.abort();
     }
 }
 
+/// Flushes `client` but gives up after `timeout` (`Client::flush` itself never times out while
+/// the connection is down). Returns whether the flush succeeded; failures are only logged.
+pub(crate) async fn flush_bounded(client: &async_nats::Client, timeout: Duration) -> bool {
+    match tokio::time::timeout(timeout, client.flush()).await {
+        Ok(Ok(())) => true,
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "final NATS flush failed");
+            false
+        }
+        Err(_) => {
+            tracing::warn!("final NATS flush skipped after {timeout:?}: NATS not reachable");
+            false
+        }
+    }
+}
+
+static DEADLINE_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Requests a graceful stop from outside the token's owners (signal, parent loss): cancels
+/// `shutdown` and arms the hard shutdown deadline once. Plain `shutdown.cancel()` (tests,
+/// in-process use) deliberately does not arm it.
+pub(crate) fn request_stop(shutdown: &CancellationToken) {
+    shutdown.cancel();
+    if !DEADLINE_ARMED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        drop(arm_shutdown_deadline(SHUTDOWN_DEADLINE, || {
+            tracing::error!("graceful shutdown exceeded {SHUTDOWN_DEADLINE:?}, forcing exit");
+            std::process::exit(SHUTDOWN_FORCED_EXIT_CODE)
+        }));
+    }
+}
+
+/// Runs `on_expire` after `deadline` on a plain thread, so it fires even when the tokio
+/// runtime is wedged. The thread is detached; a normal process exit ends it.
+pub(crate) fn arm_shutdown_deadline(
+    deadline: Duration,
+    on_expire: impl FnOnce() + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("shutdown-deadline".into())
+        .spawn(move || {
+            std::thread::sleep(deadline);
+            on_expire();
+        })
+        .expect("spawn shutdown deadline thread")
+}
+
 fn spawn_signal_handler(shutdown: CancellationToken) -> JoinHandle<()> {
     tokio::spawn(async move {
-        wait_for_signal().await;
-        shutdown.cancel();
+        let mut signals = Signals::new();
+        signals.next().await;
+        tracing::info!("shutdown requested by signal");
+        request_stop(&shutdown);
+        signals.next().await;
+        tracing::warn!("second signal received, forcing exit");
+        std::process::exit(SHUTDOWN_FORCED_EXIT_CODE);
     })
 }
 
 #[cfg(unix)]
-async fn wait_for_signal() {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
-    tokio::select! {
-        _ = term.recv() => {},
-        _ = tokio::signal::ctrl_c() => {},
+struct Signals(tokio::signal::unix::Signal, tokio::signal::unix::Signal);
+
+#[cfg(unix)]
+impl Signals {
+    fn new() -> Self {
+        use tokio::signal::unix::{SignalKind, signal};
+        Self(
+            signal(SignalKind::terminate()).expect("SIGTERM handler"),
+            signal(SignalKind::interrupt()).expect("SIGINT handler"),
+        )
+    }
+
+    async fn next(&mut self) {
+        tokio::select! {
+            _ = self.0.recv() => {},
+            _ = self.1.recv() => {},
+        }
     }
 }
 
 #[cfg(not(unix))]
-async fn wait_for_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+struct Signals;
+
+#[cfg(not(unix))]
+impl Signals {
+    fn new() -> Self {
+        Self
+    }
+
+    async fn next(&mut self) {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 fn spawn_pause_listener(
@@ -414,7 +500,15 @@ async fn heartbeat_loop(
         }
     }
     state.set_stopping();
-    send().await;
+    if tokio::time::timeout(FINAL_HEARTBEAT_TIMEOUT, send())
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            timeout_ms = FINAL_HEARTBEAT_TIMEOUT.as_millis() as u64,
+            "final stopping heartbeat skipped: NATS not reachable"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -498,5 +592,85 @@ mod tests {
             .find(|a| a.get_id() == "exit_with_parent")
             .unwrap();
         assert_eq!(arg.get_env().unwrap(), "VP_EXIT_WITH_PARENT");
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    use super::*;
+    use crate::nats::NatsConfig;
+
+    /// A client that never connects: it points at a port nobody listens on.
+    async fn disconnected_client() -> async_nats::Client {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        connect(&NatsConfig::new(format!("nats://127.0.0.1:{port}"), "t"))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn flush_bounded_times_out_without_server() {
+        let client = disconnected_client().await;
+        let timeout = Duration::from_millis(200);
+        let started = std::time::Instant::now();
+        assert!(!flush_bounded(&client, timeout).await);
+        assert!(started.elapsed() < timeout + Duration::from_millis(500));
+    }
+
+    #[tokio::test]
+    async fn final_heartbeat_is_bounded_without_server() {
+        let client = disconnected_client().await;
+        let source = Source::new("sorter", "t").unwrap();
+        let publisher = Publisher::new(client, source);
+        let info = ServiceInfo {
+            service: ServiceName::Sorter,
+            version: "test",
+            stream_setup: StreamSetup::CreateOnly,
+        };
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(heartbeat_loop(
+            info,
+            publisher,
+            "sorter@t".into(),
+            Duration::from_secs(3600),
+            Arc::new(ServiceState::default()),
+            shutdown.clone(),
+        ));
+        // Let the first (immediate) tick run into the dead connection, then cancel.
+        shutdown.cancel();
+        tokio::time::timeout(FINAL_HEARTBEAT_TIMEOUT + Duration::from_secs(1), task)
+            .await
+            .expect("heartbeat loop must end")
+            .unwrap();
+    }
+
+    #[test]
+    fn shutdown_deadline_fires() {
+        let fired = Arc::new(AtomicBool::new(false));
+        let flag = fired.clone();
+        let started = Instant::now();
+        arm_shutdown_deadline(Duration::from_millis(100), move || {
+            flag.store(true, Ordering::SeqCst);
+        })
+        .join()
+        .unwrap();
+        assert!(fired.load(Ordering::SeqCst));
+        assert!(started.elapsed() >= Duration::from_millis(100));
+    }
+
+    #[test]
+    fn shutdown_cancel_alone_does_not_arm_deadline() {
+        // Only `request_stop` (signal / parent loss) arms the deadline; a plain token cancel,
+        // as used by in-process tests, must not.
+        let before = DEADLINE_ARMED.load(Ordering::SeqCst);
+        let token = CancellationToken::new();
+        token.cancel();
+        assert_eq!(DEADLINE_ARMED.load(Ordering::SeqCst), before);
     }
 }

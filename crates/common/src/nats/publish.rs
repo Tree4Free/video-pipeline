@@ -1,5 +1,7 @@
 //! Typisiertes Veröffentlichen.
 
+use std::time::Duration;
+
 use async_nats::{Client, HeaderMap, jetstream};
 
 use super::NatsError;
@@ -15,8 +17,13 @@ pub struct Publisher {
     client: Client,
     js: jetstream::Context,
     source: Source,
+    flush_timeout: Duration,
     status: Option<StatusMirror>,
 }
+
+/// Upper bound for the flush after a core publish. `Client::flush` has no timeout of its own and
+/// never returns while the connection is down (#299).
+const DEFAULT_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl Publisher {
     pub fn new(client: Client, source: Source) -> Self {
@@ -25,6 +32,7 @@ impl Publisher {
             client,
             js,
             source,
+            flush_timeout: DEFAULT_FLUSH_TIMEOUT,
             status: None,
         }
     }
@@ -33,6 +41,12 @@ impl Publisher {
     #[must_use]
     pub fn with_status_mirror(mut self, mirror: Option<StatusMirror>) -> Self {
         self.status = mirror;
+        self
+    }
+
+    /// Overrides the flush timeout for core publishes (default 5 s).
+    pub fn with_flush_timeout(mut self, timeout: Duration) -> Self {
+        self.flush_timeout = timeout;
         self
     }
 
@@ -110,9 +124,14 @@ impl Publisher {
                 .await
                 .map_err(|e| NatsError::Publish(e.to_string()))?;
             // Core-NATS bestätigt nichts; Flush stellt wenigstens sicher, dass die Bytes raus sind.
-            self.client
-                .flush()
+            tokio::time::timeout(self.flush_timeout, self.client.flush())
                 .await
+                .map_err(|_| {
+                    NatsError::Publish(format!(
+                        "flush timed out after {:?}: NATS not reachable",
+                        self.flush_timeout
+                    ))
+                })?
                 .map_err(|e| NatsError::Publish(e.to_string()))?;
         }
         if let (Some(mirror), Some(subject)) = (&self.status, mirror_subject) {
@@ -130,5 +149,51 @@ impl Publisher {
         let envelope = build_envelope(payload, &self.source, ctx)?;
         self.send_envelope::<M>(subject, &envelope).await?;
         Ok(envelope)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+    use crate::generated::ServiceName;
+    use crate::heartbeat::{ServiceState, build_heartbeat};
+    use crate::nats::{NatsConfig, StreamSetup, connect};
+    use crate::runtime::ServiceInfo;
+
+    #[tokio::test]
+    async fn core_publish_flush_times_out_without_server() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let client = connect(&NatsConfig::new(format!("nats://127.0.0.1:{port}"), "t"))
+            .await
+            .unwrap();
+        let publisher = Publisher::new(client, Source::new("sorter", "t").unwrap())
+            .with_flush_timeout(Duration::from_millis(200));
+        let info = ServiceInfo {
+            service: ServiceName::Sorter,
+            version: "test",
+            stream_setup: StreamSetup::CreateOnly,
+        };
+        let hb = build_heartbeat(
+            &info,
+            "sorter@t",
+            "t",
+            chrono::Utc::now(),
+            Duration::from_secs(1),
+            &ServiceState::default(),
+        );
+        let started = Instant::now();
+        let res = tokio::time::timeout(
+            Duration::from_secs(1),
+            publisher.publish(&hb, &EventContext::origin()),
+        )
+        .await
+        .expect("publish must not hang");
+        assert!(matches!(res, Err(NatsError::Publish(_))), "{res:?}");
+        assert!(started.elapsed() >= Duration::from_millis(150));
     }
 }

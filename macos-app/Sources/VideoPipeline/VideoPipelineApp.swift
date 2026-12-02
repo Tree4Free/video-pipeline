@@ -10,14 +10,16 @@ struct VideoPipelineApp: App {
             MenuBarContentView()
                 .environmentObject(appDelegate.settingsModel)
                 .environmentObject(appDelegate.supervisorModel)
+                .environmentObject(appDelegate.systemModel)
         } label: {
-            StatusIcon(model: appDelegate.supervisorModel)
+            StatusIcon(model: appDelegate.supervisorModel, system: appDelegate.systemModel)
         }
         .menuBarExtraStyle(.window)
 
         Settings {
             SettingsView()
                 .environmentObject(appDelegate.settingsModel)
+                .environmentObject(appDelegate.systemModel)
         }
 
         Window("Logs", id: "logs") {
