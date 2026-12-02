@@ -1,0 +1,3 @@
+lib/python3.13/site-packages/numpy/_core/_multiarray_umath.so:
+	@loader_path/../../numpy.libs/libscipy_openblas.dylib (compatibility version 0.0.0, current version 0.0.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)

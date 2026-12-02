@@ -2,11 +2,12 @@ import Foundation
 import SwiftUI
 import VideoPipelineCore
 
-/// Holds the current settings for the UI and hands out child environments. No views here (see #287).
+/// Holds the current settings for the UI and hands out child environments. No views here (see `SettingsView`).
 @MainActor
 final class SettingsModel: ObservableObject {
     @Published private(set) var settings: AppSettings
-    @Published private(set) var issues: [ValidationIssue] = []
+    /// All validation issues of the saved settings.
+    @Published private(set) var validationIssues: [ValidationIssue] = []
     @Published private(set) var storedPasswords: Set<ServiceRole> = []
 
     private let store: SettingsStore
@@ -61,12 +62,32 @@ final class SettingsModel: ObservableObject {
         )
     }
 
+    /// The subset of `validationIssues` that blocks starting one service (used by the supervisor, #279).
+    func startBlockers(for role: ServiceRole) -> [ValidationIssue] {
+        VideoPipelineCore.issues(validationIssues, for: role)
+    }
+
+    /// Issues of an unsaved draft. `newPasswords` counts as stored when non-empty. Only cheap `stat` calls:
+    /// validation never touches `storageRoot` on disk, so a hanging mount cannot block the UI here.
+    func draftIssues(_ draft: AppSettings, newPasswords: [ServiceRole: String]) -> [ValidationIssue] {
+        var available = storedPasswords
+        for (role, password) in newPasswords where !password.isEmpty {
+            available.insert(role)
+        }
+        return validate(draft, storedPasswords: available, files: files)
+    }
+
+    /// Checks `storage_root` off the main actor with a timeout.
+    func checkStorageRoot(_ path: String) async -> StorageRootStatus {
+        await StorageRootStatus.checkWithTimeout(path, files: files)
+    }
+
     private func refresh() {
         var stored: Set<ServiceRole> = []
         for role in ServiceRole.allCases where secrets.hasPassword(for: role) {
             stored.insert(role)
         }
         storedPasswords = stored
-        issues = validate(settings, storedPasswords: stored, files: files)
+        validationIssues = validate(settings, storedPasswords: stored, files: files)
     }
 }
