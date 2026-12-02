@@ -7,8 +7,9 @@ Native macOS-Menüleisten-App (SwiftUI), die Encoder und Hash-Worker als Kindpro
 | `Sources/VideoPipelineCore` | Logik ohne UI (Foundation), baut auch unter Linux |
 | `Sources/VideoPipelineCore/Settings` | Einstellungsmodell, Validierung, `UserDefaults`-Store, `SecretStore`-Protokoll, Einstellungen → Umgebung (`ChildEnvironment`); für das Einstellungsfenster `IssueLookup`, `NatsServerInfo` (`INFO`-Zeile), `PEM`, `BlockingTimeout`, `StorageRootCheck` |
 | `Sources/VideoPipelineCore/Supervisor` | Prozess-Supervisor ohne UI (#279): `SupervisorMachine` (reiner Zustandsautomat), `ServiceSupervisor`/`SupervisorGroup`, `ProcessLauncher`-Protokoll, `ServiceLog` (Logdatei mit Rotation, Ringpuffer), `LineSplitter`, `supervisedEnvironment` (`VP_EXIT_WITH_PARENT=1`); für die UI (#300) `launchSpec` (Befehl + Umgebung eines Dienstes) und `Presentation` (`OverallStatus`, Zustandstexte, `rolesToRestore`, `needsRestart`) |
+| `Sources/VideoPipelineCore/Live` | Live-Status (#283): `StatusLine` (Parser für die Zeilen der Status-Pipe `VP_STATUS_PIPE`, #303), `LiveStatus` (reiner Reducer: Heartbeat, Jobs, Zähler, Frische, Anzeigetexte) |
 | `Sources/VideoPipelineCore/System` | Systemanbindung ohne UI (#282): `StorageMonitor` (periodischer `storage_root`-Check mit Timeout, höchstens eine hängende Prüfung je Pfad), `PowerAssertionController`/`PowerAssertionAPI`, `shouldPreventSleep` |
-| `Sources/VideoPipeline` | SwiftUI-App (nur macOS); `KeychainSecretStore`, `SettingsModel`, Einstellungsfenster (`SettingsView`, `SettingsSections`, `CheckResultText`), NATS-Prüfung (`NatsProbe`, Network.framework), `PosixProcessLauncher` (`posix_spawn`); Menüleiste und Supervisor-Anbindung (#300): `AppDelegate` (Start, Beenden mit Rückfrage), `SupervisorModel` (Zustände, Schalter, Wiederherstellung, `LaunchInputs`), `MenuBarContentView`, `ServiceRowView`, `StatusIcon`, `LogWindow`; Speicher, Ruhezustand, Login-Item (#282): `SystemModel`, `IOKitPowerAssertion` (IOKit), `SMAppService.mainApp` |
+| `Sources/VideoPipeline` | SwiftUI-App (nur macOS); `KeychainSecretStore`, `SettingsModel`, Einstellungsfenster (`SettingsView`, `SettingsSections`, `CheckResultText`), NATS-Prüfung (`NatsProbe`, Network.framework), `PosixProcessLauncher` (`posix_spawn`, legt je Start die Status-FIFO an); Live-Anzeige (#283): `LiveStatusView` im Dienstblock; Menüleiste und Supervisor-Anbindung (#300): `AppDelegate` (Start, Beenden mit Rückfrage), `SupervisorModel` (Zustände, Schalter, Wiederherstellung, `LaunchInputs`), `MenuBarContentView`, `ServiceRowView`, `StatusIcon`, `LogWindow`; Speicher, Ruhezustand, Login-Item (#282): `SystemModel`, `IOKitPowerAssertion` (IOKit), `SMAppService.mainApp` |
 | `Tests/VideoPipelineCoreTests` | XCTest |
 | `Resources/Info.plist` | Vorlage (`@VERSION@`, `@BUILD@`), `LSUIElement = true` |
 | `scripts/build-app.sh` | baut, bündelt (Werkzeuge in `Resources/bin`, Lizenzen in `Resources/licenses`), signiert ad hoc, zippt (`build/`) |
@@ -69,3 +70,15 @@ Nicht unter Linux prüfbar; Ablauf siehe auch #286.
 2. `pmset -g assertions`: „Video Pipeline: encoder/hasher running“ nur, solange ein Dienst aktiv ist; Einstellung „Prevent sleep while a service runs“ aus entfernt sie sofort.
 3. Ruhezustand und Aufwachen: die Speicherzeile aktualisiert sich ohne Eingriff.
 4. „Open at login“ ist bei frischer Installation aus; an: App startet nach Ab-/Anmeldung (oder der Freigabe-Hinweis erscheint); aus: kein Start mehr.
+
+## Manueller Test: Live-Status (macOS, #283)
+
+Nicht unter Linux prüfbar; Ablauf siehe auch #286.
+
+1. Beide Dienste an: das Fenster zeigt je Dienst „Running · last heartbeat N s ago“ (Aktualisierung alle 5 s, ohne Neustart).
+2. Encode läuft: Zeile mit Kurz-ID, Profil, Prozent und ETA sowie ein Fortschrittsbalken, die weiterlaufen; mehr als drei Jobs: „+N more“. Hasher: „Hashed since start“ steigt nach einem gehashten Video.
+3. Pause über die Web-UI: innerhalb eines Heartbeat-Intervalls erscheint „Paused via web UI – resume there“; Resume: wieder „Running“.
+4. Freigabe auswerfen: „Degraded: <Detail>“ aus dem Heartbeat des Encoders.
+5. NATS trennen oder Dienst anhalten (`kill -STOP`): nach 3 Intervallen „No heartbeat for N s“ in Orange.
+6. Quit während eines Encodes: der Dialog nennt die laufenden Encodes mit Prozent.
+7. Während der Dienste: `ls $TMPDIR/videopipeline-*.status` zeigt je eine FIFO (`prw-------`); nach dem Stoppen sind sie weg.

@@ -48,6 +48,8 @@ final class SupervisorModel: ObservableObject {
     /// Settings a service was last started with (reported by `prepare`), for "settings changed" hints.
     @Published private(set) var startedWith: [ServiceRole: AppSettings] = [:]
     @Published private(set) var isQuitting = false
+    /// Live status per service from the status pipe (#283). Reset when a service (re)starts.
+    @Published private(set) var live: [ServiceRole: LiveStatus] = [:]
 
     /// Set by the Quit button before `NSApp.terminate`; read by the app delegate to ask for confirmation.
     var userQuitRequested = false
@@ -78,6 +80,7 @@ final class SupervisorModel: ObservableObject {
         self.inputs = inputs
         for role in ServiceRole.allCases {
             states[role] = .stopped
+            live[role] = LiveStatus()
         }
 
         // `@Published` emits before the value changes, so use the emitted issues. `SettingsModel.refresh`
@@ -104,7 +107,11 @@ final class SupervisorModel: ObservableObject {
                 },
                 changed: { [weak self] state in
                     // Called on the main queue (the supervisor's default `callbackQueue`).
-                    MainActor.assumeIsolated { self?.states[role] = state }
+                    MainActor.assumeIsolated { self?.stateChanged(state, for: role) }
+                },
+                status: { [weak self] line in
+                    // Called on the main queue (the supervisor's default `callbackQueue`).
+                    MainActor.assumeIsolated { self?.liveLine(line, for: role) }
                 })
             supervisors.append(supervisor)
         }
@@ -119,6 +126,34 @@ final class SupervisorModel: ObservableObject {
 
     func state(for role: ServiceRole) -> ServiceState {
         states[role] ?? .stopped
+    }
+
+    func liveStatus(for role: ServiceRole) -> LiveStatus {
+        live[role] ?? LiveStatus()
+    }
+
+    private func stateChanged(_ state: ServiceState, for role: ServiceRole) {
+        states[role] = state
+        switch state {
+        case .starting:
+            live[role] = LiveStatus()
+        case .stopped, .failedManual, .failed:
+            // The process is gone: its jobs and heartbeat are history; the counter stays until the next start.
+            var status = liveStatus(for: role)
+            status.jobs = [:]
+            status.activeJobs = nil
+            status.heartbeatStatus = nil
+            status.lastHeartbeat = nil
+            live[role] = status
+        case .running, .stopping:
+            break
+        }
+    }
+
+    private func liveLine(_ line: StatusLine, for role: ServiceRole) {
+        var status = liveStatus(for: role)
+        status.apply(line, now: Date())
+        live[role] = status
     }
 
     /// Roles whose process runs or may start soon (used for the quit confirmation).
@@ -223,7 +258,8 @@ final class SupervisorModel: ObservableObject {
         scheduler: SupervisorScheduler,
         inputs: LaunchInputs,
         started: @escaping @Sendable (AppSettings) -> Void,
-        changed: @escaping @Sendable (ServiceState) -> Void
+        changed: @escaping @Sendable (ServiceState) -> Void,
+        status: @escaping @Sendable (StatusLine) -> Void
     ) -> ServiceSupervisor {
         let log = ServiceLog(filePath: LogLocation.filePath(for: role, homeDirectory: NSHomeDirectory()))
         return ServiceSupervisor(
@@ -232,7 +268,8 @@ final class SupervisorModel: ObservableObject {
             scheduler: scheduler,
             log: log,
             prepare: { try SupervisorModel.prepare(role: role, inputs: inputs, started: started) },
-            onChange: changed)
+            onChange: changed,
+            onStatus: status)
     }
 
     /// Runs on the supervisor queue: reads only `inputs` and the Keychain, never a `@MainActor` object.

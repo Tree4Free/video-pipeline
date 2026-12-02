@@ -43,6 +43,7 @@ final class FakeLauncher: ProcessLauncher {
         let environment: [String: String]
         let child: FakeChild
         let output: (Data) -> Void
+        let status: ((Data) -> Void)?
         let exit: (ExitStatus) -> Void
     }
 
@@ -61,13 +62,16 @@ final class FakeLauncher: ProcessLauncher {
         _ command: LaunchCommand,
         environment: [String: String],
         output: @escaping (Data) -> Void,
+        status: ((Data) -> Void)?,
         exit: @escaping (ExitStatus) -> Void
     ) throws -> ChildProcess {
         lock.lock()
         defer { lock.unlock() }
         let child = FakeChild(pid: Int32(100 + recorded.count))
         recorded.append(
-            Launch(command: command, environment: environment, child: child, output: output, exit: exit))
+            Launch(
+                command: command, environment: environment, child: child, output: output, status: status,
+                exit: exit))
         return child
     }
 }
@@ -151,6 +155,23 @@ private final class StateRecorder {
     }
 }
 
+private final class StatusRecorder {
+    private let lock = NSLock()
+    private var recorded: [StatusLine] = []
+
+    func append(_ line: StatusLine) {
+        lock.lock()
+        defer { lock.unlock() }
+        recorded.append(line)
+    }
+
+    var lines: [StatusLine] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+}
+
 final class ServiceSupervisorTests: XCTestCase {
     private var directory = ""
     private let callbackQueue = DispatchQueue(label: "test.callbacks")
@@ -169,6 +190,7 @@ final class ServiceSupervisorTests: XCTestCase {
         scheduler: ManualScheduler,
         grace: TimeInterval = 60,
         recorder: StateRecorder? = nil,
+        onStatus: ((StatusLine) -> Void)? = nil,
         prepare: @escaping () throws -> (LaunchCommand, [String: String]) = {
             (LaunchCommand(executable: "/bin/fake", arguments: ["--flag"]), ["SECRET": "hunter2"])
         }
@@ -183,7 +205,8 @@ final class ServiceSupervisorTests: XCTestCase {
             now: { scheduler.now },
             callbackQueue: callbackQueue,
             prepare: prepare,
-            onChange: { recorder?.append($0) })
+            onChange: { recorder?.append($0) },
+            onStatus: onStatus)
     }
 
     private func settle(_ supervisor: ServiceSupervisor) {
@@ -246,6 +269,67 @@ final class ServiceSupervisorTests: XCTestCase {
         XCTAssertTrue(file.contains("hello\nworld\n"))
         XCTAssertFalse(file.contains("hunter2"))
         XCTAssertEqual(launcher.last?.environment["SECRET"], "hunter2")
+    }
+
+    func testStatusChunksSplitMidLineArriveAsParsedLinesOnTheCallbackQueue() {
+        let launcher = FakeLauncher()
+        let received = StatusRecorder()
+        let supervisor = makeSupervisor(
+            launcher: launcher, scheduler: ManualScheduler(), onStatus: { received.append($0) })
+        supervisor.start()
+        settle(supervisor)
+
+        let first = #"{"subject":"vp.video.hashed","event":{"type":"video.hashed","source":"hash-worker@m","#
+        let second = #""data":{"video_id":"V1"}}}"#
+        let status = launcher.last?.status
+        XCTAssertNotNil(status)
+        status?(Data(first.utf8))
+        status?(Data((second + "\nnot json\n\n").utf8))
+        status?(Data(#"{"subject":"vp.x","event":{"type":"other.thing"}}"#.utf8))
+        status?(Data("\n".utf8))
+        settle(supervisor)
+
+        XCTAssertEqual(received.lines.count, 2)
+        XCTAssertEqual(received.lines.first?.event, .videoHashed(videoID: "V1"))
+        XCTAssertEqual(received.lines.last?.event, .other)
+        // The garbage line is dropped but noted once in the supervisor log.
+        XCTAssertTrue(supervisor.recentLines().contains { $0.contains("dropped unparseable status line") })
+        // Child output is not affected by status chunks.
+        XCTAssertFalse(supervisor.recentLines().contains { $0.contains("video.hashed") })
+    }
+
+    func testNoStatusHandlerMeansNoStatusChannel() {
+        let launcher = FakeLauncher()
+        let supervisor = makeSupervisor(launcher: launcher, scheduler: ManualScheduler())
+        supervisor.start()
+        settle(supervisor)
+        XCTAssertNil(launcher.last?.status)
+    }
+
+    func testStatusChunksOfAnEarlierLaunchAreIgnored() {
+        let launcher = FakeLauncher()
+        let scheduler = ManualScheduler()
+        let received = StatusRecorder()
+        let supervisor = makeSupervisor(
+            launcher: launcher, scheduler: scheduler, onStatus: { received.append($0) })
+        supervisor.start()
+        settle(supervisor)
+        scheduler.advance(by: 3)
+        settle(supervisor)
+        let oldStatus = launcher.last?.status
+        launcher.last?.exit(.exited(1))
+        settle(supervisor)
+        scheduler.advance(by: 2)
+        settle(supervisor)
+        XCTAssertEqual(launcher.launches.count, 2)
+
+        oldStatus?(Data((#"{"subject":"vp.x","event":{"type":"other.thing"}}"# + "\n").utf8))
+        settle(supervisor)
+        XCTAssertTrue(received.lines.isEmpty)
+
+        launcher.last?.status?(Data((#"{"subject":"vp.x","event":{"type":"other.thing"}}"# + "\n").utf8))
+        settle(supervisor)
+        XCTAssertEqual(received.lines.count, 1)
     }
 
     func testCrashShowsLastOutputLineAndRestartsAfterBackoff() {

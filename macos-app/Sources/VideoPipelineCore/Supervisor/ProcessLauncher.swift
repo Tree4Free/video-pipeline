@@ -15,10 +15,16 @@ public protocol ProcessLauncher {
     /// Starts `command` directly (no shell) in its own process group. `output` receives merged
     /// stdout/stderr chunks on an arbitrary thread; `exit` is called once, on an arbitrary thread,
     /// after the process ended (and its output was drained, as far as possible).
+    ///
+    /// `status` (optional) receives the chunks the child writes to its status pipe (`VP_STATUS_PIPE`,
+    /// #303), on an arbitrary thread. The launcher creates the pipe and sets the variable; without a
+    /// handler (or if the pipe cannot be created) the child runs without a status channel. The exit
+    /// report does not wait for the status reader.
     func launch(
         _ command: LaunchCommand,
         environment: [String: String],
         output: @escaping (Data) -> Void,
+        status: ((Data) -> Void)?,
         exit: @escaping (ExitStatus) -> Void
     ) throws -> ChildProcess
 }
