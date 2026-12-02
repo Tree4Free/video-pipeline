@@ -920,7 +920,7 @@ Eine native Menüleisten-App ersetzt die launchd-Dienste auf dem Mac Mini. Sie m
 - Stürzt die App ab (auch `kill -9`), beenden sich die Kindprozesse selbst über `VP_EXIT_WITH_PARENT=1` (#277); JetStream stellt nicht bestätigte Jobs neu zu.
 - Kein automatischer Start eines versteckten Dienstes; optional „Beim Anmelden starten“ nur für die sichtbare App (#282).
 
-**Bundle-Layout** (Ziel; Pfade werden in #280/#281 festgelegt):
+**Bundle-Layout** (`Resources/bin` und `Resources/licenses` sind festgelegt, #280; `Resources/python` folgt mit #281):
 
 ```
 VideoPipeline.app/Contents/
@@ -932,6 +932,8 @@ VideoPipeline.app/Contents/
 ```
 
 Logs unter `~/Library/Logs/VideoPipeline/`, Arbeitsverzeichnis des Encoders unter `~/Library/Application Support/VideoPipeline/` (lokale Platte).
+
+**Werkzeuge und Lizenzen:** `build-app.sh` baut `vp-encoder` (`cargo build --release -p vp-encoder --target aarch64-apple-darwin`) und ruft `macos-app/scripts/build-tools.sh` auf. Dieses baut `ffmpeg`/`ffprobe` **aus dem Quelltext** als LGPL-2.1+-Build (ohne `--enable-gpl`/`--enable-nonfree`) mit VideoToolbox/AudioToolbox, statisch gelinktem dav1d (AV1-Dekodierung) und libopus sowie `SvtAv1EncApp` über `deploy/macos/build-svtav1-essential.sh` (gleiche Version wie das Docker-Image, `check-versions.sh` prüft das). Gepinnte Quellen samt SHA-256 stehen in `macos-app/scripts/versions.env`; `--disable-autodetect` und ein auf private Abhängigkeiten beschränktes `PKG_CONFIG_LIBDIR` halten Homebrew-Bibliotheken fern, `check-linkage.sh` (`otool -L`) erzwingt, dass nur `/usr/lib` und `/System/Library` gelinkt sind. **Auf dem Mac gibt es kein `libx265`:** das Profil `hevc-x265` steht dort nicht zur Verfügung (der Encoder protokolliert das beim Capability-Check); HEVC läuft über `hevc-videotoolbox`, AV1 über `av1-svt-essential` (Standard). Nicht gebündelt sind außerdem `libsvtav1` in ffmpeg (`av1-svt-mainline`) und `xav`. Alle eingebetteten Binärdateien werden ad hoc signiert, ihre Lizenztexte und `SOURCES.txt` (Quellen, Versionen, ffmpeg-Konfiguration) liegen in `Resources/licenses/`. Wer x265 auf dem Mac will, ändert nur die Configure-Flags (`--enable-gpl --enable-libx265`) und die Lizenztexte; das Bundle wäre dann GPL.
 
 **Build und Verteilung:** CI-Job `macos-app` (`.github/workflows/macos-app.yml`, `macos-14`/arm64) führt Lint, Tests und `build-app.sh` aus und lädt die ad-hoc signierte `.app` (`codesign -s -`) als Zip-Artefakt hoch. Kein Apple-Developer-Konto, keine Notarisierung: Gatekeeper setzt die Quarantäne, daher beim ersten Start Rechtsklick → Öffnen oder `xattr -dr com.apple.quarantine VideoPipeline.app`.
 
@@ -960,7 +962,7 @@ Logs unter `~/Library/Logs/VideoPipeline/`, Arbeitsverzeichnis des Encoders unte
 - **RAM des NAS** (8 GB für TrueNAS, ZFS-Cache, FAISS-Index und Services) → Rust statt JVM, feste Memory-Limits, Index-Größe in M3 messen; bei Bedarf Abtastrate senken oder ARC begrenzen.
 - **Quick Sync unter TrueNAS** funktioniert nicht immer auf Anhieb im Container (Gerät, Gruppenrechte, Treiber nach Updates) → früher Test in M2; Software-Dekodierung als Rückfallebene.
 - **Zwei Sprachen** (Rust und Python) bedeuten zwei Toolchains → gemeinsame JSON-Schemas mit Code-Erzeugung; Python bleibt auf den Hash-Service beschränkt.
-- **Lizenzen:** PDQ/vPDQ unter eigener Lizenz im ThreatExchange-Repo; x265 ist GPL → vor Weitergabe der Images prüfen.
+- **Lizenzen:** PDQ/vPDQ unter eigener Lizenz im ThreatExchange-Repo; x265 ist GPL → vor Weitergabe der Images prüfen. Das Mac-Bundle enthält deshalb nur LGPL-ffmpeg (ohne x265) mit dav1d/opus (BSD) und SVT-AV1-Essential (BSD-3-Clause-Clear + Patentlizenz); Lizenztexte liegen im Bundle (11.2).
 
 ## 14. Umsetzungsplan
 
