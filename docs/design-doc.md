@@ -914,6 +914,19 @@ Eine native Menüleisten-App ersetzt die launchd-Dienste auf dem Mac Mini. Sie m
 
 **Architektur:** Die App ist Supervisor für zwei Kindprozesse. Einstellungen werden als `VP_*`-Umgebungsvariablen an die Kindprozesse übergeben (die Abbildung ist eine reine Funktion im Core-Modul, #278). Passwörter liegen nur im Schlüsselbund und gelangen ausschließlich über die Umgebung des Kindprozesses an diesen. Das Swift-Package trennt ein UI-freies Core-Modul (`VideoPipelineCore`, testbar auch unter Linux), das App-Target (`VideoPipeline`) und die Tests. Ein Swift Package statt Xcode-Projekt, weil es ohne GUI mit `swift build`/`swift test` baut und reviewbar bleibt; das `.app`-Bundle setzt `macos-app/scripts/build-app.sh` zusammen.
 
+**Einstellungen und Umgebung (#278):** Die Einstellungen (`AppSettings`) liegen als JSON in `UserDefaults` (Schlüssel `settings.v1`); der Typ hat kein Passwortfeld. Passwörter liegen nur im Schlüsselbund (Login-Schlüsselbund, Dienst `com.tree4free.videopipeline.nats`, Konto = Dienstrolle `encoder`/`hash-worker`), werden nur beim Start eines Kindprozesses gelesen, ausschließlich über dessen Umgebung (`VP_NATS_PASSWORD`) übergeben und nie geloggt oder in Dateien geschrieben (bei `kill -9` der App bleiben sie nur in der Umgebung des Kindprozesses, für denselben Nutzer per `ps eww` sichtbar – wie zuvor bei `vp.env`). Die Abbildung Einstellungen → Umgebung ist die reine Funktion `ChildEnvironment.make` im Core-Modul; von der App-Umgebung werden nur `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG` übernommen, `PATH` enthält das gebündelte `bin/` und die System-Pfade (kein Homebrew).
+
+| Variable | Encoder | Hash-Worker | Quelle |
+|---|---|---|---|
+| `VP_NATS_URL`, `VP_INSTANCE`, `VP_LOG_FORMAT=json` | ja | ja | Einstellungen |
+| `VP_NATS_CA_FILE`, `VP_STORAGE_ROOT` | wenn gesetzt | wenn gesetzt | Einstellungen |
+| `VP_NATS_USER`, `VP_NATS_PASSWORD` | ja (nur zusammen) | ja (nur zusammen) | Einstellungen, Schlüsselbund |
+| `RUST_LOG`, `VP_WORKDIR`, `VP_FFMPEG`, `VP_FFPROBE`, `VP_SVTAV1` | ja | – | Log-Level, Einstellungen, Bundle bzw. Override |
+| `VP_XAV` | nur mit Override | – | Override |
+| `VP_LOG_LEVEL` | – | ja | Log-Level |
+
+Bewusst nicht gesetzt: `VP_HEARTBEAT_INTERVAL_S`, `VP_NATS_CONNECT_TIMEOUT_S` (Defaults), `VP_DEV_FAULTS`, `VP_STATE_DIR`, `VP_MATCHER_*` (nur NAS). `VP_EXIT_WITH_PARENT` setzt der Supervisor (#279). Ein Test gleicht die im Code gelesenen `VP_*`-Variablen mit der Liste in `ChildEnvironment` ab. Das Einstellungsfenster folgt in #287.
+
 **Lebenszyklus:**
 - Start/Stopp pro Dienst in der UI: Start = Prozess starten, Stopp = SIGTERM, nach einer Frist SIGKILL.
 - Beenden der App stoppt beide Dienste geordnet.
