@@ -6,8 +6,8 @@ Native macOS-Menüleisten-App (SwiftUI), die Encoder und Hash-Worker als Kindpro
 |---|---|
 | `Sources/VideoPipelineCore` | Logik ohne UI (Foundation), baut auch unter Linux |
 | `Sources/VideoPipelineCore/Settings` | Einstellungsmodell, Validierung, `UserDefaults`-Store, `SecretStore`-Protokoll, Einstellungen → Umgebung (`ChildEnvironment`); für das Einstellungsfenster `IssueLookup`, `NatsServerInfo` (`INFO`-Zeile), `PEM`, `BlockingTimeout`, `StorageRootCheck` |
-| `Sources/VideoPipelineCore/Supervisor` | Prozess-Supervisor ohne UI (#279): `SupervisorMachine` (reiner Zustandsautomat), `ServiceSupervisor`/`SupervisorGroup`, `ProcessLauncher`-Protokoll, `ServiceLog` (Logdatei mit Rotation, Ringpuffer), `LineSplitter`, `supervisedEnvironment` (`VP_EXIT_WITH_PARENT=1`) |
-| `Sources/VideoPipeline` | SwiftUI-App (nur macOS); `KeychainSecretStore`, `SettingsModel`, Einstellungsfenster (`SettingsView`, `SettingsSections`, `CheckResultText`), NATS-Prüfung (`NatsProbe`, Network.framework), `PosixProcessLauncher` (`posix_spawn`) |
+| `Sources/VideoPipelineCore/Supervisor` | Prozess-Supervisor ohne UI (#279): `SupervisorMachine` (reiner Zustandsautomat), `ServiceSupervisor`/`SupervisorGroup`, `ProcessLauncher`-Protokoll, `ServiceLog` (Logdatei mit Rotation, Ringpuffer), `LineSplitter`, `supervisedEnvironment` (`VP_EXIT_WITH_PARENT=1`); für die UI (#300) `launchSpec` (Befehl + Umgebung eines Dienstes) und `Presentation` (`OverallStatus`, Zustandstexte, `rolesToRestore`, `needsRestart`) |
+| `Sources/VideoPipeline` | SwiftUI-App (nur macOS); `KeychainSecretStore`, `SettingsModel`, Einstellungsfenster (`SettingsView`, `SettingsSections`, `CheckResultText`), NATS-Prüfung (`NatsProbe`, Network.framework), `PosixProcessLauncher` (`posix_spawn`); Menüleiste und Supervisor-Anbindung (#300): `AppDelegate` (Start, Beenden mit Rückfrage), `SupervisorModel` (Zustände, Schalter, Wiederherstellung, `LaunchInputs`), `MenuBarContentView`, `ServiceRowView`, `StatusIcon`, `LogWindow` |
 | `Tests/VideoPipelineCoreTests` | XCTest |
 | `Resources/Info.plist` | Vorlage (`@VERSION@`, `@BUILD@`), `LSUIElement = true` |
 | `scripts/build-app.sh` | baut, bündelt (Werkzeuge in `Resources/bin`, Lizenzen in `Resources/licenses`), signiert ad hoc, zippt (`build/`) |
@@ -48,3 +48,14 @@ ffmpeg ist ein LGPL-Build ohne x265: auf dem Mac gibt es `hevc-videotoolbox` und
 Die App ist nur ad hoc signiert. Nach dem Download: Rechtsklick → Öffnen oder `xattr -dr com.apple.quarantine VideoPipeline.app`.
 
 Passwörter liegen nur im Schlüsselbund (Dienst `com.tree4free.videopipeline.nats`). Da die App ad hoc signiert ist, ändert sich mit jedem neuen Build die Code-Signatur; macOS kann nach einem Update erneut nach Zugriff auf den Schlüsselbund-Eintrag fragen („Immer erlauben“ wählen).
+
+## Manueller Test der Menüleiste (macOS, #300)
+
+Nicht unter Linux prüfbar; Ablauf siehe auch #286.
+
+1. Jeder Schalter startet und stoppt seinen Prozess; Zustand und Menüleisten-Symbol folgen (aus, aktiv, Fehler).
+2. Falsches NATS-Passwort für den Hasher: „Error – retrying in N s“ bis „Error – start manually“, die Meldung enthält die letzte Logzeile.
+3. Beide Dienste an, „Quit“: Rückfrage, danach sind beide Prozesse weg (`ps`), kein `ffmpeg`/`SvtAv1EncApp` übrig. Bei unerreichbarem NATS beendet sich die App spätestens nach Frist plus 10 s.
+4. `kill -9` der App: `vp-encoder` und der Python-Worker beenden sich nach wenigen Sekunden (`VP_EXIT_WITH_PARENT`).
+5. „Show Logs…“ zeigt laufend neue Zeilen; „Open in Console“ und „Show in Finder“ funktionieren.
+6. Dienst an, App beenden, neu starten: der Dienst startet wieder. Mit unvollständigen Einstellungen bleibt er aus und der Hinweis „Settings incomplete“ erscheint.
