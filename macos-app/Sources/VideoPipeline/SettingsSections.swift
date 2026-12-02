@@ -78,6 +78,34 @@ extension SettingsView {
         }
     }
 
+    var systemSection: some View {
+        Section {
+            Toggle("Prevent sleep while a service runs", isOn: $system.preventSleep)
+            Toggle(
+                "Open at login",
+                isOn: Binding(
+                    get: { system.loginItemEnabled },
+                    set: { system.setLoginItem($0) })
+            )
+            if system.loginItemNeedsApproval {
+                HStack(spacing: 4) {
+                    Text("Approve in System Settings → General → Login Items")
+                    Button("Open Login Items") { system.openLoginItemsSettings() }
+                        .buttonStyle(.link)
+                }
+                .font(.caption)
+                .foregroundStyle(.orange)
+            }
+            if let message = system.loginItemError {
+                Text(message).font(.caption).foregroundStyle(.red)
+            }
+        } header: {
+            Text("System")
+        } footer: {
+            Text("These options apply immediately and are not part of Save.")
+        }
+    }
+
     var instanceSection: some View {
         Section("Instance") {
             VStack(alignment: .leading, spacing: 2) {

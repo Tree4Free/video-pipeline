@@ -17,6 +17,30 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(OverallStatus.from([manual, .running]), .error)
     }
 
+    func testOverallStatusWithStorage() {
+        XCTAssertEqual(OverallStatus.from([.running], storage: .ok), .active)
+        XCTAssertEqual(OverallStatus.from([.running], storage: .missing), .warning)
+        XCTAssertEqual(OverallStatus.from([.stopped, .starting], storage: .timedOut), .warning)
+        XCTAssertEqual(OverallStatus.from([.running], storage: .notSet), .warning)
+        // Services off: unreachable storage alone is not a warning for the icon.
+        XCTAssertEqual(OverallStatus.from([.stopped, .stopped], storage: .missing), .off)
+        XCTAssertEqual(OverallStatus.from([], storage: .missing), .off)
+        // An error wins over the storage warning.
+        XCTAssertEqual(OverallStatus.from([.running, failed], storage: .missing), .error)
+        XCTAssertEqual(OverallStatus.from([manual, .running], storage: .missing), .error)
+        // `from(_:)` is unchanged.
+        XCTAssertEqual(OverallStatus.from([.running]), .active)
+    }
+
+    func testStorageLabels() {
+        XCTAssertEqual(StorageRootStatus.ok.label, "Reachable")
+        XCTAssertEqual(StorageRootStatus.notSet.label, "Not set")
+        XCTAssertEqual(StorageRootStatus.missing.label, "Not mounted / missing")
+        XCTAssertEqual(StorageRootStatus.notADirectory.label, "Not a directory")
+        XCTAssertEqual(StorageRootStatus.notReadable.label, "Not readable")
+        XCTAssertEqual(StorageRootStatus.timedOut.label, "Not responding")
+    }
+
     func testLabels() {
         XCTAssertEqual(ServiceState.stopped.label, "Stopped")
         XCTAssertEqual(ServiceState.starting.label, "Starting…")

@@ -6,16 +6,24 @@ import VideoPipelineCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let settingsModel: SettingsModel
     let supervisorModel: SupervisorModel
+    let systemModel: SystemModel
 
     override init() {
         let settings = SettingsModel()
         settingsModel = settings
-        supervisorModel = SupervisorModel(settings: settings)
+        let supervisor = SupervisorModel(settings: settings)
+        supervisorModel = supervisor
+        systemModel = SystemModel(settings: settings, supervisor: supervisor)
         super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        systemModel.start()
         supervisorModel.restoreAtLaunch()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        systemModel.shutdown()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

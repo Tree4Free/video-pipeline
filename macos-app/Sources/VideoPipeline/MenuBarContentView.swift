@@ -4,6 +4,7 @@ import VideoPipelineCore
 struct MenuBarContentView: View {
     @EnvironmentObject var model: SettingsModel
     @EnvironmentObject var supervisor: SupervisorModel
+    @EnvironmentObject var system: SystemModel
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
 
@@ -16,6 +17,12 @@ struct MenuBarContentView: View {
             Divider()
             ForEach(ServiceRole.allCases, id: \.self) { role in
                 ServiceRowView(role: role, showSettings: showSettings)
+            }
+            storageSection
+            if system.isPreventingSleep {
+                Text("Preventing sleep")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             if supervisor.isQuitting {
                 Text("Stopping services…")
@@ -39,6 +46,30 @@ struct MenuBarContentView: View {
         }
         .padding(12)
         .frame(width: 300)
+    }
+
+    @ViewBuilder
+    private var storageSection: some View {
+        let unreachable = system.storageChecked && system.storage != .ok
+        let root = model.settings.storageRoot
+        let icon = unreachable ? "externaldrive.badge.exclamationmark" : "externaldrive.fill.badge.checkmark"
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .foregroundStyle(unreachable ? Color.orange : Color.secondary)
+                Text(system.storageChecked ? "Storage: \(system.storage.label)" : "Storage: checking…")
+            }
+            Text(root.isEmpty ? "No storage root set" : root)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if unreachable {
+                Text("Storage not reachable – mount the share in Finder.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
     }
 
     private func showSettings() {

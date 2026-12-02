@@ -14,6 +14,7 @@ enum PickTarget {
 @MainActor
 struct SettingsView: View {
     @EnvironmentObject var model: SettingsModel
+    @EnvironmentObject var system: SystemModel
 
     @State var draft: AppSettings = AppSettings.defaults(hostName: "", homeDirectory: "")
     @State var newPasswords: [ServiceRole: String] = [:]
@@ -41,6 +42,7 @@ struct SettingsView: View {
                 instanceSection
                 storageSection
                 loggingSection
+                systemSection
                 advancedSection
                 checksSection
             }
@@ -57,7 +59,10 @@ struct SettingsView: View {
             .padding(12)
         }
         .frame(width: 520, height: 600)
-        .onAppear { revert() }
+        .onAppear {
+            revert()
+            system.refreshLoginItem()
+        }
         .fileImporter(
             isPresented: $showImporter,
             allowedContentTypes: pickTarget == .caFile ? [UTType.item] : [UTType.folder],

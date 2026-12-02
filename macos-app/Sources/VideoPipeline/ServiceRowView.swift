@@ -8,6 +8,7 @@ struct ServiceRowView: View {
 
     @EnvironmentObject var settingsModel: SettingsModel
     @EnvironmentObject var model: SupervisorModel
+    @EnvironmentObject var system: SystemModel
 
     var body: some View {
         let state = model.state(for: role)
@@ -25,6 +26,11 @@ struct ServiceRowView: View {
             Text(state.label)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if state.isActive && system.storageChecked && system.storage != .ok {
+                Text("Storage not reachable – service will report degraded")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
             if let message = state.errorMessage {
                 Text(message)
                     .font(.caption)
