@@ -92,6 +92,7 @@ fn args() -> RuntimeArgs {
         storage_root: None,
         heartbeat_interval_s: 1,
         exit_with_parent: false,
+        status_pipe: None,
     }
 }
 
@@ -450,4 +451,77 @@ async fn runtime_start_respects_production_permissions() {
         let seen = log.0.lock().unwrap().clone();
         assert!(seen.is_empty(), "{service}: {seen:?}");
     }
+}
+
+/// `VP_STATUS_PIPE`: a published event shows up exactly once in the FIFO, with the envelope id
+/// returned by `publish` (#303). Heartbeats of the running service are mirrored as well.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn status_pipe_mirrors_published_events() {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let server = server!();
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("status");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut reader = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(&fifo)
+        .unwrap();
+    let mut a = args();
+    a.status_pipe = Some(fifo.clone());
+    let rt = Runtime::start_with(
+        info(),
+        a,
+        NatsConfig::new(server.url(), "test"),
+        Source::new("encoder", "pipe").unwrap(),
+    )
+    .await
+    .unwrap();
+    let env = rt
+        .publisher
+        .publish(&resume_cmd("sorter", None), &EventContext::origin())
+        .await
+        .unwrap();
+
+    let mut buf = Vec::new();
+    let mut lines: Vec<Value> = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !lines.iter().any(|l| l["subject"] == "vp.service.resume")
+        || !lines.iter().any(|l| l["subject"] == "vp.service.heartbeat")
+    {
+        assert!(std::time::Instant::now() < deadline, "lines: {lines:?}");
+        let mut chunk = [0u8; 4096];
+        match reader.read(&mut chunk) {
+            Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+            _ => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+        while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=pos).collect();
+            lines.push(serde_json::from_slice(&line).unwrap());
+        }
+    }
+    let resumes: Vec<_> = lines
+        .iter()
+        .filter(|l| l["subject"] == "vp.service.resume")
+        .collect();
+    assert_eq!(resumes.len(), 1);
+    assert_eq!(resumes[0]["event"]["id"], env.id.to_string());
+    let v = validators();
+    for l in &lines {
+        assert_valid(&v.envelope, &l["event"]);
+    }
+    rt.shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(10), rt.run_until_shutdown())
+        .await
+        .expect("run_until_shutdown returns")
+        .unwrap();
 }

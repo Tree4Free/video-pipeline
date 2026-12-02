@@ -98,6 +98,7 @@ public struct ResolvedTools: Equatable, Sendable {
 /// | `VP_DEV_FAULTS` | all | no | fault injection, never in the app |
 /// | `VP_STATE_DIR`, `VP_MATCHER_INDEX`, `VP_MATCHER_SNAPSHOT_INTERVAL_S` | matcher | no | matcher runs on the NAS |
 /// | `VP_EXIT_WITH_PARENT` | all | no | added by `supervisedEnvironment` (#279) |
+/// | `VP_STATUS_PIPE` | all | no | FIFO path set by the launcher (#283), not by `ChildEnvironment` |
 ///
 /// In addition `RUST_LOG` is set for the encoder (log level) and `PATH` for both (bundled `ffmpeg`/`ffprobe`
 /// are found by name by the hasher, which has no `VP_FFMPEG` variable; no Homebrew paths).
@@ -110,7 +111,7 @@ public enum ChildEnvironment {
         "VP_WORKDIR", "VP_FFMPEG", "VP_FFPROBE", "VP_SVTAV1", "VP_XAV",
         "VP_HEARTBEAT_INTERVAL_S", "VP_NATS_CONNECT_TIMEOUT_S", "VP_DEV_FAULTS",
         "VP_STATE_DIR", "VP_MATCHER_INDEX", "VP_MATCHER_SNAPSHOT_INTERVAL_S",
-        "VP_EXIT_WITH_PARENT",
+        "VP_EXIT_WITH_PARENT", "VP_STATUS_PIPE",
     ]
 
     /// Variables copied from the app's own environment.

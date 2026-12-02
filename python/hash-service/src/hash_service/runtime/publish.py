@@ -12,6 +12,7 @@ from hash_service.runtime.envelope import (
     entry_for,
     envelope_to_json,
 )
+from hash_service.runtime.status_pipe import StatusMirror
 
 MAX_MESSAGE_BYTES = 4 * 1024 * 1024
 
@@ -26,8 +27,9 @@ class PayloadTooLarge(Exception):
 class Publisher:
     """Persistente Einträge per JetStream (`Nats-Msg-Id` = Event-ID, PubAck), sonst Core-NATS."""
 
-    def __init__(self, nc: Client, source: Source) -> None:
+    def __init__(self, nc: Client, source: Source, status: StatusMirror | None = None) -> None:
         self._nc = nc
+        self._status = status
         self._js = nc.jetstream()
         self.source = source
 
@@ -53,4 +55,6 @@ class Publisher:
         else:
             await self._nc.publish(subject, body)
             await self._nc.flush()
+        if self._status is not None:
+            self._status.mirror(subject, body)
         return env

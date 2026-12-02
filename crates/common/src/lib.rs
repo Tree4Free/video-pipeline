@@ -13,6 +13,7 @@
 //! - `heartbeat`: Heartbeat-Zustand und `build_heartbeat`
 //! - `parent`: optional Überwachung des Elternprozesses (`VP_EXIT_WITH_PARENT`)
 //! - `pause`: Pause/Resume per Command, `PauseGate`
+//! - `status_pipe`: Spiegelung veröffentlichter Events in eine FIFO (`VP_STATUS_PIPE`)
 
 pub mod config;
 pub mod generated;
@@ -25,6 +26,7 @@ pub mod paths;
 pub mod pause;
 pub mod probe;
 pub mod runtime;
+pub mod status_pipe;
 pub mod telemetry;
 
 pub use message::WATCHDOG_REQUESTER;

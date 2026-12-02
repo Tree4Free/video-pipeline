@@ -23,6 +23,7 @@
 //! | `VP_INSTANCE` | Host-Teil des Instanznamens | `HOSTNAME`, `/etc/hostname` |
 //! | `VP_HEARTBEAT_INTERVAL_S` | Heartbeat-Abstand in Sekunden | `10` |
 //! | `VP_EXIT_WITH_PARENT` | `1`/`true`: geordneter Shutdown, sobald der Elternprozess endet (Mac-App); wird der Prozess direkt von `init`/`launchd` gestartet (PPID 1), endet er sofort | aus |
+//! | `VP_STATUS_PIPE` | absoluter Pfad einer FIFO; jedes erfolgreich veröffentlichte Event wird als JSON-Zeile `{"subject", "event"}` hineingespiegelt (nicht blockierend, verlustbehaftet, siehe [`crate::status_pipe`]); relativer Pfad = Konfigurationsfehler, fehlender Leser = Warnung ohne Spiegel | aus |
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,6 +46,7 @@ use crate::nats::{
 use crate::parent::{PARENT_POLL_INTERVAL, spawn_parent_watch};
 use crate::paths::{PathError, StorageRoot};
 use crate::pause::{PauseGate, Target};
+use crate::status_pipe::{StatusMirror, StatusPipeError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -68,6 +70,9 @@ pub struct RuntimeArgs {
         action = clap::ArgAction::Set
     )]
     pub exit_with_parent: bool,
+    /// Absolute path of a FIFO that receives every published event as a JSON line (#303).
+    #[arg(long, env = "VP_STATUS_PIPE")]
+    pub status_pipe: Option<PathBuf>,
 }
 
 /// Parses `VP_EXIT_WITH_PARENT`: empty/`0`/`false`/`no`/`off`/`n`/`f` are off,
@@ -113,6 +118,8 @@ pub enum RuntimeError {
     ConfigWatch(#[from] ConfigError),
     #[error("{0}")]
     Config(String),
+    #[error(transparent)]
+    StatusPipe(#[from] StatusPipeError),
 }
 
 /// Zugriff auf den Gesundheitszustand (`degraded` mit Grund).
@@ -187,13 +194,24 @@ impl Runtime {
         nats_cfg: NatsConfig,
         source: Source,
     ) -> Result<Self, RuntimeError> {
+        // Validate before any network I/O: a bad path must fail fast.
+        let status_mirror = args
+            .status_pipe
+            .as_deref()
+            .map(StatusMirror::open)
+            .transpose()?
+            .flatten();
+        if status_mirror.is_some() {
+            tracing::info!("mirroring published events to status pipe (VP_STATUS_PIPE)");
+        }
         let client = connect(&nats_cfg).await?;
         wait_connected(&client, CONNECT_TIMEOUT).await?;
         let js = jetstream::new(client.clone());
         ensure_streams(&js, info.stream_setup).await?;
         let exit_with_parent = args.exit_with_parent;
         let storage_root = args.storage_root.map(StorageRoot::new).transpose()?;
-        let publisher = Publisher::new(client.clone(), source.clone());
+        let publisher =
+            Publisher::new(client.clone(), source.clone()).with_status_mirror(status_mirror);
 
         let shutdown = CancellationToken::new();
         let state = Arc::new(ServiceState::default());

@@ -23,6 +23,7 @@ futures = { workspace = true }
 tokio-util = { workspace = true }
 ulid = { workspace = true }
 clap = { workspace = true }
+rustix = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

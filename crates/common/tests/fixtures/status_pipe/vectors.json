@@ -1,0 +1,92 @@
+{
+  "comment": "Shared by crates/common/src/status_pipe.rs and python/hash-service/tests/runtime/test_status_pipe.py. expect: full = line carries the envelope unchanged; data_omitted = event.data is null and data_omitted is true; dropped = no line. data_filler_chars adds data.filler of that many chars (data_filler_char, default x); subject_filler_chars sets event.subject to video/ plus that many a. Comparison is structural (parsed JSON).",
+  "max_bytes": 16384,
+  "vectors": [
+    {
+      "name": "small heartbeat",
+      "subject": "vp.service.heartbeat",
+      "envelope": {
+        "id": "01JD7W0000000000000000000A",
+        "source": "encoder@nas-01",
+        "time": "2026-01-01T00:00:00.000Z",
+        "type": "service.heartbeat",
+        "version": 1,
+        "data": {"service": "encoder", "instance": "encoder@nas-01", "status": "running"}
+      },
+      "expect": "full"
+    },
+    {
+      "name": "encode progress",
+      "subject": "vp.encode.progress",
+      "envelope": {
+        "id": "01JD7W0000000000000000000B",
+        "correlation_id": "01JD7W0000000000000000000C",
+        "source": "encoder@nas-01",
+        "subject": "video/01JD7W0000000000000000000C",
+        "time": "2026-01-01T00:00:01.500Z",
+        "type": "encode.progress",
+        "version": 1,
+        "data": {"percent": 42.5, "fps": 12.25}
+      },
+      "expect": "full"
+    },
+    {
+      "name": "non-ascii stays unescaped and within the limit",
+      "subject": "vp.service.heartbeat",
+      "envelope": {
+        "id": "01JD7W0000000000000000000D",
+        "source": "encoder@nas-01",
+        "time": "2026-01-01T00:00:00.000Z",
+        "type": "service.heartbeat",
+        "version": 1,
+        "data": {"detail": "Größe äöü 🎬"}
+      },
+      "expect": "full"
+    },
+    {
+      "name": "oversized video.hashed drops data",
+      "subject": "vp.video.hashed",
+      "envelope": {
+        "id": "01JD7W0000000000000000000E",
+        "correlation_id": "01JD7W0000000000000000000F",
+        "source": "hash-worker@nas-01",
+        "subject": "video/01JD7W0000000000000000000F",
+        "time": "2026-01-01T00:00:02.000Z",
+        "type": "video.hashed",
+        "version": 1,
+        "data": {"video_id": "01JD7W0000000000000000000F"}
+      },
+      "data_filler_chars": 30000,
+      "expect": "data_omitted"
+    },
+    {
+      "name": "limit counts bytes, not characters",
+      "subject": "vp.video.hashed",
+      "envelope": {
+        "id": "01JD7W0000000000000000000G",
+        "source": "hash-worker@nas-01",
+        "time": "2026-01-01T00:00:02.000Z",
+        "type": "video.hashed",
+        "version": 1,
+        "data": {}
+      },
+      "data_filler_chars": 9000,
+      "data_filler_char": "ä",
+      "expect": "data_omitted"
+    },
+    {
+      "name": "still too large without data is dropped",
+      "subject": "vp.video.hashed",
+      "envelope": {
+        "id": "01JD7W0000000000000000000H",
+        "source": "hash-worker@nas-01",
+        "time": "2026-01-01T00:00:02.000Z",
+        "type": "video.hashed",
+        "version": 1,
+        "data": {"video_id": "x"}
+      },
+      "subject_filler_chars": 20000,
+      "expect": "dropped"
+    }
+  ]
+}

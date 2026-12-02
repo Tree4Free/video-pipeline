@@ -3205,6 +3205,7 @@ dependencies = [
  "futures",
  "jsonschema 0.63.1",
  "regress",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
