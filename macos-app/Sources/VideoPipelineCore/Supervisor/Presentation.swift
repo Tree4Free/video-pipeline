@@ -5,6 +5,16 @@ public enum OverallStatus: Equatable, Sendable {
     case off
     case active
     case error
+    /// A service is active but `storage_root` is not reachable.
+    case warning
+
+    /// Like `from(_:)`, but an active service with unreachable storage shows `.warning`.
+    /// Priority: error, warning, active, off.
+    public static func from(_ states: [ServiceState], storage: StorageRootStatus) -> OverallStatus {
+        let base = from(states)
+        if base == .active && storage != .ok { return .warning }
+        return base
+    }
 
     /// Any error wins over active; active means at least one service is not stopped.
     public static func from(_ states: [ServiceState]) -> OverallStatus {
@@ -20,6 +30,20 @@ public enum OverallStatus: Equatable, Sendable {
             }
         }
         return result
+    }
+}
+
+extension StorageRootStatus {
+    /// Short text for the menu-bar window.
+    public var label: String {
+        switch self {
+        case .ok: return "Reachable"
+        case .notSet: return "Not set"
+        case .missing: return "Not mounted / missing"
+        case .notADirectory: return "Not a directory"
+        case .notReadable: return "Not readable"
+        case .timedOut: return "Not responding"
+        }
     }
 }
 
