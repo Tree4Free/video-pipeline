@@ -8,6 +8,7 @@ use super::NatsError;
 use super::envelope::{EventContext, Source, build_envelope};
 use crate::generated::Envelope;
 use crate::message::Message;
+use crate::status_pipe::StatusMirror;
 
 /// Veröffentlicht Events/Commands mit Umschlag. Persistente Nachrichten gehen per JetStream
 /// (mit `Nats-Msg-Id` = Event-ID, Bestätigung abgewartet), alle anderen per Core-NATS.
@@ -17,6 +18,7 @@ pub struct Publisher {
     js: jetstream::Context,
     source: Source,
     flush_timeout: Duration,
+    status: Option<StatusMirror>,
 }
 
 /// Upper bound for the flush after a core publish. `Client::flush` has no timeout of its own and
@@ -31,7 +33,15 @@ impl Publisher {
             js,
             source,
             flush_timeout: DEFAULT_FLUSH_TIMEOUT,
+            status: None,
         }
+    }
+
+    /// Mirrors every successfully published event to the status pipe (`VP_STATUS_PIPE`, #303).
+    #[must_use]
+    pub fn with_status_mirror(mut self, mirror: Option<StatusMirror>) -> Self {
+        self.status = mirror;
+        self
     }
 
     /// Overrides the flush timeout for core publishes (default 5 s).
@@ -98,6 +108,7 @@ impl Publisher {
                 max,
             });
         }
+        let mirror_subject = self.status.is_some().then(|| subject.clone());
         if M::STREAM.is_some() {
             let mut headers = HeaderMap::new();
             headers.insert("Nats-Msg-Id", envelope.id.as_str());
@@ -122,6 +133,9 @@ impl Publisher {
                     ))
                 })?
                 .map_err(|e| NatsError::Publish(e.to_string()))?;
+        }
+        if let (Some(mirror), Some(subject)) = (&self.status, mirror_subject) {
+            mirror.mirror(&subject, envelope);
         }
         Ok(())
     }

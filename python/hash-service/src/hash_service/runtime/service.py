@@ -1,4 +1,9 @@
-"""Gemeinsame Laufzeit für `hash-worker` und `matcher`: Verbindung, Heartbeat, Pause, Shutdown."""
+"""Gemeinsame Laufzeit für `hash-worker` und `matcher`: Verbindung, Heartbeat, Pause, Shutdown.
+
+Optionale Umgebungsvariablen neben `VP_NATS_*`: `VP_EXIT_WITH_PARENT` (Shutdown, wenn der
+Elternprozess endet) und `VP_STATUS_PIPE` (absoluter Pfad einer FIFO, in die jedes erfolgreich
+veröffentlichte Event als JSON-Zeile gespiegelt wird, siehe `hash_service.runtime.status_pipe`).
+"""
 
 from __future__ import annotations
 
@@ -30,6 +35,7 @@ from hash_service.runtime.paths import StorageRoot
 from hash_service.runtime.pause import run_pause_listeners
 from hash_service.runtime.publish import Publisher
 from hash_service.runtime.state import ServiceState
+from hash_service.runtime.status_pipe import StatusMirror, status_pipe_from_env
 from hash_service.runtime.streams import ensure_streams
 
 logger = logging.getLogger(__name__)
@@ -69,9 +75,13 @@ class ServiceRuntime:
         init_logging(service)
         # Validate before any network I/O: a typo must fail fast.
         exit_with_parent = exit_with_parent_from_env(env)
+        status_pipe = status_pipe_from_env(env)
         settings = NatsSettings.from_env(service, env)
         timeout = float(env.get("VP_NATS_CONNECT_TIMEOUT_S") or DEFAULT_CONNECT_TIMEOUT_S)
         # Der Client versucht den ersten Verbindungsaufbau endlos; für den Start begrenzen.
+        status_mirror = StatusMirror.open(status_pipe) if status_pipe else None
+        if status_mirror is not None:
+            logger.info("mirroring published events to status pipe (VP_STATUS_PIPE)")
         nc = await asyncio.wait_for(connect(settings), timeout)
         try:
             js = nc.jetstream()
@@ -84,7 +94,7 @@ class ServiceRuntime:
                 version=version,
                 nc=nc,
                 js=js,
-                publisher=Publisher(nc, source),
+                publisher=Publisher(nc, source, status_mirror),
                 source=source,
                 storage_root=StorageRoot(root) if root else None,
                 state=ServiceState(),

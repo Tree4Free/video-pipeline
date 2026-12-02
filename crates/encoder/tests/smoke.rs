@@ -65,3 +65,18 @@ async fn exits_after_sigterm_while_nats_down() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn mirrors_events_to_status_pipe() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    service_smoke::mirrors_events_to_status_pipe(
+        &server,
+        env!("CARGO_BIN_EXE_vp-encoder"),
+        "encoder",
+        &[("VP_STORAGE_ROOT", dir.path().display().to_string())],
+    )
+    .await;
+}

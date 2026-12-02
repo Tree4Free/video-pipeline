@@ -310,3 +310,123 @@ pub async fn exits_after_sigterm_while_nats_down(
     };
     assert_eq!(exit.code(), Some(0), "Exit-Code nach SIGTERM ohne NATS");
 }
+
+/// `VP_STATUS_PIPE` (#303): the service mirrors its published heartbeats into a FIFO created
+/// here. Expects a `running` heartbeat line that validates against the envelope and heartbeat
+/// schemas, and after SIGTERM a final `stopping` line and exit code 0.
+#[cfg(unix)]
+pub async fn mirrors_events_to_status_pipe(
+    server: &NatsServer,
+    bin: &str,
+    service: &str,
+    envs: &[(&str, String)],
+) {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("status.pipe");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // O_RDWR never blocks on open and guarantees a reader exists when the service opens its
+    // write end (a write-only open without reader fails with ENXIO).
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&fifo)
+        .unwrap();
+    let (tx, rx) = mpsc::channel::<serde_json::Value>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(file).lines() {
+            let line = line.expect("read status pipe");
+            let _ = tx.send(serde_json::from_str(&line).expect("status line is JSON"));
+        }
+    });
+
+    let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+    let base = "https://schemas.video-pipeline.invalid/";
+    let read = |rel: &str| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(schemas.join(rel)).unwrap()).unwrap()
+    };
+    let mut registry = jsonschema::Registry::new();
+    for rel in [
+        "envelope.schema.json",
+        "defs/ulid.schema.json",
+        "defs/service-name.schema.json",
+        "defs/encode-profile.schema.json",
+    ] {
+        registry = registry.add(format!("{base}{rel}"), read(rel)).unwrap();
+    }
+    let registry = registry.prepare().unwrap();
+    let mut hb_schema = read("events/service.heartbeat.v1.schema.json");
+    hb_schema["$id"] = format!("{base}events/service.heartbeat.v1.schema.json").into();
+    let envelope_v = jsonschema::options()
+        .with_registry(&registry)
+        .build(&serde_json::json!({ "$ref": format!("{base}envelope.schema.json") }))
+        .unwrap();
+    let heartbeat_v = jsonschema::options()
+        .with_registry(&registry)
+        .build(&hb_schema)
+        .unwrap();
+
+    let mut cmd = Command::new(bin);
+    cmd.env("VP_NATS_URL", server.url())
+        .env("VP_INSTANCE", "smoke")
+        .env("VP_HEARTBEAT_INTERVAL_S", "1")
+        .env("VP_STATUS_PIPE", &fifo)
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("Binary starten");
+
+    let next_status = |wanted: &str, timeout: Duration| {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let line = rx
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("no '{wanted}' heartbeat line on the status pipe"));
+            if line["subject"] != "vp.service.heartbeat" {
+                continue;
+            }
+            let event = &line["event"];
+            let errors: Vec<String> = envelope_v
+                .iter_errors(event)
+                .chain(heartbeat_v.iter_errors(&event["data"]))
+                .map(|e| e.to_string())
+                .collect();
+            assert!(errors.is_empty(), "{errors:#?}\n{line:#}");
+            assert!(line.get("data_omitted").is_none());
+            if event["data"]["service"] == service && event["data"]["status"] == wanted {
+                return;
+            }
+        }
+    };
+    next_status("running", Duration::from_secs(30));
+
+    let status = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    next_status("stopping", Duration::from_secs(15));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let exit = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("Prozess beendet sich nicht nach SIGTERM");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(exit.code(), Some(0), "Exit-Code nach SIGTERM");
+}

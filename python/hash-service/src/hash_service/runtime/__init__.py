@@ -38,6 +38,7 @@ from hash_service.runtime.publish import PayloadTooLarge, Publisher
 from hash_service.runtime.query import QueryError, request
 from hash_service.runtime.service import ServiceRuntime
 from hash_service.runtime.state import ServiceState
+from hash_service.runtime.status_pipe import StatusMirror, status_pipe_from_env
 from hash_service.runtime.streams import STREAMS, ensure_streams
 from hash_service.runtime.ulid import new_ulid
 
@@ -65,6 +66,7 @@ __all__ = [
     "ServiceRuntime",
     "ServiceState",
     "Source",
+    "StatusMirror",
     "StorageRoot",
     "UnsupportedVersion",
     "WrongType",
@@ -90,5 +92,6 @@ __all__ = [
     "run_consumer_gated",
     "run_pause_control",
     "run_pause_listeners",
+    "status_pipe_from_env",
     "validate_logical",
 ]
