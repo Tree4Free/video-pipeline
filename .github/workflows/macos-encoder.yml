@@ -2,6 +2,8 @@ name: macOS Encoder
 
 # Native Encoder für den Mac Mini (#34). Bewusst nicht bei Pull Requests (macOS-Minuten sparen);
 # läuft auf main, bei Tags `v*` und manuell per workflow_dispatch.
+# Das eigenständige vp-encoder-Artefakt dient der Entwicklung und dem veralteten launchd-Fallback
+# (deploy/macos/legacy, #284); Anwender nutzen VideoPipeline-macos-arm64 aus macos-app.yml.
 on:
   push:
     branches: [main]
@@ -22,8 +24,9 @@ jobs:
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - run: brew install shellcheck
-      - run: shellcheck deploy/macos/*.sh
-      - run: plutil -lint deploy/macos/launchd/*.plist
+      - run: shellcheck -x deploy/macos/*.sh deploy/macos/legacy/*.sh deploy/macos/tests/*.sh
+      - run: deploy/macos/tests/test-uninstall-launchd.sh
+      - run: plutil -lint deploy/macos/legacy/launchd/*.plist
       - run: cargo build --release -p vp-encoder --target aarch64-apple-darwin
       # Tests ohne NATS/ffmpeg werden übersprungen (VP_REQUIRE_* nicht gesetzt).
       - run: cargo test -p vp-encoder

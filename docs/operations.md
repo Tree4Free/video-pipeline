@@ -17,7 +17,7 @@ Anleitungen in `deploy/` und wiederholt sie nicht.
 | Wo | Dienste | Aufgabe |
 |---|---|---|
 | NAS (TrueNAS Scale, Intel N95, 8 GB) | NATS, Catalog (mit Web-UI), Analyzer, Hash-Worker, Matcher, Sorter, optional `encoder-qsv` | Broker, Datenbank, Ingest, Hashing, Duplikate, Einsortierung |
-| Mac Mini (Apple M6) | Encoder (nativ, launchd), optional Hash-Worker (venv) | AV1-/H.265-Encoding; beim Erstbestand zusätzliches Hashing |
+| Mac Mini (Apple M6) | Mac-App: Encoder und Hash-Worker (Kindprozesse) | AV1-/H.265-Encoding; beim Erstbestand zusätzliches Hashing |
 
 Datenfluss: Dateien landen in `inbox/`. Der Analyzer übernimmt sie nach `work/<id>/`, prüft sie (Probe) und
 lässt sie hashen. Der Matcher sucht Duplikate; eindeutige Videos gehen als Job in die Encoding-Queue. Der Mac
@@ -70,19 +70,24 @@ Kurzweg: [`deploy/truenas/custom-app.yml`](../deploy/truenas/custom-app.yml) als
 
 Ausführlich: [`deploy/macos/README.md`](../deploy/macos/README.md). Kurzfassung, alles **[Nutzerschritt]**:
 
-1. SMB-Freigabe per autofs einhängen, `signing_required=no` in `/etc/nsmb.conf`, wenn das NAS es zulässt
-   (Design-Doc 3.3); `VP_STORAGE_ROOT` auf den Einhängepunkt setzen.
-2. CA-Zertifikat des NAS nach `/opt/vp/etc/nats-ca.pem` kopieren; die NATS-Benutzer `encoder` und
-   `hash-worker` müssen zu den Passwörtern in `/opt/vp/etc/*.env` passen.
-3. Ruhezustand abschalten (`pmset`, Abschnitt 3 der Teil-Anleitung); für Start ohne Login `install.sh --system`.
-4. `deploy/macos/install.sh` mit dem Encoder-Binary aus dem CI-Artefakt `vp-encoder-aarch64-apple-darwin`
-   oder lokalem Build; danach `vp.env` und `vp-hash.env` anpassen und den Dienst neu starten.
-5. **Prüfen:** `encoder@macmini` erscheint mit Heartbeat in der Dienstliste (Fähigkeiten und Profile siehe
-   Heartbeat). Ohne Heartbeat: NATS-Erreichbarkeit, Zertifikat und Passwort prüfen (Abschnitt 8). Mount testen:
-   `ls "$VP_STORAGE_ROOT"` muss `inbox`, `work`, `library` usw. zeigen.
+1. App aus dem CI-Artefakt `VideoPipeline-macos-arm64` (Workflow `macos-app`) nach `/Applications` kopieren; Gatekeeper
+   (ad hoc signiert): Rechtsklick → Öffnen oder `xattr -dr com.apple.quarantine /Applications/VideoPipeline.app`.
+2. SMB-Freigabe per autofs selbst einhängen, `signing_required=no` in `/etc/nsmb.conf`, wenn das NAS es zulässt
+   (Design-Doc 3.3); den Einhängepunkt als **Storage root** eintragen. Die App prüft nur die Erreichbarkeit.
+3. CA-Zertifikat des NAS auf den Mac kopieren; in den Einstellungen der App NATS-URL, CA-Datei, Benutzer und Passwörter
+   (`encoder`, `hash-worker`; Schlüsselbund) eintragen, **Check NATS** und **Check storage** ausführen, speichern.
+4. Ruhezustand und Neustart: `sudo pmset -a autorestart 1 womp 1`; für Betrieb ohne Aufsicht automatische Anmeldung
+   (nicht mit FileVault) und **Open at login** (die App braucht eine angemeldete Sitzung).
+5. Encoder-Schalter (und bei Bedarf Hash-Worker) einschalten. **Prüfen:** `encoder@<Host>` erscheint mit Heartbeat in der
+   Dienstliste (Fähigkeiten und Profile siehe Heartbeat). Ohne Heartbeat: NATS-Erreichbarkeit, Zertifikat und Passwort prüfen
+   (Abschnitt 8). Mount testen: `ls "<Storage root>"` muss `inbox`, `work`, `library` usw. zeigen.
 
-**Nicht geprüft:** Der gesamte Mac-Teil (autofs, launchd, Ruhezustand, Dienste auf echter Hardware) ist laut
-`deploy/macos/README.md` Abschnitt 7 noch ungeprüft.
+Bestehende launchd-Installation: Migration siehe
+[`deploy/macos/README.md`](../deploy/macos/README.md#migration-von-launchd). Fallback bis #286:
+[`deploy/macos/legacy/README.md`](../deploy/macos/legacy/README.md) (veraltet).
+
+**Nicht geprüft:** Der gesamte Mac-Teil (App, autofs, Ruhezustand, Dienste auf echter Hardware) ist noch ungeprüft,
+siehe [#286](https://github.com/Tree4Free/video-pipeline/issues/286).
 
 ## 4. Erstbestand
 
@@ -124,10 +129,10 @@ Pfade, Rollen und Antworten stehen in [`api/openapi.yaml`](api/openapi.yaml) und
 ### 4.2 Zusätzlicher Hash-Worker auf dem Mac
 
 Das Hashing auf dem schwachen NAS kann zum Engpass werden. Auf dem Mac läuft dafür ein zusätzlicher
-Hash-Worker in der venv (Design-Doc 11/13, [`deploy/macos/README.md`](../deploy/macos/README.md) Abschnitt 6):
+Hash-Worker als Kindprozess der Mac-App (Design-Doc 11.2/13, [`deploy/macos/README.md`](../deploy/macos/README.md) Abschnitt 6):
 
 - Er ist ein weiterer Verbraucher der Work-Queue `VP_HASH`; JetStream verteilt die Aufträge.
-- Starten und stoppen (nach dem Erstbestand) mit `launchctl bootstrap`/`bootout`, Befehle in der Teil-Anleitung.
+- Starten und stoppen (nach dem Erstbestand) mit dem Schalter des Hash-Workers in der Menüleisten-App.
 - Er braucht den NATS-Benutzer `hash-worker` und Zugriff auf `storage_root` über SMB.
 - Der Mac teilt sich die CPU mit dem Encoder: Läuft der Hash-Worker, sinkt die Encoding-Geschwindigkeit.
   Ihn darum nur betreiben, solange viele Videos auf den Hash warten.
@@ -199,10 +204,11 @@ Tags und Reihenfolge laut [`deploy/README.md`](../deploy/README.md) und Abschnit
 3. Danach Web-UI und Heartbeats aller Dienste prüfen (Abschnitt 2, Punkt 5). Dienste akzeptieren mindestens die
    aktuelle und die vorherige Schema-Version (Design-Doc 11.1).
 
-### 6.2 Mac-Binary
+### 6.2 Mac-App aktualisieren
 
-Neues CI-Artefakt `vp-encoder-aarch64-apple-darwin` laden oder neu bauen und `deploy/macos/install.sh` erneut
-ausführen; die Env-Dateien bleiben erhalten. Vor dem Update den Encoder pausieren (Abschnitt 4.5) und laufende
+Neues CI-Artefakt `VideoPipeline-macos-arm64` laden, die App beenden, die neue `VideoPipeline.app` nach
+`/Applications` kopieren und starten ([`deploy/macos/README.md`](../deploy/macos/README.md) Abschnitt 8); die
+Einstellungen bleiben erhalten. Vor dem Update den Encoder pausieren (Abschnitt 4.5) und laufende
 Jobs abwarten oder abbrechen (`POST /videos/{video_id}/jobs/cancel`).
 
 ### 6.3 Nach TrueNAS-Updates
@@ -273,7 +279,7 @@ Vollständige Anleitung mit Protokoll des Restore-Tests: [`backup.md`](backup.md
 | Symptom | Ursache | Lösung |
 |---|---|---|
 | Encoder `degraded`, nimmt keine Jobs an | SMB-Freigabe am Mac nicht erreichbar (Ruhezustand, Netz, Anmeldung) | Mount prüfen (`ls "$VP_STORAGE_ROOT"`), autofs neu laden (`sudo automount -cv`); der Encoder macht von selbst weiter ([`deploy/macos/README.md`](../deploy/macos/README.md) Abschnitt 3) |
-| Encoder fehlt in der Dienstliste | NATS nicht erreichbar, falsches Passwort oder CA, Dienst nicht gestartet | `launchctl print`, Log `~/Library/Logs/vp/encoder.err.log`; `VP_NATS_URL`, `VP_NATS_USER`, `VP_NATS_PASSWORD`, `VP_NATS_CA_FILE` prüfen |
+| Encoder fehlt in der Dienstliste | NATS nicht erreichbar, falsches Passwort oder CA, Dienst nicht gestartet | In der App „Check NATS“ und „Show Logs…“ (Datei `~/Library/Logs/VideoPipeline/encoder.log`); NATS-URL, Benutzer, Passwort und CA-Datei in den Einstellungen prüfen |
 | Encoder ohne Profile | `ffmpeg` oder `SvtAv1EncApp` nicht gefunden | Werkzeugpfade (`--ffmpeg`, `--svtav1`) prüfen; `build-svtav1-essential.sh`; xav siehe [`encoder/xav.md`](encoder/xav.md) |
 | Hash-Worker langsam, `vainfo` ohne Profile | `/dev/dri` fehlt, falsche `VP_RENDER_GID`, Treiber nach Update | Abschnitt 6.3; Rückfall ist Software-Dekodierung |
 | Start scheitert an `/dev/dri/renderD128` | iGPU im BIOS aus | iGPU aktivieren oder Geräteeintrag bei `hash-worker` entfernen ([`deploy/truenas/README.md`](../deploy/truenas/README.md) Abschnitt 13) |

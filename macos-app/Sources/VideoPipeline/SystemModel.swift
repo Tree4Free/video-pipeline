@@ -17,6 +17,8 @@ final class SystemModel: ObservableObject {
     @Published private(set) var isPreventingSleep = false
     @Published private(set) var loginItemStatus: SMAppService.Status = .notRegistered
     @Published private(set) var loginItemError: String?
+    /// Plists of the old launchd services (#284) that still exist; empty when none are installed.
+    @Published private(set) var legacyPlists: [String] = []
 
     /// App preference outside `AppSettings`: applies immediately, not part of Save, so it never causes
     /// a "restart to apply" hint.
@@ -73,7 +75,14 @@ final class SystemModel: ObservableObject {
 
     /// Starts the periodic check. Called once at launch.
     func start() {
+        refreshLegacyServices()
         monitor?.start()
+    }
+
+    /// File check only (no `launchctl`), so it cannot hang. The warning does not block starting services.
+    func refreshLegacyServices() {
+        legacyPlists = LegacyServices.installedPlists(
+            homeDirectory: NSHomeDirectory(), files: FileManagerFileChecker())
     }
 
     /// Releases the sleep assertion and stops the check (app quit).
@@ -97,6 +106,7 @@ final class SystemModel: ObservableObject {
 
     /// After wake the SMB connection needs a moment, so check again shortly after the first check.
     private func handleWake() {
+        refreshLegacyServices()
         monitor?.checkNow()
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: SystemModel.wakeRecheckDelay)

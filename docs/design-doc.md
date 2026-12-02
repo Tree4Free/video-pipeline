@@ -7,7 +7,7 @@
 | **Stand** | 02.12.2026 |
 | **Reviewer** | _[Namen]_ |
 
-**Änderungen gegenüber v0.5:** Mac-App (Menüleiste) als Ablösung der launchd-Dienste auf dem Mac Mini (Abschnitt 11.2).
+**Änderungen gegenüber v0.5:** Mac-App (Menüleiste) als Ablösung der launchd-Dienste auf dem Mac Mini (Abschnitt 11.2); launchd-Dienste nur noch als veralteter Fallback (#284).
 
 **Änderungen gegenüber v0.4:** Buchstabengruppen nach der Telefontastatur (`abc` … `pqrs`, `tuv`, `wxyz`) plus `0-9`; Ordner für nicht zuordenbare Videos heißt `_Unsortiert` und liegt neben den Gruppen; Rust bestätigt. Keine offenen Fragen mehr.
 
@@ -123,7 +123,7 @@ Alle Videodateien liegen auf dem NAS. Die Container binden dieselbe Freigabe unt
 Alle Videos liegen auf dem NAS; der Mac greift über eine SMB-Freigabe darauf zu. Daraus folgt:
 
 - **Pfade in Events sind logisch, nicht physisch.** Events enthalten Pfade relativ zur Wurzel (`work/4711/original.mkv`). Jeder Service hat eine Einstellung `storage_root`: auf dem NAS `/data`, auf dem Mac z. B. `/Volumes/videos` (nativ) bzw. der Einhängepunkt im Container. So bleibt ein Event auf beiden Rechnern gültig.
-- **Mount stabil halten:** Die Freigabe wird beim Start automatisch eingehängt (z. B. `autofs` oder ein launchd-Skript), damit sie auch ohne angemeldeten Benutzer und nach dem Ruhezustand verfügbar ist. Der Encoder prüft vor jedem Job, ob die Freigabe erreichbar ist; wenn nicht, nimmt er keine Jobs an und meldet das per Heartbeat an die UI.
+- **Mount stabil halten:** Die Freigabe hängt der Nutzer selbst ein (empfohlen `autofs`, siehe `deploy/macos/README.md`), damit sie auch nach dem Ruhezustand verfügbar ist; die Mac-App prüft nur die Erreichbarkeit (#282) und zeigt den Zustand. Die App braucht eine angemeldete Sitzung. Der Encoder prüft vor jedem Job, ob die Freigabe erreichbar ist; wenn nicht, nimmt er keine Jobs an und meldet das per Heartbeat an die UI.
 - **Der Encoder schreibt nur über `rename` innerhalb der Freigabe** (`staging/<id>/out.mp4.part` → `out.mp4`). Das ist auch über SMB atomar.
 - **Keine Dateisystem-Events über SMB:** Der Mac überwacht keine Ordner; er bekommt seine Arbeit nur über die Work-Queue. Der Inbox-Watcher läuft auf dem NAS (siehe 5.1).
 - **Unicode:** macOS kann Dateinamen über SMB in zerlegter Form (NFD) liefern. Der Encoder schreibt nur Namen, die er selbst erzeugt (`out.mp4`); Originalnamen kommen aus dem Event und werden im Sorter auf dem NAS nach NFC normalisiert.
@@ -140,7 +140,7 @@ Alle Videos liegen auf dem NAS; der Mac greift über eine SMB-Freigabe darauf zu
 |---|---|---|
 | RAM pro Service | typischerweise 10–50 MB | typischerweise 150–400 MB pro JVM |
 | Bei 4–5 Services auf einem NAS mit 8 GB | unkritisch | spürbar; konkurriert mit dem ZFS-Cache und dem Index |
-| Encoder nativ auf dem Mac | eine einzelne Binärdatei für `aarch64-apple-darwin`, einfach als launchd-Dienst | braucht eine installierte JVM |
+| Encoder nativ auf dem Mac | eine einzelne Binärdatei für `aarch64-apple-darwin`, als Kindprozess der Mac-App gebündelt | braucht eine installierte JVM |
 | Container-Images | sehr klein (statisch gelinkt, distroless) | größer |
 | NATS-Client | `async-nats` (offiziell, mit JetStream und Key-Value) | `jnats` (offiziell, ausgereift) |
 | Entwicklungstempo | langsamer am Anfang | schneller, wenn Kotlin vertraut ist |
@@ -170,7 +170,8 @@ Den Ausschlag geben die 8 GB RAM des NAS und der native Encoder auf dem Mac. Fä
 /crates/catalog
 /python/hash-service
 /web                Web-UI (TypeScript)
-/deploy             Compose-Datei für TrueNAS, launchd-Plist für den Mac
+/deploy             Compose-Datei für TrueNAS, macOS-Build-Skripte
+/macos-app          Menüleisten-App (Swift)
 ```
 
 ## 4. Eventgesteuertes Design
@@ -421,9 +422,9 @@ Arbeitsverzeichnis entfernen und nur dann die Abschlussereignisse senden, wenn k
 | **AV1 Software** (SVT-AV1 / -Essential) | technisch ja, aber viel zu langsam für 10.000 Videos | ✔ **Haupt-Encoder** |
 | **AV1 Hardware-Encoding** | ✘ (erst ab Arc bzw. Meteor Lake) | ✘ M6 dekodiert AV1 in Hardware, kodiert es aber nicht |
 | **AV1 Hardware-Decoding** | ✔ Quick Sync | ✔ VideoToolbox |
-| **H.265 Software** (x265) | zu langsam | ✔ |
+| **H.265 Software** (x265) | zu langsam | ✔ technisch; nicht im App-Bundle (LGPL-FFmpeg ohne libx265, 11.2) |
 | **H.265 Hardware** | ✔ Quick Sync (`hevc_qsv`) | ✔ VideoToolbox (`hevc_videotoolbox`) |
-| **Container-Hinweis** | QSV im Container braucht `/dev/dri` | Docker auf macOS läuft in einer Linux-VM ohne Zugriff auf VideoToolbox → Encoder **nativ** betreiben (launchd-Dienst) |
+| **Container-Hinweis** | QSV im Container braucht `/dev/dri` | Docker auf macOS läuft in einer Linux-VM ohne Zugriff auf VideoToolbox → Encoder **nativ** betreiben (Kindprozess der Mac-App, 11.2) |
 
 **Folgerungen:**
 - Da alle Abspielgeräte AV1 unterstützen, ist **AV1 der Standard**. Kodiert wird es in Software auf dem **Mac Mini**; er ist der einzige sinnvolle AV1-Encoder in diesem Setup.
@@ -431,7 +432,7 @@ Arbeitsverzeichnis entfernen und nur dann die Abschlussereignisse senden, wenn k
 - Hardware-H.265 erzeugt bei gleicher Qualität deutlich größere Dateien als AV1 in Software. Es bleibt nur als „Schnell“-Profil erhalten.
 
 **Mac Mini als Encoder:** Zwei Betriebsarten, gleicher Code:
-- **Nativ** (empfohlen): Python-Service plus Homebrew-FFmpeg bzw. selbst gebautes SVT-AV1-Essential. Volle CPU-Leistung, VideoToolbox verfügbar.
+- **Nativ** (empfohlen): Mac-App mit gebündeltem `vp-encoder`, `SvtAv1EncApp`, LGPL-FFmpeg und eingebettetem Python (11.2). Volle CPU-Leistung, VideoToolbox verfügbar.
 - **Container** (ARM64-Linux-Image): erfüllt die Anforderung „läuft als Container“, aber nur Software-Encoding und etwas Overhead durch die VM.
 
 ### 6.3 Evaluation: SVT-AV1-Essential und xav
@@ -507,7 +508,7 @@ profiles:
     crf: 32
     preset: 6
     pix_fmt: yuv420p10le
-  hevc-x265:                      # CPU, Mac + Intel
+  hevc-x265:                      # CPU (Container/Intel; nicht im Mac-App-Bundle)
     tool: ffmpeg
     vcodec: libx265
     crf: 24
@@ -855,7 +856,7 @@ DISCOVERED → INGESTED → PROBED → HASH_QUEUED → HASHED ─┬─→ ENCOD
 ## 11. Deployment
 
 - Ein Container-Image pro Service, Multi-Arch (`linux/amd64`, `linux/arm64`). Rust-Services als statisch gelinkte Binärdatei in einem minimalen Image plus FFmpeg, wo nötig.
-- **Mac Mini:** Encoder und Hash-Worker (Python, eingebettete Laufzeit) laufen nativ als Kindprozesse der Menüleisten-App (11.2); Verbindung zu NATS auf dem NAS; NAS-Freigabe per SMB vom Nutzer eingehängt (siehe 3.3). Die launchd-Dienste unter `deploy/macos/` bleiben nur als Altbestand, bis die Doku umgestellt ist (#284).
+- **Mac Mini:** Encoder und Hash-Worker (Python, eingebettete Laufzeit) laufen nativ als Kindprozesse der Menüleisten-App (11.2); Verbindung zu NATS auf dem NAS; NAS-Freigabe per SMB vom Nutzer eingehängt (siehe 3.3). Die launchd-Dienste bleiben nur als veralteter Fallback unter `deploy/macos/legacy/` (11.2).
 
 ### 11.1 NAS mit TrueNAS Scale
 
@@ -967,7 +968,7 @@ Logs unter `~/Library/Logs/VideoPipeline/`, Arbeitsverzeichnis des Encoders unte
 
 **Build und Verteilung:** CI-Job `macos-app` (`.github/workflows/macos-app.yml`, `macos-14`/arm64) führt Lint, Tests und `build-app.sh` aus und lädt die ad-hoc signierte `.app` (`codesign -s -`) als Zip-Artefakt hoch. Kein Apple-Developer-Konto, keine Notarisierung: Gatekeeper setzt die Quarantäne, daher beim ersten Start Rechtsklick → Öffnen oder `xattr -dr com.apple.quarantine VideoPipeline.app`.
 
-**Abgrenzung zu launchd:** Die App löst `deploy/macos/` ab. Bis zur Umstellung der Doku (#284) bleiben die launchd-Dateien als Altbestand bestehen; die Abschnitte 3.3, 6.2 und 13 werden dort angepasst.
+**Ablösung von launchd (#284):** Die App löst die launchd-Dienste ab. Die alten Dateien bleiben bis zur Prüfung der App auf einem echten Mac (#286) als veralteter Fallback unter `deploy/macos/legacy/` und werden danach entfernt (#308). Die Migration läuft über `deploy/macos/uninstall-launchd.sh` und die Anleitung in `deploy/macos/README.md`; die App warnt, solange alte Plists existieren. Betrieb ohne Aufsicht heißt: automatische Anmeldung plus „Open at login“; einen Start ohne Anmeldung gibt es nicht.
 
 ## 12. Alternativen
 
@@ -992,6 +993,8 @@ Logs unter `~/Library/Logs/VideoPipeline/`, Arbeitsverzeichnis des Encoders unte
 - **RAM des NAS** (8 GB für TrueNAS, ZFS-Cache, FAISS-Index und Services) → Rust statt JVM, feste Memory-Limits, Index-Größe in M3 messen; bei Bedarf Abtastrate senken oder ARC begrenzen.
 - **Quick Sync unter TrueNAS** funktioniert nicht immer auf Anhieb im Container (Gerät, Gruppenrechte, Treiber nach Updates) → früher Test in M2; Software-Dekodierung als Rückfallebene.
 - **Zwei Sprachen** (Rust und Python) bedeuten zwei Toolchains → gemeinsame JSON-Schemas mit Code-Erzeugung; Python bleibt auf den Hash-Service beschränkt.
+- **Mac-App braucht eine angemeldete Sitzung** (nach Stromausfall: automatische Anmeldung, nicht mit FileVault) → in `deploy/macos/README.md` dokumentiert.
+- **macOS-Build bisher ungeprüft** (App, Bundle, Anleitung) → Prüfung auf dem Mac Mini in #286.
 - **Lizenzen:** PDQ/vPDQ unter eigener Lizenz im ThreatExchange-Repo; x265 ist GPL → vor Weitergabe der Images prüfen. Das Mac-Bundle enthält deshalb nur LGPL-ffmpeg (ohne x265) mit dav1d/opus (BSD) und SVT-AV1-Essential (BSD-3-Clause-Clear + Patentlizenz); Lizenztexte liegen im Bundle (11.2).
 
 ## 14. Umsetzungsplan
