@@ -91,6 +91,7 @@ fn args() -> RuntimeArgs {
     RuntimeArgs {
         storage_root: None,
         heartbeat_interval_s: 1,
+        exit_with_parent: false,
     }
 }
 

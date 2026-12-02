@@ -18,6 +18,7 @@ Heartbeat und Pause/Resume-Consumer starten. Beim Beenden geht ein letzter Heart
 | `VP_STORAGE_ROOT` | Wurzel der Medienablage | – |
 | `VP_INSTANCE` | Host-Teil des Instanznamens `<service>@<host>` | `HOSTNAME`, `/etc/hostname` |
 | `VP_HEARTBEAT_INTERVAL_S` | Heartbeat-Abstand | `10` |
+| `VP_EXIT_WITH_PARENT` | Bei `1`/`true`: geordneter Shutdown (wie SIGTERM), sobald der Elternprozess endet (Mac-App, Design-Doc 11.2). Prüfung der Eltern-PID jede Sekunde; der Elternprozess muss den Dienst direkt (oder per `exec`) starten. Start mit PPID 1 → sofortiger Shutdown. Ungültige Werte brechen den Start ab | aus |
 
 **Heartbeat:** Status-Priorität `stopping` > `starting` > `paused` > `degraded` > `running`.
 `status_detail` nur bei `degraded` (`Runtime::health().set_degraded(Some(grund))`),

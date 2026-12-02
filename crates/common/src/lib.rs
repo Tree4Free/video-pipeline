@@ -11,6 +11,7 @@
 //! - `telemetry`: `tracing`-Initialisierung
 //! - `runtime`: gemeinsamer Start der Services (CLI/Env, NATS, Streams, Signale, Shutdown)
 //! - `heartbeat`: Heartbeat-Zustand und `build_heartbeat`
+//! - `parent`: optional Überwachung des Elternprozesses (`VP_EXIT_WITH_PARENT`)
 //! - `pause`: Pause/Resume per Command, `PauseGate`
 
 pub mod config;
@@ -19,6 +20,7 @@ pub mod heartbeat;
 pub mod message;
 pub mod naming;
 pub mod nats;
+pub mod parent;
 pub mod paths;
 pub mod pause;
 pub mod probe;

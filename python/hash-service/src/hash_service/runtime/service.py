@@ -25,6 +25,7 @@ from hash_service.runtime.heartbeat import (
     send_heartbeat,
 )
 from hash_service.runtime.logging import init_logging
+from hash_service.runtime.parent import exit_with_parent_from_env, watch_parent
 from hash_service.runtime.paths import StorageRoot
 from hash_service.runtime.pause import run_pause_listeners
 from hash_service.runtime.publish import Publisher
@@ -66,6 +67,8 @@ class ServiceRuntime:
     ) -> ServiceRuntime:
         env = os.environ if env is None else env
         init_logging(service)
+        # Validate before any network I/O: a typo must fail fast.
+        exit_with_parent = exit_with_parent_from_env(env)
         settings = NatsSettings.from_env(service, env)
         timeout = float(env.get("VP_NATS_CONNECT_TIMEOUT_S") or DEFAULT_CONNECT_TIMEOUT_S)
         # Der Client versucht den ersten Verbindungsaufbau endlos; für den Start begrenzen.
@@ -116,6 +119,14 @@ class ServiceRuntime:
                     name="pause",
                 ),
             ]
+            if exit_with_parent:
+                # The initial parent PID is read here, synchronously, before the task runs.
+                rt.tasks.append(
+                    asyncio.create_task(
+                        watch_parent(rt.stop, initial=os.getppid()), name="parent-watch"
+                    )
+                )
+                logger.info("watching parent process (VP_EXIT_WITH_PARENT)")
         except BaseException:
             await nc.close()
             raise
