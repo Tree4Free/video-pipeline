@@ -2,7 +2,8 @@ import Foundation
 import SwiftUI
 import VideoPipelineCore
 
-/// Holds the current settings for the UI and hands out child environments. No views here (see `SettingsView`).
+/// Holds the current settings for the UI and provides start blockers. No views here (see `SettingsView`).
+/// Children are launched by `SupervisorModel` through `launchSpec`.
 @MainActor
 final class SettingsModel: ObservableObject {
     @Published private(set) var settings: AppSettings
@@ -43,23 +44,6 @@ final class SettingsModel: ObservableObject {
     func removePassword(for role: ServiceRole) throws {
         try secrets.deletePassword(for: role)
         refresh()
-    }
-
-    /// Environment for a child process. Reads the password from the Keychain only now, at start time.
-    func environment(for role: ServiceRole) throws -> [String: String] {
-        let password = try secrets.password(for: role)
-        let bin = BundleLayout.binDirectory(appBundlePath: Bundle.main.bundlePath)
-        let tools = ResolvedTools.resolve(
-            overrides: settings.toolOverrides,
-            bundleBinDirectory: files.directoryExists(bin) ? bin : nil
-        )
-        return ChildEnvironment.make(
-            role: role,
-            settings: settings,
-            password: password,
-            tools: tools,
-            base: ProcessInfo.processInfo.environment
-        )
     }
 
     /// The subset of `validationIssues` that blocks starting one service (used by the supervisor, #279).
