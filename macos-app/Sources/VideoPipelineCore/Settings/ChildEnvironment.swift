@@ -3,6 +3,8 @@ import Foundation
 /// Location of the bundled tools inside the `.app` (design doc 11.2, produced by #280/#281).
 public enum BundleLayout {
     public static let binRelativePath = "Contents/Resources/bin"
+    /// Root of the embedded Python runtime (python-build-standalone, #281).
+    public static let pythonRelativePath = "Contents/Resources/python"
     public static let vpEncoderName = "vp-encoder"
     public static let ffmpegName = "ffmpeg"
     public static let ffprobeName = "ffprobe"
@@ -14,6 +16,16 @@ public enum BundleLayout {
             base.removeLast()
         }
         return base + "/" + binRelativePath
+    }
+
+    /// The embedded interpreter. The console script `bin/vp-hash-service` is deliberately not used
+    /// (see `LaunchCommand.hasher`).
+    public static func pythonExecutable(appBundlePath: String) -> String {
+        var base = appBundlePath
+        while base.count > 1 && base.hasSuffix("/") {
+            base.removeLast()
+        }
+        return base + "/" + pythonRelativePath + "/bin/python3"
     }
 }
 
@@ -88,7 +100,7 @@ public struct ResolvedTools: Equatable, Sendable {
 /// | `VP_EXIT_WITH_PARENT` | all | no | added by the supervisor (#279) |
 ///
 /// In addition `RUST_LOG` is set for the encoder (log level) and `PATH` for both (bundled `ffmpeg`/`ffprobe`
-/// are found by name by the hasher; no Homebrew paths).
+/// are found by name by the hasher, which has no `VP_FFMPEG` variable; no Homebrew paths).
 public enum ChildEnvironment {
     /// Every `VP_*` variable the app knows about, set or deliberately not set (see the table above).
     /// `EnvInventoryTests` checks that all variables read by the services are listed here.

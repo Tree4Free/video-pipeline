@@ -9,6 +9,8 @@ Design-Doc 5.3/5.4. Ein Image, zwei Rollen:
 cd python/hash-service && pip install -e '.[dev]' && pytest
 ```
 
+Die Mac-App (`macos-app/`, #281) bündelt den Worker mit eingebettetem Python, aber ohne `vpdq` und `faiss-cpu` (nur `pdqhash`; Referenzwerkzeug und Matcher laufen nicht auf dem Mac).
+
 ## Hashing (`hash_service.hashing`)
 
 `compute_frame_hashes(path, config, hwaccel)` dekodiert per `ffmpeg` (QSV, VideoToolbox oder Software, `auto` wählt nach Plattform), wählt Frames exakt wie `vpdq` aus, hasht sie mit `pdqhash` und wendet Qualitätsfilter und Ausdünnung an. Scheitert die Hardware-Dekodierung, fällt es mit Warnung auf Software zurück. Der Datentyp `FrameHash` liegt in `hash_service.types`.
