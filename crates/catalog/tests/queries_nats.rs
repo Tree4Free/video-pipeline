@@ -42,10 +42,10 @@ async fn request(
     panic!("no reply for {subject}");
 }
 
-fn seed() -> (tempfile::TempDir, Readers) {
+async fn seed() -> (tempfile::TempDir, Readers) {
     let dir = tempfile::tempdir().unwrap();
     let (w, r) = db::open(dir.path().join("catalog.db"), 2).unwrap();
-    w.call_blocking(|c| {
+    w.call(|c| {
         videos::insert(
             c,
             &NewVideo {
@@ -61,6 +61,7 @@ fn seed() -> (tempfile::TempDir, Readers) {
         .map(|_| ())?;
         Ok(())
     })
+    .await
     .unwrap();
     (dir, r)
 }
@@ -71,7 +72,7 @@ async fn request_reply_roundtrip() {
         return;
     };
     let c = client(&server).await;
-    let (_d, readers) = seed();
+    let (_d, readers) = seed().await;
     let token = CancellationToken::new();
     start(&c, &readers, &token);
     let m = request(&c, "vp.catalog.video.get", json!({ "video_id": VID })).await;
@@ -92,7 +93,7 @@ async fn error_headers_over_nats() {
         return;
     };
     let c = client(&server).await;
-    let (_d, readers) = seed();
+    let (_d, readers) = seed().await;
     let token = CancellationToken::new();
     start(&c, &readers, &token);
     let m = request(
@@ -123,7 +124,7 @@ async fn queue_group_single_answer() {
         return;
     };
     let c = client(&server).await;
-    let (_d, readers) = seed();
+    let (_d, readers) = seed().await;
     let token = CancellationToken::new();
     start(&c, &readers, &token);
     start(&c, &readers, &token);
@@ -155,7 +156,7 @@ async fn query_client_video_get_ok_and_not_found() {
         return;
     };
     let c = client(&server).await;
-    let (_d, readers) = seed();
+    let (_d, readers) = seed().await;
     let token = CancellationToken::new();
     start(&c, &readers, &token);
     // Der Responder abonniert asynchron: warten, bis jemand antwortet.
