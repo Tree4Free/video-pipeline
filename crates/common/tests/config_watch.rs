@@ -386,7 +386,8 @@ impl Drop for Proxy {
 /// whether the final change is a put (13) or a delete.
 async fn client_only_disconnect(last_is_delete: bool) {
     let Some(server) = start_server() else { return };
-    let writer = jetstream::new(async_nats::connect(&server.url).await.unwrap());
+    let opts = async_nats::ConnectOptions::new().retry_on_initial_connect();
+    let writer = jetstream::new(opts.connect(&server.url).await.unwrap());
     let store = bucket(&writer).await;
     let proxy = Proxy::start(server.url.clone()).await;
     let opts = async_nats::ConnectOptions::new().retry_on_initial_connect();
