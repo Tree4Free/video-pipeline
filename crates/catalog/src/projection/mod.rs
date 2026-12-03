@@ -104,7 +104,7 @@ pub fn apply_described(
         .and_then(Value::as_str)
         .map(str::to_owned);
     let before = match &ulid {
-        Some(u) => videos::get_by_correlation(tx, u)?.map(|v| v.status),
+        Some(u) => videos::get_by_correlation(tx, u)?.map(|v| (v.status, v.encode_status)),
         None => None,
     };
     let outcome = apply(tx, env, naming)?;
@@ -115,7 +115,9 @@ pub fn apply_described(
         Some(u) => videos::get_by_correlation(tx, u)?.map(|v| VideoShort {
             id: v.id,
             status: v.status.as_str().to_owned(),
-            status_changed: before != Some(v.status),
+            status_changed: before.map(|b| b.0) != Some(v.status),
+            encode_status: v.encode_status.as_str().to_owned(),
+            encode_status_changed: before.map(|b| b.1) != Some(v.encode_status),
         }),
         None => None,
     };

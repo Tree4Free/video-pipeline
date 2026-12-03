@@ -5,7 +5,7 @@ use chrono::{Duration, SecondsFormat, Utc};
 use support::*;
 use ulid::Ulid;
 use vp_catalog::db::events::{self, EventRecord};
-use vp_catalog::db::videos::{self, EncodeInfo, MediaInfo, NewVideo, VideoStatus};
+use vp_catalog::db::videos::{self, EncodeInfo, EncodeStatus, MediaInfo, NewVideo, VideoStatus};
 
 fn ago(d: Duration) -> String {
     (Utc::now() - d).to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -195,4 +195,58 @@ async fn dashboard_bad_window_and_auth() {
     check(&api, "getDashboard", &r, StatusCode::BAD_REQUEST);
     let r = get(&app.router, "/api/v1/dashboard", None).await;
     check(&api, "getDashboard", &r, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn dashboard_lists_encode_queues_apart_from_the_sort_queue() {
+    let (app, c) = seeded().await;
+    app.writer
+        .call(|conn| {
+            videos::set_encode_status(
+                conn,
+                1,
+                EncodeStatus::Queued,
+                None,
+                "2026-02-01T00:00:00.000Z",
+                None,
+            )?;
+            videos::set_encode_status(
+                conn,
+                2,
+                EncodeStatus::Queued,
+                None,
+                "2026-02-02T00:00:00.000Z",
+                None,
+            )?;
+            videos::set_encode_status(
+                conn,
+                3,
+                EncodeStatus::Encoding,
+                None,
+                "2026-02-03T00:00:00.000Z",
+                None,
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let r = get(&app.router, "/api/v1/dashboard", Some(&c)).await;
+    let b = check(&OpenApi::load(), "getDashboard", &r, StatusCode::OK);
+    assert_eq!(
+        b["encode_queues"],
+        serde_json::json!([
+            {"encode_status": "ENCODING", "count": 1, "oldest_since": "2026-02-03T00:00:00.000Z"},
+            {"encode_status": "QUEUED", "count": 2, "oldest_since": "2026-02-01T00:00:00.000Z"},
+        ])
+    );
+    // The video status queue is untouched by the encode status.
+    assert_eq!(b["queues"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn dashboard_encode_queues_empty_by_default() {
+    let (app, c) = seeded().await;
+    let r = get(&app.router, "/api/v1/dashboard", Some(&c)).await;
+    let b = check(&OpenApi::load(), "getDashboard", &r, StatusCode::OK);
+    assert_eq!(b["encode_queues"], serde_json::json!([]));
 }

@@ -9,6 +9,7 @@ pub mod auth;
 pub mod commands;
 pub mod dashboard;
 pub mod duplicates;
+pub mod encode;
 pub mod error;
 pub mod events;
 pub mod health;
@@ -74,6 +75,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .merge(events::routes())
         .merge(actions::routes())
         .merge(videos::routes())
+        .merge(encode::routes())
         .merge(dashboard::routes())
         .merge(duplicates::routes())
         .merge(rejects::routes())
