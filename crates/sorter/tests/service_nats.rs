@@ -11,8 +11,8 @@ use std::time::Duration;
 use futures::StreamExt;
 use serde_json::{Value, json};
 use vp_common::generated::{
-    CatalogArtistsListResponseV1, DuplicateResolveV1, RejectTrashV1, TrashPurgeV1, TrashRestoreV1,
-    VerifyCompletedV1,
+    CatalogArtistsListResponseV1, DuplicateResolveV1, RejectTrashV1, SortRequestedV1, TrashPurgeV1,
+    TrashRestoreV1, VerifyCompletedV1,
 };
 use vp_common::nats::{EventContext, Publisher, Source, StreamSetup, ensure_streams};
 
@@ -158,6 +158,81 @@ async fn verify_completed_places_file_trashes_original_and_emits_events() {
             .is_file(),
         "Original nicht im Papierkorb"
     );
+}
+
+#[tokio::test]
+async fn sort_requested_places_file_from_work_and_reports_sha256() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let id = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join(format!("work/{id}/original.mkv"));
+    std::fs::create_dir_all(work.parent().unwrap()).unwrap();
+    std::fs::write(&work, "original").unwrap();
+
+    let client = async_nats::connect(server.url()).await.unwrap();
+    let js = async_nats::jetstream::new(client.clone());
+    ensure_streams(&js, StreamSetup::CreateOrUpdate)
+        .await
+        .unwrap();
+    let mut list = client.subscribe("vp.catalog.artists.list").await.unwrap();
+    let responder = client.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = list.next().await {
+            let resp: CatalogArtistsListResponseV1 = serde_json::from_value(json!({
+                "artists": [{ "id": 1, "name": "Lena Muster", "aliases": [],
+                              "match_key": "lena muster", "source": "import" }],
+                "generated_at": "2026-12-01T10:00:00Z"
+            }))
+            .unwrap();
+            if let Some(reply) = msg.reply {
+                responder
+                    .publish(reply, serde_json::to_vec(&resp).unwrap().into())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    let mut sub = client.subscribe("vp.>").await.unwrap();
+    client.flush().await.unwrap();
+
+    let child = spawn(&server.url(), dir.path());
+    let example: Value = serde_json::from_str(include_str!(
+        "../../../schemas/examples/sort.requested.v1.json"
+    ))
+    .unwrap();
+    let mut data = example["data"].clone();
+    data["video_id"] = id.into();
+    data["path"] = format!("work/{id}/original.mkv").into();
+    data["original_name"] = "Lena Muster - Sommerlied.mkv".into();
+    let obj = data.as_object_mut().unwrap();
+    obj.remove("inbox_relpath");
+    obj.remove("replaces_video_id");
+    obj.remove("sha256");
+    let request: SortRequestedV1 = serde_json::from_value(data).unwrap();
+    let publisher = Publisher::new(client.clone(), Source::new("analyzer", "e2e").unwrap());
+    publisher
+        .publish(&request, &EventContext::for_video(&request.video_id))
+        .await
+        .unwrap();
+
+    let done = next_of(&mut sub, "sort.completed").await;
+    stop(child);
+    assert_eq!(done["path"], "library/jkl/Lena Muster/Sommerlied.mkv");
+    assert_eq!(done["remuxed"], false);
+    // SHA-256 of "original"
+    assert_eq!(
+        done["sha256"],
+        "0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5"
+    );
+    assert!(
+        dir.path()
+            .join("library/jkl/Lena Muster/Sommerlied.mkv")
+            .is_file()
+    );
+    assert!(!work.exists());
+    assert!(!dir.path().join("trash").exists());
 }
 
 /// Wartet auf das erste Event vom Typ `ty` und liefert dessen `data`.

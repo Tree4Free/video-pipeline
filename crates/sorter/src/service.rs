@@ -1,5 +1,5 @@
-//! Laufzeit des Sorters: Künstlerliste laden und aktuell halten, `vp.verify.completed` ablegen
-//! (Design-Doc 4.3, 7.2–7.4).
+//! Laufzeit des Sorters: Künstlerliste laden und aktuell halten, `vp.sort.requested` (ab v0.7)
+//! und `vp.verify.completed` (bis v0.6) ablegen (Design-Doc 4.3, 7.2–7.4).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,8 +9,8 @@ use vp_common::generated::{
     ArtistAddedV1, ArtistAliasAddedV1, ArtistAliasRemovedV1, ArtistImportV1, ArtistMergedV1,
     ArtistPrerunV1, ArtistRemovedV1, ArtistRenamedV1, ArtistSource, CatalogVideoGetRequestV1,
     DuplicateResolveV1, Envelope, JobRetryV1, JobStage, LibraryMovedV1Reason, RejectTrashV1,
-    SortAssignV1, SorterConfig as GeneratedConfig, TrashPurgeV1, TrashRestoreV1, Ulid,
-    VerifyCompletedV1,
+    SortAssignV1, SortRequestedV1, SorterConfig as GeneratedConfig, TrashPurgeV1, TrashRestoreV1,
+    Ulid, VerifyCompletedV1, VideoId,
 };
 use vp_common::message::Message;
 use vp_common::nats::{
@@ -24,8 +24,8 @@ use vp_common::runtime::{HealthHandle, Runtime};
 use crate::artists_cache::{ArtistCache, ArtistEvent};
 use crate::emit::NatsSortEmitter;
 use crate::library::{
-    EmitError, LibraryEnv, LibraryError, PlaceInput, ReplacedFile, SortEmitter, SortEnvelope,
-    SortEvent, assign, move_artist, place, retry, unorganized,
+    EmitError, LibraryEnv, LibraryError, PlaceInput, PlaceSource, ReplacedFile, SortEmitter,
+    SortEnvelope, SortEvent, assign, move_artist, place, retry, unorganized,
 };
 use crate::naming::{SorterConfig, fold};
 use crate::prerun::{self, ScannedFile};
@@ -66,10 +66,10 @@ impl<E: SortEmitter> SortEmitter for CachingEmitter<'_, E> {
 /// Bestandsdatei, die ein Ergebnis ersetzt (`replaces_video_id`), über `vp.catalog.video.get`.
 /// Unbekanntes Video oder fehlender Pfad: nichts zu ersetzen.
 async fn replaced_file<Q: QueryClient>(
-    verify: &VerifyCompletedV1,
+    replaces: Option<&VideoId>,
     queries: &Q,
 ) -> Result<Option<ReplacedFile>, HandlerError> {
-    let Some(old) = &verify.replaces_video_id else {
+    let Some(old) = replaces else {
         return Ok(None);
     };
     let id = old.0.to_string();
@@ -98,18 +98,19 @@ async fn replaced_file<Q: QueryClient>(
     }
 }
 
-/// Behandelt ein `vp.verify.completed`. Freie Funktion, damit sie ohne NATS testbar ist.
-pub async fn handle_verify<Q: QueryClient, E: SortEmitter>(
+/// Places `source` (shared by `sort.requested`, `verify.completed` and retries) and maps
+/// library errors to handler errors.
+async fn place_source<Q: QueryClient, E: SortEmitter>(
     envelope: &Envelope,
-    verify: VerifyCompletedV1,
+    source: PlaceSource,
     queries: &Q,
     emitter: &E,
     storage: &StorageRoot,
     config: &GeneratedConfig,
     cache: &ArtistCache,
 ) -> Result<(), HandlerError> {
-    let video_id = verify.video_id.0.to_string();
-    let replaced = replaced_file(&verify, queries).await?;
+    let video_id = source.video_id().0.to_string();
+    let replaced = replaced_file(source.replaces_video_id(), queries).await?;
     let env = LibraryEnv {
         storage: storage.clone(),
         config: Arc::new(SorterConfig::from(config)),
@@ -117,7 +118,7 @@ pub async fn handle_verify<Q: QueryClient, E: SortEmitter>(
     };
     let input = PlaceInput {
         event_id: envelope.id.clone(),
-        verify,
+        source,
         replaced,
     };
     let emitter = CachingEmitter {
@@ -140,7 +141,42 @@ pub async fn handle_verify<Q: QueryClient, E: SortEmitter>(
     }
 }
 
-/// Auto-Leeren nach so vielen Tagen; `None` (Default) = aus.
+/// Handles a `vp.sort.requested` (from v0.7): places the file from `work/<id>/` as it is.
+/// Free function so it is testable without NATS.
+pub async fn handle_sort_request<Q: QueryClient, E: SortEmitter>(
+    envelope: &Envelope,
+    request: SortRequestedV1,
+    queries: &Q,
+    emitter: &E,
+    storage: &StorageRoot,
+    config: &GeneratedConfig,
+    cache: &ArtistCache,
+) -> Result<(), HandlerError> {
+    let source = PlaceSource::Request(Box::new(request));
+    place_source(envelope, source, queries, emitter, storage, config, cache).await
+}
+
+/// Handles a `vp.verify.completed`. Free function so it is testable without NATS.
+///
+/// With `source_sha256` the event belongs to the v0.7 re-encode flow (7.6), which #329 handles;
+/// until then it is only acknowledged and no file is touched.
+pub async fn handle_verify<Q: QueryClient, E: SortEmitter>(
+    envelope: &Envelope,
+    verify: VerifyCompletedV1,
+    queries: &Q,
+    emitter: &E,
+    storage: &StorageRoot,
+    config: &GeneratedConfig,
+    cache: &ArtistCache,
+) -> Result<(), HandlerError> {
+    if verify.source_sha256.is_some() {
+        tracing::info!(video_id = %verify.video_id.0.as_str(), "verify.completed of a re-encode; handled by #329");
+        return Ok(());
+    }
+    let source = PlaceSource::Verified(Box::new(verify));
+    place_source(envelope, source, queries, emitter, storage, config, cache).await
+}
+
 fn auto_purge_days(cfg: &GeneratedConfig) -> Option<u64> {
     cfg.trash
         .as_ref()
@@ -174,8 +210,8 @@ pub async fn handle_retry<Q: QueryClient, E: SortEmitter>(
     }
     let video_id = cmd.video_id.0.to_string();
     match retry::prepare_retry(&envelope.id, &cmd.video_id, storage) {
-        Ok(retry::RetryPrepared::Place(verify)) => {
-            handle_verify(envelope, *verify, queries, emitter, storage, config, cache).await
+        Ok(retry::RetryPrepared::Place(source)) => {
+            place_source(envelope, *source, queries, emitter, storage, config, cache).await
         }
         Ok(retry::RetryPrepared::Ignored(reason)) => {
             tracing::warn!(%video_id, ?reason, "sort retry ignored: nothing to retry");
@@ -599,6 +635,12 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     )
     .await?;
 
+    let sort_request_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("sorter", SortRequestedV1::SUBJECT),
+    )
+    .await?;
+
     let assign_consumer = get_or_create_consumer(
         &runtime.js,
         &ConsumerSpec::durable("sorter", SortAssignV1::SUBJECT),
@@ -852,6 +894,32 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     let gate = runtime.pause_gate();
     let sd = shutdown.clone();
     let consume = run_consumer_gated(verify_consumer, &store, handler, sd, 1, gate);
+    let sort_request_store = MemoryProcessedStore::default();
+    let sort_request_handler = |incoming: Incoming<SortRequestedV1>, _d| {
+        let (cfg, cache) = (cfg_watch.current().value, cache.clone());
+        let (queries, emitter, storage, serial) = (&queries, &emitter, &storage, &serial);
+        async move {
+            let _guard = serial.lock().await;
+            handle_sort_request(
+                &incoming.envelope,
+                incoming.payload,
+                queries,
+                emitter,
+                storage,
+                &cfg,
+                &cache,
+            )
+            .await
+        }
+    };
+    let consume_sort_request = run_consumer_gated(
+        sort_request_consumer,
+        &sort_request_store,
+        sort_request_handler,
+        shutdown.clone(),
+        1,
+        runtime.pause_gate(),
+    );
     let assign_store = MemoryProcessedStore::default();
     let assign_handler = |incoming: Incoming<SortAssignV1>, _d| {
         let (cfg, cache) = (cfg_watch.current().value, cache.clone());
@@ -1011,6 +1079,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
 
     let (
         res,
+        res_sort_request,
         res_assign,
         res_resolve,
         res_reject_trash,
@@ -1022,6 +1091,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         shut,
     ) = tokio::join!(
         consume,
+        consume_sort_request,
         consume_assign,
         consume_resolve,
         consume_reject_trash,
@@ -1034,6 +1104,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     );
     for (name, res) in [
         ("verify.completed", res),
+        ("sort.requested", res_sort_request),
         ("sort.assign", res_assign),
         ("duplicate.resolve", res_resolve),
         ("reject.trash", res_reject_trash),
@@ -1266,6 +1337,124 @@ mod tests {
             assert!(fx.exists("library/jkl/Lena Muster/Lied.mp4"));
             assert_eq!(types(&em), ["sort.completed", "trash.added"]);
         }
+    }
+
+    fn request_event(name: &str, replaces: bool) -> (Envelope, SortRequestedV1) {
+        let example: Value = serde_json::from_str(include_str!(
+            "../../../schemas/examples/sort.requested.v1.json"
+        ))
+        .unwrap();
+        let mut data = example["data"].clone();
+        data["original_name"] = name.into();
+        data.as_object_mut().unwrap().remove("inbox_relpath");
+        if !replaces {
+            data.as_object_mut().unwrap().remove("replaces_video_id");
+        }
+        let request: SortRequestedV1 = serde_json::from_value(data).unwrap();
+        let env = build_envelope(
+            &request,
+            &Source::new("analyzer", "test").unwrap(),
+            &EventContext::for_video(&request.video_id),
+        )
+        .unwrap();
+        (env, request)
+    }
+
+    async fn handle_request<Q: QueryClient>(
+        fx: &Fx,
+        ev: &(Envelope, SortRequestedV1),
+        q: &Q,
+        em: &MemoryEmitter,
+    ) -> Result<(), HandlerError> {
+        handle_sort_request(&ev.0, ev.1.clone(), q, em, &fx.storage, &fx.cfg, &fx.cache).await
+    }
+
+    #[tokio::test]
+    async fn sort_request_places_from_work_without_replaced_video() {
+        let fx = fixture();
+        let (em, q) = (MemoryEmitter::new(), MockQueryClient::new());
+        handle_request(
+            &fx,
+            &request_event("Lena Muster - Lied.mkv", false),
+            &q,
+            &em,
+        )
+        .await
+        .unwrap();
+        assert!(fx.exists("library/jkl/Lena Muster/Lied.mkv"));
+        assert!(!fx.exists(&format!("work/{VID}/original.mkv")));
+        assert_eq!(types(&em), ["sort.completed"]);
+    }
+
+    #[tokio::test]
+    async fn sort_request_looks_up_and_trashes_replaced_video() {
+        let fx = fixture();
+        fx.put("library/x/Alt/Alt.mp4", "old");
+        let (em, q) = (
+            MemoryEmitter::new(),
+            old_video(Some("library/x/Alt/Alt.mp4")),
+        );
+        handle_request(&fx, &request_event("Lena Muster - Lied.mkv", true), &q, &em)
+            .await
+            .unwrap();
+        assert_eq!(types(&em), ["sort.completed", "trash.added"]);
+        assert!(fx.exists(&format!("trash/{OLD}/replaced/Alt.mp4")));
+    }
+
+    #[tokio::test]
+    async fn sort_request_catalog_timeout_retries_and_moves_nothing() {
+        let fx = fixture();
+        let em = MemoryEmitter::new();
+        let q = MockQueryClient::new().with_error(
+            "vp.catalog.video.get",
+            QueryError::Timeout {
+                subject: "vp.catalog.video.get".into(),
+            },
+        );
+        let err = handle_request(&fx, &request_event("Lena Muster - Lied.mkv", true), &q, &em)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HandlerError::Retry(_)), "{err:?}");
+        assert!(fx.exists(&format!("work/{VID}/original.mkv")));
+        assert!(!fx.exists("library/jkl/Lena Muster/Lied.mkv"));
+        assert!(em.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sort_request_conflicting_event_is_permanent() {
+        let fx = fixture();
+        let (em, q) = (MemoryEmitter::new(), MockQueryClient::new());
+        handle_request(
+            &fx,
+            &request_event("Lena Muster - Lied.mkv", false),
+            &q,
+            &em,
+        )
+        .await
+        .unwrap();
+        let err = handle_request(
+            &fx,
+            &request_event("Lena Muster - Lied.mkv", false),
+            &q,
+            &em,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, HandlerError::Permanent(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn verify_with_source_sha256_is_acknowledged_without_moving_files() {
+        let fx = fixture();
+        let (em, q) = (MemoryEmitter::new(), MockQueryClient::new());
+        let (env, mut verify) = verify_event("Lena Muster - Lied.mkv", false);
+        verify.source_sha256 = Some("a".repeat(64).as_str().try_into().unwrap());
+        handle_verify(&env, verify, &q, &em, &fx.storage, &fx.cfg, &fx.cache)
+            .await
+            .unwrap();
+        assert!(fx.exists(&format!("staging/{VID}/out.mp4")));
+        assert!(!fx.exists("library/jkl/Lena Muster/Lied.mp4"));
+        assert!(em.sent().is_empty());
     }
 
     #[tokio::test]

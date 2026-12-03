@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use vp_common::generated::{LibraryMovedV1Reason, SortRule, VerifyCompletedV1};
+use vp_common::generated::{LibraryMovedV1Reason, SortRequestedV1, SortRule, VerifyCompletedV1};
 
 /// Dateiname des Markers im Staging-Ordner.
 pub const MARKER_FILE: &str = "sort.json";
@@ -137,20 +137,31 @@ pub struct MovePlan {
     pub emitted: usize,
 }
 
+/// Größe und Änderungszeit der abgelegten Bibliotheksdatei.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacedFile {
+    pub size_bytes: u64,
+    /// Änderungszeit in Nanosekunden seit der Unix-Epoche (`rename` erhält sie).
+    pub mtime_unix_ns: i64,
+}
+
 /// Inhalt von `staging/<id>/sort.json`.
 ///
 /// Die Marker sind zugleich der Index der Videos in `_Unsortiert` (siehe
 /// [`super::unorganized`]); das Aufräumen von `staging/` darf sie deshalb nicht löschen.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SortMarker {
-    /// Event-ID des auslösenden `verify.completed`.
+    /// Event-ID des auslösenden `vp.sort.requested` (ab v0.7) bzw. `verify.completed` (bis v0.6,
+    /// auch bei einem Retry die Command-ID).
     pub source_event_id: String,
     pub video_id: String,
     pub stage: Stage,
     /// Anzahl bereits gesendeter Events (in der Reihenfolge von `SortMarker::events`).
     pub emitted: usize,
-    /// Logischer Pfad der Staging-Datei.
-    pub staging_path: String,
+    /// Logischer Pfad der Datei, die abgelegt wird: `work/<id>/…` ab v0.7, `staging/<id>/…`
+    /// bis v0.6 (dort hieß das Feld `staging_path`).
+    #[serde(alias = "staging_path")]
+    pub source_path: String,
     /// Logischer Zielpfad in der Bibliothek.
     pub target: String,
     pub result: SortResult,
@@ -169,6 +180,17 @@ pub struct SortMarker {
     /// Sort-Reject ohne erneutes Event wiederholen (#212). Ältere Marker: `None`.
     #[serde(default)]
     pub verify: Option<VerifyCompletedV1>,
+    /// Payload des auslösenden `vp.sort.requested` (ab v0.7); damit lässt sich ein Sort-Reject
+    /// wiederholen (#212). Bei Markern aus `verify.completed`: `None`.
+    #[serde(default)]
+    pub request: Option<SortRequestedV1>,
+    /// SHA-256 der abgelegten Datei (ab v0.7; Quelle für `source_sha256` des Re-Encodes, 7.6).
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// Größe und Änderungszeit der abgelegten Datei direkt nach dem `rename` (ab v0.7). Damit
+    /// prüft das Einsetzen einer kodierten Fassung, ob die Datei unverändert ist (7.6, #329).
+    #[serde(default)]
+    pub placed: Option<PlacedFile>,
     /// Manuelle Zuordnung, falls eine begonnen wurde.
     #[serde(default)]
     pub assign: Option<AssignPlan>,
@@ -211,7 +233,7 @@ mod tests {
             video_id: "01JD7W3K5Q8Z9X2M4N6P8R0T2W".into(),
             stage: Stage::Placed,
             emitted: 1,
-            staging_path: "staging/x/out.mp4".into(),
+            source_path: "staging/x/out.mp4".into(),
             target: "library/jkl/Lena/Lied.mp4".into(),
             result: SortResult::Sorted {
                 artist: "Lena".into(),
@@ -227,6 +249,9 @@ mod tests {
             original_name: Some("Lena - Lied.mkv".into()),
             inbox_relpath: None,
             verify: None,
+            request: None,
+            sha256: None,
+            placed: None,
             assign: None,
             moves: Vec::new(),
         }
@@ -250,6 +275,9 @@ mod tests {
             "original_name",
             "inbox_relpath",
             "verify",
+            "request",
+            "sha256",
+            "placed",
             "assign",
             "moves",
         ] {
@@ -261,6 +289,17 @@ mod tests {
             (m.original_name, m.inbox_relpath, m.assign),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn old_marker_with_staging_path_still_loads() {
+        let mut v = serde_json::to_value(sample()).unwrap();
+        let o = v.as_object_mut().unwrap();
+        let path = o.remove("source_path").unwrap();
+        o.insert("staging_path".into(), path);
+        let m: SortMarker = serde_json::from_value(v).unwrap();
+        assert_eq!(m.source_path, "staging/x/out.mp4");
+        assert_eq!((m.request, m.sha256, m.placed), (None, None, None));
     }
 
     #[test]
