@@ -57,6 +57,7 @@ class ServiceRuntime:
     stop: asyncio.Event
     started_at: datetime
     interval_s: float
+    status_mirror: StatusMirror | None = None
     tasks: list[asyncio.Task[None]] = field(default_factory=list)
     _reported: set[asyncio.Task[None]] = field(default_factory=set, repr=False)
     _bg: set[asyncio.Task[None]] = field(default_factory=set, repr=False)
@@ -101,6 +102,7 @@ class ServiceRuntime:
                 stop=asyncio.Event(),
                 started_at=datetime.now(UTC),
                 interval_s=heartbeat_interval_s or heartbeat_interval_from_env(env),
+                status_mirror=status_mirror,
             )
             if install_signal_handlers:
                 loop = asyncio.get_running_loop()
@@ -188,7 +190,10 @@ class ServiceRuntime:
             logger.warning("last heartbeat failed", extra={"error": repr(exc)})
 
     async def run_until_stopped(self) -> None:
-        """Wartet auf `stop`, sendet den letzten Heartbeat (`stopping`) und schließt sauber."""
+        """Wartet auf `stop`, sendet den letzten Heartbeat (`stopping`) und schließt sauber.
+
+        Danach werden noch eingereihte Zeilen der Status-Pipe nachgeschrieben (begrenzte Frist).
+        """
         await self.stop.wait()
         logger.info("stopping")
         self.state.set_stopping()
@@ -199,7 +204,12 @@ class ServiceRuntime:
         await send_heartbeat(
             self.publisher, self.service, self.version, self.started_at, self.interval_s, self.state
         )
-        with contextlib.suppress(Exception):
-            # `drain()` hängt mit offenen Pull-Subscriptions; der Heartbeat ist bereits geflusht.
-            await self.nc.close()
+        try:
+            with contextlib.suppress(Exception):
+                # `drain()` hängt mit offenen Pull-Subscriptions; Heartbeat ist bereits geflusht.
+                await self.nc.close()
+        finally:
+            if self.status_mirror is not None:
+                # Daemon-Writer: ohne `close` geht der `stopping`-Heartbeat verloren.
+                await asyncio.to_thread(self.status_mirror.close)
         logger.info("stopped")

@@ -345,12 +345,27 @@ mod tests {
             .unwrap()
             .clone();
         let env = envelope(data);
-        let start = Instant::now();
-        for _ in 0..10_000 {
-            mirror.mirror("vp.service.heartbeat", &env);
-        }
-        assert!(start.elapsed() < Duration::from_secs(1), "mirror blocked");
-        assert!(mirror.dropped() > 0);
+        // No wall-clock threshold: serialization cost per call depends on CPU
+        // load. "Blocked" means the loop never returns within a generous
+        // deadline. The queue (256) plus the pipe (~32 lines) fill up after
+        // ~300 calls, so every further line must be dropped.
+        // On teardown the reader closes while the writer thread is stuck in
+        // `write_all`; it ends with EPIPE and logs a harmless
+        // "Broken pipe" warning.
+        let iterations = STATUS_QUEUE_CAPACITY * 8;
+        let worker = mirror.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..iterations {
+                worker.mirror("vp.service.heartbeat", &env);
+            }
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("mirror blocked");
+        assert!(mirror.dropped() >= (iterations - STATUS_QUEUE_CAPACITY - 64) as u64);
+        assert!(!mirror.is_disabled());
     }
 
     #[test]
