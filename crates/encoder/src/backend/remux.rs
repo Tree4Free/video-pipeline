@@ -1,5 +1,5 @@
 //! `remux`: Video unverändert kopieren, Container-Regeln aus 6.5 anwenden.
-//! Wird auch bei `skip_if_already_efficient` verwendet.
+//! Nur für ein explizit konfiguriertes Remux-Profil (`tool: remux`).
 
 use super::{BackendBuild, BackendContext, EncoderBackend, ffmpeg_prelude, mismatch, path_arg};
 use crate::config::Backend;
