@@ -1,0 +1,2 @@
+# Written at image/app build time (#367), see hash_service.build_info
+src/hash_service/BUILD_COMMIT

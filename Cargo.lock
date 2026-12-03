@@ -3145,8 +3145,13 @@ dependencies = [
  "tokio-util",
  "tracing",
  "ulid",
+ "vp-build-info",
  "vp-common",
 ]
+
+[[package]]
+name = "vp-build-info"
+version = "0.1.0"
 
 [[package]]
 name = "vp-catalog"
@@ -3179,6 +3184,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ulid",
+ "vp-build-info",
  "vp-common",
  "vp-sorter",
 ]
@@ -3240,6 +3246,7 @@ dependencies = [
  "toml",
  "tracing",
  "ulid",
+ "vp-build-info",
  "vp-common",
 ]
 
@@ -3263,6 +3270,7 @@ dependencies = [
  "tracing",
  "ulid",
  "unicode-normalization",
+ "vp-build-info",
  "vp-common",
 ]
 

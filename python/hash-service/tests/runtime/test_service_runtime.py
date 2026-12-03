@@ -11,6 +11,7 @@ import nats
 import pytest
 from referencing import Registry, Resource
 
+from hash_service import build_info
 from hash_service.models import HashRequestedV1, ServicePauseV1, ServiceResumeV1
 from hash_service.runtime import (
     ConsumerSpec,
@@ -74,7 +75,8 @@ async def stop(rt: ServiceRuntime) -> None:
     await asyncio.wait_for(rt.run_until_stopped(), 10)
 
 
-async def test_heartbeat_after_start(nats_server):
+async def test_heartbeat_after_start(nats_server, monkeypatch):
+    monkeypatch.setattr(build_info, "commit", lambda: "0123456789ab")
     nc = await nats.connect(nats_server.url)
     hbs = Heartbeats(nc)
     await hbs.start()
@@ -92,6 +94,7 @@ async def test_heartbeat_after_start(nats_server):
         _validator("events/service.heartbeat.v1.schema.json").validate(hb["data"])
         assert hb["data"]["status"] == "running"
         assert hb["data"]["version"] == "9.9"
+        assert hb["data"]["commit"] == "0123456789ab"
     finally:
         await stop(rt)
         await nc.close()

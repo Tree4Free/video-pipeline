@@ -23,6 +23,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/hash_service"]
+# Git-ignored, written at build time (#367); must still end up in the wheel.
+artifacts = ["src/hash_service/BUILD_COMMIT"]
 
 [tool.ruff]
 line-length = 100

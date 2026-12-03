@@ -6,6 +6,10 @@
 #   docker run --rm hash-service worker     # vPDQ-Hash-Worker (n-fach)
 #   docker run --rm hash-service matcher    # FAISS-Matcher (genau einmal)
 #
+# Build-Arg `VP_GIT_COMMIT` (optional, Standard `unknown`): Commit des Builds, z. B.
+# `--build-arg VP_GIT_COMMIT=$(git rev-parse HEAD)`. Er steht im Heartbeat (`commit`) und im Label
+# org.opencontainers.image.revision (#367).
+#
 # FFmpeg aus Debian mit VAAPI/QSV; auf amd64 zusätzlich Intel-Media-Treiber und
 # oneVPL-Runtime für Quick Sync (Hardware-Dekodierung auf dem NAS, Test mit `vainfo`).
 # Läuft mit fester UID/GID (Standard 568 = TrueNAS-Benutzer `apps`).
@@ -30,6 +34,10 @@ RUN python -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
 WORKDIR /src
 COPY python/hash-service/ ./
+# Declared late so a new commit does not invalidate the layers above. `hash_service.build_info`
+# reads the file (the image has no `.git`); invalid values are ignored there (-> `unknown`).
+ARG VP_GIT_COMMIT=unknown
+RUN printf '%s' "${VP_GIT_COMMIT}" > src/hash_service/BUILD_COMMIT
 # Installiert das lokale Paket; Versionen der Abhängigkeiten legt pyproject.toml fest.
 # hadolint ignore=DL3013
 RUN pip install --no-compile ".[hashing]"
@@ -41,7 +49,9 @@ FROM ${PYTHON_IMAGE} AS runtime
 ARG TARGETARCH
 ARG VP_UID=568
 ARG VP_GID=568
+ARG VP_GIT_COMMIT=unknown
 LABEL org.opencontainers.image.title="vp-hash-service" \
+      org.opencontainers.image.revision="${VP_GIT_COMMIT}" \
       org.opencontainers.image.source="https://github.com/Tree4Free/video-pipeline" \
       org.opencontainers.image.licenses="MIT AND GPL-2.0-or-later"
 # hadolint ignore=DL3008

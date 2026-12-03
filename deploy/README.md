@@ -33,8 +33,10 @@ docker buildx build -f deploy/docker/rust.Dockerfile --build-arg CRATE=sorter \
 deploy/docker/test-image.sh sorter vp-sorter:test
 ```
 
-Der Commit des Builds (Web-UI-Fußzeile, `GET /health`, Image-Label) kommt aus dem Build-Arg
-`VP_GIT_COMMIT` (im Image gibt es kein `.git`; Standard `unknown`). Lokal:
+Der Commit des Builds (Web-UI-Fußzeile, `GET /health`, Heartbeat-Feld `commit` aller Services,
+Image-Label) kommt aus dem Build-Arg `VP_GIT_COMMIT` (im Image gibt es kein `.git`; Standard
+`unknown`), bei **allen** Images einschließlich Hash-Service (Datei `hash_service/BUILD_COMMIT`).
+Die Services-Seite der Web-UI markiert Instanzen, deren Commit vom Catalog abweicht. Lokal:
 
 ```bash
 sha="$(git rev-parse HEAD)"
@@ -45,9 +47,10 @@ deploy/docker/test-image.sh catalog vp-catalog:test "$sha"   # dritter Parameter
 ```
 
 ```bash
-docker buildx build -f deploy/docker/hash-service.Dockerfile -t vp-hash-service:test .
+docker buildx build -f deploy/docker/hash-service.Dockerfile --build-arg VP_GIT_COMMIT="$sha" \
+  -t vp-hash-service:test .
 docker run --rm vp-hash-service:test worker      # bzw. matcher
-deploy/docker/test-image.sh hash-service vp-hash-service:test
+deploy/docker/test-image.sh hash-service vp-hash-service:test "$sha"
 ```
 
 **Berechtigungen (Design-Doc 11.1):** Alle Images laufen mit fester UID/GID `568:568`

@@ -2545,6 +2545,12 @@ components:
           type: string
         version:
           type: string
+        commit:
+          description: >-
+            Build-Commit der Instanz laut Heartbeat (12 Zeichen, optional `-dirty`, sonst
+            `unknown`, #367). Fehlt bei Sendern, die ihn nicht melden (ältere Builds).
+          type: string
+          pattern: '^([0-9a-f]{7,40}(-dirty)?|unknown)$'
         status:
           description: '`offline`, wenn der letzte Heartbeat älter als das eingestellte Zeitlimit ist'
           type: string

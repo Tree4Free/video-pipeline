@@ -74,6 +74,7 @@ fn info(service: ServiceName) -> ServiceInfo {
     ServiceInfo {
         service,
         version: "0.0.0-test",
+        commit: "unknown",
         stream_setup: StreamSetup::CreateOnly,
     }
 }

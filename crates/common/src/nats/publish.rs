@@ -176,6 +176,7 @@ mod tests {
         let info = ServiceInfo {
             service: ServiceName::Sorter,
             version: "test",
+            commit: "unknown",
             stream_setup: StreamSetup::CreateOnly,
         };
         let hb = build_heartbeat(

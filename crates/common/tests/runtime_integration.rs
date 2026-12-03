@@ -83,6 +83,7 @@ fn info() -> ServiceInfo {
     ServiceInfo {
         service: ServiceName::Encoder,
         version: "0.0.0-test",
+        commit: "unknown",
         stream_setup: StreamSetup::CreateOnly,
     }
 }
@@ -450,6 +451,7 @@ async fn runtime_start_respects_production_permissions() {
             ServiceInfo {
                 service,
                 version: "0.0.0-test",
+                commit: "unknown",
                 stream_setup: if service == ServiceName::Catalog {
                     StreamSetup::CreateOrUpdate
                 } else {

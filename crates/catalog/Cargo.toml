@@ -31,6 +31,9 @@ tower-http = { workspace = true }
 tracing = { workspace = true }
 ulid = { workspace = true }
 
+[build-dependencies]
+vp-build-info = { workspace = true }
+
 [dev-dependencies]
 http-body-util = { workspace = true }
 jsonschema = { workspace = true }

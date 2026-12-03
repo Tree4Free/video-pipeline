@@ -203,6 +203,7 @@ async fn store(app: &TestApp, evs: Vec<Envelope>) {
 fn heartbeat(status: ServiceHeartbeatV1Status) -> ServiceHeartbeatV1 {
     ServiceHeartbeatV1 {
         capabilities: None,
+        commit: None,
         host: "nas".try_into().unwrap(),
         instance: "encoder-nas".try_into().unwrap(),
         interval_s: Some(10.0),

@@ -1929,6 +1929,9 @@ class ServiceHeartbeatV1(SchemaModel):
         extra="forbid",
     )
     capabilities: Capabilities | None = None
+    commit: constr(pattern=r"^([0-9a-f]{7,40}(-dirty)?|unknown)$") | None = Field(
+        None, description="Build-Commit (kurz, ggf. '-dirty'), #367."
+    )
     host: constr(min_length=1)
     instance: constr(min_length=1) = Field(
         ..., description="Eindeutiger Instanzname, z. B. 'encoder-macmini'."

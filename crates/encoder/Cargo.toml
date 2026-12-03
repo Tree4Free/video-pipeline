@@ -31,6 +31,9 @@ ulid = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }
 
+[build-dependencies]
+vp-build-info = { workspace = true }
+
 [dev-dependencies]
 jsonschema = { workspace = true }
 async-nats = { workspace = true }
