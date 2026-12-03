@@ -94,6 +94,7 @@ pub(super) const FILTER_KEYS: &[&str] = &[
     "hdr",
     "has_warnings",
     "stalled",
+    "include_hidden",
     "encode_status",
     "min_size_bytes",
     "max_size_bytes",
@@ -178,6 +179,7 @@ pub(super) fn parse_filter(q: &QueryParams, state: &AppState) -> Result<VideoFil
     };
     Ok(VideoFilter {
         statuses,
+        include_hidden: parse_bool(q, "include_hidden")?.unwrap_or(false),
         text: text("q"),
         origin,
         src_video_codec: text("src_video_codec"),

@@ -414,6 +414,11 @@ paths:
           in: query
           schema:
             type: boolean
+        - name: include_hidden
+          in: query
+          description: Blendet `REJECTED`, `DISCARDED` und `REPLACED` ein (Standard `false`, dann ausgeblendet; `total` und Paginierung folgen dem Filter). Ein expliziter `status` hat Vorrang; die Detailseite bleibt für jede ID erreichbar
+          schema:
+            type: boolean
         - name: stalled
           in: query
           description: Nur Videos, die länger als die eingestellte Zeit ohne Event in einem Zwischenzustand stehen (Design-Doc 10)
@@ -3167,6 +3172,8 @@ components:
         has_warnings:
           type: boolean
         stalled:
+          type: boolean
+        include_hidden:
           type: boolean
         encode_status:
           type: array

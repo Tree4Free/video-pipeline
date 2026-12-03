@@ -584,11 +584,22 @@ pub struct StalledFilter {
     pub policy: StuckPolicy,
 }
 
+/// Statuses hidden from the video list by default: rejects, discarded duplicates and videos
+/// replaced by a duplicate (their files end up in the trash; design doc 10).
+pub const HIDDEN_STATUSES: [VideoStatus; 3] = [
+    VideoStatus::Rejected,
+    VideoStatus::Discarded,
+    VideoStatus::Replaced,
+];
+
 /// Filter für die Videosuche (Design-Doc 9, Bereich „Videos“).
 #[derive(Debug, Clone, Default)]
 pub struct VideoFilter {
-    /// Status; leer = alle.
+    /// Status; leer = alle (ohne [`HIDDEN_STATUSES`], außer `include_hidden`).
     pub statuses: Vec<VideoStatus>,
+    /// Also list [`HIDDEN_STATUSES`]. Only matters while `statuses` is empty: an explicit
+    /// status filter always wins.
+    pub include_hidden: bool,
     /// Teilstring in `original_name` oder `stored_path`.
     pub text: Option<String>,
     pub origin: Option<String>,
@@ -663,6 +674,15 @@ impl VideoFilter {
                 .iter()
                 .map(|s| Value::Text(s.as_str().into())),
         );
+        if !self.include_hidden && self.statuses.is_empty() {
+            let list = HIDDEN_STATUSES
+                .map(|s| format!("'{}'", s.as_str()))
+                .join(", ");
+            w.raw(
+                &format!("status NOT IN ({list})"),
+                std::iter::empty::<Value>(),
+            );
+        }
         if self.library_only {
             w.raw(
                 "status IN ('STORED', 'UNORGANIZED')",
@@ -1159,6 +1179,73 @@ pub(crate) mod tests {
         assert_eq!(p.items.len(), 1);
         assert_eq!(p.items[0].id, b);
     }
+    #[test]
+    fn list_hides_rejected_discarded_replaced_by_default() {
+        let conn = testutil::conn();
+        let t = "2026-01-01T00:00:00.000Z";
+        let mut ids = Vec::new();
+        for (n, s) in [
+            VideoStatus::Stored,
+            VideoStatus::Duplicate,
+            VideoStatus::Rejected,
+            VideoStatus::Discarded,
+            VideoStatus::Replaced,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = add(&conn, &format!("hidden{n}"));
+            set_status(&conn, id, s, t, None).unwrap();
+            ids.push(id);
+        }
+        let [stored, dup, rejected, discarded, replaced] = ids[..] else {
+            unreachable!()
+        };
+        let page = |f: &VideoFilter, req| list(&conn, f, req).unwrap();
+        let mut got = ids_of(&conn, &VideoFilter::default());
+        got.sort_unstable();
+        assert_eq!(got, [stored, dup]);
+        assert_eq!(
+            page(&VideoFilter::default(), PageRequest::default()).total,
+            2
+        );
+        let all = VideoFilter {
+            include_hidden: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            ids_of(&conn, &all),
+            [stored, dup, rejected, discarded, replaced]
+        );
+        assert_eq!(
+            ids_of(
+                &conn,
+                &VideoFilter {
+                    statuses: vec![VideoStatus::Rejected],
+                    ..Default::default()
+                }
+            ),
+            [rejected],
+            "explicit status wins without include_hidden"
+        );
+        assert_eq!(
+            ids_of(
+                &conn,
+                &VideoFilter {
+                    text: Some("hidden2".into()),
+                    ..Default::default()
+                }
+            ),
+            Vec::<i64>::new(),
+            "combines with q"
+        );
+        // Pagination and total follow the filter.
+        let p = page(&VideoFilter::default(), PageRequest::new(1, 1));
+        assert_eq!((p.total, p.items.len()), (2, 1));
+        let p = page(&all, PageRequest::new(1, 1));
+        assert_eq!((p.total, p.items.len()), (5, 1));
+    }
+
     /// Drei Videos: a (720p, 30 s, SDR, ohne Warnung), b (2160p, 120 s, HDR10, Warnung),
     /// c (ohne Probe).
     fn probed_trio(conn: &Connection) -> (i64, i64, i64) {
