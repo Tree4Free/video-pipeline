@@ -264,3 +264,33 @@ async def test_invalid_exit_with_parent_fails_before_connecting():
             ),
             2,
         )
+
+
+async def test_run_until_stopped_closes_status_mirror_once(nats_server):
+    class FakeMirror:
+        closed = 0
+
+        def close(self) -> None:
+            self.closed += 1
+
+    rt = await ServiceRuntime.start(
+        "matcher",
+        version="1",
+        heartbeat_interval_s=30,
+        env=env_for(nats_server),
+        install_signal_handlers=False,
+    )
+    mirror = FakeMirror()
+    rt.status_mirror = mirror  # type: ignore[assignment]
+
+    async def failing_close() -> None:
+        raise RuntimeError("close failed")
+
+    real_close = rt.nc.close
+    rt.nc.close = failing_close  # type: ignore[method-assign]
+    try:
+        await stop(rt)
+    finally:
+        rt.nc.close = real_close  # type: ignore[method-assign]
+        await real_close()
+    assert mirror.closed == 1

@@ -173,3 +173,79 @@ def test_status_pipe_from_env():
     assert status_pipe_from_env({"VP_STATUS_PIPE": "/tmp/x"}) == Path("/tmp/x")
     with pytest.raises(ValueError):
         status_pipe_from_env({"VP_STATUS_PIPE": "rel/path"})
+
+
+def _drain(fd: int) -> bytes:
+    buf = b""
+    while True:
+        try:
+            chunk = os.read(fd, 65536)
+        except BlockingIOError:
+            return buf
+        if not chunk:
+            return buf
+        buf += chunk
+
+
+def test_close_flushes_queued_lines(tmp_path):
+    fifo = _fifo(tmp_path)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        mirror = StatusMirror.open(fifo)
+        assert mirror is not None
+        for i in range(100):
+            envelope = json.loads(_envelope())
+            envelope["data"]["n"] = i
+            mirror.mirror("vp.service.heartbeat", json.dumps(envelope).encode())
+        mirror.close()
+        lines = _drain(reader).splitlines()
+        assert [json.loads(x)["event"]["data"]["n"] for x in lines] == list(range(100))
+    finally:
+        os.close(reader)
+
+
+def test_close_returns_within_timeout_when_reader_stalls(tmp_path):
+    fifo = _fifo(tmp_path)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)  # never read
+    try:
+        mirror = StatusMirror.open(fifo)
+        assert mirror is not None
+        body = _envelope(filler=2000)
+        for _ in range(1000):
+            mirror.mirror("vp.service.heartbeat", body)
+        start = time.monotonic()
+        mirror.close(timeout=0.3)
+        assert time.monotonic() - start < 2
+    finally:
+        os.close(reader)
+
+
+def test_close_is_idempotent_and_mirror_is_noop_afterwards(tmp_path):
+    fifo = _fifo(tmp_path)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        mirror = StatusMirror.open(fifo)
+        assert mirror is not None
+        mirror.close()
+        mirror.close()
+        mirror.mirror("vp.service.heartbeat", _envelope())
+        assert mirror.dropped == 0
+        assert _drain(reader) == b""
+    finally:
+        os.close(reader)
+
+
+def test_close_after_write_error(tmp_path):
+    fifo = _fifo(tmp_path)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    mirror = StatusMirror.open(fifo)
+    assert mirror is not None
+    os.close(reader)
+    deadline = time.monotonic() + 5
+    while not mirror.disabled:
+        assert time.monotonic() < deadline, "mirror not disabled"
+        mirror.mirror("vp.service.heartbeat", _envelope())
+        time.sleep(0.01)
+    start = time.monotonic()
+    mirror.close()
+    assert time.monotonic() - start < 1

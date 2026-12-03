@@ -10,8 +10,9 @@ PubAck, core NATS after the flush, heartbeats included) is written as one JSON l
   too large it is dropped.
 * The mirror never stalls or breaks the service: `mirror` only does a non-blocking enqueue into a
   bounded queue (a full queue drops the line); a daemon thread does the blocking writes. A write
-  error (`EPIPE`, `EBADF`, ...) logs one warning and disables the mirror. Lines still queued at
-  exit may be lost.
+  error (`EPIPE`, `EBADF`, ...) logs one warning and disables the mirror. On a regular stop
+  `StatusMirror.close` writes the queued lines for up to `STATUS_CLOSE_TIMEOUT_S`; lines still
+  queued after that (reader not reading) or at a hard exit are lost.
 * A FIFO path instead of an inherited fd: an inherited fd would leak into `ffmpeg`. A fd opened
   here is non-inheritable (PEP 446).
 
@@ -27,6 +28,7 @@ import os
 import queue
 import stat
 import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -35,6 +37,7 @@ logger = logging.getLogger(__name__)
 ENV_VAR = "VP_STATUS_PIPE"
 STATUS_LINE_MAX_BYTES = 16 * 1024
 STATUS_QUEUE_CAPACITY = 256
+STATUS_CLOSE_TIMEOUT_S = 1.0
 _DROP_LOG_EVERY = 100
 
 
@@ -87,8 +90,9 @@ class StatusMirror:
 
     def __init__(self, fd: int) -> None:
         self._fd = fd
-        self._queue: queue.Queue[bytes] = queue.Queue(maxsize=STATUS_QUEUE_CAPACITY)
+        self._queue: queue.Queue[bytes | None] = queue.Queue(maxsize=STATUS_QUEUE_CAPACITY)
         self._disabled = False
+        self._closed = False
         self._dropped = 0
         self._thread = threading.Thread(target=self._writer, name="status-pipe", daemon=True)
         self._thread.start()
@@ -118,7 +122,7 @@ class StatusMirror:
 
     def mirror(self, subject: str, envelope_json: bytes) -> None:
         """Mirrors a successfully published envelope; never blocks and never raises."""
-        if self._disabled:
+        if self._disabled or self._closed:
             return
         try:
             line = encode_line(subject, envelope_json)
@@ -131,6 +135,26 @@ class StatusMirror:
         except Exception:  # the mirror must never break publishing
             logger.debug("status pipe mirror failed", exc_info=True)
 
+    def close(self, timeout: float = STATUS_CLOSE_TIMEOUT_S) -> None:
+        """Writes queued lines (at most `timeout` seconds), then stops; idempotent, never raises."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if not self._thread.is_alive():
+                return
+            deadline = time.monotonic() + timeout
+            try:
+                self._queue.put(None, timeout=timeout)
+            except queue.Full:
+                logger.debug("status pipe close: reader stalled, queued lines lost")
+                return
+            self._thread.join(max(0.0, deadline - time.monotonic()))
+            if self._thread.is_alive():
+                logger.debug("status pipe close: timed out, queued lines lost")
+        except Exception:
+            logger.debug("status pipe close failed", exc_info=True)
+
     def _count_drop(self, reason: str) -> None:
         self._dropped += 1
         if self._dropped % _DROP_LOG_EVERY == 1:
@@ -142,6 +166,8 @@ class StatusMirror:
         try:
             while True:
                 line = self._queue.get()
+                if line is None:
+                    return
                 view = memoryview(line)
                 while view:
                     view = view[os.write(self._fd, view) :]
