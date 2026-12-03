@@ -229,6 +229,24 @@ async def api_request(
     return json.loads(msg.data)
 
 
+async def pull_request(conn: Connection, subject: str, timeout=1.0):
+    """Pull request with `no_wait`; returns the raw reply message or None on timeout.
+
+    Without `no_wait` the server holds the request until a message arrives, so an
+    empty consumer would never answer. An empty consumer replies with a status
+    message (`404 No Messages`) and an empty body.
+    """
+    data = json.dumps({"batch": 1, "no_wait": True}).encode()
+    try:
+        return await conn.nc.request(subject, data, timeout=timeout)
+    except (
+        asyncio.TimeoutError,
+        nats.errors.TimeoutError,
+        nats.errors.NoRespondersError,
+    ):
+        return None
+
+
 async def ensure_streams(conn: Connection, *, allow_update: bool = True) -> None:
     """Legt die Streams aus deploy/nats/jetstream idempotent an.
 

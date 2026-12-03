@@ -24,7 +24,13 @@ from catalog import (
     may_core_subscribe,
     subjects_in,
 )
-from conftest import api_request, connect, load_definition, reset_consumer
+from conftest import (
+    api_request,
+    connect,
+    load_definition,
+    pull_request,
+    reset_consumer,
+)
 from gen_permissions import BROADCAST, CATALOG_CONSUMER
 
 
@@ -36,7 +42,8 @@ def consumer_request(stream: str, name: str, filter_subject: str) -> dict:
             "durable_name": name,
             "filter_subject": filter_subject,
             "ack_policy": "explicit",
-            "deliver_policy": "new",
+            # workqueue streams (VP_HASH, VP_ENCODE) only accept "all", like the services
+            "deliver_policy": "all",
             "inactive_threshold": 30_000_000_000,
         },
     }
@@ -359,11 +366,13 @@ def test_catalog_replay_consumer(streams):
         ):
             resp = await api_request(catalog, subject, body)
             assert resp is not None and "error" not in resp, (subject, resp)
-        for subject in (
-            f"$JS.API.CONSUMER.INFO.{stream}.{name}",
-            f"$JS.API.CONSUMER.MSG.NEXT.{stream}.{name}",
-        ):
-            assert await api_request(catalog, subject) is not None, subject
+        info = f"$JS.API.CONSUMER.INFO.{stream}.{name}"
+        assert await api_request(catalog, info) is not None, info
+        # an empty consumer answers a no_wait pull with a 404/408 status message
+        nxt = f"$JS.API.CONSUMER.MSG.NEXT.{stream}.{name}"
+        reply = await pull_request(catalog, nxt)
+        assert reply is not None, nxt
+        assert not reply.headers or reply.headers.get("Status") in {"404", "408"}
         # Bestätigen = Veröffentlichen auf das Ack-Subject (nur Rechteprüfung)
         await catalog.nc.publish(f"$JS.ACK.{stream}.{name}.1.1.1.1.0", b"")
         resp = await api_request(catalog, f"$JS.API.CONSUMER.DELETE.{stream}.{name}")
