@@ -55,11 +55,81 @@ describe('dashboard page', () => {
   it('renders_queues_encodes_and_figures', async () => {
     render(Dashboard);
     expect(await screen.findByText('Lena Muster - Sommerlied.mkv')).toBeInTheDocument();
-    expect(screen.getByText('ENCODE_QUEUED')).toBeInTheDocument();
+    expect(screen.getByText('SORT_QUEUED')).toBeInTheDocument();
     expect(screen.getByText('8 min 32 s')).toBeInTheDocument();
     expect(screen.getByText('Eingesparter Speicher')).toBeInTheDocument();
     expect(screen.getByText('3,0 %')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '2' })).toHaveAttribute('href', '/duplicates');
+  });
+
+  it('queues_are_split_into_pipeline_and_encoding', async () => {
+    render(Dashboard);
+    const pipeline = await screen.findByRole('table', { name: 'Pipeline' });
+    const encoding = screen.getByRole('table', { name: 'Encoding' });
+    expect(within(pipeline).getByText('HASH_QUEUED')).toBeInTheDocument();
+    expect(within(pipeline).queryByText('wartet')).toBeNull();
+    expect(within(encoding).getByText('wartet')).toBeInTheDocument();
+    expect(within(encoding).getByText('kodiert gerade')).toBeInTheDocument();
+    expect(within(encoding).queryByText('HASH_QUEUED')).toBeNull();
+  });
+
+  it('empty_encode_queue_shows_hint', async () => {
+    server.use(
+      http.get('/api/v1/dashboard', () => HttpResponse.json({ ...d.dashboard, encode_queues: [] }))
+    );
+    render(Dashboard);
+    expect(await screen.findByText('Keine Encodes in der Warteschlange')).toBeInTheDocument();
+  });
+
+  it('shows_possible_saving_tile_with_link', async () => {
+    server.use(
+      http.get('/api/v1/encode/preview', () =>
+        HttpResponse.json({
+          source: 'stored',
+          policy: {
+            mode: 'rules',
+            min_size_mb: 100,
+            min_bits_per_pixel: 0.05,
+            skip_codecs: ['av1']
+          },
+          count: 12,
+          total_size_bytes: 48_000_000_000,
+          filter: { status: ['STORED'], encode_status: ['NONE'], exclude_codec: ['av1'] }
+        })
+      )
+    );
+    render(Dashboard);
+    const link = await screen.findByRole('link', { name: /^12 Videos · 44[,.]7 GiB$/ });
+    expect(screen.getByText('Mögliche Einsparung')).toBeInTheDocument();
+    expect(link.getAttribute('href')).toMatch(/^\/videos\?.*encode_status=NONE/);
+    expect(screen.getByText('Eingesparter Speicher')).toBeInTheDocument();
+  });
+
+  it('mode_off_shows_rules_off_tile', async () => {
+    server.use(
+      http.get('/api/v1/encode/preview', () =>
+        HttpResponse.json({
+          source: 'stored',
+          policy: { mode: 'off', min_size_mb: 100, min_bits_per_pixel: 0.05, skip_codecs: [] },
+          count: 0,
+          total_size_bytes: 0,
+          filter: null
+        })
+      )
+    );
+    render(Dashboard);
+    expect(await screen.findByRole('link', { name: 'Regeln aus' })).toHaveAttribute(
+      'href',
+      '/settings/analyzer'
+    );
+  });
+
+  it('preview_error_leaves_dashboard_intact', async () => {
+    server.use(http.get('/api/v1/encode/preview', () => new HttpResponse(null, { status: 500 })));
+    render(Dashboard);
+    expect(await screen.findByText('Lena Muster - Sommerlied.mkv')).toBeInTheDocument();
+    expect(screen.queryByText('Mögliche Einsparung')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('progress_message_updates_bar_without_reload', async () => {

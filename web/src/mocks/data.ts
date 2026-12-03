@@ -27,9 +27,12 @@ export const dashboard: Schemas['Dashboard'] = {
   window: '24h',
   queues: [
     { status: 'HASH_QUEUED', count: 3, oldest_since: '2026-11-23T19:00:00Z' },
-    { status: 'ENCODE_QUEUED', count: 12, oldest_since: '2026-11-23T18:10:00Z' }
+    { status: 'SORT_QUEUED', count: 12, oldest_since: '2026-11-23T18:10:00Z' }
   ],
-  encode_queues: [{ encode_status: 'QUEUED', count: 2, oldest_since: '2026-11-23T18:30:00Z' }],
+  encode_queues: [
+    { encode_status: 'QUEUED', count: 2, oldest_since: '2026-11-23T18:30:00Z' },
+    { encode_status: 'ENCODING', count: 1, oldest_since: '2026-11-23T19:30:00Z' }
+  ],
   active_encodes: [progress],
   throughput: {
     videos_stored: 27,

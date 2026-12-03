@@ -1,4 +1,5 @@
 import { api, unwrap } from '#lib/api';
+import { previewEncodeRules, type EncodePreview } from '#lib/encode/api';
 import type { EncodeProgress, EventEnvelope, Schemas } from '#lib/api';
 
 export type Dashboard = Schemas['Dashboard'];
@@ -30,15 +31,21 @@ export function eventVideoId(env: EventEnvelope): number | null {
 export class DashboardState {
   data: Dashboard | null = $state(null);
   error: string | null = $state(null);
+  /** Stored encode rules applied to the library; `null` if unavailable. */
+  preview: EncodePreview | null = $state(null);
   window: DashboardWindow = $state('24h');
 
   #timer: ReturnType<typeof setTimeout> | undefined;
 
   async load(): Promise<void> {
+    const [dash, prev] = await Promise.allSettled([
+      api.GET('/dashboard', { params: { query: { window: this.window } } }),
+      previewEncodeRules()
+    ]);
+    this.preview = prev.status === 'fulfilled' ? prev.value : null;
     try {
-      this.data = unwrap(
-        await api.GET('/dashboard', { params: { query: { window: this.window } } })
-      );
+      if (dash.status === 'rejected') throw dash.reason;
+      this.data = unwrap(dash.value);
       this.error = null;
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e);

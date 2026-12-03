@@ -1,9 +1,55 @@
 import { api, ApiError, idempotencyHeaders, unwrap } from '#lib/api';
-import type { EncodeSelectionRequest, EncodeSelectionResult } from '#lib/api';
+import type {
+  EncodeSelectionFilter,
+  EncodeSelectionRequest,
+  EncodeSelectionResult,
+  Schemas
+} from '#lib/api';
 import { encodeSkipReasonLabel } from '#lib/labels';
 import { getSettings } from '#lib/settings/api';
 import { configDef } from '#lib/settings/schemas';
 import { mergeDefaults } from '#lib/settings/merge';
+import type { JsonObject } from '#lib/settings/schemas';
+import { filtersFromSelection, VIDEO_FILTER_SPEC } from '#lib/videos/filters';
+import { toSearch } from '#lib/url-state';
+
+export type EncodePreview = Schemas['EncodePreview'];
+export type EncodePolicy = EncodePreview['policy'];
+
+/** Largest selection `POST /videos/encode` accepts by filter (larger ones get `400`). */
+export const MAX_FILTER_SELECTION = 10_000;
+
+/**
+ * `GET /encode/preview`: without `draft` the stored rules, with `draft` the unsaved ones.
+ * An empty `skip_codecs` is sent as `['']` (`skip_codecs=`) because openapi-fetch drops empty arrays.
+ */
+export async function previewEncodeRules(draft?: EncodePolicy): Promise<EncodePreview> {
+  const query = draft
+    ? { ...draft, skip_codecs: draft.skip_codecs.length > 0 ? draft.skip_codecs : [''] }
+    : undefined;
+  return unwrap(await api.GET('/encode/preview', { params: { query } }));
+}
+
+/** `encode_policy` of a merged analyzer config; `null` if missing or malformed. */
+export function policyFromConfig(merged: JsonObject): EncodePolicy | null {
+  const p = merged.encode_policy as Record<string, unknown> | undefined;
+  if (!p || typeof p !== 'object') return null;
+  const { mode, min_size_mb, min_bits_per_pixel, skip_codecs } = p;
+  if (
+    (mode !== 'off' && mode !== 'rules') ||
+    typeof min_size_mb !== 'number' ||
+    typeof min_bits_per_pixel !== 'number' ||
+    !Array.isArray(skip_codecs) ||
+    !skip_codecs.every((c) => typeof c === 'string')
+  ) {
+    return null;
+  }
+  return { mode, min_size_mb, min_bits_per_pixel, skip_codecs: skip_codecs as string[] };
+}
+
+/** List URL for the videos matched by a preview `filter`. */
+export const videosHref = (filter: EncodeSelectionFilter): string =>
+  `/videos${toSearch(filtersFromSelection(filter), VIDEO_FILTER_SPEC)}`;
 
 /** `POST /videos/encode` (design doc 6.8); skipped videos are part of the 202 result. */
 export async function selectForEncoding(

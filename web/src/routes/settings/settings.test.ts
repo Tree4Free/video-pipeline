@@ -271,14 +271,28 @@ describe('settings editor', () => {
   it.each([
     ['sorter', 'sort-tester', 1],
     ['hash-service', 'recheck-panel', 1],
-    ['analyzer', 'recheck-panel', 1],
+    ['analyzer', 'recheck-panel', 2],
     ['encoder', 'none', 0],
     ['catalog', 'none', 0]
   ])('tools_only_on_matching_pages_%s', async (key, testid, expected) => {
     pageState.key = key;
     render(KeyPage);
     await screen.findByTestId('settings-meta');
-    expect(screen.queryAllByTestId(/^(sort-tester|recheck-panel)$/)).toHaveLength(expected);
+    expect(
+      screen.queryAllByTestId(/^(sort-tester|recheck-panel|encode-rules-panel)$/)
+    ).toHaveLength(expected);
     if (expected) expect(screen.getByTestId(testid)).toBeInTheDocument();
+    expect(screen.queryByTestId('encode-rules-panel') !== null).toBe(key === 'analyzer');
+  });
+
+  it.each([
+    ['analyzer', ['min_size_mb', 'skip_codecs']],
+    ['encoder', ['min_saving_percent']],
+    ['sorter', ['remux_to_mp4']]
+  ])('encode_fields_are_in_generated_form_%s', async (key, labels) => {
+    pageState.key = key;
+    render(KeyPage);
+    await screen.findByTestId('settings-meta');
+    for (const l of labels) expect(screen.getAllByLabelText(l).length).toBeGreaterThan(0);
   });
 });

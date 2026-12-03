@@ -11,6 +11,8 @@
   } from '#lib/format';
   import ProgressBar from '#lib/components/ProgressBar.svelte';
   import StatTile from '#lib/components/StatTile.svelte';
+  import { videosHref } from '#lib/encode/api';
+  import { encodeStatusLabel } from '#lib/labels';
 
   const view = new DashboardState();
   let now = $state(Date.now());
@@ -76,6 +78,18 @@
       {/if}
       <StatTile label="Eingangsvolumen" value={formatBytes(d.throughput.bytes_in)} />
       <StatTile label="Eingesparter Speicher" value={formatBytes(d.storage_saved_bytes)} />
+      {#if view.preview}
+        {@const p = view.preview}
+        {#if p.filter === null}
+          <StatTile label="Mögliche Einsparung" value="Regeln aus" href="/settings/analyzer" />
+        {:else}
+          <StatTile
+            label="Mögliche Einsparung"
+            value={`${formatNumber(p.count)} ${p.count === 1 ? 'Video' : 'Videos'} · ${formatBytes(p.total_size_bytes)}`}
+            href={videosHref(p.filter)}
+          />
+        {/if}
+      {/if}
       <StatTile label="Fehlerquote" value={formatPercent01(d.error_rate)} />
       <StatTile label="Hängende Jobs" value={formatNumber(d.stalled_count)} />
       {#if d.open_duplicates !== undefined}
@@ -96,7 +110,8 @@
 
   <section aria-labelledby="h-queues">
     <h2 id="h-queues">Warteschlangen</h2>
-    <table>
+    <h3 id="h-queues-pipeline">Pipeline</h3>
+    <table aria-labelledby="h-queues-pipeline">
       <thead><tr><th>Status</th><th>Anzahl</th><th>Ältester seit</th></tr></thead>
       <tbody>
         {#each d.queues as q (q.status)}
@@ -108,6 +123,23 @@
         {/each}
       </tbody>
     </table>
+    <h3 id="h-queues-encoding">Encoding</h3>
+    {#if d.encode_queues.length === 0}
+      <p>Keine Encodes in der Warteschlange</p>
+    {:else}
+      <table aria-labelledby="h-queues-encoding">
+        <thead><tr><th>Status</th><th>Anzahl</th><th>Ältester seit</th></tr></thead>
+        <tbody>
+          {#each d.encode_queues as q (q.encode_status)}
+            <tr>
+              <td>{encodeStatusLabel[q.encode_status]}</td>
+              <td>{q.count}</td>
+              <td>{formatRelative(q.oldest_since, now)}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
   </section>
 
   <section aria-labelledby="h-encodes">
