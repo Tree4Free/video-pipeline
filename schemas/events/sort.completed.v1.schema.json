@@ -34,6 +34,25 @@
     "replaced_video_id": {
       "$ref": "../defs/video-id.schema.json",
       "description": "Ersetztes Bestandsvideo (Design-Doc 5.8); dessen Datei wandert in den Papierkorb (vp.trash.added, kind replaced), der Matcher entfernt seine Hashes."
+    },
+    "remuxed": {
+      "type": "boolean",
+      "description": "Ab v0.7: true, wenn die Datei vor der Ablage verlustfrei nach MP4 umgepackt wurde (Design-Doc 7.5). Fehlen die Felder remuxed/sha256/result/warnings, gilt der Ablauf bis v0.6."
+    },
+    "sha256": {
+      "$ref": "../defs/sha256.schema.json",
+      "description": "Ab v0.7: SHA-256 der abgelegten Datei (videos.sha256_stored); Quelle für source_sha256 des Encode-Auftrags."
+    },
+    "result": {
+      "$ref": "../defs/probe-info.schema.json",
+      "description": "Ab v0.7: Metadaten der abgelegten Datei (nach Remux die Probe des Ergebnisses, sonst die Quell-Probe)."
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs/warning.schema.json"
+      },
+      "description": "Ab v0.7: Warnungen bei der Ablage, z. B. REMUX_SKIPPED oder REMUX_FAILED."
     }
   }
 }

@@ -326,3 +326,15 @@ fn trash_purge_payload_roundtrips_both_variants() {
         assert_json_matches_with_defaults("trash.purge", &v, &serde_json::to_value(typed).unwrap());
     }
 }
+
+/// v0.6-Payloads ohne die ab v0.7 optionalen Felder bleiben les- und rückschreibbar.
+#[test]
+fn v06_encode_requested_without_new_fields_roundtrips() {
+    let example = read_json(&schemas_dir().join("examples/encode.requested.v1.json"));
+    let mut data = example["data"].clone();
+    data.as_object_mut().unwrap().remove("source_sha256");
+    let parsed: vp_common::generated::EncodeRequestedV1 =
+        serde_json::from_value(data.clone()).unwrap();
+    assert!(parsed.source_sha256.is_none());
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), data);
+}

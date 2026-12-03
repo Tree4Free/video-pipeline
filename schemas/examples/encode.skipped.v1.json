@@ -1,0 +1,20 @@
+{
+  "id": "01JD7X0000000000000000004G",
+  "type": "encode.skipped",
+  "version": 1,
+  "source": "encoder@macmini",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "video/01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "correlation_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "causation_id": "01JD7X0000000000000000004F",
+  "data": {
+    "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+    "profile": "av1-svt-essential",
+    "reason": "NOT_SMALLER",
+    "source_size_bytes": 1843200000,
+    "result_size_bytes": 1750000000,
+    "min_saving_percent": 10,
+    "source_path": "library/jkl/Lena Muster/Sommerlied.mp4",
+    "detail": "Ersparnis 5,1 % liegt unter der Schwelle von 10 %."
+  }
+}

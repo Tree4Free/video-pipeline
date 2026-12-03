@@ -52,6 +52,14 @@
     },
     "encode_profile": {
       "$ref": "../defs/encode-profile.schema.json"
+    },
+    "encode_status": {
+      "$ref": "../defs/encode-status.schema.json",
+      "description": "Ab v0.7: Stand der optionalen Neukodierung; fehlt, solange der Catalog das Feld nicht füllt."
+    },
+    "encode_status_event_id": {
+      "$ref": "../defs/ulid.schema.json",
+      "description": "Ab v0.7: ID des Events/Commands, das encode_status zuletzt geändert hat."
     }
   },
   "$defs": {

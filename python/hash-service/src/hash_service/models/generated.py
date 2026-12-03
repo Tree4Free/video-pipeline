@@ -36,6 +36,37 @@ class DuplicateDecisionConfig(SchemaModel):
     )
 
 
+class Mode(StrEnum):
+    off = "off"
+    rules = "rules"
+
+
+class SkipCodec(RootModel[constr(pattern=r"^[a-z0-9_]+$")]):
+    root: constr(pattern=r"^[a-z0-9_]+$")
+
+
+class EncodePolicyConfig(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    min_bits_per_pixel: confloat(ge=0.0) | None = Field(
+        0.05,
+        description="Videobitrate / (Breite × Höhe × fps); darunter gilt die Datei als schon effizient und wird nicht automatisch kodiert.",
+    )
+    min_size_mb: conint(ge=0) | None = Field(
+        1024, description="Kleinere Dateien werden nicht automatisch kodiert."
+    )
+    mode: Mode | None = Field(
+        "rules",
+        description="`off` = nur manuell (`vp.encode.select`); `rules` = Regeln plus manuell.",
+    )
+    skip_codecs: list[SkipCodec] | None = Field(
+        ["av1"],
+        description="ffprobe-`codec_name`s, die nie automatisch kodiert werden (z. B. auch `hevc`).",
+        validate_default=True,
+    )
+
+
 class Extension(RootModel[constr(pattern=r"^[a-z0-9]+$")]):
     root: constr(pattern=r"^[a-z0-9]+$")
 
@@ -311,6 +342,18 @@ class EncodeProfile(RootModel[constr(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]):
     )
 
 
+class Reason(StrEnum):
+    rule = "rule"
+    manual = "manual"
+    retry = "retry"
+
+
+class Action(StrEnum):
+    queue = "queue"
+    exclude = "exclude"
+    include = "include"
+
+
 class Tool(StrEnum):
     svtav1_essential = "svtav1-essential"
     xav = "xav"
@@ -331,6 +374,20 @@ class EncodeSettings(SchemaModel):
     )
     tool: Tool = Field(..., description="Werkzeug laut Profil (Design-Doc 6.4).")
     tool_version: constr(min_length=1)
+
+
+class Reason1(StrEnum):
+    NOT_SMALLER = "NOT_SMALLER"
+
+
+class EncodeStatus(StrEnum):
+    NONE = "NONE"
+    QUEUED = "QUEUED"
+    ENCODING = "ENCODING"
+    DONE = "DONE"
+    SKIPPED = "SKIPPED"
+    FAILED = "FAILED"
+    EXCLUDED = "EXCLUDED"
 
 
 class AlreadyEfficientConfig(SchemaModel):
@@ -592,10 +649,22 @@ class JobStage(StrEnum):
     sort = "sort"
 
 
-class Reason(StrEnum):
+class Reason2(StrEnum):
     artist_renamed = "artist_renamed"
     artist_merged = "artist_merged"
     sort_assign = "sort_assign"
+
+
+class Outcome(StrEnum):
+    applied = "applied"
+    discarded = "discarded"
+
+
+class Reason3(StrEnum):
+    VIDEO_REPLACED = "VIDEO_REPLACED"
+    VIDEO_TRASHED = "VIDEO_TRASHED"
+    SOURCE_MISSING = "SOURCE_MISSING"
+    SOURCE_CHANGED = "SOURCE_CHANGED"
 
 
 class LogicalPath(RootModel[str]):
@@ -858,6 +927,10 @@ class SorterConfig(SchemaModel):
         "0-9",
         description="Gruppe für Künstler, die mit einer Ziffer oder einem Sonderzeichen beginnen.",
     )
+    remux_to_mp4: bool | None = Field(
+        True,
+        description="Videos vor der Ablage verlustfrei nach MP4 umpacken, wenn nichts verloren geht (Design-Doc 7.5); bei `false` immer Originalcontainer.",
+    )
     separators: list[Separator] | None = Field(
         [" - ", " – ", " — "],
         description="Trennzeichen zwischen Künstler und Titel; getrennt wird am ersten Vorkommen (Design-Doc 7.2).",
@@ -1006,7 +1079,7 @@ class Warning(SchemaModel):
     )
     code: constr(pattern=r"^[A-Z][A-Z0-9_]*$") = Field(
         ...,
-        description="Maschinenlesbarer Code, z. B. SUBTITLE_DROPPED, SUBTITLE_SIDECAR, AUDIO_TRANSCODED, KEPT_ORIGINAL_LARGER, REMUX_ONLY.",
+        description="Maschinenlesbarer Code, z. B. SUBTITLE_DROPPED, SUBTITLE_SIDECAR, AUDIO_TRANSCODED, KEPT_ORIGINAL_LARGER, REMUX_ONLY. Ab v0.7 außerdem REMUX_SKIPPED und REMUX_FAILED (Sorter, Design-Doc 7.5).",
     )
     message: constr(min_length=1)
 
@@ -1047,6 +1120,12 @@ class AnalyzerConfig(SchemaModel):
         {},
         description="Schwellwerte für die Entscheidung „neu“ oder „Duplikat“ nach `vp.match.completed` (Design-Doc 5.5). Die übrigen Schwellwerte aus 5.5 liegen beim Hash-Service.",
         title="DuplicateDecisionConfig",
+        validate_default=True,
+    )
+    encode_policy: EncodePolicyConfig | None = Field(
+        {},
+        description="Automatische Auswahl, welche Videos nach der Ablage kodiert werden (Design-Doc 6.8). Alle Regeln müssen erfüllt sein; die Zahlen sind Startwerte.",
+        title="EncodePolicyConfig",
         validate_default=True,
     )
     inbox: InboxConfig | None = Field(
@@ -1303,6 +1382,14 @@ class CatalogVideoGetResponseV1(SchemaModel):
     )
     duration_s: confloat(ge=0.0) | None = None
     encode_profile: EncodeProfile | None = None
+    encode_status: EncodeStatus | None = Field(
+        None,
+        description="Ab v0.7: Stand der optionalen Neukodierung; fehlt, solange der Catalog das Feld nicht füllt.",
+    )
+    encode_status_event_id: Ulid | None = Field(
+        None,
+        description="Ab v0.7: ID des Events/Commands, das encode_status zuletzt geändert hat.",
+    )
     origin: Origin
     original_name: constr(min_length=1)
     result: CatalogVideoGetResponseV1Media | None = None
@@ -1388,6 +1475,58 @@ class EncodeProgressV1(SchemaModel):
     percent: Percent
     profile: EncodeProfile
     speed: confloat(ge=0.0) | None = Field(None, description="Vielfaches der Echtzeit.")
+    video_id: VideoId
+
+
+class EncodeScheduledV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    path: LogicalPath = Field(..., description="Bibliothekspfad, aus dem kodiert wird.")
+    profile: EncodeProfile
+    reason: Reason = Field(
+        ...,
+        description="rule = Encode-Regeln erfüllt; manual = vp.encode.select (queue); retry = vp.job.retry.",
+    )
+    requested_by: UserName | None = Field(
+        None,
+        description="Bei manual aus vp.encode.select, bei retry aus vp.job.retry (z. B. 'watchdog').",
+    )
+    video_id: VideoId
+
+
+class EncodeSelectV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Action = Field(
+        ...,
+        description="queue = jetzt kodieren; exclude = nie automatisch kodieren (wartende Jobs werden abgebrochen); include = Ausschluss aufheben.",
+    )
+    profile: EncodeProfile | None = Field(
+        None, description="Nur bei action: queue: Profil statt der Profilregeln."
+    )
+    requested_by: UserName = Field(
+        ..., description="Benutzer, der den Command in der UI ausgelöst hat."
+    )
+    video_id: VideoId
+
+
+class EncodeSkippedV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    detail: str | None = None
+    min_saving_percent: confloat(ge=0.0, le=100.0) = Field(
+        ..., description="Verwendete Schwelle (encoder.min_saving_percent)."
+    )
+    profile: EncodeProfile
+    reason: Reason1
+    result_size_bytes: conint(ge=0) = Field(..., description="Größe des kodierten Ergebnisses.")
+    source_path: LogicalPath | None = Field(
+        None, description="Bibliotheksdatei, aus der kodiert wurde."
+    )
+    source_size_bytes: conint(ge=0) = Field(..., description="Größe der Bibliotheksdatei.")
     video_id: VideoId
 
 
@@ -1516,7 +1655,7 @@ class JobRetryV1(SchemaModel):
     )
     orphaned: bool | None = Field(
         False,
-        description="Nur bei stage: encode. Der Absender (Catalog-API oder Watchdog) hat geprüft, dass kein Encoder an diesem Job arbeitet (kein lebendiger Fortschritt, kein aktuelles Event). Empfänger dürfen das Video dann auch in ENCODING/ENCODE_QUEUED neu einreihen (#269). Ohne das Flag bleibt das Verhalten unverändert: Der Encoder bricht einen lokalen Job ab und NATS stellt erneut zu.",
+        description="Nur bei stage: encode. Der Absender (Catalog-API oder Watchdog) hat geprüft, dass kein Encoder an diesem Job arbeitet (kein lebendiger Fortschritt, kein aktuelles Event). Empfänger dürfen das Video dann auch in encode_status ENCODING/QUEUED (bis v0.6 Status ENCODING/ENCODE_QUEUED) neu einreihen (#269). Ohne das Flag bleibt das Verhalten unverändert: Der Encoder bricht einen lokalen Job ab und NATS stellt erneut zu.",
     )
     profile: EncodeProfile | None = Field(
         None,
@@ -1540,7 +1679,7 @@ class LibraryMovedV1(SchemaModel):
         None, description="Künstler nach der Verschiebung (falls geändert)."
     )
     from_: LogicalPath = Field(..., alias="from", description="Bisheriger Pfad.")
-    reason: Reason = Field(..., description="Auslöser der Verschiebung.")
+    reason: Reason2 = Field(..., description="Auslöser der Verschiebung.")
     title: constr(min_length=1, max_length=1024) | None = Field(
         None, description="Titel (ohne Endung) nach der Verschiebung (falls geändert)."
     )
@@ -1811,13 +1950,29 @@ class SortCompletedV1(SchemaModel):
     path: LogicalPath = Field(
         ..., description="Finaler Pfad, z. B. 'library/jkl/Lena Muster/Sommerlied.mp4'."
     )
+    remuxed: bool | None = Field(
+        None,
+        description="Ab v0.7: true, wenn die Datei vor der Ablage verlustfrei nach MP4 umgepackt wurde (Design-Doc 7.5). Fehlen die Felder remuxed/sha256/result/warnings, gilt der Ablauf bis v0.6.",
+    )
     replaced_video_id: VideoId | None = Field(
         None,
         description="Ersetztes Bestandsvideo (Design-Doc 5.8); dessen Datei wandert in den Papierkorb (vp.trash.added, kind replaced), der Matcher entfernt seine Hashes.",
     )
+    result: ProbeInfo | None = Field(
+        None,
+        description="Ab v0.7: Metadaten der abgelegten Datei (nach Remux die Probe des Ergebnisses, sonst die Quell-Probe).",
+    )
     rule: SortRule
+    sha256: Sha256 | None = Field(
+        None,
+        description="Ab v0.7: SHA-256 der abgelegten Datei (videos.sha256_stored); Quelle für source_sha256 des Encode-Auftrags.",
+    )
     title: constr(min_length=1, max_length=1024) = Field(..., description="Titel (ohne Endung).")
     video_id: VideoId
+    warnings: list[Warning] | None = Field(
+        None,
+        description="Ab v0.7: Warnungen bei der Ablage, z. B. REMUX_SKIPPED oder REMUX_FAILED.",
+    )
 
 
 class SortFailedV1(SchemaModel):
@@ -1826,6 +1981,33 @@ class SortFailedV1(SchemaModel):
     )
     detail: str | None = None
     error: constr(min_length=1)
+    video_id: VideoId
+
+
+class SortRequestedV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    inbox_relpath: constr(min_length=1) | None = Field(
+        None,
+        description="Relativer Pfad innerhalb der Inbox inkl. Unterordnern (Design-Doc 5.1), z. B. 'Konzerte/2024/Lena Muster - Sommerlied.mp4'.",
+    )
+    original_name: constr(min_length=1, max_length=1024) = Field(
+        ..., description="Ursprünglicher Dateiname inkl. Endung, ohne Ordner."
+    )
+    path: LogicalPath = Field(..., description="Original, z. B. 'work/<video_id>/original.mkv'.")
+    replaces_video_id: VideoId | None = Field(
+        None,
+        description="Nur bei 'Neue Datei übernehmen' (Design-Doc 5.8): Bestandsvideo, das nach erfolgreicher Ablage ersetzt wird.",
+    )
+    sha256: Sha256 | None = Field(
+        None,
+        description="SHA-256 des Originals aus dem Ingest; spart dem Sorter das erneute Lesen, wenn nicht umgepackt wird. Fehlt er, berechnet der Sorter ihn selbst.",
+    )
+    source_probe: ProbeInfo = Field(
+        ...,
+        description="Probe des Originals; der Sorter entscheidet daran, ob ein verlustfreier Remux möglich ist (Design-Doc 7.5).",
+    )
     video_id: VideoId
 
 
@@ -1847,9 +2029,25 @@ class SortUnorganizedV1(SchemaModel):
         extra="forbid",
     )
     path: LogicalPath = Field(..., description="z. B. 'library/_Unsortiert/Sommerlied.mp4'.")
+    remuxed: bool | None = Field(
+        None,
+        description="Ab v0.7: true, wenn die Datei vor der Ablage verlustfrei nach MP4 umgepackt wurde (Design-Doc 7.5). Fehlen die Felder remuxed/sha256/result/warnings, gilt der Ablauf bis v0.6.",
+    )
     replaced_video_id: VideoId | None = Field(None, description="Wie bei vp.sort.completed.")
+    result: ProbeInfo | None = Field(
+        None,
+        description="Ab v0.7: Metadaten der abgelegten Datei (nach Remux die Probe des Ergebnisses, sonst die Quell-Probe).",
+    )
+    sha256: Sha256 | None = Field(
+        None,
+        description="Ab v0.7: SHA-256 der abgelegten Datei (videos.sha256_stored); Quelle für source_sha256 des Encode-Auftrags.",
+    )
     title: constr(min_length=1, max_length=1024) = Field(..., description="Titel (ohne Endung).")
     video_id: VideoId
+    warnings: list[Warning] | None = Field(
+        None,
+        description="Ab v0.7: Warnungen bei der Ablage, z. B. REMUX_SKIPPED oder REMUX_FAILED.",
+    )
 
 
 class TrashAddedV1(SchemaModel):
@@ -1924,17 +2122,21 @@ class VerifyCompletedV1(SchemaModel):
     )
     original_path: LogicalPath = Field(
         ...,
-        description="Original in work/, das der Sorter danach in den Papierkorb verschiebt.",
+        description="Bis v0.6 Original in work/, das der Sorter danach in den Papierkorb verschiebt; ab v0.7 die Bibliotheksdatei, aus der kodiert wurde (Pfad bei Auftrag bzw. aktueller stored_path).",
     )
     path: LogicalPath = Field(..., description="Fertige Datei, z. B. 'staging/<video_id>/out.mp4'.")
     profile: EncodeProfile
-    remux_only: bool
+    remux_only: bool = Field(..., description="Ab v0.7 immer false.")
     replaces_video_id: VideoId | None = Field(
-        None, description="Aus vp.encode.requested durchgereicht."
+        None, description="Nur bis v0.6; aus vp.encode.requested durchgereicht."
     )
     result: ProbeInfo = Field(..., description="Metadaten des Ergebnisses.")
     settings: EncodeSettings
     sha256: Sha256 = Field(..., description="SHA-256 der fertigen Datei (videos.sha256_stored).")
+    source_sha256: Sha256 | None = Field(
+        None,
+        description="Ab v0.7: aus vp.encode.requested durchgereicht; das Vorhandensein kennzeichnet den v0.7-Ablauf (Design-Doc 7.6).",
+    )
     video_id: VideoId
     warnings: list[Warning]
 
@@ -2018,15 +2220,22 @@ class EncodeRequestedV1(SchemaModel):
     original_name: constr(min_length=1, max_length=1024) = Field(
         ..., description="Ursprünglicher Dateiname inkl. Endung, ohne Ordner."
     )
-    path: LogicalPath = Field(..., description="Original, z. B. 'work/<video_id>/original.mkv'.")
+    path: LogicalPath = Field(
+        ...,
+        description="Ab v0.7 Bibliothekspfad, aus dem kodiert wird (z. B. 'library/jkl/Lena Muster/Sommerlied.mp4'); bis v0.6 Original in 'work/', z. B. 'work/<video_id>/original.mkv'.",
+    )
     profile: EncodeProfile
     replaces_video_id: VideoId | None = Field(
         None,
-        description="Nur bei 'Neue Datei übernehmen' (Design-Doc 5.8): Bestandsvideo, das nach erfolgreicher Ablage ersetzt wird.",
+        description="Nur bis v0.6 (Design-Doc 5.8); ab v0.7 läuft das Ersetzen über vp.sort.requested.",
     )
     source_probe: ProbeInfo | None = Field(
         None,
         description="Probe des Originals für die Verifikation (Dauer, Audiospuren); optional, der Encoder kann selbst proben.",
+    )
+    source_sha256: Sha256 | None = Field(
+        None,
+        description="Ab v0.7: SHA-256 der Bibliotheksdatei, aus der kodiert wird; der Sorter prüft damit beim Einsetzen, ob die Datei unverändert ist (Design-Doc 7.6).",
     )
     video_id: VideoId
 
@@ -2037,7 +2246,8 @@ class EncoderConfig(SchemaModel):
     )
     already_efficient: AlreadyEfficientConfig | None = Field(
         {},
-        description="Wann eine Quelle als bereits effizient gilt.",
+        deprecated=True,
+        description="Veraltet: ab v0.7 ohne Wirkung, ersetzt durch `analyzer.encode_policy` (Design-Doc 6.8); wird nach #330 entfernt. Bleibt im Schema, damit ein gespeicherter alter Wert gültig bleibt. Vorher: Wann eine Quelle als bereits effizient gilt.",
         title="AlreadyEfficientConfig",
         validate_default=True,
     )
@@ -2060,6 +2270,10 @@ class EncoderConfig(SchemaModel):
     max_retries: conint(ge=0) | None = Field(
         2,
         description="Wiederholungen nach fehlgeschlagenem Encoding oder Verifikation, danach `vp.video.rejected` mit `ENCODE_FAILED` bzw. `VERIFY_FAILED` (Design-Doc 6.6).",
+    )
+    min_saving_percent: confloat(ge=0.0, lt=100.0) | None = Field(
+        10,
+        description="Die kodierte Fassung wird nur eingesetzt, wenn sie mindestens so viel Prozent kleiner ist als die Bibliotheksdatei, sonst `vp.encode.skipped` (Design-Doc 6.6, 6.8).",
     )
     mkv_fallback: bool | None = Field(
         False,
@@ -2122,7 +2336,8 @@ class EncoderConfig(SchemaModel):
     )
     skip_if_already_efficient: bool | None = Field(
         True,
-        description="AV1/HEVC mit niedriger Bitrate nicht neu kodieren, nur umpacken (Schwelle: `already_efficient`).",
+        deprecated=True,
+        description="Veraltet: ab v0.7 ohne Wirkung, ersetzt durch `analyzer.encode_policy` (Design-Doc 6.8); wird nach #330 entfernt. Bleibt im Schema, damit ein gespeicherter alter Wert gültig bleibt. Vorher: AV1/HEVC mit niedriger Bitrate nicht neu kodieren, nur umpacken (Schwelle: `already_efficient`).",
     )
     subtitles: SubtitleConfig | None = Field(
         {},
@@ -2140,6 +2355,43 @@ class EncoderConfig(SchemaModel):
         "/var/lib/vp/encoder",
         description="Lokales Arbeitsverzeichnis auf der SSD (physischer Pfad der Encoder-Instanz).",
     )
+
+
+class LibraryReencodedV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    detail: str | None = None
+    encode_seconds: confloat(ge=0.0) | None = None
+    outcome: Outcome = Field(
+        ...,
+        description="applied = kodierte Fassung eingesetzt; discarded = Ergebnis verworfen, Bibliotheksdatei unverändert.",
+    )
+    path: LogicalPath | None = Field(
+        None, description="Neuer Bibliothekspfad der eingesetzten Datei."
+    )
+    previous_path: LogicalPath = Field(
+        ..., description="Bibliotheksdatei vor dem Einsetzen bzw. Pfad bei Auftrag."
+    )
+    profile: EncodeProfile
+    reason: Reason3 | None = Field(
+        None,
+        description="Nur bei discarded: warum das Ergebnis nicht eingesetzt wurde.",
+    )
+    result: ProbeInfo | None = Field(None, description="Metadaten der eingesetzten Datei.")
+    settings: EncodeSettings | None = None
+    sha256: Sha256 | None = Field(
+        None, description="SHA-256 der eingesetzten Datei (videos.sha256_stored)."
+    )
+    size_after: conint(ge=0) | None = Field(None, description="Größe der eingesetzten Datei.")
+    size_before: conint(ge=0) | None = Field(
+        None, description="Größe der bisherigen Bibliotheksdatei."
+    )
+    source_sha256: Sha256 | None = Field(
+        None, description="SHA-256 der Bibliotheksdatei, aus der kodiert wurde."
+    )
+    video_id: VideoId
+    warnings: list[Warning] | None = None
 
 
 class MatchCompletedV1(SchemaModel):

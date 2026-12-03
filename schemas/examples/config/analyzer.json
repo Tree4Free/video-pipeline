@@ -77,5 +77,13 @@
       "av1": 1.8
     }
   },
+  "encode_policy": {
+    "mode": "rules",
+    "min_size_mb": 1024,
+    "min_bits_per_pixel": 0.05,
+    "skip_codecs": [
+      "av1"
+    ]
+  },
   "profile_rules": []
 }

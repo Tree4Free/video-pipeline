@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.encode.select",
+  "description": "Manuelle Encode-Auswahl je Video (Design-Doc 6.8): kodieren, ausschließen oder wieder zulassen. Der Catalog sendet das Command je Video an den Analyzer.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "action",
+    "requested_by"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "queue",
+        "exclude",
+        "include"
+      ],
+      "description": "queue = jetzt kodieren; exclude = nie automatisch kodieren (wartende Jobs werden abgebrochen); include = Ausschluss aufheben."
+    },
+    "requested_by": {
+      "$ref": "../defs/user-name.schema.json",
+      "description": "Benutzer, der den Command in der UI ausgelöst hat."
+    },
+    "profile": {
+      "$ref": "../defs/encode-profile.schema.json",
+      "description": "Nur bei action: queue: Profil statt der Profilregeln."
+    }
+  },
+  "if": {
+    "properties": {
+      "action": {
+        "not": {
+          "const": "queue"
+        }
+      }
+    }
+  },
+  "then": {
+    "not": {
+      "required": [
+        "profile"
+      ]
+    }
+  }
+}

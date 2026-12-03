@@ -32,7 +32,7 @@
     "orphaned": {
       "type": "boolean",
       "default": false,
-      "description": "Nur bei stage: encode. Der Absender (Catalog-API oder Watchdog) hat geprüft, dass kein Encoder an diesem Job arbeitet (kein lebendiger Fortschritt, kein aktuelles Event). Empfänger dürfen das Video dann auch in ENCODING/ENCODE_QUEUED neu einreihen (#269). Ohne das Flag bleibt das Verhalten unverändert: Der Encoder bricht einen lokalen Job ab und NATS stellt erneut zu."
+      "description": "Nur bei stage: encode. Der Absender (Catalog-API oder Watchdog) hat geprüft, dass kein Encoder an diesem Job arbeitet (kein lebendiger Fortschritt, kein aktuelles Event). Empfänger dürfen das Video dann auch in encode_status ENCODING/QUEUED (bis v0.6 Status ENCODING/ENCODE_QUEUED) neu einreihen (#269). Ohne das Flag bleibt das Verhalten unverändert: Der Encoder bricht einen lokalen Job ab und NATS stellt erneut zu."
     }
   }
 }

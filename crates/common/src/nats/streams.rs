@@ -51,6 +51,9 @@ pub fn stream_configs() -> Vec<Config> {
                 "vp.encode.started",
                 "vp.encode.completed",
                 "vp.encode.failed",
+                "vp.encode.select",
+                "vp.encode.scheduled",
+                "vp.encode.skipped",
                 "vp.verify.>",
                 "vp.sort.>",
                 "vp.artist.>",
@@ -218,6 +221,19 @@ mod tests {
         assert_eq!(
             stream_for_subject("vp.encode.started").as_deref(),
             Some("VP_EVENTS")
+        );
+        for subject in [
+            "vp.encode.select",
+            "vp.encode.scheduled",
+            "vp.encode.skipped",
+            "vp.sort.requested",
+            "vp.library.reencoded",
+        ] {
+            assert_eq!(stream_for_subject(subject).as_deref(), Some("VP_EVENTS"));
+        }
+        assert_eq!(
+            stream_for_subject("vp.encode.requested.av1-svt-essential").as_deref(),
+            Some("VP_ENCODE")
         );
         assert_eq!(stream_for_subject("vp.encode.progress"), None);
         assert_eq!(stream_for_subject("vp.service.heartbeat"), None);

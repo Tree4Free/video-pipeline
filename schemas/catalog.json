@@ -172,6 +172,38 @@
       ]
     },
     {
+      "subject": "vp.encode.select",
+      "type": "encode.select",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/encode.select.v1.schema.json",
+      "example": "examples/encode.select.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "analyzer"
+      ]
+    },
+    {
+      "subject": "vp.encode.scheduled",
+      "type": "encode.scheduled",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/encode.scheduled.v1.schema.json",
+      "example": "examples/encode.scheduled.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "analyzer"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
       "subject": "vp.encode.requested.<profil>",
       "type": "encode.requested",
       "version": 1,
@@ -246,6 +278,23 @@
       "persistent": true,
       "stream": "VP_EVENTS",
       "producers": [
+        "encoder",
+        "analyzer"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.encode.skipped",
+      "type": "encode.skipped",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/encode.skipped.v1.schema.json",
+      "example": "examples/encode.skipped.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
         "encoder"
       ],
       "consumers": [
@@ -287,6 +336,23 @@
       ]
     },
     {
+      "subject": "vp.sort.requested",
+      "type": "sort.requested",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/sort.requested.v1.schema.json",
+      "example": "examples/sort.requested.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "analyzer"
+      ],
+      "consumers": [
+        "sorter",
+        "catalog"
+      ]
+    },
+    {
       "subject": "vp.sort.completed",
       "type": "sort.completed",
       "version": 1,
@@ -300,7 +366,8 @@
       ],
       "consumers": [
         "catalog",
-        "matcher"
+        "matcher",
+        "analyzer"
       ]
     },
     {
@@ -310,6 +377,22 @@
       "kind": "event",
       "schema": "events/library.moved.v1.schema.json",
       "example": "examples/library.moved.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "sorter"
+      ],
+      "consumers": [
+        "catalog"
+      ]
+    },
+    {
+      "subject": "vp.library.reencoded",
+      "type": "library.reencoded",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/library.reencoded.v1.schema.json",
+      "example": "examples/library.reencoded.v1.json",
       "persistent": true,
       "stream": "VP_EVENTS",
       "producers": [
@@ -333,7 +416,8 @@
       ],
       "consumers": [
         "catalog",
-        "matcher"
+        "matcher",
+        "analyzer"
       ]
     },
     {
@@ -667,7 +751,8 @@
       "persistent": true,
       "stream": "VP_EVENTS",
       "producers": [
-        "catalog"
+        "catalog",
+        "analyzer"
       ],
       "consumers": [
         "analyzer",

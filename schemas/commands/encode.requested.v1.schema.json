@@ -19,7 +19,7 @@
     },
     "path": {
       "$ref": "../defs/logical-path.schema.json",
-      "description": "Original, z. B. 'work/<video_id>/original.mkv'."
+      "description": "Ab v0.7 Bibliothekspfad, aus dem kodiert wird (z. B. 'library/jkl/Lena Muster/Sommerlied.mp4'); bis v0.6 Original in 'work/', z. B. 'work/<video_id>/original.mkv'."
     },
     "original_name": {
       "type": "string",
@@ -34,11 +34,15 @@
     },
     "replaces_video_id": {
       "$ref": "../defs/video-id.schema.json",
-      "description": "Nur bei 'Neue Datei übernehmen' (Design-Doc 5.8): Bestandsvideo, das nach erfolgreicher Ablage ersetzt wird."
+      "description": "Nur bis v0.6 (Design-Doc 5.8); ab v0.7 läuft das Ersetzen über vp.sort.requested."
     },
     "source_probe": {
       "$ref": "../defs/probe-info.schema.json",
       "description": "Probe des Originals für die Verifikation (Dauer, Audiospuren); optional, der Encoder kann selbst proben."
+    },
+    "source_sha256": {
+      "$ref": "../defs/sha256.schema.json",
+      "description": "Ab v0.7: SHA-256 der Bibliotheksdatei, aus der kodiert wird; der Sorter prüft damit beim Einsetzen, ob die Datei unverändert ist (Design-Doc 7.6)."
     }
   }
 }

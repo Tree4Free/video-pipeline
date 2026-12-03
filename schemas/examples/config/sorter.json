@@ -25,6 +25,7 @@
   ],
   "unorganized_dir": "_Unsortiert",
   "unorganized_fallback": true,
+  "remux_to_mp4": true,
   "inbox_parent_folder_as_artist_hint": false,
   "match": {
     "case_insensitive": true,

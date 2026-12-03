@@ -1,0 +1,70 @@
+{
+  "id": "01JD7X0000000000000000004H",
+  "type": "library.reencoded",
+  "version": 1,
+  "source": "sorter@nas-01",
+  "time": "2026-11-23T19:44:12.381Z",
+  "subject": "video/01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "correlation_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+  "causation_id": "01JD7X0000000000000000003M",
+  "data": {
+    "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
+    "outcome": "applied",
+    "profile": "av1-svt-essential",
+    "previous_path": "library/jkl/Lena Muster/Sommerlied.mkv",
+    "path": "library/jkl/Lena Muster/Sommerlied.mp4",
+    "size_before": 1843200000,
+    "size_after": 402653184,
+    "sha256": "da1f77a499ff6ae89142b6192addcfb858996c97168e0a00bdc03305e59dab69",
+    "source_sha256": "3b7e1c0f9a8d4e6b2c5a7f10d93e84b6a1c2d3e4f5a60718293a4b5c6d7e8f90",
+    "result": {
+      "container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "video_codec": "av1",
+      "width": 1920,
+      "height": 1080,
+      "fps": 25.0,
+      "bit_depth": 10,
+      "hdr": "sdr",
+      "duration_s": 912.48,
+      "size_bytes": 402653184,
+      "bitrate": 3530000,
+      "audio_streams": [
+        {
+          "codec": "aac",
+          "channels": 6,
+          "bitrate": 384000,
+          "sample_rate": 48000,
+          "language": "deu"
+        }
+      ],
+      "subtitle_streams": [
+        {
+          "codec": "mov_text",
+          "kind": "text",
+          "language": "deu"
+        }
+      ]
+    },
+    "settings": {
+      "tool": "svtav1-essential",
+      "tool_version": "v3.1.0-essential",
+      "args": [
+        "ffmpeg -i original.mkv -map 0:v:0 -pix_fmt yuv420p10le -f yuv4mpegpipe -strict -1 -",
+        "SvtAv1EncApp -i stdin --speed slow --quality medium --scd 1 -b video.ivf",
+        "ffmpeg -i video.ivf -i original.mkv -map 0:v -map 1:a? -c copy -movflags +faststart out.mp4"
+      ],
+      "params": {
+        "speed": "slow",
+        "quality": "medium",
+        "scd": true
+      }
+    },
+    "encode_seconds": 731.4,
+    "warnings": [
+      {
+        "code": "SUBTITLE_DROPPED",
+        "message": "Bild-Untertitel (hdmv_pgs_subtitle) passt nicht in MP4 und wurde verworfen."
+      }
+    ]
+  }
+}

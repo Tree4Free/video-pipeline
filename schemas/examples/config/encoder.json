@@ -12,6 +12,7 @@
     "max_bits_per_pixel_frame": 0.05
   },
   "keep_original_if_larger": true,
+  "min_saving_percent": 10,
   "audio": {
     "copy_codecs": [
       "aac",

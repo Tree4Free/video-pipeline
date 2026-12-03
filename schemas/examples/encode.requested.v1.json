@@ -10,10 +10,9 @@
   "data": {
     "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V",
     "profile": "av1-svt-essential",
-    "path": "work/01JD7W3K5Q8Z9X2M4N6P8R0T1V/original.mkv",
+    "path": "library/jkl/Lena Muster/Sommerlied.mkv",
     "original_name": "Lena Muster - Sommerlied.mkv",
     "inbox_relpath": "Konzerte/2024/Lena Muster - Sommerlied.mkv",
-    "replaces_video_id": "01J9QH2B4C6D8E0F1G3H5J7K9M",
     "source_probe": {
       "container": "matroska,webm",
       "video_codec": "h264",
@@ -45,6 +44,7 @@
           "kind": "image"
         }
       ]
-    }
+    },
+    "source_sha256": "3b7e1c0f9a8d4e6b2c5a7f10d93e84b6a1c2d3e4f5a60718293a4b5c6d7e8f90"
   }
 }

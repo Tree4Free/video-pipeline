@@ -60,15 +60,19 @@ Der Catalog schreibt zusätzlich alle Subjects aus `VP_EVENTS` ins Event-Log; di
 | `vp.video.unique` | Event | [`events/video.unique.v1.schema.json`](events/video.unique.v1.schema.json) | analyzer | catalog | ja (VP_EVENTS) |
 | `vp.video.duplicate_detected` | Event | [`events/video.duplicate_detected.v1.schema.json`](events/video.duplicate_detected.v1.schema.json) | analyzer | catalog | ja (VP_EVENTS) |
 | `vp.duplicate.resolve` | Command | [`commands/duplicate.resolve.v1.schema.json`](commands/duplicate.resolve.v1.schema.json) | catalog | catalog, analyzer, sorter, matcher | ja (VP_EVENTS) |
+| `vp.encode.select` | Command | [`commands/encode.select.v1.schema.json`](commands/encode.select.v1.schema.json) | catalog | analyzer | ja (VP_EVENTS) |
+| `vp.encode.scheduled` | Event | [`events/encode.scheduled.v1.schema.json`](events/encode.scheduled.v1.schema.json) | analyzer | catalog | ja (VP_EVENTS) |
 | `vp.encode.requested.<profil>` | Command | [`commands/encode.requested.v1.schema.json`](commands/encode.requested.v1.schema.json) | analyzer, catalog | encoder | ja (VP_ENCODE) |
 | `vp.encode.started` | Event | [`events/encode.started.v1.schema.json`](events/encode.started.v1.schema.json) | encoder | catalog | ja (VP_EVENTS) |
 | `vp.encode.progress` | Event | [`events/encode.progress.v1.schema.json`](events/encode.progress.v1.schema.json) | encoder | catalog | nein |
 | `vp.encode.completed` | Event | [`events/encode.completed.v1.schema.json`](events/encode.completed.v1.schema.json) | encoder | catalog | ja (VP_EVENTS) |
-| `vp.encode.failed` | Event | [`events/encode.failed.v1.schema.json`](events/encode.failed.v1.schema.json) | encoder | catalog | ja (VP_EVENTS) |
+| `vp.encode.failed` | Event | [`events/encode.failed.v1.schema.json`](events/encode.failed.v1.schema.json) | encoder, analyzer | catalog | ja (VP_EVENTS) |
+| `vp.encode.skipped` | Event | [`events/encode.skipped.v1.schema.json`](events/encode.skipped.v1.schema.json) | encoder | catalog | ja (VP_EVENTS) |
 | `vp.verify.completed` | Event | [`events/verify.completed.v1.schema.json`](events/verify.completed.v1.schema.json) | encoder | catalog, sorter | ja (VP_EVENTS) |
 | `vp.verify.failed` | Event | [`events/verify.failed.v1.schema.json`](events/verify.failed.v1.schema.json) | encoder | catalog, sorter | ja (VP_EVENTS) |
-| `vp.sort.completed` | Event | [`events/sort.completed.v1.schema.json`](events/sort.completed.v1.schema.json) | sorter | catalog, matcher | ja (VP_EVENTS) |
-| `vp.sort.unorganized` | Event | [`events/sort.unorganized.v1.schema.json`](events/sort.unorganized.v1.schema.json) | sorter | catalog, matcher | ja (VP_EVENTS) |
+| `vp.sort.requested` | Command | [`commands/sort.requested.v1.schema.json`](commands/sort.requested.v1.schema.json) | analyzer | sorter, catalog | ja (VP_EVENTS) |
+| `vp.sort.completed` | Event | [`events/sort.completed.v1.schema.json`](events/sort.completed.v1.schema.json) | sorter | catalog, matcher, analyzer | ja (VP_EVENTS) |
+| `vp.sort.unorganized` | Event | [`events/sort.unorganized.v1.schema.json`](events/sort.unorganized.v1.schema.json) | sorter | catalog, matcher, analyzer | ja (VP_EVENTS) |
 | `vp.sort.failed` | Event | [`events/sort.failed.v1.schema.json`](events/sort.failed.v1.schema.json) | sorter | catalog | ja (VP_EVENTS) |
 | `vp.sort.suggested` | Event | [`events/sort.suggested.v1.schema.json`](events/sort.suggested.v1.schema.json) | sorter | catalog | ja (VP_EVENTS) |
 | `vp.sort.assign` | Command | [`commands/sort.assign.v1.schema.json`](commands/sort.assign.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |
@@ -79,6 +83,7 @@ Der Catalog schreibt zusätzlich alle Subjects aus `VP_EVENTS` ins Event-Log; di
 | `vp.artist.alias_added` | Event | [`events/artist.alias_added.v1.schema.json`](events/artist.alias_added.v1.schema.json) | catalog | catalog, sorter | ja (VP_EVENTS) |
 | `vp.artist.alias_removed` | Event | [`events/artist.alias_removed.v1.schema.json`](events/artist.alias_removed.v1.schema.json) | catalog | catalog, sorter | ja (VP_EVENTS) |
 | `vp.library.moved` | Event | [`events/library.moved.v1.schema.json`](events/library.moved.v1.schema.json) | sorter | catalog | ja (VP_EVENTS) |
+| `vp.library.reencoded` | Event | [`events/library.reencoded.v1.schema.json`](events/library.reencoded.v1.schema.json) | sorter | catalog | ja (VP_EVENTS) |
 | `vp.artist.prerun` | Command | [`commands/artist.prerun.v1.schema.json`](commands/artist.prerun.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |
 | `vp.artist.prerun_completed` | Event | [`events/artist.prerun_completed.v1.schema.json`](events/artist.prerun_completed.v1.schema.json) | sorter | catalog | ja (VP_EVENTS) |
 | `vp.artist.import` | Command | [`commands/artist.import.v1.schema.json`](commands/artist.import.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |
@@ -89,7 +94,7 @@ Der Catalog schreibt zusätzlich alle Subjects aus `VP_EVENTS` ins Event-Log; di
 | `vp.trash.restore` | Command | [`commands/trash.restore.v1.schema.json`](commands/trash.restore.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |
 | `vp.reject.trash` | Command | [`commands/reject.trash.v1.schema.json`](commands/reject.trash.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |
 | `vp.job.retry` | Command | [`commands/job.retry.v1.schema.json`](commands/job.retry.v1.schema.json) | catalog | analyzer, hash-worker, matcher, encoder, sorter | ja (VP_EVENTS) |
-| `vp.job.cancel` | Command | [`commands/job.cancel.v1.schema.json`](commands/job.cancel.v1.schema.json) | catalog | analyzer, hash-worker, matcher, encoder, sorter | ja (VP_EVENTS) |
+| `vp.job.cancel` | Command | [`commands/job.cancel.v1.schema.json`](commands/job.cancel.v1.schema.json) | catalog, analyzer | analyzer, hash-worker, matcher, encoder, sorter | ja (VP_EVENTS) |
 | `vp.service.pause` | Command | [`commands/service.pause.v1.schema.json`](commands/service.pause.v1.schema.json) | catalog | analyzer, hash-worker, matcher, encoder, sorter | ja (VP_EVENTS) |
 | `vp.service.resume` | Command | [`commands/service.resume.v1.schema.json`](commands/service.resume.v1.schema.json) | catalog | analyzer, hash-worker, matcher, encoder, sorter | ja (VP_EVENTS) |
 | `vp.config.changed` | Event | [`events/config.changed.v1.schema.json`](events/config.changed.v1.schema.json) | catalog | analyzer, hash-worker, matcher, encoder, sorter, catalog | ja (VP_EVENTS) |

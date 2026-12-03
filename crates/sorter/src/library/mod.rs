@@ -312,10 +312,14 @@ impl SortMarker {
                         SortEvent::Completed(SortCompletedV1 {
                             artist: conv(artist.as_str().try_into())?,
                             path,
+                            remuxed: None,
                             replaced_video_id,
+                            result: None,
                             rule: *rule,
+                            sha256: None,
                             title: conv(title.as_str().try_into())?,
                             video_id: video_id.clone(),
+                            warnings: vec![],
                         }),
                     )?,
                 ));
@@ -326,9 +330,13 @@ impl SortMarker {
                     &self.sort_event_id,
                     SortEvent::Unorganized(SortUnorganizedV1 {
                         path,
+                        remuxed: None,
                         replaced_video_id,
+                        result: None,
+                        sha256: None,
                         title: conv(title.as_str().try_into())?,
                         video_id: video_id.clone(),
+                        warnings: vec![],
                     }),
                 )?,
             )),

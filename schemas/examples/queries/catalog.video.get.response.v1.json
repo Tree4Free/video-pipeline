@@ -39,5 +39,7 @@
     "size_bytes": 201234567,
     "bitrate": 7500000
   },
-  "encode_profile": "av1-svt-essential"
+  "encode_profile": "av1-svt-essential",
+  "encode_status": "QUEUED",
+  "encode_status_event_id": "01JD7X0000000000000000004F"
 }

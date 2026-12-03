@@ -235,10 +235,14 @@ fn events(
         SortEvent::Completed(SortCompletedV1 {
             artist: conv(plan.artist.as_str().try_into())?,
             path: conv(plan.to.as_str().try_into())?,
+            remuxed: None,
             replaced_video_id: None,
+            result: None,
             rule: SortRule::Manual,
+            sha256: None,
             title: conv(plan.title.as_str().try_into())?,
             video_id: video_id.clone(),
+            warnings: vec![],
         }),
     )?);
     Ok(out)

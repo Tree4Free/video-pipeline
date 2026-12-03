@@ -82,6 +82,22 @@ impl Message for DuplicateResolveV1 {
     const STREAM: Option<&'static str> = Some("VP_EVENTS");
 }
 
+impl Message for EncodeSelectV1 {
+    const TYPE: &'static str = "encode.select";
+    const VERSION: u32 = 1;
+    const SUBJECT: &'static str = "vp.encode.select";
+    const KIND: MessageKind = MessageKind::Command;
+    const STREAM: Option<&'static str> = Some("VP_EVENTS");
+}
+
+impl Message for EncodeScheduledV1 {
+    const TYPE: &'static str = "encode.scheduled";
+    const VERSION: u32 = 1;
+    const SUBJECT: &'static str = "vp.encode.scheduled";
+    const KIND: MessageKind = MessageKind::Event;
+    const STREAM: Option<&'static str> = Some("VP_EVENTS");
+}
+
 impl Message for EncodeRequestedV1 {
     const TYPE: &'static str = "encode.requested";
     const VERSION: u32 = 1;
@@ -122,6 +138,14 @@ impl Message for EncodeFailedV1 {
     const STREAM: Option<&'static str> = Some("VP_EVENTS");
 }
 
+impl Message for EncodeSkippedV1 {
+    const TYPE: &'static str = "encode.skipped";
+    const VERSION: u32 = 1;
+    const SUBJECT: &'static str = "vp.encode.skipped";
+    const KIND: MessageKind = MessageKind::Event;
+    const STREAM: Option<&'static str> = Some("VP_EVENTS");
+}
+
 impl Message for VerifyCompletedV1 {
     const TYPE: &'static str = "verify.completed";
     const VERSION: u32 = 1;
@@ -138,6 +162,14 @@ impl Message for VerifyFailedV1 {
     const STREAM: Option<&'static str> = Some("VP_EVENTS");
 }
 
+impl Message for SortRequestedV1 {
+    const TYPE: &'static str = "sort.requested";
+    const VERSION: u32 = 1;
+    const SUBJECT: &'static str = "vp.sort.requested";
+    const KIND: MessageKind = MessageKind::Command;
+    const STREAM: Option<&'static str> = Some("VP_EVENTS");
+}
+
 impl Message for SortCompletedV1 {
     const TYPE: &'static str = "sort.completed";
     const VERSION: u32 = 1;
@@ -150,6 +182,14 @@ impl Message for LibraryMovedV1 {
     const TYPE: &'static str = "library.moved";
     const VERSION: u32 = 1;
     const SUBJECT: &'static str = "vp.library.moved";
+    const KIND: MessageKind = MessageKind::Event;
+    const STREAM: Option<&'static str> = Some("VP_EVENTS");
+}
+
+impl Message for LibraryReencodedV1 {
+    const TYPE: &'static str = "library.reencoded";
+    const VERSION: u32 = 1;
+    const SUBJECT: &'static str = "vp.library.reencoded";
     const KIND: MessageKind = MessageKind::Event;
     const STREAM: Option<&'static str> = Some("VP_EVENTS");
 }
@@ -509,6 +549,26 @@ pub const CATALOG: &[CatalogEntry] = &[
         example: "examples/duplicate.resolve.v1.json",
     },
     CatalogEntry {
+        subject: "vp.encode.select",
+        r#type: "encode.select",
+        version: 1,
+        kind: MessageKind::Command,
+        stream: Some("VP_EVENTS"),
+        persistent: true,
+        schema: "commands/encode.select.v1.schema.json",
+        example: "examples/encode.select.v1.json",
+    },
+    CatalogEntry {
+        subject: "vp.encode.scheduled",
+        r#type: "encode.scheduled",
+        version: 1,
+        kind: MessageKind::Event,
+        stream: Some("VP_EVENTS"),
+        persistent: true,
+        schema: "events/encode.scheduled.v1.schema.json",
+        example: "examples/encode.scheduled.v1.json",
+    },
+    CatalogEntry {
         subject: "vp.encode.requested",
         r#type: "encode.requested",
         version: 1,
@@ -559,6 +619,16 @@ pub const CATALOG: &[CatalogEntry] = &[
         example: "examples/encode.failed.v1.json",
     },
     CatalogEntry {
+        subject: "vp.encode.skipped",
+        r#type: "encode.skipped",
+        version: 1,
+        kind: MessageKind::Event,
+        stream: Some("VP_EVENTS"),
+        persistent: true,
+        schema: "events/encode.skipped.v1.schema.json",
+        example: "examples/encode.skipped.v1.json",
+    },
+    CatalogEntry {
         subject: "vp.verify.completed",
         r#type: "verify.completed",
         version: 1,
@@ -579,6 +649,16 @@ pub const CATALOG: &[CatalogEntry] = &[
         example: "examples/verify.failed.v1.json",
     },
     CatalogEntry {
+        subject: "vp.sort.requested",
+        r#type: "sort.requested",
+        version: 1,
+        kind: MessageKind::Command,
+        stream: Some("VP_EVENTS"),
+        persistent: true,
+        schema: "commands/sort.requested.v1.schema.json",
+        example: "examples/sort.requested.v1.json",
+    },
+    CatalogEntry {
         subject: "vp.sort.completed",
         r#type: "sort.completed",
         version: 1,
@@ -597,6 +677,16 @@ pub const CATALOG: &[CatalogEntry] = &[
         persistent: true,
         schema: "events/library.moved.v1.schema.json",
         example: "examples/library.moved.v1.json",
+    },
+    CatalogEntry {
+        subject: "vp.library.reencoded",
+        r#type: "library.reencoded",
+        version: 1,
+        kind: MessageKind::Event,
+        stream: Some("VP_EVENTS"),
+        persistent: true,
+        schema: "events/library.reencoded.v1.schema.json",
+        example: "examples/library.reencoded.v1.json",
     },
     CatalogEntry {
         subject: "vp.sort.unorganized",
@@ -890,6 +980,12 @@ pub fn roundtrip_payload(
         ("duplicate.resolve", 1) => {
             serde_json::to_value(serde_json::from_value::<DuplicateResolveV1>(data)?)
         }
+        ("encode.select", 1) => {
+            serde_json::to_value(serde_json::from_value::<EncodeSelectV1>(data)?)
+        }
+        ("encode.scheduled", 1) => {
+            serde_json::to_value(serde_json::from_value::<EncodeScheduledV1>(data)?)
+        }
         ("encode.requested", 1) => {
             serde_json::to_value(serde_json::from_value::<EncodeRequestedV1>(data)?)
         }
@@ -905,17 +1001,26 @@ pub fn roundtrip_payload(
         ("encode.failed", 1) => {
             serde_json::to_value(serde_json::from_value::<EncodeFailedV1>(data)?)
         }
+        ("encode.skipped", 1) => {
+            serde_json::to_value(serde_json::from_value::<EncodeSkippedV1>(data)?)
+        }
         ("verify.completed", 1) => {
             serde_json::to_value(serde_json::from_value::<VerifyCompletedV1>(data)?)
         }
         ("verify.failed", 1) => {
             serde_json::to_value(serde_json::from_value::<VerifyFailedV1>(data)?)
         }
+        ("sort.requested", 1) => {
+            serde_json::to_value(serde_json::from_value::<SortRequestedV1>(data)?)
+        }
         ("sort.completed", 1) => {
             serde_json::to_value(serde_json::from_value::<SortCompletedV1>(data)?)
         }
         ("library.moved", 1) => {
             serde_json::to_value(serde_json::from_value::<LibraryMovedV1>(data)?)
+        }
+        ("library.reencoded", 1) => {
+            serde_json::to_value(serde_json::from_value::<LibraryReencodedV1>(data)?)
         }
         ("sort.unorganized", 1) => {
             serde_json::to_value(serde_json::from_value::<SortUnorganizedV1>(data)?)
