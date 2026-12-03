@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 
 use super::error::ApiError;
 use crate::db::events::EventRecord;
-use crate::db::videos::Video;
+use crate::db::videos::{Video, bits_per_pixel};
 
 /// `EventEnvelope` (Design-Doc 4.2) aus einer Event-Zeile. Optionale Felder
 /// (`subject`, `correlation_id`, `causation_id`) entfallen, wenn sie `NULL` sind.
@@ -44,6 +44,9 @@ pub fn video_summary(
         "correlation_id": v.correlation_id,
         "original_name": v.original_name,
         "status": v.status.as_str(),
+        "encode_status": v.encode_status.as_str(),
+        "encode_detail": v.encode_detail,
+        "bits_per_pixel": bits_per_pixel(&v.source),
         "stored_path": v.stored_path,
         "artist": artist.map_or(Value::Null, |(id, name)| json!({ "id": id, "name": name })),
         "title": title,

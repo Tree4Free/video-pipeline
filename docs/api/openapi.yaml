@@ -58,6 +58,8 @@ tags:
     description: Service-Instanzen aus Heartbeats, Pausieren/Fortsetzen
   - name: videos
     description: Videos, Detail, Zeitleiste, Jobs
+  - name: encode
+    description: Optionales Encoding, Regelvorschau (Design-Doc 6.8)
   - name: events
     description: Event-Log
   - name: duplicates
@@ -150,9 +152,11 @@ paths:
       operationId: getDashboard
       summary: Kennzahlen für das Dashboard
       description: |
-        Warteschlangen je Stufe, laufende Encodes mit Fortschritt und Restzeit,
-        Durchsatz, eingesparter Speicher, Fehlerquote. Laufende Änderungen kommen
-        über den Live-Stream (`encode.progress`, `video.status_changed`).
+        Warteschlangen je Stufe (`queues`, Videostatus inkl. `SORT_QUEUED`) und für das
+        optionale Encoding getrennt (`encode_queues`, `encode_status` `QUEUED`/`ENCODING`),
+        laufende Encodes mit Fortschritt und Restzeit, Durchsatz, eingesparter Speicher,
+        Fehlerquote. Laufende Änderungen kommen über den Live-Stream (`encode.progress`,
+        `video.status_changed`).
       x-ui-area: Dashboard
       x-nats: none
       parameters:
@@ -302,6 +306,59 @@ paths:
             type: array
             items:
               $ref: '#/components/schemas/VideoStatus'
+        - name: encode_status
+          in: query
+          description: Ein oder mehrere Encode-Status (ODER-verknüpft), z. B. `NONE` für „noch nicht kodiert“
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/EncodeStatus'
+        - name: min_size_bytes
+          in: query
+          description: Mindestgröße der aktuellen Datei in Bytes, inklusiv (Ergebnis, sonst Quelle)
+          schema:
+            type: integer
+            minimum: 0
+        - name: max_size_bytes
+          in: query
+          description: Höchstgröße der aktuellen Datei in Bytes, inklusiv (Ergebnis, sonst Quelle)
+          schema:
+            type: integer
+            minimum: 0
+        - name: codec
+          in: query
+          description: Videocodec der aktuellen Datei (Ergebnis, sonst Quelle), ohne Beachtung der Groß-/Kleinschreibung, mehrere ODER-verknüpft
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              pattern: '^[A-Za-z0-9_]+$'
+        - name: exclude_codec
+          in: query
+          description: Videocodecs, die ausgeschlossen werden (wie `skip_codecs`); ein unbekannter Codec wird nicht ausgeschlossen
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              pattern: '^[A-Za-z0-9_]+$'
+        - name: min_bits_per_pixel
+          in: query
+          description: Untergrenze für Videobitrate / (Breite × Höhe × fps) der Quelle, inklusiv; Videos mit unbekanntem Wert (Bitrate oder fps fehlt) treffen nie
+          schema:
+            type: number
+            minimum: 0
+        - name: max_bits_per_pixel
+          in: query
+          description: Obergrenze für Bits pro Pixel der Quelle, inklusiv; unbekannte Werte treffen nie
+          schema:
+            type: number
+            minimum: 0
         - name: origin
           in: query
           schema:
@@ -492,7 +549,10 @@ paths:
       summary: Hängenden oder fehlgeschlagenen Job erneut auslösen
       description: |
         Wiederholt die Stufe, in der das Video steht bzw. gescheitert ist (Design-Doc 10,
-        „Hängende Jobs“). `409`, wenn das Video in einem Endzustand ohne Wiederholung steht.
+        „Hängende Jobs“). Bibliotheksvideos (`STORED`, `UNORGANIZED`) wiederholen nur einen
+        Encode mit `encode_status` `FAILED` oder verwaistem `ENCODING`; alles andere zum
+        Encoding läuft über `POST /videos/encode`. `409`, wenn das Video in einem
+        Zustand ohne Wiederholung steht.
         `400` bei ungültigem `profile`, `profile` außerhalb der Stage `encode` oder zu langem `reason`.
         `profile` und `reason` gehen unverändert ins Command `vp.job.retry`.
       x-ui-area: [Videos, Dashboard]
@@ -526,7 +586,9 @@ paths:
       tags: [videos]
       operationId: cancelVideoJob
       summary: Laufenden oder wartenden Job abbrechen
-      description: Bricht z. B. ein laufendes Encoding ab. `409`, wenn kein Job läuft oder wartet.
+      description: |
+        Bricht z. B. ein laufendes Encoding ab. Für Bibliotheksvideos (`STORED`, `UNORGANIZED`)
+        gilt das bei `encode_status` `QUEUED` oder `ENCODING`. `409`, wenn kein Job läuft oder wartet.
       x-ui-area: [Videos, Dashboard]
       x-nats-command:
         subject: vp.job.cancel
@@ -551,6 +613,109 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /videos/encode:
+    post:
+      tags: [videos]
+      operationId: selectVideosForEncoding
+      summary: Videos zum Kodieren auswählen oder vom Kodieren ausschließen
+      description: |
+        Wendet `action` auf Bibliotheksvideos (`STORED`, `UNORGANIZED`) an: `queue` = jetzt
+        kodieren, `exclude` = nie automatisch kodieren (wartende Jobs werden abgebrochen),
+        `include` = Ausschluss aufheben. Die Auswahl besteht aus genau einem von `video_ids`
+        (höchstens 1000) oder `filter` (dieselben Parameter wie `GET /videos`, ohne Sortierung
+        und Paging; die Vorschau `GET /encode/preview` liefert den passenden `filter`). Je
+        geeignetem Video geht ein `vp.encode.select`; mehr als 10 000 Treffer sind `400`.
+        Videos, für die die Aktion nicht passt, werden nicht abgewiesen, sondern in
+        `skipped` mit Grund gemeldet (`not_found`, `not_in_library`, `already_active`,
+        `reencode_not_confirmed`, `already_excluded`, `not_excluded`). Ein bereits kodiertes
+        Video (`DONE`) wird nur mit `confirm_reencode: true` erneut eingereiht. `queue` ändert
+        `encode_status` erst mit `vp.encode.scheduled` des Analyzers; `exclude` und `include`
+        projiziert der Catalog sofort. Antwort immer `202`, auch ohne gesendete Commands.
+      x-ui-area: [Videos, Einstellungen]
+      x-nats-command:
+        subject: vp.encode.select
+        schema: schemas/commands/encode.select.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EncodeSelectionRequest'
+      responses:
+        '202':
+          description: Commands übernommen (eines je geeignetem Video), übersprungene Videos mit Grund
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EncodeSelectionResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /encode/preview:
+    get:
+      tags: [encode]
+      operationId: previewEncodeRules
+      summary: Vorschau der Encode-Regeln auf den Bestand
+      description: |
+        Zählt die Bibliotheksvideos (`STORED`, `UNORGANIZED`) mit `encode_status` `NONE`, die
+        die Regeln `analyzer.encode_policy` (Design-Doc 6.8) jetzt treffen würden, samt
+        Gesamtgröße. Ohne Parameter gilt die gespeicherte Konfiguration (ohne NATS die
+        Standardwerte), mit `mode`, `min_size_mb`, `min_bits_per_pixel` oder `skip_codecs`
+        ein noch nicht gespeicherter Entwurf, der einzelne Felder überschreibt. `mode: off`
+        trifft nichts (`count` 0, `filter` `null`). `filter` listet dieselbe Treffermenge über
+        `GET /videos` und kann an `POST /videos/encode` übergeben werden. Bits pro Pixel
+        stammen aus der Quelle des Videos; gegenüber der Auswertung im Analyzer (Probe der
+        abgelegten Datei) weicht der Wert nur um den Container-Overhead ab. Es wird kein
+        Command ausgelöst.
+      x-ui-area: [Einstellungen, Dashboard]
+      x-nats: none
+      parameters:
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [off, rules]
+        - name: min_size_mb
+          in: query
+          description: Mindestgröße in MiB (inklusiv); `0` = keine Grenze
+          schema:
+            type: integer
+            minimum: 0
+        - name: min_bits_per_pixel
+          in: query
+          description: Untergrenze für Bits pro Pixel (inklusiv); `0` = keine Grenze, unbekannte Werte treffen dann ebenfalls
+          schema:
+            type: number
+            minimum: 0
+        - name: skip_codecs
+          in: query
+          description: Codecs, die nie automatisch kodiert werden; ein einzelner leerer Wert (`skip_codecs=`) bedeutet die leere Liste
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: Treffer der Regeln
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EncodePreview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
@@ -2033,6 +2198,10 @@ components:
       description: Zustandsmaschine aus Design-Doc 10
       type: string
       enum: [DISCOVERED, INGESTED, PROBED, HASH_QUEUED, HASHED, DUPLICATE, SORT_QUEUED, ENCODE_QUEUED, ENCODING, VERIFIED, STORED, UNORGANIZED, REJECTED, DISCARDED, REPLACED]
+    EncodeStatus:
+      description: Zweite Zustandsmaschine für das optionale Encoding (Design-Doc 10, `schemas/defs/encode-status`)
+      type: string
+      enum: [NONE, QUEUED, ENCODING, DONE, SKIPPED, FAILED, EXCLUDED]
     RejectReason:
       description: Reason-Codes aus Design-Doc 5.2
       type: string
@@ -2147,7 +2316,7 @@ components:
     Dashboard:
       type: object
       additionalProperties: false
-      required: [generated_at, window, queues, active_encodes, throughput, storage_saved_bytes, error_rate, stalled_count]
+      required: [generated_at, window, queues, encode_queues, active_encodes, throughput, storage_saved_bytes, error_rate, stalled_count]
       properties:
         generated_at:
           type: string
@@ -2164,6 +2333,22 @@ components:
             properties:
               status:
                 $ref: '#/components/schemas/VideoStatus'
+              count:
+                type: integer
+                minimum: 0
+              oldest_since:
+                type: [string, 'null']
+                format: date-time
+        encode_queues:
+          description: Optionales Encoding je Encode-Status (`QUEUED`, `ENCODING`), getrennt von `queues`
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [encode_status, count]
+            properties:
+              encode_status:
+                $ref: '#/components/schemas/EncodeStatus'
               count:
                 type: integer
                 minimum: 0
@@ -2193,7 +2378,7 @@ components:
               type: number
               minimum: 0
         storage_saved_bytes:
-          description: Summe `src_size_bytes − size_bytes` aller gespeicherten Videos
+          description: Summe `src_size_bytes − size_bytes` der Videos in der Bibliothek (`STORED`, `UNORGANIZED`), bezogen auf die aktuelle Datei
           type: integer
         error_rate:
           description: Anteil Rejects an allen abgeschlossenen Videos im Fenster (0–1)
@@ -2419,7 +2604,7 @@ components:
     VideoSummary:
       type: object
       additionalProperties: false
-      required: [id, correlation_id, original_name, status, created_at, updated_at]
+      required: [id, correlation_id, original_name, status, encode_status, created_at, updated_at]
       properties:
         id:
           type: integer
@@ -2429,6 +2614,14 @@ components:
           type: string
         status:
           $ref: '#/components/schemas/VideoStatus'
+        encode_status:
+          $ref: '#/components/schemas/EncodeStatus'
+        encode_detail:
+          description: Grund bei `SKIPPED` oder `FAILED`
+          type: [string, 'null']
+        bits_per_pixel:
+          description: Videobitrate / (Breite × Höhe × fps) der Quelle; `null`, wenn unbekannt
+          type: [number, 'null']
         stalled:
           type: boolean
         stored_path:
@@ -2471,7 +2664,7 @@ components:
     VideoDetail:
       type: object
       additionalProperties: false
-      required: [id, correlation_id, original_name, origin, status, sha256_original, source, created_at, updated_at]
+      required: [id, correlation_id, original_name, origin, status, encode_status, sha256_original, source, created_at, updated_at]
       properties:
         id:
           type: integer
@@ -2488,6 +2681,11 @@ components:
           type: [string, 'null']
         status:
           $ref: '#/components/schemas/VideoStatus'
+        encode_status:
+          $ref: '#/components/schemas/EncodeStatus'
+        encode_detail:
+          description: Grund bei `SKIPPED` oder `FAILED`
+          type: [string, 'null']
         stalled:
           type: boolean
         status_since:
@@ -2920,6 +3118,172 @@ components:
         artist_id:
           description: Alle offenen Vorschläge dieses Künstlers bestätigen
           type: integer
+    EncodeSelectionFilter:
+      description: >-
+        Filter der Videoliste (Parameter von `GET /videos` ohne `sort`, `limit` und `cursor`;
+        Listen als Arrays). Es zählen nur Bibliotheksvideos (`STORED`, `UNORGANIZED`).
+      type: object
+      additionalProperties: false
+      properties:
+        status:
+          type: array
+          items:
+            $ref: '#/components/schemas/VideoStatus'
+        q:
+          type: string
+        origin:
+          type: string
+          enum: [manual, download]
+        src_video_codec:
+          type: string
+        video_codec:
+          type: string
+        encode_profile:
+          type: string
+        encoded_on:
+          type: string
+        artist_id:
+          type: integer
+        created_from:
+          type: string
+          format: date-time
+        created_to:
+          type: string
+          format: date-time
+        min_height:
+          type: integer
+          minimum: 0
+        max_height:
+          type: integer
+          minimum: 0
+        min_duration_s:
+          type: number
+          minimum: 0
+        max_duration_s:
+          type: number
+          minimum: 0
+        hdr:
+          type: boolean
+        has_warnings:
+          type: boolean
+        stalled:
+          type: boolean
+        encode_status:
+          type: array
+          items:
+            $ref: '#/components/schemas/EncodeStatus'
+        min_size_bytes:
+          type: integer
+          minimum: 0
+        max_size_bytes:
+          type: integer
+          minimum: 0
+        codec:
+          type: array
+          items:
+            type: string
+            pattern: '^[A-Za-z0-9_]+$'
+        exclude_codec:
+          type: array
+          items:
+            type: string
+            pattern: '^[A-Za-z0-9_]+$'
+        min_bits_per_pixel:
+          type: number
+          minimum: 0
+        max_bits_per_pixel:
+          type: number
+          minimum: 0
+    EncodeSelectionRequest:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action:
+          description: queue = jetzt kodieren; exclude = nie automatisch kodieren; include = Ausschluss aufheben
+          type: string
+          enum: [queue, exclude, include]
+        profile:
+          description: Profil statt der Profilregeln, nur bei `queue` (sonst `400`)
+          type: string
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+        confirm_reencode:
+          description: Bereits kodierte Videos (`DONE`) erneut einreihen
+          type: boolean
+          default: false
+        video_ids:
+          description: Genau eines von `video_ids` und `filter`
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            type: integer
+            minimum: 1
+        filter:
+          $ref: '#/components/schemas/EncodeSelectionFilter'
+    EncodeSelectionResult:
+      type: object
+      additionalProperties: false
+      required: [items, skipped]
+      properties:
+        items:
+          description: Ein Command je Video, für das `vp.encode.select` gesendet wurde
+          type: array
+          items:
+            $ref: '#/components/schemas/CommandAccepted'
+        skipped:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [video_id, reason]
+            properties:
+              video_id:
+                type: integer
+              reason:
+                type: string
+                enum: [not_found, not_in_library, already_active, reencode_not_confirmed, already_excluded, not_excluded]
+    EncodePreview:
+      type: object
+      additionalProperties: false
+      required: [source, policy, count, total_size_bytes, filter]
+      properties:
+        source:
+          description: '`stored` = gespeicherte Konfiguration, `draft` = Entwurf aus der Anfrage'
+          type: string
+          enum: [stored, draft]
+        policy:
+          description: Wirksame Regeln (`analyzer.encode_policy`)
+          type: object
+          additionalProperties: false
+          required: [mode, min_size_mb, min_bits_per_pixel, skip_codecs]
+          properties:
+            mode:
+              type: string
+              enum: [off, rules]
+            min_size_mb:
+              type: integer
+              minimum: 0
+            min_bits_per_pixel:
+              type: number
+              minimum: 0
+            skip_codecs:
+              type: array
+              items:
+                type: string
+        count:
+          description: Anzahl der Bibliotheksvideos mit `encode_status` `NONE`, die die Regeln treffen
+          type: integer
+          minimum: 0
+        total_size_bytes:
+          description: Gesamtgröße der getroffenen Dateien (mögliche Einsparung ist ein Bruchteil davon)
+          type: integer
+          minimum: 0
+        filter:
+          description: Dieselbe Treffermenge als Filter für `GET /videos` und `POST /videos/encode`, `null` bei `mode` off
+          oneOf:
+            - $ref: '#/components/schemas/EncodeSelectionFilter'
+            - type: 'null'
     SortAssignRequest:
       type: object
       additionalProperties: false

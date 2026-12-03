@@ -29,6 +29,7 @@ export const dashboard: Schemas['Dashboard'] = {
     { status: 'HASH_QUEUED', count: 3, oldest_since: '2026-11-23T19:00:00Z' },
     { status: 'ENCODE_QUEUED', count: 12, oldest_since: '2026-11-23T18:10:00Z' }
   ],
+  encode_queues: [{ encode_status: 'QUEUED', count: 2, oldest_since: '2026-11-23T18:30:00Z' }],
   active_encodes: [progress],
   throughput: {
     videos_stored: 27,
@@ -121,6 +122,7 @@ const video = (
   correlation_id: `01JD7X3K9V5T2M8Q4R6WC${String(id).padStart(5, '0')}`, // 26 chars, unique per video
   original_name: name,
   status,
+  encode_status: 'NONE',
   created_at: '2026-11-23T18:00:00Z',
   updated_at: now
 });
@@ -309,6 +311,7 @@ export const videoDetail = (id: number): Schemas['VideoDetail'] | undefined => {
     original_name: v.original_name,
     origin: 'manual',
     status: v.status,
+    encode_status: v.encode_status,
     ...(v.stalled ? { stalled: true } : {}),
     status_since: '2026-11-23T17:30:00Z',
     stored_path: v.stored_path ?? null,

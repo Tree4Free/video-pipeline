@@ -13,7 +13,7 @@ use vp_catalog::db::events::{self, EventRecord};
 use vp_catalog::db::rejects::{self, NewReject};
 use vp_catalog::db::sort_info::{self, SortInfo};
 use vp_catalog::db::trash::{self, NewTrashEntry};
-use vp_catalog::db::videos::{self, NewVideo, VideoStatus};
+use vp_catalog::db::videos::{self, EncodeStatus, MediaInfo, NewVideo, VideoStatus};
 
 const T: &str = "2026-01-01T00:00:00.000Z";
 
@@ -1125,4 +1125,530 @@ async fn publish_failure_503() {
         .store(false, std::sync::atomic::Ordering::SeqCst);
     let r = f.post_key("/api/v1/artists/prerun", "k", None).await;
     assert_eq!(r.status, StatusCode::ACCEPTED);
+}
+
+// ───────────────────────────── Optionales Encoding ─────────────────────────────
+
+impl Fx {
+    /// Video with a source (`codec`, `size`, bit rate at 1920x1080 @ 25 fps) and encode status.
+    async fn lib_video(
+        &self,
+        n: u64,
+        status: VideoStatus,
+        enc: EncodeStatus,
+        codec: &str,
+        size: i64,
+        bitrate: Option<i64>,
+    ) -> i64 {
+        let id = self.video(n, status).await;
+        let src = MediaInfo {
+            video_codec: Some(codec.into()),
+            size_bytes: Some(size),
+            width: Some(1920),
+            height: Some(1080),
+            fps: Some(25.0),
+            video_bitrate: bitrate,
+            ..Default::default()
+        };
+        self.app
+            .writer
+            .call(move |conn| {
+                videos::set_source_info(conn, id, &src, None, Some(60.0), T)?;
+                videos::set_encode_status(conn, id, enc, None, T, None)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        id
+    }
+
+    async fn plain(&self, n: u64, status: VideoStatus, enc: EncodeStatus) -> i64 {
+        self.lib_video(n, status, enc, "h264", 1000, Some(10_368_000))
+            .await
+    }
+
+    /// Commands sent so far as `(subject, data)`, every envelope validated against its schema.
+    fn sent(&self) -> Vec<(String, Value)> {
+        self.app
+            .publisher
+            .commands()
+            .into_iter()
+            .map(|(subject, _, env)| {
+                assert_valid_command(&subject, &env);
+                let v = serde_json::to_value(&env).unwrap();
+                assert_eq!(v["data"]["requested_by"], USER);
+                (subject, v["data"].clone())
+            })
+            .collect()
+    }
+
+    async fn select(&self, body: Value) -> Resp {
+        self.post("/api/v1/videos/encode", Some(body)).await
+    }
+}
+
+fn skipped(body: &Value) -> Vec<(i64, String)> {
+    body["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["video_id"].as_i64().unwrap(),
+                s["reason"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn select_queue_by_ids_sends_one_command_per_eligible_video() {
+    let f = fx().await;
+    let v1 = f
+        .plain(1, VideoStatus::Stored, EncodeStatus::NotEncoded)
+        .await;
+    let v2 = f.plain(2, VideoStatus::Stored, EncodeStatus::Done).await;
+    let v3 = f.plain(3, VideoStatus::Stored, EncodeStatus::Queued).await;
+    let v4 = f
+        .plain(4, VideoStatus::Probed, EncodeStatus::NotEncoded)
+        .await;
+    let v5 = f
+        .plain(5, VideoStatus::Unorganized, EncodeStatus::Failed)
+        .await;
+    let r = f
+        .select(json!({
+            "action": "queue", "profile": "av1-svt-essential",
+            "video_ids": [v1, v2, v3, v4, v5, v1, 999]
+        }))
+        .await;
+    let body = check(&f.api, "selectVideosForEncoding", &r, StatusCode::ACCEPTED);
+    assert_eq!(
+        body["items"].as_array().unwrap().len(),
+        2,
+        "duplicates are dropped"
+    );
+    assert_eq!(
+        skipped(&body),
+        [
+            (v2, "reencode_not_confirmed".into()),
+            (v3, "already_active".into()),
+            (v4, "not_in_library".into()),
+            (999, "not_found".into()),
+        ]
+    );
+    let sent = f.sent();
+    assert_eq!(sent.len(), 2);
+    for ((subject, data), corr) in sent.iter().zip([ulid(1), ulid(5)]) {
+        assert_eq!(subject, "vp.encode.select");
+        assert_eq!(data["action"], "queue");
+        assert_eq!(data["profile"], "av1-svt-essential");
+        assert_eq!(data["video_id"], corr);
+    }
+    // The commands answer with their own IDs.
+    let ids: Vec<_> = f
+        .app
+        .publisher
+        .commands()
+        .iter()
+        .map(|(_, _, e)| e.id.to_string())
+        .collect();
+    let got: Vec<_> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["command_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(got, ids);
+}
+
+#[tokio::test]
+async fn select_reencode_needs_confirmation() {
+    let f = fx().await;
+    let v = f.plain(1, VideoStatus::Stored, EncodeStatus::Done).await;
+    let r = f.select(json!({"action": "queue", "video_ids": [v]})).await;
+    let body = check(&f.api, "selectVideosForEncoding", &r, StatusCode::ACCEPTED);
+    assert!(body["items"].as_array().unwrap().is_empty());
+    assert_eq!(skipped(&body), [(v, "reencode_not_confirmed".into())]);
+    f.none_sent();
+    let r = f
+        .select(json!({"action": "queue", "video_ids": [v], "confirm_reencode": true}))
+        .await;
+    let body = check(&f.api, "selectVideosForEncoding", &r, StatusCode::ACCEPTED);
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    let (_, env) = f.one_command();
+    assert_eq!(env["data"]["action"], "queue");
+    assert!(env["data"].get("profile").is_none());
+}
+
+#[tokio::test]
+async fn select_exclude_and_include() {
+    let f = fx().await;
+    let v1 = f
+        .plain(1, VideoStatus::Stored, EncodeStatus::NotEncoded)
+        .await;
+    let v2 = f
+        .plain(2, VideoStatus::Unorganized, EncodeStatus::Queued)
+        .await;
+    let v3 = f
+        .plain(3, VideoStatus::Stored, EncodeStatus::Excluded)
+        .await;
+    let r = f
+        .select(json!({"action": "exclude", "video_ids": [v1, v2, v3]}))
+        .await;
+    let body = check(&f.api, "selectVideosForEncoding", &r, StatusCode::ACCEPTED);
+    assert_eq!(body["items"].as_array().unwrap().len(), 2);
+    assert_eq!(skipped(&body), [(v3, "already_excluded".into())]);
+    assert!(f.sent().iter().all(|(_, d)| d["action"] == "exclude"));
+
+    let r = f
+        .select(json!({"action": "include", "video_ids": [v1, v3]}))
+        .await;
+    let body = check(&f.api, "selectVideosForEncoding", &r, StatusCode::ACCEPTED);
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(skipped(&body), [(v1, "not_excluded".into())]);
+    let sent = f.sent();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2].1["action"], "include");
+    assert_eq!(sent[2].1["video_id"], ulid(3));
+}
+
+#[tokio::test]
+async fn select_by_filter_uses_the_list_filters_on_library_videos() {
+    let f = fx().await;
+    // Matches: library, not encoded, not av1, >= 2000 bytes, >= 0.2 bits per pixel.
+    let hit1 = f
+        .lib_video(
+            1,
+            VideoStatus::Stored,
+            EncodeStatus::NotEncoded,
+            "h264",
+            2000,
+            Some(10_368_000),
+        )
+        .await;
+    let hit2 = f
+        .lib_video(
+            2,
+            VideoStatus::Unorganized,
+            EncodeStatus::NotEncoded,
+            "HEVC",
+            5000,
+            Some(20_000_000),
+        )
+        .await;
+    f.lib_video(
+        3,
+        VideoStatus::Stored,
+        EncodeStatus::NotEncoded,
+        "av1",
+        5000,
+        Some(20_000_000),
+    )
+    .await;
+    f.lib_video(
+        4,
+        VideoStatus::Stored,
+        EncodeStatus::NotEncoded,
+        "h264",
+        1999,
+        Some(20_000_000),
+    )
+    .await;
+    f.lib_video(
+        5,
+        VideoStatus::Stored,
+        EncodeStatus::NotEncoded,
+        "h264",
+        5000,
+        None,
+    )
+    .await;
+    f.lib_video(
+        6,
+        VideoStatus::Stored,
+        EncodeStatus::Done,
+        "h264",
+        5000,
+        Some(20_000_000),
+    )
+    .await;
+    // Not in the library: never selected, even though it matches the filter.
+    f.lib_video(
+        7,
+        VideoStatus::SortQueued,
+        EncodeStatus::NotEncoded,
+        "h264",
+        5000,
+        Some(20_000_000),
+    )
+    .await;
+    let filter = json!({
+        "encode_status": ["NONE"], "min_size_bytes": 2000,
+        "exclude_codec": ["av1"], "min_bits_per_pixel": 0.2
+    });
+    let r = f.select(json!({"action": "queue", "filter": filter})).await;
+    let body = check(&f.api, "selectVideosForEncoding", &r, StatusCode::ACCEPTED);
+    assert!(skipped(&body).is_empty());
+    let sent = f.sent();
+    let got: Vec<_> = sent.iter().map(|(_, d)| d["video_id"].clone()).collect();
+    assert_eq!(got, [json!(ulid(1)), json!(ulid(2))]);
+    let _ = (hit1, hit2);
+    // An empty filter selects the whole library: encoded videos are reported as skipped.
+    let r = f.select(json!({"action": "queue", "filter": {}})).await;
+    let body = check(&f.api, "selectVideosForEncoding", &r, StatusCode::ACCEPTED);
+    assert_eq!(skipped(&body).len(), 1);
+    assert_eq!(skipped(&body)[0].1, "reencode_not_confirmed");
+    assert_eq!(body["items"].as_array().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn select_without_matches_is_202_with_empty_lists() {
+    let f = fx().await;
+    let r = f
+        .select(json!({"action": "queue", "filter": {"codec": ["nothing"]}}))
+        .await;
+    let body = check(&f.api, "selectVideosForEncoding", &r, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({"items": [], "skipped": []}));
+}
+
+#[tokio::test]
+async fn select_errors_are_400() {
+    let f = fx().await;
+    f.plain(1, VideoStatus::Stored, EncodeStatus::NotEncoded)
+        .await;
+    let ids: Vec<i64> = (1..=1001).collect();
+    let bad = [
+        json!({}),
+        json!({"action": "queue"}),
+        json!({"action": "queue", "video_ids": []}),
+        json!({"action": "queue", "video_ids": [0]}),
+        json!({"action": "queue", "video_ids": ids}),
+        json!({"action": "queue", "video_ids": [1], "filter": {}}),
+        json!({"action": "nope", "video_ids": [1]}),
+        json!({"action": "exclude", "video_ids": [1], "profile": "av1-svt-essential"}),
+        json!({"action": "include", "video_ids": [1], "profile": "av1-svt-essential"}),
+        json!({"action": "queue", "video_ids": [1], "profile": "Not Valid"}),
+        json!({"action": "queue", "video_ids": [1], "extra": true}),
+        json!({"action": "queue", "filter": {"sort": "id"}}),
+        json!({"action": "queue", "filter": {"limit": 5}}),
+        json!({"action": "queue", "filter": {"nope": 1}}),
+        json!({"action": "queue", "filter": {"encode_status": ["NOPE"]}}),
+        json!({"action": "queue", "filter": {"min_size_bytes": -1}}),
+        json!({"action": "queue", "filter": {"codec": {"a": 1}}}),
+    ];
+    for b in bad {
+        let r = f.select(b.clone()).await;
+        check(
+            &f.api,
+            "selectVideosForEncoding",
+            &r,
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    f.none_sent();
+}
+
+#[tokio::test]
+async fn select_rejects_more_than_the_maximum_before_sending_anything() {
+    let f = fx().await;
+    f.app
+        .writer
+        .call(|conn| {
+            for n in 0..=vp_catalog::api::encode::MAX_ENCODE_SELECTION {
+                videos::insert(
+                    conn,
+                    &NewVideo {
+                        correlation_id: ulid(1000 + u64::from(n)),
+                        original_name: format!("m{n}.mkv"),
+                        origin: "manual".into(),
+                        origin_ref: None,
+                        status: VideoStatus::Stored,
+                        sha256_original: format!("sha-m{n}"),
+                        created_at: T.into(),
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let r = f.select(json!({"action": "queue", "filter": {}})).await;
+    check(
+        &f.api,
+        "selectVideosForEncoding",
+        &r,
+        StatusCode::BAD_REQUEST,
+    );
+    f.none_sent();
+}
+
+#[tokio::test]
+async fn select_idempotency_key_returns_same_response_without_new_commands() {
+    let f = fx().await;
+    let v = f
+        .plain(1, VideoStatus::Stored, EncodeStatus::NotEncoded)
+        .await;
+    let body = json!({"action": "queue", "video_ids": [v]});
+    let first = f
+        .post_key("/api/v1/videos/encode", "k1", Some(body.clone()))
+        .await;
+    let first = check(
+        &f.api,
+        "selectVideosForEncoding",
+        &first,
+        StatusCode::ACCEPTED,
+    );
+    let second = f.post_key("/api/v1/videos/encode", "k1", Some(body)).await;
+    let second = check(
+        &f.api,
+        "selectVideosForEncoding",
+        &second,
+        StatusCode::ACCEPTED,
+    );
+    assert_eq!(first, second);
+    assert_eq!(f.app.publisher.commands().len(), 1);
+}
+
+#[tokio::test]
+async fn select_without_command_bus_is_503() {
+    let f = fx().await;
+    let v = f
+        .plain(1, VideoStatus::Stored, EncodeStatus::NotEncoded)
+        .await;
+    f.app
+        .publisher
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let r = f.select(json!({"action": "queue", "video_ids": [v]})).await;
+    check(
+        &f.api,
+        "selectVideosForEncoding",
+        &r,
+        StatusCode::SERVICE_UNAVAILABLE,
+    );
+}
+
+#[tokio::test]
+async fn select_requires_login() {
+    let f = fx().await;
+    let r = send(
+        &f.app.router,
+        Method::POST,
+        "/api/v1/videos/encode",
+        None,
+        Some(json!({"action": "queue", "video_ids": [1]})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn retry_of_failed_library_encode_publishes_encode_stage() {
+    let f = fx().await;
+    let id = f.plain(1, VideoStatus::Stored, EncodeStatus::Failed).await;
+    let r = f
+        .post(&format!("/api/v1/videos/{id}/jobs/retry"), None)
+        .await;
+    accepted(&f, "retryVideoJob", &r);
+    let (subject, env) = f.one_command();
+    assert_eq!(subject, "vp.job.retry");
+    assert_eq!(env["data"]["stage"], "encode");
+    assert_eq!(env["data"]["orphaned"], false);
+}
+
+#[tokio::test]
+async fn retry_of_orphaned_library_encode_is_flagged() {
+    let f = fx().await;
+    // `updated_at` is far in the past and no encoder reports progress.
+    let id = f
+        .plain(1, VideoStatus::Unorganized, EncodeStatus::Encoding)
+        .await;
+    let r = f
+        .post(&format!("/api/v1/videos/{id}/jobs/retry"), None)
+        .await;
+    accepted(&f, "retryVideoJob", &r);
+    let (_, env) = f.one_command();
+    assert_eq!(env["data"]["stage"], "encode");
+    assert_eq!(env["data"]["orphaned"], true);
+
+    // With live progress the encode is not orphaned.
+    let id2 = f
+        .plain(2, VideoStatus::Stored, EncodeStatus::Encoding)
+        .await;
+    record_progress_for(&f, &ulid(2)).await;
+    let r = f
+        .post(&format!("/api/v1/videos/{id2}/jobs/retry"), None)
+        .await;
+    accepted(&f, "retryVideoJob", &r);
+    let sent = f.app.publisher.commands();
+    let last = serde_json::to_value(&sent.last().unwrap().2).unwrap();
+    assert_eq!(last["data"]["orphaned"], false);
+}
+
+#[tokio::test]
+async fn retry_of_library_video_without_failed_encode_is_409() {
+    let f = fx().await;
+    for (n, enc) in [
+        EncodeStatus::NotEncoded,
+        EncodeStatus::Done,
+        EncodeStatus::Queued,
+        EncodeStatus::Skipped,
+        EncodeStatus::Excluded,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = f.plain(n as u64 + 1, VideoStatus::Stored, enc).await;
+        let r = f
+            .post(&format!("/api/v1/videos/{id}/jobs/retry"), None)
+            .await;
+        check(&f.api, "retryVideoJob", &r, StatusCode::CONFLICT);
+    }
+    f.none_sent();
+}
+
+#[tokio::test]
+async fn cancel_of_queued_or_running_library_encode() {
+    let f = fx().await;
+    for (n, (status, enc)) in [
+        (VideoStatus::Stored, EncodeStatus::Queued),
+        (VideoStatus::Stored, EncodeStatus::Encoding),
+        (VideoStatus::Unorganized, EncodeStatus::Queued),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = f.plain(n as u64 + 1, status, enc).await;
+        let r = f
+            .post(&format!("/api/v1/videos/{id}/jobs/cancel"), None)
+            .await;
+        accepted(&f, "cancelVideoJob", &r);
+    }
+    let sent = f.sent();
+    assert_eq!(sent.len(), 3);
+    assert!(
+        sent.iter()
+            .all(|(s, d)| s == "vp.job.cancel" && d["stage"] == "encode")
+    );
+}
+
+#[tokio::test]
+async fn cancel_of_library_video_without_active_encode_is_409() {
+    let f = fx().await;
+    for (n, enc) in [
+        EncodeStatus::NotEncoded,
+        EncodeStatus::Done,
+        EncodeStatus::Failed,
+        EncodeStatus::Excluded,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = f.plain(n as u64 + 1, VideoStatus::Stored, enc).await;
+        let r = f
+            .post(&format!("/api/v1/videos/{id}/jobs/cancel"), None)
+            .await;
+        check(&f.api, "cancelVideoJob", &r, StatusCode::CONFLICT);
+    }
+    f.none_sent();
 }
