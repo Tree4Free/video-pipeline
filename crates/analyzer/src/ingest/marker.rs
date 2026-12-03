@@ -36,16 +36,22 @@ pub enum Stage {
     /// Duplikat-Entscheidung getroffen und samt Umschlägen in `decision` gespeichert
     /// (noch nichts verschoben/gesendet).
     Deciding,
-    /// `video.unique` und `encode.requested.<profil>` gesendet; Datei bleibt in `work/`.
+    /// Bis v0.6: `video.unique` und `encode.requested.<profil>` gesendet; Datei bleibt in `work/`.
+    /// Nur noch zum Lesen alter Marker.
     EncodeRequested,
+    /// Ab v0.7: `video.unique` und `sort.requested` gesendet; Datei bleibt in `work/` bis zur
+    /// Ablage durch den Sorter.
+    SortRequested,
     /// Duplikat: Ordner wird von `work/<id>/` nach `duplicates/<id>/` verschoben.
     DuplicateMoving,
     /// `video.duplicate_detected` gesendet; Datei liegt unter `duplicates/<id>/`.
     DuplicateDetected,
-    /// `duplicate.resolve` (replace/not_duplicate) angenommen; `encode.requested` samt Umschlag in
-    /// `resolution` gespeichert, Ordner wird nach `work/<id>/` zurückverschoben.
+    /// `duplicate.resolve` (replace/not_duplicate) angenommen; `sort.requested` (bis v0.6:
+    /// `encode.requested`) samt Umschlag in `resolution` gespeichert, Ordner wird nach
+    /// `work/<id>/` zurückverschoben.
     Resolving,
-    /// `encode.requested.<profil>` nach der Auflösung gesendet; Datei liegt unter `work/<id>/`.
+    /// `sort.requested` (bis v0.6: `encode.requested.<profil>`) nach der Auflösung gesendet;
+    /// Datei liegt unter `work/<id>/`.
     Resolved,
 }
 
@@ -59,6 +65,7 @@ impl Stage {
                 | Stage::Rejected
                 | Stage::Deciding
                 | Stage::EncodeRequested
+                | Stage::SortRequested
                 | Stage::DuplicateMoving
                 | Stage::DuplicateDetected
                 | Stage::Resolving
@@ -91,18 +98,25 @@ pub struct Pending {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Decision {
-    /// Kein Treffer: `video.unique` + `encode.requested.<profile>`.
+    /// Bis v0.6, kein Treffer: `video.unique` + `encode.requested.<profile>`. Nur noch zum Lesen
+    /// alter Marker (ein Wiederanlauf sendet wie bisher).
     Unique {
         profile: String,
         unique: Box<Envelope>,
         encode: Box<Envelope>,
+    },
+    /// Ab v0.7, kein Treffer: `video.unique` + `sort.requested`.
+    UniqueSort {
+        unique: Box<Envelope>,
+        sort: Box<Envelope>,
     },
     /// Treffer: `video.duplicate_detected`.
     Duplicate { detected: Box<Envelope> },
 }
 
 /// Aufgelöstes Duplikat (`vp.duplicate.resolve` mit `replace`/`not_duplicate`): Command und der
-/// fertig gebaute `encode.requested`-Umschlag (Event-ID bleibt bei Wiederholungen gleich).
+/// fertig gebaute `sort.requested`-Umschlag (Event-ID bleibt bei Wiederholungen gleich). Alte
+/// Marker (bis v0.6) haben stattdessen `profile` und `encode`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolutionInfo {
     /// Event-ID des Commands, der das Duplikat aufgelöst hat.
@@ -110,8 +124,39 @@ pub struct ResolutionInfo {
     /// `replace` oder `not_duplicate`.
     pub action: String,
     pub existing_video_id: String,
-    pub profile: String,
-    pub encode: Box<Envelope>,
+    /// Bis v0.6: gewähltes Encode-Profil.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Bis v0.6: fertiger `encode.requested`-Umschlag.
+    #[serde(default)]
+    pub encode: Option<Box<Envelope>>,
+    /// Ab v0.7: fertiger `sort.requested`-Umschlag.
+    #[serde(default)]
+    pub sort: Option<Box<Envelope>>,
+}
+
+/// Encode decision after the sort (`sort.completed`/`sort.unorganized`), made once per video
+/// (design doc 6.8). Stored in the marker before anything is sent; a redelivery of the same
+/// event re-sends the stored envelopes (same event IDs), any later sort event changes nothing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EncodeDecision {
+    /// Event ID of the `sort.completed`/`sort.unorganized` that triggered the decision.
+    pub cause_event_id: String,
+    pub verdict: EncodeVerdict,
+}
+
+/// Result of the [`EncodeDecision`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EncodeVerdict {
+    /// Rules met: `encode.scheduled` + `encode.requested.<profile>`.
+    Scheduled {
+        profile: String,
+        scheduled: Box<Envelope>,
+        request: Box<Envelope>,
+    },
+    /// Rules not met; nothing was sent.
+    NotScheduled { reason: String },
 }
 
 /// Wiederholung eines abgewiesenen Encodes (`vp.job.retry`, `stage: encode`, #127): Command und
@@ -179,6 +224,9 @@ pub struct IngestMarker {
     /// Auflösung eines Duplikats (ab Stufe `Resolving`).
     #[serde(default)]
     pub resolution: Option<ResolutionInfo>,
+    /// Encode decision after the sort (v0.7); set once.
+    #[serde(default)]
+    pub encode_decision: Option<EncodeDecision>,
     /// Wiederholungen abgewiesener Encodes, je Command höchstens eine.
     #[serde(default)]
     pub retries: Vec<RetryPlan>,
@@ -241,6 +289,7 @@ mod tests {
             probe: None,
             decision: None,
             resolution: None,
+            encode_decision: None,
             retries: Vec::new(),
             retry_rejections: Vec::new(),
             resolve_rejection: None,
@@ -272,6 +321,7 @@ mod tests {
         obj.remove("probe");
         obj.remove("decision");
         obj.remove("resolution");
+        obj.remove("encode_decision");
         obj.remove("retries");
         obj.remove("retry_rejections");
         obj.remove("resolve_rejection");
@@ -285,6 +335,7 @@ mod tests {
             m.probe.is_none()
                 && m.decision.is_none()
                 && m.resolution.is_none()
+                && m.encode_decision.is_none()
                 && m.retries.is_empty()
                 && m.retry_rejections.is_empty()
                 && m.resolve_rejection.is_none()
@@ -294,7 +345,9 @@ mod tests {
     #[test]
     fn stage_progression() {
         assert!(Stage::Done < Stage::Deciding && Stage::Deciding < Stage::EncodeRequested);
-        assert!(Stage::EncodeRequested < Stage::DuplicateMoving);
+        assert!(Stage::EncodeRequested < Stage::SortRequested);
+        assert!(Stage::SortRequested < Stage::DuplicateMoving);
+        assert!(Stage::SortRequested.is_final());
         assert!(Stage::DuplicateMoving < Stage::DuplicateDetected);
         assert!(Stage::DuplicateDetected < Stage::Resolving && Stage::Resolving < Stage::Resolved);
         assert!(Stage::Resolving.is_final() && Stage::Resolved.is_final());

@@ -85,19 +85,17 @@ fn guard_writes_and_removes_lease() {
 }
 
 #[tokio::test]
-async fn last_attempt_emits_terminal_events() {
+async fn last_attempt_emits_only_encode_failed() {
     let dir = tempfile::tempdir().unwrap();
     let wd = workdir(dir.path());
     std::mem::forget(LeaseGuard::write(dir.path(), &lease("encoder@a", 3, 3)));
     let (report, events) = run(dir.path(), "encoder@a", false).await;
-    assert_eq!(report.rejected, 1);
-    assert_eq!(events.len(), 2);
-    match (&events[0], &events[1]) {
-        (JobEvent::EncodeFailed(f), JobEvent::Rejected(r)) => {
+    assert_eq!(report.given_up, 1);
+    assert_eq!(events.len(), 1);
+    match &events[0] {
+        JobEvent::EncodeFailed(f) => {
             assert!(!f.will_retry);
             assert_eq!(f.error.to_string(), "interrupted");
-            assert_eq!(r.reason.to_string(), "ENCODE_FAILED");
-            assert_eq!(r.original_name.to_string(), "Sommerlied.mp4");
         }
         _ => panic!("unexpected events"),
     }

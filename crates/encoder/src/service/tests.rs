@@ -42,7 +42,7 @@ fn outcomes_map_to_ack_or_retry() {
     });
     assert_eq!(disposition(&completed, None, false), Disposition::Ack);
     assert_eq!(
-        disposition(&Ok(JobOutcome::Rejected), None, false),
+        disposition(&Ok(JobOutcome::Skipped), None, false),
         Disposition::Ack
     );
     assert_eq!(
@@ -324,7 +324,7 @@ fn last_attempt_turns_retry_into_give_up() {
     ));
     // Unchanged on the last attempt.
     assert_eq!(
-        disposition(&Ok(JobOutcome::Rejected), None, true),
+        disposition(&Ok(JobOutcome::Skipped), None, true),
         Disposition::Ack
     );
     assert_eq!(
@@ -352,7 +352,7 @@ impl JobEmitter for Record {
 }
 
 #[tokio::test]
-async fn give_up_emits_failed_then_rejected() {
+async fn give_up_emits_only_failed() {
     let req: EncodeRequestedV1 = serde_json::from_value(json!({
         "video_id": VIDEO,
         "path": format!("work/{VIDEO}/original.mp4"),
@@ -369,20 +369,12 @@ async fn give_up_emits_failed_then_rejected() {
         .await
         .unwrap();
     let evs = rec.0.lock().unwrap();
-    assert_eq!(evs.len(), 2);
+    assert_eq!(evs.len(), 1, "no video.rejected since v0.7");
     let JobEvent::EncodeFailed(f) = &evs[0] else {
         panic!("first event must be encode.failed")
     };
     assert!(!f.will_retry);
     assert_eq!(f.attempt.get(), 4);
     assert_eq!(f.error.to_string(), "redelivery_exhausted");
-    let JobEvent::Rejected(r) = &evs[1] else {
-        panic!("second event must be video.rejected")
-    };
-    assert_eq!(r.reason.to_string(), "ENCODE_FAILED");
-    assert_eq!(r.original_name.to_string(), "Sommerlied.mp4");
-    assert_eq!(
-        r.inbox_relpath.as_ref().unwrap().to_string(),
-        "Konzerte/2024/Sommerlied.mp4"
-    );
+    assert_eq!(f.detail.as_deref(), Some("storage gone"));
 }

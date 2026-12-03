@@ -1,13 +1,16 @@
 //! Duplikat-Entscheidung nach `vp.match.completed` (Design-Doc 5.6–5.8, 4.4).
 //!
-//! - Kein Treffer: `vp.video.unique` + `vp.encode.requested.<profil>`, Datei bleibt in `work/`.
+//! - Kein Treffer: `vp.video.unique` + `vp.sort.requested`, Datei bleibt in `work/` bis zur
+//!   Ablage durch den Sorter (ab v0.7, Design-Doc 5.6). Über ein Encoding entscheidet erst
+//!   [`crate::encode`] nach der Ablage.
 //! - Treffer: Qualitätsvergleich mit den Quell-Metadaten des Bestandsvideos (Catalog-Abfrage),
 //!   Ordner `work/<id>/` → `duplicates/<id>/` per atomarem `rename`, `vp.video.duplicate_detected`.
 //!
 //! Idempotenz: Die Entscheidung samt Umschlägen steht im Marker (`decision`), bevor etwas
 //! verschoben oder gesendet wird. Wiederholungen senden nur die gespeicherten Umschläge
 //! (gleiche Event-IDs → JetStream-Dedupe) und verschieben nie ein zweites Mal.
-//! Nichts wird gelöscht oder kodiert.
+//! Nichts wird gelöscht oder kodiert. Marker aus der Zeit bis v0.6 (`Decision::Unique`,
+//! `ResolutionInfo.encode`) werden gelesen und senden wie bisher `encode.requested`.
 
 use std::path::{Path, PathBuf};
 
@@ -15,9 +18,10 @@ use serde_json::json;
 use vp_common::WATCHDOG_REQUESTER;
 use vp_common::generated::{
     AnalyzerConfigProfileRule, CatalogVideoGetRequestV1, CatalogVideoGetResponseV1,
-    DuplicateResolution, DuplicateResolveV1, EncodeProfile, EncodeRequestedV1, Envelope,
-    JobRetryV1, JobStage, MatchCandidate, MatchCompletedV1, QualityComparison, RejectReason,
-    ServiceName, VideoDuplicateDetectedV1, VideoId, VideoRejectedV1, VideoUniqueV1,
+    DuplicateResolution, DuplicateResolveV1, EncodePolicyConfig, EncodeProfile, EncodeRequestedV1,
+    Envelope, JobRetryV1, JobStage, MatchCandidate, MatchCompletedV1, QualityComparison,
+    RejectReason, ServiceName, SortRequestedV1, VideoDuplicateDetectedV1, VideoId, VideoRejectedV1,
+    VideoUniqueV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{EventContext, NatsError, QueryClient, QueryError, Source, build_envelope};
@@ -42,13 +46,15 @@ pub struct DecideConfig {
     /// Automatic (watchdog) retries of an orphaned encode in a row before the analyzer gives up
     /// (`stuck_jobs.watchdog.max_auto_retries`).
     pub max_auto_retries: u32,
+    /// Rules deciding after the sort whether a video is encoded (`analyzer.encode_policy`).
+    pub encode_policy: EncodePolicyConfig,
 }
 
 /// Ergebnis einer Entscheidung.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DecideOutcome {
-    /// `video.unique` und `encode.requested.<profil>` gesendet.
-    Unique { video_id: String, profile: String },
+    /// `video.unique` und `sort.requested` gesendet (bei alten Markern: `encode.requested`).
+    Unique { video_id: String },
     /// Duplikat; Datei liegt unter `duplicates/<id>/`, `duplicate_detected` gesendet.
     Duplicate {
         video_id: String,
@@ -61,10 +67,10 @@ pub enum DecideOutcome {
 /// Ergebnis von `vp.duplicate.resolve`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResolveOutcome {
-    /// Datei liegt wieder unter `work/<id>/`, `encode.requested.<profil>` gesendet.
+    /// Datei liegt wieder unter `work/<id>/`, `sort.requested` gesendet (bei alten Markern:
+    /// `encode.requested`).
     Requeued {
         video_id: String,
-        profile: String,
         /// Nur bei `replace`: das ersetzte Bestandsvideo.
         replaces: Option<String>,
     },
@@ -138,23 +144,23 @@ impl From<NatsError> for DecideError {
     }
 }
 
-fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> DecideError + '_ {
+pub(crate) fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> DecideError + '_ {
     move |e| DecideError::Retry(format!("{}: {e}", path.display()))
 }
 
-fn invalid(e: impl std::fmt::Display) -> DecideError {
+pub(crate) fn invalid(e: impl std::fmt::Display) -> DecideError {
     DecideError::Permanent(e.to_string())
 }
 
 /// Entscheidet nach `vp.match.completed`.
 pub struct Decider<E: Emit, Q: QueryClient, P: ProbeRunner> {
-    root: StorageRoot,
-    emit: E,
+    pub(crate) root: StorageRoot,
+    pub(crate) emit: E,
     queries: Q,
     prober: Prober<P>,
-    source: Source,
+    pub(crate) source: Source,
     /// Eine Entscheidung nach der anderen.
-    serial: tokio::sync::Mutex<()>,
+    pub(crate) serial: tokio::sync::Mutex<()>,
 }
 
 impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
@@ -169,7 +175,7 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         }
     }
 
-    fn dir(&self, area: &str, id: &str) -> PathBuf {
+    pub(crate) fn dir(&self, area: &str, id: &str) -> PathBuf {
         self.root.root().join(area).join(id)
     }
 
@@ -194,6 +200,7 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
                     return Err(DecideError::Permanent(format!("{id} wurde abgewiesen")));
                 }
                 Stage::EncodeRequested
+                | Stage::SortRequested
                 | Stage::DuplicateDetected
                 | Stage::Resolving
                 | Stage::Resolved => {
@@ -207,6 +214,14 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
                     m.save(&dir).map_err(io_err(&dir))?;
                 }
                 Stage::Deciding => match m.decision.clone() {
+                    Some(Decision::UniqueSort { unique, sort }) => {
+                        self.emit.emit::<VideoUniqueV1>(&unique).await?;
+                        self.emit.emit::<SortRequestedV1>(&sort).await?;
+                        m.stage = Stage::SortRequested;
+                        m.save(&dir).map_err(io_err(&dir))?;
+                        return Ok(DecideOutcome::Unique { video_id: id });
+                    }
+                    // Marker written before v0.7: keep the old behaviour.
                     Some(Decision::Unique {
                         profile,
                         unique,
@@ -218,10 +233,7 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
                             .await?;
                         m.stage = Stage::EncodeRequested;
                         m.save(&dir).map_err(io_err(&dir))?;
-                        return Ok(DecideOutcome::Unique {
-                            video_id: id,
-                            profile,
-                        });
+                        return Ok(DecideOutcome::Unique { video_id: id });
                     }
                     Some(Decision::Duplicate { .. }) => {
                         // Marker zuerst speichern, dann verschieben: er wandert mit dem Ordner.
@@ -280,16 +292,17 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
     /// Verarbeitet `vp.duplicate.resolve`; `env` ist der Umschlag des Commands.
     ///
     /// `replace`/`not_duplicate`: Ordner `duplicates/<id>/` → `work/<id>/` (ein atomarer `rename`),
-    /// danach `encode.requested.<profil>`. Der Umschlag steht vor dem Verschieben im Marker, so
+    /// danach `sort.requested` (bei `replace` mit `replaces_video_id`); über ein Encoding
+    /// entscheidet erst [`crate::encode`] nach der Ablage. Der Umschlag steht vor dem Verschieben im Marker, so
     /// erreicht jede Wiederholung desselben Commands denselben Endzustand mit derselben Event-ID.
     ///
     /// A permanent failure of `replace`/`not_duplicate` after the catalog already projected
-    /// `ENCODE_QUEUED` is reported as `vp.video.rejected` (#248), so the video does not hang.
+    /// `SORT_QUEUED` (or, before v0.7, `ENCODE_QUEUED`) is reported as `vp.video.rejected` (#248), so the video does not hang.
     pub async fn on_duplicate_resolve(
         &self,
         env: &Envelope,
         cmd: &DuplicateResolveV1,
-        cfg: &DecideConfig,
+        _cfg: &DecideConfig,
     ) -> Result<ResolveOutcome, DecideError> {
         let _serial = self.serial.lock().await;
         let id = cmd.video_id.0.to_string();
@@ -312,7 +325,7 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
             Err(DecideError::Permanent(_)) => {}
             Err(e) => return Err(e),
         }
-        let detail = match self.resolve_inner(env, cmd, cfg).await {
+        let detail = match self.resolve_inner(env, cmd).await {
             Err(DecideError::Permanent(detail))
                 if matches!(
                     cmd.action,
@@ -323,8 +336,8 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
             }
             other => return other,
         };
-        // The catalog sets ENCODE_QUEUED optimistically; reject only where that happened (or is
-        // about to). Any other status means the video is elsewhere; a reject would be wrong.
+        // The catalog sets SORT_QUEUED (before v0.7: ENCODE_QUEUED) when it sees the sort request
+        // and keeps DUPLICATE until then; reject only where that happened (or is about to). Any other status means the video is elsewhere; a reject would be wrong.
         let video = match self
             .queries
             .request(&CatalogVideoGetRequestV1 {
@@ -336,7 +349,10 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
             Err(e) if e.is_not_found() => return Err(DecideError::Permanent(detail)),
             Err(e) => return Err(query_error(&e)),
         };
-        if !matches!(video.status.as_str(), "DUPLICATE" | "ENCODE_QUEUED") {
+        if !matches!(
+            video.status.as_str(),
+            "DUPLICATE" | "SORT_QUEUED" | "ENCODE_QUEUED"
+        ) {
             tracing::debug!(video_id = %id, status = video.status.as_str(), "duplicate.resolve failed permanently; catalog status not queued, no reject");
             return Err(DecideError::Permanent(detail));
         }
@@ -375,7 +391,6 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         &self,
         env: &Envelope,
         cmd: &DuplicateResolveV1,
-        cfg: &DecideConfig,
     ) -> Result<ResolveOutcome, DecideError> {
         let id = cmd.video_id.0.to_string();
         let (mut dir, mut m) = self.load_marker(&id)?;
@@ -406,30 +421,27 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         if m.stage == Stage::DuplicateDetected {
             let file = dir.join(m.file_name());
             let probe = self.probe_of(&mut m, &file).await?;
-            let profile = select_profile(&probe, &cfg.rules, &cfg.default_profile);
-            let encode_profile = EncodeProfile::try_from(profile.as_str())
-                .map_err(|e| invalid(format!("ungültiges Profil {profile:?}: {e}")))?;
             let mut data = json!({
                 "video_id": m.video_id,
-                "profile": encode_profile,
                 "path": format!("work/{}/{}", m.video_id, m.file_name()),
                 "original_name": m.original_name,
                 "inbox_relpath": m.inbox_relpath,
                 "source_probe": probe,
+                "sha256": m.sha256,
             });
             if let Some(r) = &replaces {
                 data["replaces_video_id"] = json!(r);
             }
-            let encode_payload: EncodeRequestedV1 = payload(data)?;
-            let encode =
-                build_envelope(&encode_payload, &self.source, &EventContext::caused_by(env))?;
-            m.last_event_id = Some(encode.id.to_string());
+            let sort_payload: SortRequestedV1 = payload(data)?;
+            let sort = build_envelope(&sort_payload, &self.source, &EventContext::caused_by(env))?;
+            m.last_event_id = Some(sort.id.to_string());
             m.resolution = Some(ResolutionInfo {
                 command_id,
                 action: cmd.action.to_string(),
                 existing_video_id: cmd.existing_video_id.0.to_string(),
-                profile,
-                encode: Box::new(encode),
+                profile: None,
+                encode: None,
+                sort: Some(Box::new(sort)),
             });
             // Marker zuerst speichern, dann verschieben: er wandert mit dem Ordner.
             m.stage = Stage::Resolving;
@@ -445,16 +457,22 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
                 dir = target;
             }
         }
-        self.emit
-            .emit_to::<EncodeRequestedV1>(&res.profile, &res.encode)
-            .await?;
+        match (&res.sort, &res.encode, &res.profile) {
+            (Some(sort), _, _) => self.emit.emit::<SortRequestedV1>(sort).await?,
+            // Marker written before v0.7: the old encode request.
+            (None, Some(encode), Some(profile)) => {
+                self.emit
+                    .emit_to::<EncodeRequestedV1>(profile, encode)
+                    .await?;
+            }
+            _ => return Err(invalid(format!("{id}: Auflösung ohne Umschlag"))),
+        }
         if m.stage != Stage::Resolved {
             m.stage = Stage::Resolved;
             m.save(&dir).map_err(io_err(&dir))?;
         }
         Ok(ResolveOutcome::Requeued {
             video_id: id,
-            profile: res.profile,
             replaces,
         })
     }
@@ -466,6 +484,10 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
     ///
     /// The envelope is stored in the marker before sending, so a redelivered command re-sends the
     /// same event ID (JetStream dedupe, catalog dedupe).
+    ///
+    /// Transitional (v0.7): this path still works on the original in `work/`. For a video that
+    /// is already in the library it rejects with "original missing" until the retry path is
+    /// moved to library videos (#338).
     pub async fn on_job_retry(
         &self,
         env: &Envelope,
@@ -711,7 +733,7 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         let mut ctx = EventContext::for_video(&ev.video_id);
         ctx.causation_id = Some(env.id.clone());
         let (Some(candidate), Some(existing)) = (ev.candidates.first(), existing) else {
-            return self.unique_decision(m, &ev.video_id, &probe, cfg, ctx);
+            return self.unique_decision(m, &ev.video_id, &probe, ctx);
         };
         let new = VideoQuality::from(&probe);
         let comparison = QualityComparison::from(&compare(&new, &existing, &cfg.quality));
@@ -732,38 +754,35 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         })
     }
 
+    /// No match: `video.unique` (without a profile; encoding is decided after the sort) and
+    /// `sort.requested` for the original in `work/<id>/` (design doc 5.6).
     fn unique_decision(
         &self,
         m: &mut IngestMarker,
         video_id: &VideoId,
         probe: &vp_common::probe::ProbeInfo,
-        cfg: &DecideConfig,
         ctx: EventContext,
     ) -> Result<Decision, DecideError> {
-        let profile = select_profile(probe, &cfg.rules, &cfg.default_profile);
-        let encode_profile = EncodeProfile::try_from(profile.as_str())
-            .map_err(|e| invalid(format!("ungültiges Profil {profile:?}: {e}")))?;
         let unique_payload = VideoUniqueV1 {
             video_id: video_id.clone(),
-            encode_profile: Some(encode_profile),
+            encode_profile: None,
         };
         let unique = build_envelope(&unique_payload, &self.source, &ctx)?;
-        let mut encode_ctx = ctx;
-        encode_ctx.causation_id = Some(unique.id.clone());
-        let encode_payload: EncodeRequestedV1 = payload(json!({
+        let mut sort_ctx = ctx;
+        sort_ctx.causation_id = Some(unique.id.clone());
+        let sort_payload: SortRequestedV1 = payload(json!({
             "video_id": m.video_id,
-            "profile": profile,
             "path": format!("work/{}/{}", m.video_id, m.file_name()),
             "original_name": m.original_name,
             "inbox_relpath": m.inbox_relpath,
             "source_probe": probe,
+            "sha256": m.sha256,
         }))?;
-        let encode = build_envelope(&encode_payload, &self.source, &encode_ctx)?;
-        m.last_event_id = Some(encode.id.to_string());
-        Ok(Decision::Unique {
-            profile,
+        let sort = build_envelope(&sort_payload, &self.source, &sort_ctx)?;
+        m.last_event_id = Some(sort.id.to_string());
+        Ok(Decision::UniqueSort {
             unique: Box::new(unique),
-            encode: Box::new(encode),
+            sort: Box::new(sort),
         })
     }
 
@@ -844,6 +863,6 @@ fn reject_detail(e: &Envelope) -> String {
         .to_owned()
 }
 
-fn payload<M: Message>(value: serde_json::Value) -> Result<M, DecideError> {
+pub(crate) fn payload<M: Message>(value: serde_json::Value) -> Result<M, DecideError> {
     serde_json::from_value(value).map_err(|e| invalid(format!("{}: {e}", M::TYPE)))
 }

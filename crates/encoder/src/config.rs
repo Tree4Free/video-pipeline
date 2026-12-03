@@ -14,9 +14,9 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use vp_common::generated::{
-    AlreadyEfficientConfig, AudioConfig, AudioConfigTranscodeCodec, EncoderConfigContainer,
-    EncoderConfigFfmpegProfile, EncoderConfigProfile, EncoderConfigSvtAv1EssentialProfile,
-    EncoderConfigXavProfile, SubtitleConfig, SubtitleConfigImageSubtitles, VerifyConfig,
+    AudioConfig, AudioConfigTranscodeCodec, EncoderConfigContainer, EncoderConfigFfmpegProfile,
+    EncoderConfigProfile, EncoderConfigSvtAv1EssentialProfile, EncoderConfigXavProfile,
+    SubtitleConfig, SubtitleConfigImageSubtitles, VerifyConfig,
 };
 
 pub use vp_common::generated::EncoderConfig;
@@ -88,10 +88,6 @@ pub trait EncoderConfigExt {
     fn audio_bitrate_per_channel_kbps(&self) -> u32;
     /// Umgang mit Bild-Untertiteln in MP4.
     fn image_subtitles(&self) -> ImageSubtitlePolicy;
-    /// Codecs, die bei niedriger Bitrate nur umgepackt werden (`already_efficient.video_codecs`).
-    fn efficient_video_codecs(&self) -> Vec<String>;
-    /// Schwelle in Bit pro Pixel und Frame (`already_efficient.max_bits_per_pixel_frame`).
-    fn max_bits_per_pixel(&self) -> f64;
     /// Einstellungen der Verifikation.
     fn verify_settings(&self) -> VerifySettings;
 }
@@ -116,18 +112,6 @@ impl EncoderConfigExt for EncoderConfig {
     fn image_subtitles(&self) -> ImageSubtitlePolicy {
         let subtitles: SubtitleConfig = self.subtitles.clone().unwrap_or_default();
         subtitles.image_subtitles
-    }
-
-    fn efficient_video_codecs(&self) -> Vec<String> {
-        let eff: AlreadyEfficientConfig = self.already_efficient.clone().unwrap_or_default();
-        eff.video_codecs.iter().map(|c| c.to_string()).collect()
-    }
-
-    fn max_bits_per_pixel(&self) -> f64 {
-        self.already_efficient
-            .clone()
-            .unwrap_or_default()
-            .max_bits_per_pixel_frame
     }
 
     fn verify_settings(&self) -> VerifySettings {
@@ -278,8 +262,6 @@ mod tests {
         assert_eq!(cfg.audio_transcode_codec(), AudioCodec::Aac);
         assert_eq!(cfg.audio_bitrate_per_channel_kbps(), 96);
         assert_eq!(cfg.image_subtitles(), ImageSubtitlePolicy::Sidecar);
-        assert_eq!(cfg.efficient_video_codecs(), ["av1", "hevc"]);
-        assert_eq!(cfg.max_bits_per_pixel(), 0.05);
         let verify = cfg.verify_settings();
         assert_eq!(verify.max_duration_diff_s, 1.0);
         assert!(!verify.sample_vmaf);

@@ -16,7 +16,8 @@
 //! lange Speicherstörung können einen Job trotzdem früher endgültig verwerfen lassen.
 //! Damit ein Video dabei nie in `ENCODING` hängen bleibt, endet die **letzte** Zustellung nie
 //! still: bei Infrastrukturfehler, Shutdown-Abbruch oder Speicherausfall sendet der Encoder
-//! `encode.failed` (`will_retry: false`) + `video.rejected` ([`give_up`]) und bestätigt.
+//! `encode.failed` (`will_retry: false`, [`give_up`]) und bestätigt; ab v0.7 folgt kein
+//! `video.rejected` mehr.
 //! Stirbt der Prozess währenddessen, holt [`crate::lease::reconcile`] das beim Start nach.
 
 use std::collections::BTreeMap;
@@ -32,8 +33,9 @@ use vp_common::generated::{
     ServiceHeartbeatV1Capabilities,
 };
 use vp_common::nats::{
-    ConsumerSpec, Delivery, EventContext, HandlerError, Incoming, MemoryProcessedStore, Publisher,
-    get_or_create_consumer, run_consumer_gated, subscribe_broadcast,
+    ConsumerSpec, DEFAULT_QUERY_TIMEOUT, Delivery, EventContext, HandlerError, Incoming,
+    MemoryProcessedStore, NatsQueryClient, Publisher, get_or_create_consumer, run_consumer_gated,
+    subscribe_broadcast,
 };
 use vp_common::paths::StorageRoot;
 use vp_common::probe::{FfprobeRunner, Prober};
@@ -43,7 +45,7 @@ use crate::capabilities::{Capabilities, TokioToolInvoker, detect};
 use crate::config::{Backend, EncoderConfig, ToolPaths};
 use crate::job::{
     EmitError, JobDeps, JobEmitter, JobEnv, JobError, JobEvent, JobInput, JobOutcome,
-    LIVENESS_INTERVAL, ToolVersions, build, check_storage, rejected_event, run_job,
+    LIVENESS_INTERVAL, ToolVersions, build, check_storage, run_job,
 };
 use crate::lease::{self, JobLease, LeaseGuard};
 use crate::runner::{CancelToken, TokioProcessRunner};
@@ -238,7 +240,7 @@ pub(crate) enum Disposition {
     Ack,
     /// Nicht bestätigen (nak mit Backoff), Neuzustellung.
     Retry(String),
-    /// Last delivery and the job did not finish: report `encode.failed` + `video.rejected`
+    /// Last delivery and the job did not finish: report `encode.failed` (`will_retry: false`)
     /// ([`give_up`]) instead of leaving the video in `ENCODING`.
     GiveUp(String),
     /// Benutzerabbruch: `EncodeFailed(CANCELLED)` melden, Arbeitsverzeichnis verwerfen, bestätigen.
@@ -262,7 +264,7 @@ fn disposition_inner(
     reason: Option<CancelReason>,
 ) -> Disposition {
     match result {
-        Ok(JobOutcome::Completed { .. } | JobOutcome::Rejected) => Disposition::Ack,
+        Ok(JobOutcome::Completed { .. } | JobOutcome::Skipped) => Disposition::Ack,
         Ok(JobOutcome::Failed { will_retry: false }) => Disposition::Ack,
         Ok(JobOutcome::Failed { will_retry: true }) => {
             Disposition::Retry("Versuch fehlgeschlagen, Wiederholung".into())
@@ -278,9 +280,9 @@ fn disposition_inner(
 }
 
 /// Terminal report for a job NATS will not redeliver: `encode.failed` (`will_retry: false`)
-/// followed by `video.rejected` (`ENCODE_FAILED`). `error` is a short code (`redelivery_exhausted`,
+/// only (v0.7: no `video.rejected`; the catalog sets `encode_status` to `FAILED`). `error` is a short code (`redelivery_exhausted`,
 /// `interrupted`), `detail` the human-readable cause. Never touches `/data`; the original stays
-/// in `work/` and the REJECTED retry path can requeue it.
+/// in the library.
 pub(crate) async fn give_up<E: JobEmitter>(
     emitter: &E,
     req: &EncodeRequestedV1,
@@ -298,9 +300,7 @@ pub(crate) async fn give_up<E: JobEmitter>(
         "will_retry": false,
     }))
     .map_err(to_emit)?;
-    let rejected = rejected_event(req, "ENCODE_FAILED", detail).map_err(to_emit)?;
-    emitter.emit(JobEvent::EncodeFailed(failed)).await?;
-    emitter.emit(JobEvent::Rejected(rejected)).await
+    emitter.emit(JobEvent::EncodeFailed(failed)).await
 }
 
 // ------------------------------------------------------------------ Fähigkeiten
@@ -458,7 +458,7 @@ impl JobEmitter for NatsJobEmitter {
             JobEvent::EncodeFailed(e) => p.publish(e, c).await,
             JobEvent::VerifyCompleted(e) => p.publish(e.as_ref(), c).await,
             JobEvent::VerifyFailed(e) => p.publish(e, c).await,
-            JobEvent::Rejected(e) => p.publish(e, c).await,
+            JobEvent::Skipped(e) => p.publish(e, c).await,
         };
         res.map(|_| ()).map_err(|e| EmitError(e.to_string()))
     }
@@ -476,6 +476,7 @@ struct Ctx {
     health: Arc<HealthState>,
     handle: HealthHandle,
     publisher: Publisher,
+    query: NatsQueryClient,
     global: Arc<Semaphore>,
     shutdown: tokio_util::sync::CancellationToken,
     instance: String,
@@ -548,6 +549,7 @@ async fn handle_encode(
         make_decoder: move |t: Duration| {
             FfmpegDecodeRunner::new(ffmpeg.clone()).with_timeout(Some(t))
         },
+        query: ctx.query.clone(),
     };
     let emitter = NatsJobEmitter::new(ctx.publisher.clone(), &incoming.envelope);
     let attempt = delivery.attempt();
@@ -569,7 +571,7 @@ async fn handle_encode(
                 Err(e) => e.to_string(),
                 Ok(_) => reason,
             };
-            tracing::warn!(%video_id, %cause, "Last delivery failed, rejecting");
+            tracing::warn!(%video_id, %cause, "Last delivery failed, giving up");
             finish_give_up(ctx, &emitter, &input_request, attempt, &cause).await
         }
         Disposition::Retry(reason) => {
@@ -614,7 +616,7 @@ async fn finish_give_up<E: JobEmitter>(
         Ok(()) => {
             // Only the local workdir; never anything under /data.
             let _ = std::fs::remove_dir_all(ctx.workdir_root.join(&video_id));
-            tracing::error!(%video_id, attempt, %cause, "Redeliveries exhausted, video rejected");
+            tracing::error!(%video_id, attempt, %cause, "Redeliveries exhausted, job given up");
             Ok(())
         }
         Err(e) => {
@@ -728,6 +730,7 @@ pub async fn run(runtime: Runtime, tools: ToolPaths) -> anyhow::Result<()> {
         health,
         handle,
         publisher: runtime.publisher.clone(),
+        query: NatsQueryClient::new(runtime.client.clone(), DEFAULT_QUERY_TIMEOUT),
         global: Arc::new(Semaphore::new(
             usize::try_from(parallel).unwrap_or(usize::MAX),
         )),

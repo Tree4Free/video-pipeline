@@ -627,7 +627,7 @@ async fn vmaf_samples<D: DecodeRunner>(
 pub struct BenchInput<'a> {
     pub matrix: &'a Matrix,
     pub sources: &'a [Source],
-    /// Konfiguration; `skip_if_already_efficient` wird für den Benchmark ausgeschaltet.
+    /// Konfiguration.
     pub config: &'a EncoderConfig,
     /// Lokales Arbeitsverzeichnis (SSD). Unterverzeichnisse werden angelegt und ersetzt.
     pub workdir: &'a Path,
@@ -646,8 +646,7 @@ where
     R: ProcessRunner,
     D: DecodeRunner,
 {
-    let mut config = input.config.clone();
-    config.skip_if_already_efficient = false;
+    let config = input.config.clone();
 
     let mut results = Vec::new();
     for variant in &input.matrix.variants {

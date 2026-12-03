@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256 as Hasher};
 
-use vp_common::generated::EncodeRequestedV1;
+use vp_common::generated::{
+    CatalogVideoGetRequestV1, CatalogVideoGetResponseV1, EncodeRequestedV1,
+};
+use vp_common::nats::{MockQueryClient, QueryError};
 use vp_common::probe::{ProbeError, ProbeRunner, RawProbeOutput, parse_probe_json};
 
 use super::*;
@@ -17,6 +20,8 @@ use crate::verify::DecodeOutput;
 const H264_JSON: &str = include_str!("../../../common/tests/fixtures/probe/h264_mp4.json");
 const VIDEO_ID: &str = "01HZX3K4M5N6P7Q8R9S0T1V2W3";
 const PROFILE: &str = "hevc-x265";
+const LIB_PATH: &str = "library/Konzerte/Sommerlied.mp4";
+const SOURCE_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 // ---------------------------------------------------------------- Attrappen
 
@@ -171,7 +176,7 @@ impl Collect {
                 JobEvent::EncodeFailed(_) => "encode_failed",
                 JobEvent::VerifyCompleted(_) => "verify_completed",
                 JobEvent::VerifyFailed(_) => "verify_failed",
-                JobEvent::Rejected(_) => "rejected",
+                JobEvent::Skipped(_) => "skipped",
             })
             .collect()
     }
@@ -201,7 +206,7 @@ fn hash_file(p: &Path) -> String {
 fn fixture(config: EncoderConfig) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let storage_dir = dir.path().join("data");
-    let original = storage_dir.join("work").join(VIDEO_ID).join("original.mp4");
+    let original = storage_dir.join(LIB_PATH);
     std::fs::create_dir_all(original.parent().unwrap()).unwrap();
     std::fs::write(&original, vec![b'o'; 1000]).unwrap();
     let env = JobEnv {
@@ -234,7 +239,8 @@ fn request(profile: &str) -> EncodeRequestedV1 {
     let source = parse_probe_json(H264_JSON.as_bytes()).unwrap();
     serde_json::from_value(json!({
         "video_id": VIDEO_ID,
-        "path": format!("work/{VIDEO_ID}/original.mp4"),
+        "path": LIB_PATH,
+        "source_sha256": SOURCE_SHA,
         "original_name": "Sommerlied.mp4",
         "inbox_relpath": "Konzerte/2024/Sommerlied.mp4",
         "profile": profile,
@@ -252,6 +258,31 @@ async fn run(
     emitter: &Collect,
     cancel: &CancelToken,
 ) -> Result<JobOutcome, JobError> {
+    run_with(
+        fx,
+        profile,
+        attempt,
+        runner,
+        emitter,
+        cancel,
+        MockQueryClient::new(),
+        request(profile),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_with(
+    fx: &Fixture,
+    profile: &str,
+    attempt: u32,
+    runner: &FakeRunner,
+    emitter: &Collect,
+    cancel: &CancelToken,
+    query: MockQueryClient,
+    req: EncodeRequestedV1,
+) -> Result<JobOutcome, JobError> {
+    let _ = profile;
     // Die Attrappe leiht sich `fx.decode`; Runner wird per Referenz übergeben.
     struct ByRef<'a>(&'a FakeRunner);
     impl ProcessRunner for ByRef<'_> {
@@ -271,10 +302,11 @@ async fn run(
             fx.decode.timeouts.lock().unwrap().push(t);
             &fx.decode
         },
+        query,
     };
     run_job(
         JobInput {
-            request: request(profile),
+            request: req,
             attempt,
         },
         &fx.env,
@@ -335,7 +367,7 @@ pub(crate) fn assert_schema_valid(ev: &JobEvent) {
         JobEvent::EncodeFailed(e) => ("encode.failed", serde_json::to_value(e)),
         JobEvent::VerifyCompleted(e) => ("verify.completed", serde_json::to_value(e)),
         JobEvent::VerifyFailed(e) => ("verify.failed", serde_json::to_value(e)),
-        JobEvent::Rejected(e) => ("video.rejected", serde_json::to_value(e)),
+        JobEvent::Skipped(e) => ("encode.skipped", serde_json::to_value(e)),
     };
     let value = value.unwrap();
     let v = validator(&format!("events/{name}.v1.schema.json"));
@@ -443,10 +475,12 @@ async fn metadata_is_passed_through_unchanged() {
         done.inbox_relpath.as_deref().map(String::as_str),
         Some("Konzerte/2024/Sommerlied.mp4")
     );
+    assert_eq!(done.original_path.as_str(), LIB_PATH);
     assert_eq!(
-        done.original_path.as_str(),
-        format!("work/{VIDEO_ID}/original.mp4")
+        done.source_sha256.as_ref().map(|s| s.as_str()),
+        Some(SOURCE_SHA)
     );
+    assert!(!done.remux_only);
     assert_eq!(
         done.replaces_video_id.map(|v| v.to_string()).as_deref(),
         Some("01HZX3K4M5N6P7Q8R9S0T1V2W4")
@@ -537,6 +571,7 @@ async fn config_replacement_during_job_does_not_change_settings() {
         },
         prober: Prober::new(FakeProbe),
         make_decoder: |_| &fx.decode,
+        query: MockQueryClient::new(),
     };
     let emitter = Collect::default();
     let out = run_job(
@@ -564,7 +599,7 @@ async fn config_replacement_during_job_does_not_change_settings() {
 }
 
 #[tokio::test]
-async fn encode_failure_retries_then_rejects() {
+async fn encode_failure_retries_then_gives_up_without_reject() {
     let mut cfg = config();
     cfg.max_retries = 2;
     let fx = fixture(cfg);
@@ -601,28 +636,21 @@ async fn encode_failure_retries_then_rejects() {
     )
     .await
     .unwrap();
-    assert_eq!(out, JobOutcome::Rejected);
-    assert_eq!(emitter.kinds(), ["started", "encode_failed", "rejected"]);
+    assert_eq!(out, JobOutcome::Failed { will_retry: false });
+    assert_eq!(emitter.kinds(), ["started", "encode_failed"]);
     for ev in emitter.events() {
         assert_schema_valid(&ev);
     }
-    let JobEvent::Rejected(r) = emitter.events().pop().unwrap() else {
+    let JobEvent::EncodeFailed(f) = emitter.events().pop().unwrap() else {
         unreachable!()
     };
-    assert_eq!(r.reason.to_string(), "ENCODE_FAILED");
-    assert_eq!(r.service.to_string(), "encoder");
-    assert_eq!(r.path.as_str(), format!("work/{VIDEO_ID}/original.mp4"));
-    assert_eq!(r.original_name.as_str(), "Sommerlied.mp4");
-    assert_eq!(
-        r.inbox_relpath.as_deref().map(String::as_str),
-        Some("Konzerte/2024/Sommerlied.mp4")
-    );
+    assert!(!f.will_retry);
     assert!(staging_files(&fx).is_empty());
     assert_original_untouched(&fx);
 }
 
 #[tokio::test]
-async fn verify_failure_retries_then_rejects() {
+async fn verify_failure_retries_then_gives_up_without_reject() {
     let mut cfg = config();
     cfg.max_retries = 1;
     let fx = fixture(cfg);
@@ -656,24 +684,18 @@ async fn verify_failure_retries_then_rejects() {
     )
     .await
     .unwrap();
-    assert_eq!(out, JobOutcome::Rejected);
+    assert_eq!(out, JobOutcome::Failed { will_retry: false });
     assert_eq!(
         emitter.kinds(),
-        [
-            "started",
-            "progress",
-            "encode_completed",
-            "verify_failed",
-            "rejected"
-        ]
+        ["started", "progress", "encode_completed", "verify_failed"]
     );
     for ev in emitter.events() {
         assert_schema_valid(&ev);
     }
-    let JobEvent::Rejected(r) = emitter.events().pop().unwrap() else {
+    let JobEvent::VerifyFailed(f) = emitter.events().pop().unwrap() else {
         unreachable!()
     };
-    assert_eq!(r.reason.to_string(), "VERIFY_FAILED");
+    assert!(!f.will_retry);
     assert!(
         staging_files(&fx).is_empty(),
         "fehlgeschlagenes Ergebnis nicht im Staging"
@@ -682,7 +704,7 @@ async fn verify_failure_retries_then_rejects() {
 }
 
 #[tokio::test]
-async fn unknown_profile_rejects_immediately() {
+async fn unknown_profile_fails_permanently() {
     let fx = fixture(config());
     let emitter = Collect::default();
     let runner = FakeRunner::new([]);
@@ -696,8 +718,8 @@ async fn unknown_profile_rejects_immediately() {
     )
     .await
     .unwrap();
-    assert_eq!(out, JobOutcome::Rejected);
-    assert_eq!(emitter.kinds(), ["encode_failed", "rejected"]);
+    assert_eq!(out, JobOutcome::Failed { will_retry: false });
+    assert_eq!(emitter.kinds(), ["encode_failed"]);
     let JobEvent::EncodeFailed(f) = emitter.events().remove(0) else {
         unreachable!()
     };
@@ -709,48 +731,188 @@ async fn unknown_profile_rejects_immediately() {
 }
 
 #[tokio::test]
-async fn larger_result_is_replaced_by_remux() {
+async fn larger_result_is_skipped_and_library_file_stays() {
     let fx = fixture(config());
-    // Encoding größer als das Original (1000 Byte) → zweiter Plan im Remux-Modus.
-    let runner = FakeRunner::new([
-        Act::Write {
-            codec: "hevc",
-            size: 5000,
-        },
-        Act::Write {
-            codec: "h264",
-            size: 900,
-        },
-    ]);
+    // Result larger than the library file (1000 bytes).
+    let runner = FakeRunner::new([Act::Write {
+        codec: "hevc",
+        size: 5000,
+    }]);
     let emitter = Collect::default();
     let out = run(&fx, PROFILE, 1, &runner, &emitter, &CancelToken::new())
         .await
         .unwrap();
-    assert!(matches!(out, JobOutcome::Completed { .. }), "{out:?}");
-    assert_eq!(runner.calls(), 2);
-    let events = emitter.events();
-    let completed: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            JobEvent::EncodeCompleted(c) => Some(c.remux_only),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(completed, [false, true]);
-    let JobEvent::VerifyCompleted(done) = events.last().unwrap().clone() else {
-        panic!("kein VerifyCompleted")
-    };
-    assert!(done.remux_only);
-    assert!(
-        done.warnings
-            .iter()
-            .any(|w| w.code.as_str() == "KEPT_ORIGINAL_LARGER")
+    assert_eq!(out, JobOutcome::Skipped);
+    assert_eq!(runner.calls(), 1, "no remux re-run");
+    assert_eq!(
+        emitter.kinds(),
+        ["started", "progress", "encode_completed", "skipped"]
     );
-    for ev in &events {
-        assert_schema_valid(ev);
+    let JobEvent::Skipped(sk) = emitter.events().pop().unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(sk.reason.to_string(), "NOT_SMALLER");
+    assert_eq!(sk.source_size_bytes, 1000);
+    assert_eq!(sk.result_size_bytes, 5000);
+    assert_eq!(sk.min_saving_percent, config().min_saving_percent);
+    assert_eq!(sk.source_path.as_ref().map(|p| p.as_str()), Some(LIB_PATH));
+    for ev in emitter.events() {
+        assert_schema_valid(&ev);
     }
-    assert_eq!(staging_files(&fx), ["out.mp4"]);
+    assert!(staging_files(&fx).is_empty(), "nothing staged");
+    assert!(!fx.env.workdir_root.join(VIDEO_ID).exists());
     assert_original_untouched(&fx);
+}
+
+#[tokio::test]
+async fn result_below_min_saving_is_skipped() {
+    let mut cfg = config();
+    cfg.min_saving_percent = 20.0;
+    let fx = fixture(cfg);
+    // 900 B vs. 1000 B is only 10 % smaller.
+    let emitter = Collect::default();
+    let out = run(
+        &fx,
+        PROFILE,
+        1,
+        &FakeRunner::new([Act::Write {
+            codec: "hevc",
+            size: 900,
+        }]),
+        &emitter,
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, JobOutcome::Skipped);
+    assert_eq!(emitter.kinds().last(), Some(&"skipped"));
+}
+
+#[tokio::test]
+async fn larger_result_is_staged_when_rule_is_off() {
+    let mut cfg = config();
+    cfg.keep_original_if_larger = false;
+    let fx = fixture(cfg);
+    let emitter = Collect::default();
+    let out = run(
+        &fx,
+        PROFILE,
+        1,
+        &FakeRunner::new([Act::Write {
+            codec: "hevc",
+            size: 5000,
+        }]),
+        &emitter,
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(out, JobOutcome::Completed { .. }));
+    assert_eq!(staging_files(&fx), ["out.mp4"]);
+}
+
+fn moved_response(stored: Option<&str>) -> CatalogVideoGetResponseV1 {
+    serde_json::from_value(json!({
+        "video_id": VIDEO_ID, "status": "stored", "original_name": "Sommerlied.mp4",
+        "origin": "manual", "sha256_original": SOURCE_SHA, "stored_path": stored,
+        "source": { "audio_codecs": [] }
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn moved_library_file_is_found_via_catalog() {
+    let fx = fixture(config());
+    let moved = "library/Neu/Sommerlied.mp4";
+    let target = fx.storage_dir.join(moved);
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::rename(&fx.original, &target).unwrap();
+    let query = MockQueryClient::new()
+        .with_response::<CatalogVideoGetRequestV1>(moved_response(Some(moved)));
+    let emitter = Collect::default();
+    let out = run_with(
+        &fx,
+        PROFILE,
+        1,
+        &FakeRunner::new([ok_hevc()]),
+        &emitter,
+        &CancelToken::new(),
+        query.clone(),
+        request(PROFILE),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(out, JobOutcome::Completed { .. }), "{out:?}");
+    assert_eq!(query.calls("vp.catalog.video.get"), 1);
+    let events = emitter.events();
+    let JobEvent::Started(st) = &events[0] else {
+        panic!("no Started")
+    };
+    assert_eq!(st.path.as_ref().map(|p| p.as_str()), Some(moved));
+    let JobEvent::VerifyCompleted(done) = events.last().unwrap() else {
+        panic!("no VerifyCompleted")
+    };
+    assert_eq!(done.original_path.as_str(), moved);
+}
+
+#[tokio::test]
+async fn library_file_gone_everywhere_fails_permanently() {
+    let fx = fixture(config());
+    std::fs::remove_file(&fx.original).unwrap();
+    for stored in [None, Some("library/Neu/Sommerlied.mp4")] {
+        let query = MockQueryClient::new()
+            .with_response::<CatalogVideoGetRequestV1>(moved_response(stored));
+        let emitter = Collect::default();
+        let runner = FakeRunner::new([]);
+        let out = run_with(
+            &fx,
+            PROFILE,
+            1,
+            &runner,
+            &emitter,
+            &CancelToken::new(),
+            query,
+            request(PROFILE),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out, JobOutcome::Failed { will_retry: false });
+        assert_eq!(emitter.kinds(), ["encode_failed"]);
+        let JobEvent::EncodeFailed(f) = emitter.events().remove(0) else {
+            unreachable!()
+        };
+        assert_eq!(f.error.as_str(), "original_unavailable");
+        assert!(!f.will_retry);
+        assert!(f.detail.unwrap().contains(LIB_PATH));
+        assert_eq!(runner.calls(), 0);
+    }
+}
+
+#[tokio::test]
+async fn unreachable_catalog_emits_nothing_and_is_redelivered() {
+    let fx = fixture(config());
+    std::fs::remove_file(&fx.original).unwrap();
+    let query = MockQueryClient::new().with_error(
+        "vp.catalog.video.get",
+        QueryError::Timeout {
+            subject: "vp.catalog.video.get".into(),
+        },
+    );
+    let emitter = Collect::default();
+    let err = run_with(
+        &fx,
+        PROFILE,
+        1,
+        &FakeRunner::new([]),
+        &emitter,
+        &CancelToken::new(),
+        query,
+        request(PROFILE),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, JobError::StorageUnavailable(_)), "{err}");
+    assert!(emitter.kinds().is_empty());
 }
 
 // ------------------------------------------------------- liveness (#274)
