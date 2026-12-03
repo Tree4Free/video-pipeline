@@ -14,6 +14,7 @@ use vp_common::generated::{
 
 use super::library_index::{by_artist, current, pending_move};
 use super::marker::{MovePlan, MoveStage, SortMarker};
+use super::reencode::finish_pending;
 use super::{
     LibraryEnv, LibraryError, SortEmitter, SortEnvelope, SortEvent, conv, move_no_overwrite,
     new_ulid, save, ulid,
@@ -62,7 +63,9 @@ pub async fn move_video<E: SortEmitter>(
         let path = finish(&mut marker, i, &dir, env, emitter).await?;
         return Ok(MoveOutcome::Moved { path });
     }
-    // Unfertige Verschiebung eines anderen Auslösers zuerst abschließen.
+    // Unfertigen Tausch einer kodierten Fassung (7.6) und unfertige Verschiebung eines anderen
+    // Auslösers zuerst abschließen.
+    finish_pending(&mut marker, &dir, env, emitter).await?;
     if pending_move(&marker) {
         let i = marker.moves.len() - 1;
         finish(&mut marker, i, &dir, env, emitter).await?;
