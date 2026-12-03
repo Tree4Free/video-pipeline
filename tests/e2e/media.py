@@ -119,6 +119,18 @@ def video_codec(path: Path) -> str:
     return out.strip()
 
 
+def decodes(path: Path) -> bool:
+    """True if ffmpeg decodes the whole file without a single error message."""
+    if FFMPEG is None:
+        raise RuntimeError("ffmpeg not found")
+    result = subprocess.run(
+        [FFMPEG, "-v", "error", "-i", str(path), "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode == 0 and not result.stderr.strip()
+
+
 def _run(args: list[str]) -> None:
     if FFMPEG is None:
         raise RuntimeError("ffmpeg not found")

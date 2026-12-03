@@ -17,15 +17,15 @@ from api import Api
 from chaos.control import Control
 from chaos.invariants import check_all
 from chaos.matrix import SCENARIOS, Scenario
-from chaos.phases import PhaseMissed, wait_all_ended, wait_until_status
+from chaos.phases import PhaseMissed, wait_all_ended, wait_until_phase
 from conftest import Stack, compose
 from inbox import drop
-from media import make_video, reencode
+from media import decodes, make_video, reencode
 
 pytestmark = pytest.mark.chaos
 
 PHASE_TIMEOUT_S = 180.0
-END_TIMEOUT_S = 300.0
+END_TIMEOUT_S = 600.0  # the encode of the MPEG-4 input comes on top
 KILL_DELAY_S = 3.0
 SEED_BASE = 600  # disjoint from the seeds of the state-machine scenarios (201..252)
 
@@ -79,18 +79,22 @@ def test_chaos(s: Scenario, api: Api, data_dir: Path, ctl: Control, tmp_path: Pa
 
     names = [f"{artist} - Titel {i}.mp4" for i in range(s.videos - 1)]
     for i, name in enumerate(names, start=1):
-        drop(make_video(tmp_path / f"v{i}.mp4", seed=seed + i, **video_args), data_dir, name)
+        # the first input is MPEG-4: the encode rule of the dev seed encodes it after storing
+        codec = "mpeg4" if i == 1 else "libx264"
+        src = make_video(tmp_path / f"v{i}.mp4", seed=seed + i, vcodec=codec, **video_args)
+        drop(src, data_dir, name)
     variant = f"{artist} - Variante.mp4"
     drop(reencode(base_src, tmp_path / "variant.mp4"), data_dir, variant)
     names.append(variant)
 
     try:
-        wait_until_status(api, names[0], s.phase, PHASE_TIMEOUT_S)
+        wait_until_phase(api, names[0], s, PHASE_TIMEOUT_S)
     except PhaseMissed as e:
         pytest.skip(f"phase missed: {e}")
     _inject(ctl, s)
 
-    videos = wait_all_ended(api, names, END_TIMEOUT_S)
+    encoded = {names[0]}
+    videos = wait_all_ended(api, names, END_TIMEOUT_S, encode_names=encoded)
     videos.append(api.get_video(base["id"]))
     timelines = {v["id"]: api.timeline(v["id"]) for v in videos}
-    check_all(s.id, api, data_dir, videos, timelines)
+    check_all(s.id, api, data_dir, videos, timelines, encode_names=encoded, decode=decodes)

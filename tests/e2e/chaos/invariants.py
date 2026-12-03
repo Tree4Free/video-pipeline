@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -62,7 +63,12 @@ def files_accounted(data_dir: Path, videos: list[dict[str, Any]]) -> list[str]:
             if len(found) != 1:
                 problems.append(f"{name!r} ({status}): {len(found)} files in {folder}/{cid}")
         for folder in ("work", "staging"):
-            rest = [p.relative_to(data_dir) for p in _files(data_dir / folder / cid)]
+            # markers (`work/<id>/ingest.json`, `staging/<id>/sort*.json`) stay by design
+            rest = [
+                p.relative_to(data_dir)
+                for p in _files(data_dir / folder / cid)
+                if p.suffix != ".json"
+            ]
             if rest:
                 problems.append(f"{name!r}: leftovers in {folder}/{cid}: {[str(p) for p in rest]}")
     return problems
@@ -85,7 +91,11 @@ def no_duplicate_library_files(data_dir: Path) -> list[str]:
 
 
 def no_duplicate_events(timeline: list[dict[str, Any]], *, label: str = "") -> list[str]:
-    """Event ids are unique; at most one ``sort.completed``; ``encode.completed`` per attempt."""
+    """Event ids are unique; at most one ``sort.completed``; ``encode.completed`` per attempt.
+
+    An attempt is an ``encode.scheduled`` or a retry (``encode.failed`` / ``verify.failed``
+    with ``will_retry``); ``encode.requested`` does not reach the catalog.
+    """
     prefix = f"{label}: " if label else ""
     problems = []
     ids = Counter(e["id"] for e in timeline)
@@ -93,10 +103,16 @@ def no_duplicate_events(timeline: list[dict[str, Any]], *, label: str = "") -> l
     types = Counter(e["type"] for e in timeline)
     if types["sort.completed"] > 1:
         problems.append(f"{prefix}{types['sort.completed']}x sort.completed")
-    if types["encode.completed"] > max(types["encode.requested"], 1):
+    retries = sum(
+        1
+        for e in timeline
+        if e["type"] in ("encode.failed", "verify.failed") and e.get("data", {}).get("will_retry")
+    )
+    attempts = types["encode.scheduled"] + retries
+    if types["encode.completed"] > attempts:
         problems.append(
-            f"{prefix}{types['encode.completed']}x encode.completed "
-            f"for {types['encode.requested']} encode.requested"
+            f"{prefix}{types['encode.completed']}x encode.completed for {attempts} attempt(s) "
+            f"({types['encode.scheduled']} scheduled, {retries} retried)"
         )
     return problems
 
@@ -108,12 +124,107 @@ def no_duplicate_cases(api: Getter) -> list[str]:
     return [f"{n} open duplicate cases for videos {pair}" for pair, n in pairs.items() if n > 1]
 
 
+def _is_applied(event: dict[str, Any]) -> bool:
+    return (
+        event["type"] == "library.reencoded" and event.get("data", {}).get("outcome") == "applied"
+    )
+
+
+def _applied(timeline: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [e for e in timeline if _is_applied(e)]
+
+
+def one_apply_per_encode(timeline: list[dict[str, Any]], *, label: str = "") -> list[str]:
+    """At most one applied ``library.reencoded`` per ``encode.scheduled``, none without one."""
+    prefix = f"{label}: " if label else ""
+    problems = []
+    rounds: list[int] = [0]  # applied count of the pre-schedule round, then one per schedule
+    for e in timeline:
+        if e["type"] == "encode.scheduled":
+            rounds.append(0)
+        elif _is_applied(e):
+            rounds[-1] += 1
+    if rounds[0]:
+        problems.append(f"{prefix}library.reencoded applied without encode.scheduled")
+    for n, count in enumerate(rounds[1:], start=1):
+        if count > 1:
+            problems.append(f"{prefix}{count}x library.reencoded applied in encode round {n}")
+    return problems
+
+
+def reencode_kept_data(
+    data_dir: Path, video: dict[str, Any], timeline: list[dict[str, Any]]
+) -> list[str]:
+    """No file is lost when the sorter applies an encode (Design-Doc 7.6, crash between renames).
+
+    The last applied path is the stored one and exists; every applied encode moved the previous
+    library file to the trash (``trash.added`` kind ``original``) and that file exists; a
+    discarded result is in the trash as ``reject``.
+    """
+    name = video["original_name"]
+    problems = []
+    applied = _applied(timeline)
+    if applied:
+        path = applied[-1]["data"].get("path")
+        if path != video.get("stored_path"):
+            problems.append(
+                f"{name!r}: applied path {path} != stored_path {video.get('stored_path')}"
+            )
+        elif not (data_dir / path).is_file():
+            problems.append(f"{name!r}: applied library file missing: {path}")
+    trashed = [e["data"] for e in timeline if e["type"] == "trash.added"]
+    for e in applied:
+        previous = e["data"]["previous_path"]
+        match = [
+            t for t in trashed if t.get("kind") == "original" and t["original_path"] == previous
+        ]
+        if not match:
+            problems.append(f"{name!r}: no trash.added (original) for replaced file {previous}")
+        problems += [
+            f"{name!r}: trashed file missing: {t['path']}"
+            for t in match
+            if not (data_dir / t["path"]).is_file()
+        ]
+    for e in timeline:
+        if e["type"] == "library.reencoded" and e.get("data", {}).get("outcome") == "discarded":
+            if not any(t.get("kind") == "reject" for t in trashed):
+                problems.append(f"{name!r}: discarded encode result is not in the trash")
+            break
+    return problems
+
+
+def encode_settled(videos: list[dict[str, Any]], encode_names: Collection[str]) -> list[str]:
+    """Videos that must be encoded are ``DONE``: nothing hangs in QUEUED/ENCODING or FAILED."""
+    return [
+        f"{v['original_name']!r}: encode_status {v.get('encode_status')}, expected DONE"
+        for v in videos
+        if v["original_name"] in encode_names and v.get("encode_status") != "DONE"
+    ]
+
+
+def library_playable(
+    data_dir: Path, videos: list[dict[str, Any]], decode: Callable[[Path], bool]
+) -> list[str]:
+    """The library file of every stored video decodes without errors."""
+    return [
+        f"{v['original_name']!r}: library file does not decode: {v['stored_path']}"
+        for v in videos
+        if v["status"] in ("STORED", "UNORGANIZED")
+        and v.get("stored_path")
+        and (data_dir / v["stored_path"]).is_file()
+        and not decode(data_dir / v["stored_path"])
+    ]
+
+
 def check_all(
     scenario_id: str,
     api: Any,
     data_dir: Path,
     videos: list[dict[str, Any]],
     timelines: dict[int, list[dict[str, Any]]],
+    *,
+    encode_names: Collection[str] = (),
+    decode: Callable[[Path], bool],
 ) -> None:
     """Run every invariant; on violation fail with scenario id, findings and timelines."""
     problems = (
@@ -122,9 +233,14 @@ def check_all(
         + files_accounted(data_dir, videos)
         + no_duplicate_library_files(data_dir)
         + no_duplicate_cases(api)
+        + encode_settled(videos, encode_names)
+        + library_playable(data_dir, videos, decode)
     )
     for v in videos:
-        problems += no_duplicate_events(timelines.get(v["id"], []), label=v["original_name"])
+        timeline = timelines.get(v["id"], [])
+        problems += no_duplicate_events(timeline, label=v["original_name"])
+        problems += one_apply_per_encode(timeline, label=v["original_name"])
+        problems += reencode_kept_data(data_dir, v, timeline)
     if problems:
         lines = [f"chaos scenario {scenario_id!r}: {len(problems)} violation(s)"]
         lines += [f"- {p}" for p in problems]

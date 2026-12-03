@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from chaos.matrix import SCENARIOS, render_table
-from chaos.phases import ORDER
+from chaos.phases import ENCODE_ORDER, EVENT_PHASES, ORDER
 
 README = Path(__file__).with_name("README.md")
 START, END = "<!-- matrix:start -->", "<!-- matrix:end -->"
@@ -22,10 +22,14 @@ def test_matrix_is_consistent() -> None:
     assert len(ids) == len(set(ids))
     for s in SCENARIOS:
         assert s.fault in {"kill", "restart", "disconnect", "block_data"}
-        assert set(s.phase) <= set(ORDER), s
+        allowed = {"status": set(ORDER), "encode": set(ENCODE_ORDER), "event": set(EVENT_PHASES)}
+        assert set(s.phase) <= allowed[s.axis], s
+        assert s.axis != "event" or len(s.phase) == 1, s
         assert (s.fault in {"disconnect", "block_data"}) == (s.seconds > 0), s
     # every fault kind of the issue is covered
     assert {s.fault for s in SCENARIOS} == {"kill", "restart", "disconnect", "block_data"}
     assert {"analyzer", "hash-worker", "matcher", "encoder", "sorter", "catalog"} <= {
         s.target for s in SCENARIOS
     }
+    assert {s.axis for s in SCENARIOS} == {"status", "encode", "event"}
+    assert {s.axis for s in SCENARIOS if s.target == "sorter"} == {"status", "event"}
