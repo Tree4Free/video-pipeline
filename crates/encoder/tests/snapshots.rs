@@ -187,7 +187,8 @@ fn already_efficient_hevc_is_encoded_not_remuxed() {
         &io(),
     )
     .unwrap();
-    // `skip_if_already_efficient` is deprecated and ignored since v0.7.
+    // The encoder no longer decides what is "already efficient" (v0.7, `analyzer.encode_policy`):
+    // an efficient HEVC source is encoded like any other.
     assert_eq!(p.mode, PlanMode::Encode);
 }
 

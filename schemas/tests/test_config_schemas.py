@@ -232,12 +232,13 @@ def test_encode_policy_from_design_doc_6_8_validates_1_to_1():
     assert load_example("encoder")["min_saving_percent"] == doc["encoder"]["min_saving_percent"]
 
 
-def test_deprecated_encoder_keys_still_accepted():
-    config = {
-        "skip_if_already_efficient": True,
-        "already_efficient": {"video_codecs": ["av1", "hevc"], "max_bits_per_pixel_frame": 0.05},
-    }
-    assert list(validator("encoder").iter_errors(config)) == []
+def test_retired_encoder_keys_rejected_by_schema():
+    # Retired in v0.7 (#340); tolerance for stored old values lives in the loader.
+    for key, value in (
+        ("skip_if_already_efficient", True),
+        ("already_efficient", {"video_codecs": ["av1"]}),
+    ):
+        assert list(validator("encoder").iter_errors({key: value})) != []
     props = load_schema("encoder")["properties"]
-    assert props["skip_if_already_efficient"]["deprecated"] is True
-    assert props["already_efficient"]["deprecated"] is True
+    assert "skip_if_already_efficient" not in props
+    assert "already_efficient" not in props

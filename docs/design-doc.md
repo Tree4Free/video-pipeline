@@ -220,7 +220,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.file.available` | Event | Analyzer (Inbox-Watcher), Download | Analyzer |
 | `vp.video.ingested` | Event | Analyzer | Catalog |
 | `vp.video.probed` | Event | Analyzer | Catalog |
-| `vp.video.rejected` | Event | Analyzer, Hash-Worker (`HASH_FAILED`), Sorter (`SORT_NO_RULE`); Encoder nur noch für Altbestände vor v0.7 (6.6) | Catalog |
+| `vp.video.rejected` | Event | Analyzer, Hash-Worker (`HASH_FAILED`), Sorter (`SORT_NO_RULE`); Encoder-Events `ENCODE_FAILED`/`VERIFY_FAILED` aus v0.6 verarbeitet der Catalog im Event-Log weiterhin (Rebuild) | Catalog |
 | `vp.hash.requested` | Command (Work-Queue) | Analyzer | Hash-Worker |
 | `vp.video.hashed` | Event | Hash-Worker | Matcher, Catalog |
 | `vp.match.completed` | Event | Matcher | Analyzer, Catalog |
@@ -281,6 +281,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 - Services beobachten ihren Schlüssel und übernehmen Änderungen im laufenden Betrieb. Laufende Jobs behalten die Einstellungen, mit denen sie gestartet wurden.
 - Jede Änderung erzeugt `vp.config.changed` und landet so auch im Event-Log (wer hat wann was geändert).
 - **Catalog-Schlüssel `stuck_jobs.watchdog` (in Umsetzung, #269):** Einstellungen für die automatische Wiederholung verwaister Encodes (Videos mit `encode_status` `ENCODING`; Einstellungen `enabled`, `encoding_liveness_s` ≥ 300, `max_auto_retries`, `interval_s`; Standards `true`/900/2/60). Das Schema steht seit #268, die Logik folgt mit #269.
+- **Stillgelegte Schlüssel (#340):** Entfernte Konfigurationsschlüssel (derzeit `encoder.skip_if_already_efficient` und `encoder.already_efficient`) ignorieren Services und Catalog beim Laden eines gespeicherten Stands mit einer Warnung. Der Catalog liefert und speichert sie nicht mehr; ein „Wiederherstellen“ alter Revisionen bleibt möglich. Die Schemas selbst kennen die Schlüssel nicht mehr.
 
 ## 5. Analyzer (Rust) und Hash-Service (Python): Ingest, Probe, Duplikaterkennung
 
@@ -595,7 +596,7 @@ encoder:
   min_saving_percent: 10     # kodierte Fassung nur einsetzen, wenn sie mindestens so viel kleiner ist (6.1)
 ```
 
-Alle Zahlen sind Startwerte; die Messung in #167 (Dateigröße je Profil) legt sie fest. `encode_policy` ersetzt die Encoder-Option `skip_if_already_efficient` (6.4), die mit der Umstellung entfällt.
+Alle Zahlen sind Startwerte; die Messung in #167 (Dateigröße je Profil) legt sie fest. `encode_policy` ersetzt die Encoder-Option `skip_if_already_efficient` (6.4), die mit der Umstellung entfällt. `skip_if_already_efficient` (bis v0.6) und `already_efficient` sind seit #340 entfernt (4.5).
 
 **Manuell (UI):** In der Videoliste lassen sich einzelne oder per Filter ausgewählte Videos (z. B. „größer als 500 MB, Codec H.264“) kodieren oder ausschließen. Die UI ruft dafür die Catalog-API auf; der Catalog sendet **je Video** ein Command `vp.encode.select` an den Analyzer:
 

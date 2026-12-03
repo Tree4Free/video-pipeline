@@ -44,7 +44,7 @@ Auswahlkriterien: 10–20 Videos, gemischt nach Auflösung, Länge, Codec und Be
 | Standard-Speed laufender Betrieb | (vom Nutzer nach der Messung) | |
 | `parallel_jobs` (Default in `encoder.schema.json`, derzeit 3) | (vom Nutzer nach der Messung) | |
 | xav einsetzen? | (vom Nutzer nach der Messung) | |
-| `already_efficient.max_bits_per_pixel_frame` (derzeit 0.05) | (vom Nutzer nach der Messung) | |
+| `analyzer.encode_policy.min_bits_per_pixel` (Default in `analyzer.schema.json`, derzeit 0.05) | (vom Nutzer nach der Messung) | |
 
 Nach der Entscheidung: Defaults in `schemas/config/encoder.schema.json` anpassen
 (`tools/codegen.sh` ausführen, generierten Code einchecken) und Design-Doc 6.3/6.7 nachziehen.

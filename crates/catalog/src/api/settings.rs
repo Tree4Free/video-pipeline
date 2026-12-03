@@ -140,18 +140,16 @@ async fn current_entry(state: &AppState, key: ConfigKey) -> Result<Option<Value>
     else {
         return Ok(None);
     };
+    let mut value = parse_value(&kv.value)?;
+    // Retired keys of an old stored state are hidden from UI and clients (Design-Doc 4.5).
+    key.strip_retired(&mut value);
     let name = key.as_str().to_owned();
     let rev = kv.revision;
     let meta = state
         .readers
         .read(move |conn| config_revisions::get(conn, &name, rev))
         .await?;
-    Ok(Some(entry_json(
-        key,
-        kv.revision,
-        parse_value(&kv.value)?,
-        meta.as_ref(),
-    )))
+    Ok(Some(entry_json(key, kv.revision, value, meta.as_ref())))
 }
 
 /// Keys without a value in the KV are omitted (`revision` has no meaning for defaults).
@@ -214,11 +212,14 @@ async fn write_config(
     state: &AppState,
     ctx: &CommandContext,
     key: ConfigKey,
-    value: Value,
+    mut value: Value,
     comment: Option<String>,
     if_match: Option<u64>,
     restored_from: Option<u64>,
 ) -> Result<Response, ApiError> {
+    // Retired keys (old stored state, restored revision, outdated client) are dropped
+    // before the strict validation, so they are never stored again (Design-Doc 4.5).
+    key.strip_retired(&mut value);
     validate(key, &value).map_err(issues_to_error)?;
     let by = user(ctx)?;
 
@@ -250,7 +251,11 @@ async fn write_config(
         }
     };
     let old_value = match &current {
-        Some(c) => parse_value(&c.value)?,
+        Some(c) => {
+            let mut old = parse_value(&c.value)?;
+            key.strip_retired(&mut old);
+            old
+        }
         None => Value::Object(Map::new()),
     };
     let bytes = serde_json::to_vec(&value)

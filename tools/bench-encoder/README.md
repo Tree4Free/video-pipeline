@@ -40,9 +40,6 @@ Das Werkzeug ist Teil von `vp-encoder`; es braucht weder NATS noch die Medienabl
   MiB/s). Die Kopien liegen in einem eigenen Temp-Verzeichnis und verschwinden danach.
 - Nicht gemessen: CPU-Zeit je Prozess.
 
-`skip_if_already_efficient` ist im Benchmark immer aus, damit auch HEVC/AV1-Quellen
-wirklich kodiert werden.
-
 ## Dauer und Hinweise
 
 - Rechne mit Stunden: Varianten × `parallel_jobs`-Werte × Gesamtlänge des Testsets.

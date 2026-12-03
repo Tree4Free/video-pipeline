@@ -48,6 +48,9 @@ pub trait ServiceConfig: DeserializeOwned + Serialize + Clone + Send + Sync + 's
     const SCHEMA: &'static str;
     /// Alle Defaults als JSON.
     const DEFAULTS: &'static str;
+    /// Top-level keys that were removed from the schema but may still be stored in the KV
+    /// bucket; they are dropped (with a warning) before validation.
+    const RETIRED_KEYS: &'static [&'static str] = &[];
 
     /// Kompilierter Validator (einmal je Typ).
     fn validator() -> &'static jsonschema::Validator;
@@ -55,7 +58,12 @@ pub trait ServiceConfig: DeserializeOwned + Serialize + Clone + Send + Sync + 's
 
 macro_rules! service_config {
     ($ty:ty, $key:literal) => {
+        service_config!($ty, $key, retired: []);
+    };
+    ($ty:ty, $key:literal, retired: [$($retired:literal),* $(,)?]) => {
         impl ServiceConfig for $ty {
+            const RETIRED_KEYS: &'static [&'static str] = &[$($retired),*];
+
             const KEY: &'static str = $key;
             const SCHEMA: &'static str =
                 include_str!(concat!("../../../schemas/config/", $key, ".schema.json"));
@@ -75,7 +83,13 @@ macro_rules! service_config {
 }
 
 service_config!(AnalyzerConfig, "analyzer");
-service_config!(EncoderConfig, "encoder");
+// `skip_if_already_efficient` and `already_efficient` were removed in v0.7 (#340); the
+// decision is made by `analyzer.encode_policy` now.
+service_config!(
+    EncoderConfig,
+    "encoder",
+    retired: ["skip_if_already_efficient", "already_efficient"]
+);
 service_config!(SorterConfig, "sorter");
 service_config!(CatalogConfig, "catalog");
 service_config!(HashServiceConfig, "hash-service");
@@ -98,19 +112,39 @@ pub fn merge_defaults(defaults: &Value, overrides: &Value) -> Value {
     }
 }
 
+/// Removes the retired top-level keys of `C` from a stored overlay and returns the removed
+/// ones. Anything that is not a JSON object is left untouched.
+pub fn strip_retired_keys<C: ServiceConfig>(overlay: &mut Value) -> Vec<&'static str> {
+    let Some(map) = overlay.as_object_mut() else {
+        return Vec::new();
+    };
+    C::RETIRED_KEYS
+        .iter()
+        .copied()
+        .filter(|key| map.remove(*key).is_some())
+        .collect()
+}
+
 /// Wirksame Konfiguration: Defaults, überlagert mit dem Rohwert aus dem KV (falls vorhanden),
 /// gegen das Schema validiert.
+///
+/// Stillgelegte Schlüssel (`ServiceConfig::RETIRED_KEYS`) im Rohwert werden mit einer Warnung
+/// verworfen, damit ein alter gespeicherter Stand ladbar bleibt.
 pub fn effective_config<C: ServiceConfig>(raw: Option<&[u8]>) -> Result<C, ConfigError> {
     let defaults: Value = serde_json::from_str(C::DEFAULTS).expect("defaults are valid JSON");
     let merged = match raw {
         None => defaults,
         Some(bytes) => {
-            let overrides: Value =
+            let mut overrides: Value =
                 serde_json::from_slice(bytes).map_err(ConfigError::InvalidJson)?;
             if !overrides.is_object() {
                 return Err(ConfigError::SchemaViolation(vec![
                     "/: config must be a JSON object".into(),
                 ]));
+            }
+            let removed = strip_retired_keys::<C>(&mut overrides);
+            if !removed.is_empty() {
+                tracing::warn!(key = C::KEY, removed = ?removed, "ignoring retired config keys");
             }
             merge_defaults(&defaults, &overrides)
         }
@@ -365,6 +399,31 @@ mod tests {
             matches!(res, Err(ConfigError::SchemaViolation(_))),
             "{res:?}"
         );
+    }
+
+    #[test]
+    fn retired_encoder_keys_are_ignored() {
+        let raw = br#"{"skip_if_already_efficient": false,
+            "already_efficient": {"video_codecs": ["av1"], "max_bits_per_pixel_frame": -1},
+            "parallel_jobs": 2}"#;
+        let cfg = effective_config::<EncoderConfig>(Some(raw)).expect("retired keys tolerated");
+        assert_eq!(cfg.parallel_jobs.get(), 2);
+    }
+
+    #[test]
+    fn strip_retired_keys_reports_removed_keys() {
+        let mut v = serde_json::json!({"already_efficient": {}, "parallel_jobs": 2});
+        assert_eq!(
+            strip_retired_keys::<EncoderConfig>(&mut v),
+            ["already_efficient"]
+        );
+        assert_eq!(v, serde_json::json!({"parallel_jobs": 2}));
+        let mut other = serde_json::json!({"already_efficient": {}});
+        assert!(strip_retired_keys::<AnalyzerConfig>(&mut other).is_empty());
+        assert!(other.get("already_efficient").is_some());
+        let mut not_object = serde_json::json!([1]);
+        assert!(strip_retired_keys::<EncoderConfig>(&mut not_object).is_empty());
+        assert!(effective_config::<EncoderConfig>(Some(b"[1]")).is_err());
     }
 
     #[test]

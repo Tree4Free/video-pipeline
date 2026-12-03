@@ -45,6 +45,19 @@ impl ConfigKey {
         }
     }
 
+    /// Drops retired top-level keys (removed from the schema, possibly still stored) from
+    /// `value` and returns them; see `vp_common::config::strip_retired_keys`.
+    pub fn strip_retired(self, value: &mut serde_json::Value) -> Vec<&'static str> {
+        use vp_common::config::strip_retired_keys;
+        match self {
+            Self::Analyzer => strip_retired_keys::<AnalyzerConfig>(value),
+            Self::HashService => strip_retired_keys::<HashServiceConfig>(value),
+            Self::Encoder => strip_retired_keys::<EncoderConfig>(value),
+            Self::Sorter => strip_retired_keys::<SorterConfig>(value),
+            Self::Catalog => strip_retired_keys::<CatalogConfig>(value),
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.as_str() == s)
     }

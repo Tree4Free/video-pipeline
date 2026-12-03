@@ -36,7 +36,7 @@
     },
     "remux_only": {
       "type": "boolean",
-      "description": "Nur umgepackt (skip_if_already_efficient oder keep_original_if_larger)."
+      "description": "Ab v0.7 immer false (der Encoder packt nicht mehr nur um; das Umpacken übernimmt der Sorter, 7.5)."
     },
     "settings": {
       "$ref": "../defs/encode-settings.schema.json"

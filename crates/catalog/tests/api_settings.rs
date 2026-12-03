@@ -627,6 +627,128 @@ async fn restore_revalidates_against_the_current_schema() {
     assert!(f.app.publisher.commands().is_empty());
 }
 
+// ───────────────────── retired keys of an old stored state (#340) ─────────────────────
+
+fn legacy_encoder() -> Value {
+    json!({
+        "parallel_jobs": 2,
+        "skip_if_already_efficient": false,
+        "already_efficient": { "video_codecs": ["av1"], "max_bits_per_pixel_frame": 0.1 }
+    })
+}
+
+#[tokio::test]
+async fn get_hides_retired_keys_of_a_stored_state() {
+    use vp_catalog::settings::ConfigStore;
+    let f = fx().await;
+    f.app
+        .config_store
+        .put("encoder", legacy_encoder().to_string().into_bytes(), None)
+        .await
+        .unwrap();
+    let g = f
+        .req(Method::GET, "/api/v1/settings/encoder", None, None)
+        .await;
+    let g = check(&f.api, "getSettings", &g, StatusCode::OK);
+    assert_eq!(g["value"], json!({ "parallel_jobs": 2 }));
+    let l = f.req(Method::GET, "/api/v1/settings", None, None).await;
+    let l = check(&f.api, "listSettings", &l, StatusCode::OK);
+    assert_eq!(l["items"][0]["value"], json!({ "parallel_jobs": 2 }));
+}
+
+#[tokio::test]
+async fn put_of_a_legacy_state_stores_it_without_retired_keys() {
+    use vp_catalog::settings::ConfigStore;
+    let f = fx().await;
+    let rev = f
+        .app
+        .config_store
+        .put("encoder", legacy_encoder().to_string().into_bytes(), None)
+        .await
+        .unwrap();
+    let r = f
+        .put(
+            "encoder",
+            Some(&format!("\"{rev}\"")),
+            json!({ "value": legacy_encoder() }),
+        )
+        .await;
+    let b = check(&f.api, "putSettings", &r, StatusCode::OK);
+    assert_eq!(b["value"], json!({ "parallel_jobs": 2 }));
+    let stored = f.app.config_store.get("encoder").await.unwrap().unwrap();
+    let stored: Value = serde_json::from_slice(&stored.value).unwrap();
+    assert_eq!(stored, json!({ "parallel_jobs": 2 }));
+    let ev = f.one_event();
+    assert!(ev.data.get("changed_paths").is_none_or(|p| p == &json!([])));
+
+    // A real change only reports the real path.
+    let rev = b["revision"].as_u64().unwrap();
+    let mut changed = legacy_encoder();
+    changed["parallel_jobs"] = json!(4);
+    let r = f
+        .put(
+            "encoder",
+            Some(&format!("\"{rev}\"")),
+            json!({ "value": changed }),
+        )
+        .await;
+    check(&f.api, "putSettings", &r, StatusCode::OK);
+    assert_eq!(
+        f.one_event().data["changed_paths"],
+        json!(["/parallel_jobs"])
+    );
+}
+
+#[tokio::test]
+async fn restore_of_a_revision_with_retired_keys_works() {
+    let f = fx().await;
+    let rev1 = f.create("encoder", json!({ "parallel_jobs": 2 })).await;
+    let r = f
+        .put(
+            "encoder",
+            Some(&format!("\"{rev1}\"")),
+            json!({ "value": { "parallel_jobs": 3 } }),
+        )
+        .await;
+    let rev2 = check(&f.api, "putSettings", &r, StatusCode::OK)["revision"]
+        .as_u64()
+        .unwrap();
+    let legacy = legacy_encoder().to_string();
+    f.app
+        .writer
+        .call(move |c| {
+            c.execute(
+                "UPDATE config_revisions SET value = ?1 WHERE key = 'encoder' AND revision = ?2",
+                rusqlite::params![legacy, i64::try_from(rev1).unwrap()],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // History stays truthful ...
+    let h = f
+        .req(
+            Method::GET,
+            &format!("/api/v1/settings/encoder/history/{rev1}"),
+            None,
+            None,
+        )
+        .await;
+    let h = check(&f.api, "getSettingsRevision", &h, StatusCode::OK);
+    assert!(h["value"].get("already_efficient").is_some());
+    // ... but a restore writes the normalized value.
+    let r = f
+        .req(
+            Method::POST,
+            &format!("/api/v1/settings/encoder/history/{rev1}/restore"),
+            Some(&format!("\"{rev2}\"")),
+            None,
+        )
+        .await;
+    let b = check(&f.api, "restoreSettingsRevision", &r, StatusCode::OK);
+    assert_eq!(b["value"], json!({ "parallel_jobs": 2 }));
+}
+
 // ───────────────────────────── sorter live test ─────────────────────────────
 
 async fn add_artist(f: &Fx, name: &str, key: &str, aliases: &[&str]) {
