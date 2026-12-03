@@ -611,10 +611,43 @@ pub struct VideoFilter {
     pub hdr: Option<bool>,
     /// `true`: mindestens eine Warnung, `false`: keine.
     pub has_warnings: Option<bool>,
+    /// `encode_status` (any of); empty = all.
+    pub encode_statuses: Vec<EncodeStatus>,
+    /// Only videos in the library (`STORED`, `UNORGANIZED`); used by the encode selection.
+    pub library_only: bool,
+    /// Size of the current file (result, else source) in bytes, inclusive bounds.
+    pub min_size_bytes: Option<i64>,
+    pub max_size_bytes: Option<i64>,
+    /// Current video codec (result, else source), compared case-insensitively; any of.
+    pub codecs: Vec<String>,
+    /// Codecs to leave out; an unknown codec is not excluded.
+    pub exclude_codecs: Vec<String>,
+    /// Bits per pixel of the source (see [`BPP_EXPR`]), inclusive bounds. Unknown never matches.
+    pub min_bits_per_pixel: Option<f64>,
+    pub max_bits_per_pixel: Option<f64>,
     /// Hängend (`true`) bzw. nicht hängend (`false`) zum Zeitpunkt `now` nach `policy`.
     pub stalled: Option<StalledFilter>,
     pub sort: VideoSort,
     pub direction: SortDirection,
+}
+
+/// Size of the current file: the result if there is one, else the source.
+const SIZE_EXPR: &str = "COALESCE(size_bytes, src_size_bytes)";
+/// Current video codec, lower-case.
+const CODEC_EXPR: &str = "lower(COALESCE(video_codec, src_video_codec))";
+/// Source bits per pixel: `video bit rate / (width x height x fps)`, `NULL` if unknown. Same
+/// order of operations as the analyzer's rule evaluation (`w * h` as integer, then `* fps`).
+pub const BPP_EXPR: &str = "(CASE WHEN src_video_bitrate > 0 AND src_width > 0 AND src_height > 0 \
+    AND src_fps > 0 THEN CAST(src_video_bitrate AS REAL) / \
+    (CAST(src_width * src_height AS REAL) * src_fps) END)";
+
+/// Bits per pixel of the source (Rust counterpart of [`BPP_EXPR`]); `None` if unknown.
+pub fn bits_per_pixel(src: &MediaInfo) -> Option<f64> {
+    let (bitrate, w, h, fps) = (src.video_bitrate?, src.width?, src.height?, src.fps?);
+    if bitrate <= 0 || w <= 0 || h <= 0 || fps.is_nan() || fps <= 0.0 {
+        return None;
+    }
+    Some(bitrate as f64 / ((w * h) as f64 * fps))
 }
 
 impl VideoFilter {
@@ -624,6 +657,45 @@ impl VideoFilter {
             "status",
             self.statuses.iter().map(|s| Value::Text(s.as_str().into())),
         );
+        w.any_of(
+            "encode_status",
+            self.encode_statuses
+                .iter()
+                .map(|s| Value::Text(s.as_str().into())),
+        );
+        if self.library_only {
+            w.raw(
+                "status IN ('STORED', 'UNORGANIZED')",
+                std::iter::empty::<Value>(),
+            );
+        }
+        if let Some(n) = self.min_size_bytes {
+            w.raw(&format!("{SIZE_EXPR} >= ?"), [Value::Integer(n)]);
+        }
+        if let Some(n) = self.max_size_bytes {
+            w.raw(&format!("{SIZE_EXPR} <= ?"), [Value::Integer(n)]);
+        }
+        w.any_of(
+            CODEC_EXPR,
+            self.codecs
+                .iter()
+                .map(|c| Value::Text(c.to_ascii_lowercase())),
+        );
+        if !self.exclude_codecs.is_empty() {
+            let marks = vec!["?"; self.exclude_codecs.len()].join(", ");
+            w.raw(
+                &format!("({CODEC_EXPR} IS NULL OR {CODEC_EXPR} NOT IN ({marks}))"),
+                self.exclude_codecs
+                    .iter()
+                    .map(|c| Value::Text(c.to_ascii_lowercase())),
+            );
+        }
+        if let Some(b) = self.min_bits_per_pixel {
+            w.raw(&format!("{BPP_EXPR} >= ?"), [Value::Real(b)]);
+        }
+        if let Some(b) = self.max_bits_per_pixel {
+            w.raw(&format!("{BPP_EXPR} <= ?"), [Value::Real(b)]);
+        }
         if let Some(t) = &self.text {
             w.contains_any(&["original_name", "stored_path"], t);
         }
@@ -715,6 +787,52 @@ pub fn replaced_by_target(conn: &Connection, id: i64) -> Result<Option<i64>> {
             |r| r.get(0),
         )
         .optional()?)
+}
+
+/// Number of matching videos and the total size of their current files (result, else source).
+pub fn count_and_size(conn: &Connection, filter: &VideoFilter) -> Result<(u64, i64)> {
+    let w = filter.to_where();
+    let (count, size): (i64, i64) = conn.query_row(
+        &format!(
+            "SELECT COUNT(*), COALESCE(SUM({SIZE_EXPR}), 0) FROM videos{}",
+            w.sql()
+        ),
+        rusqlite::params_from_iter(w.params.iter()),
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok((count as u64, size))
+}
+
+/// A video selected by [`ids_matching`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoRef {
+    pub id: i64,
+    pub correlation_id: String,
+    pub status: VideoStatus,
+    pub encode_status: EncodeStatus,
+}
+
+/// Up to `limit` matches ordered by ID (the caller passes its maximum plus one to detect
+/// "too many").
+pub fn ids_matching(conn: &Connection, filter: &VideoFilter, limit: u32) -> Result<Vec<VideoRef>> {
+    let w = filter.to_where();
+    let mut params = w.params.clone();
+    params.push(Value::Integer(i64::from(limit)));
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, correlation_id, status, encode_status FROM videos{} ORDER BY id LIMIT ?",
+        w.sql()
+    ))?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(params.iter()), |r| {
+            Ok(VideoRef {
+                id: r.get(0)?,
+                correlation_id: r.get(1)?,
+                status: r.get(2)?,
+                encode_status: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 /// Seitenweise Videosuche.

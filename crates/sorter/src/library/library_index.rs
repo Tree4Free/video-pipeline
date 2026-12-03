@@ -7,7 +7,7 @@
 use vp_common::paths::StorageRoot;
 
 use super::LibraryError;
-use super::marker::{AssignStage, MoveStage, SortMarker, SortResult, Stage};
+use super::marker::{AssignStage, MoveStage, ReencodeStage, SortMarker, SortResult, Stage};
 
 const MARKER_DIR: &str = "staging";
 
@@ -47,6 +47,60 @@ pub(super) fn current(marker: &SortMarker) -> Option<LibraryEntry> {
         }
         _ => None,
     }
+}
+
+/// Aktueller logischer Pfad der Bibliotheksdatei, auch in `_Unsortiert`. `None`, wenn die
+/// Ablage nicht abgeschlossen ist oder das Video abgelehnt wurde.
+///
+/// Die Pfadfelder (`target`, `assign.to`, `moves[..].to`) beschreiben den aktuellen Ort; ein
+/// Einsetzen einer kodierten Fassung schreibt sie über [`set_current_path`] fort, die Historie
+/// steht in `marker.reencodes`.
+pub(super) fn current_path(marker: &SortMarker) -> Option<String> {
+    if let Some(p) = marker.moves.iter().rfind(|p| p.stage == MoveStage::Done) {
+        return Some(p.to.clone());
+    }
+    if let Some(a) = marker
+        .assign
+        .as_ref()
+        .filter(|a| a.stage == AssignStage::Done)
+    {
+        return Some(a.to.clone());
+    }
+    match &marker.result {
+        SortResult::Sorted { .. } | SortResult::Unorganized { .. }
+            if marker.stage == Stage::Done =>
+        {
+            Some(marker.target.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Schreibt das Feld fort, aus dem [`current_path`] und [`current`] lesen.
+pub(super) fn set_current_path(marker: &mut SortMarker, path: String) {
+    if let Some(p) = marker
+        .moves
+        .iter_mut()
+        .rfind(|p| p.stage == MoveStage::Done)
+    {
+        p.to = path;
+    } else if let Some(a) = marker
+        .assign
+        .as_mut()
+        .filter(|a| a.stage == AssignStage::Done)
+    {
+        a.to = path;
+    } else {
+        marker.target = path;
+    }
+}
+
+/// Hat das Video eine begonnene, noch nicht abgeschlossene Fassung (7.6)?
+pub(super) fn pending_reencode(marker: &SortMarker) -> bool {
+    marker
+        .reencodes
+        .last()
+        .is_some_and(|p| p.stage != ReencodeStage::Done)
 }
 
 /// Hat das Video eine begonnene, noch nicht abgeschlossene Verschiebung?

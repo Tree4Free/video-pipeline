@@ -7,7 +7,7 @@ use vp_catalog::db::videos::{self, EncodeStatus as E, VideoStatus as S};
 use vp_catalog::db::{PageRequest, migrations, rejects};
 use vp_catalog::naming::Naming;
 use vp_catalog::projection::rebuild::rebuild;
-use vp_catalog::projection::{Outcome, apply};
+use vp_catalog::projection::{Outcome, apply, apply_described};
 use vp_common::generated::Envelope;
 
 const VID: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
@@ -486,4 +486,26 @@ fn rebuild_reproduces_the_encode_flow() {
     assert_eq!(fx.video().encode_status, E::Done);
     rebuild(&mut fx.conn, &Naming::default()).unwrap();
     assert_eq!(fx.dump(), before);
+}
+
+#[test]
+fn live_projection_reports_encode_status_changes() {
+    let mut fx = Fx::new();
+    fx.stored();
+    let naming = Naming::default();
+    let sched = fx.env("encode.scheduled", |_| {});
+    let (_, video) = apply_described(&fx.conn, &sched, &naming).unwrap();
+    let v = video.expect("video known");
+    assert_eq!(
+        (
+            v.encode_status.as_str(),
+            v.encode_status_changed,
+            v.status_changed
+        ),
+        ("QUEUED", true, false)
+    );
+    // An event that keeps the encode status does not flag a change.
+    let progress = fx.env("encode.started", |_| {});
+    let (_, video) = apply_described(&fx.conn, &progress, &naming).unwrap();
+    assert_eq!(video.unwrap().encode_status, "ENCODING");
 }

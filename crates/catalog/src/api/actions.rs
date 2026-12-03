@@ -32,7 +32,7 @@ use super::commands::{Accepted, CommandAccepted, CommandContext, idempotent, sen
 use super::error::ApiError;
 use crate::db::duplicates::{self, DuplicateStatus};
 use crate::db::rejects::{self, RejectFilter};
-use crate::db::videos::{self, VideoStatus};
+use crate::db::videos::{self, EncodeStatus, VideoStatus};
 use crate::db::{PageRequest, artists, events, sort_info, trash};
 
 pub fn routes() -> Router<AppState> {
@@ -82,7 +82,7 @@ pub(super) fn user(ctx: &CommandContext) -> Result<UserName, ApiError> {
         .map_err(|e| ApiError::Internal(format!("user name not valid for commands: {e}")))
 }
 
-fn video_id(correlation_id: &str) -> Result<VideoId, ApiError> {
+pub(super) fn video_id(correlation_id: &str) -> Result<VideoId, ApiError> {
     Ulid::try_from(correlation_id)
         .map(VideoId)
         .map_err(|e| ApiError::Internal(format!("video {correlation_id}: {e}")))
@@ -96,15 +96,26 @@ fn conflict<T>(msg: impl Into<String>) -> Result<T, ApiError> {
     Err(ApiError::Conflict(msg.into()))
 }
 
-fn video_ctx(vid: &VideoId) -> EventContext {
+pub(super) fn video_ctx(vid: &VideoId) -> EventContext {
     EventContext::for_video(vid)
 }
 
 /// Stufe, die bei einem Wiederholen ausgelöst wird. `None` = keine Wiederholung möglich.
 /// `last_reject` ist `(service, reason_code)` des letzten offenen Rejects (nur bei `REJECTED`).
-pub fn stage_for(status: VideoStatus, last_reject: Option<(&str, &str)>) -> Option<JobStage> {
+/// Library videos (`STORED`/`UNORGANIZED`) can retry a failed or orphaned encode
+/// (`encode_status` `FAILED`/`ENCODING`); everything else about their encoding goes through
+/// `POST /videos/encode`.
+pub fn stage_for(
+    status: VideoStatus,
+    encode_status: EncodeStatus,
+    last_reject: Option<(&str, &str)>,
+) -> Option<JobStage> {
     use VideoStatus::*;
     match status {
+        Stored | Unorganized => {
+            matches!(encode_status, EncodeStatus::Failed | EncodeStatus::Encoding)
+                .then_some(JobStage::Encode)
+        }
         Discovered => Some(JobStage::Ingest),
         Ingested => Some(JobStage::Probe),
         Probed | HashQueued => Some(JobStage::Hash),
@@ -115,7 +126,7 @@ pub fn stage_for(status: VideoStatus, last_reject: Option<(&str, &str)>) -> Opti
         // Duplikate werden entschieden, Endzustände nicht wiederholt.
         // SORT_QUEUED has no retry (the sorter owns the pending job); stalled ones show up as
         // `stalled` in the UI.
-        Duplicate | SortQueued | Stored | Unorganized | Discarded | Replaced => None,
+        Duplicate | SortQueued | Discarded | Replaced => None,
     }
 }
 
@@ -241,7 +252,9 @@ async fn retry_video_job(
                 Ok((|| {
                     let v = load_video(conn, id)?;
                     // For ENCODING videos the orphan check needs the last event time.
-                    let probe = if v.status == VideoStatus::Encoding {
+                    let probe = if v.status == VideoStatus::Encoding
+                        || v.encode_status == EncodeStatus::Encoding
+                    {
                         crate::db::stalled::last_event_at(conn, id)?
                     } else {
                         None
@@ -253,6 +266,7 @@ async fn retry_video_job(
                     };
                     match stage_for(
                         v.status,
+                        v.encode_status,
                         reject.as_ref().map(|(s, r)| (s.as_str(), r.as_str())),
                     ) {
                         Some(stage) => Ok((v.correlation_id, stage, probe)),
@@ -351,8 +365,15 @@ async fn cancel_video_job(
             .read(move |conn| {
                 Ok((|| {
                     let v = load_video(conn, id)?;
+                    let library_job =
+                        matches!(v.status, VideoStatus::Stored | VideoStatus::Unorganized)
+                            && matches!(
+                                v.encode_status,
+                                EncodeStatus::Queued | EncodeStatus::Encoding
+                            );
                     match v.status {
                         VideoStatus::EncodeQueued | VideoStatus::Encoding => Ok(v.correlation_id),
+                        _ if library_job => Ok(v.correlation_id),
                         s => conflict(format!("no cancellable job in state {s}")),
                     }
                 })())
@@ -926,12 +947,33 @@ mod tests {
             (Duplicate, None, None),
             (Stored, None, None),
             (Unorganized, None, None),
+            (SortQueued, None, None),
             (Discarded, None, None),
             (Replaced, None, None),
         ];
         for (status, service, want) in cases {
-            assert_eq!(stage_for(status, service), want, "{status} / {service:?}");
+            assert_eq!(
+                stage_for(status, EncodeStatus::NotEncoded, service),
+                want,
+                "{status} / {service:?}"
+            );
         }
+    }
+
+    #[test]
+    fn stage_for_library_videos_depends_on_encode_status() {
+        for status in [VideoStatus::Stored, VideoStatus::Unorganized] {
+            for enc in EncodeStatus::ALL {
+                let want = matches!(enc, EncodeStatus::Failed | EncodeStatus::Encoding)
+                    .then_some(JobStage::Encode);
+                assert_eq!(stage_for(status, enc, None), want, "{status} / {enc}");
+            }
+        }
+        // Other video states ignore the encode status.
+        assert_eq!(
+            stage_for(VideoStatus::SortQueued, EncodeStatus::Failed, None),
+            None
+        );
     }
 
     #[test]

@@ -940,6 +940,7 @@ fn lib_file(fx: &Fx, id: &str, artist: &str, title: &str, content: &str) -> Stri
         placed: None,
         assign: None,
         moves: Vec::new(),
+        reencodes: Vec::new(),
     };
     let dir = fx.root.join(format!("staging/{id}"));
     fs::create_dir_all(&dir).unwrap();
@@ -1832,4 +1833,504 @@ async fn retry_after_crash_between_archiving_and_planning_for_request() {
         again,
         retry::RetryPrepared::Place(s) if matches!(*s, PlaceSource::Request(_))
     ));
+}
+
+// ---- Kodierte Fassung einsetzen (7.6, ab v0.7) -----------------------------------------
+
+const REENC: &str = "01JD7X0000000000000000004H";
+const REENC2: &str = "01JD7X0000000000000000006C";
+
+/// Library file placed from `work/` (container `matroska,webm`, content `original`).
+async fn placed_original(fx: &Fx, name: &str, ext: &str) -> String {
+    fx.put_work(ext);
+    let em = MemoryEmitter::new();
+    let r = request(name, ext, "matroska,webm", false, false);
+    placed(place(&request_input(r, None), &fx.env, &em).await.unwrap())
+}
+
+/// `verify.completed` of a re-encode: result `staging/<VID>/out.<ext>` with content `encoded`.
+fn reenc_verify(fx: &Fx, ext: &str, source: &str) -> VerifyCompletedV1 {
+    fx.put(&format!("staging/{VID}/out.{ext}"), "encoded");
+    let mut v = verify("Lena Muster - Lied.mkv", None, ext, false);
+    v.source_sha256 =
+        Some(vp_common::generated::Sha256::try_from(sha_of(source).as_str()).unwrap());
+    v
+}
+
+fn reencoded(em: &MemoryEmitter) -> Vec<vp_common::generated::LibraryReencodedV1> {
+    em.sent()
+        .iter()
+        .filter_map(|e| match &e.event {
+            SortEvent::Reencoded(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn marker_of(fx: &Fx) -> SortMarker {
+    SortMarker::load(&fx.root.join(format!("staging/{VID}")))
+        .unwrap()
+        .unwrap()
+}
+
+async fn reenc(
+    fx: &Fx,
+    id: &str,
+    v: &VerifyCompletedV1,
+    em: &MemoryEmitter,
+) -> Result<ReencodeOutcome, LibraryError> {
+    apply_reencode(&cmd_id(id), v, &fx.env, em).await
+}
+
+#[tokio::test]
+async fn reencode_replaces_mkv_with_mp4_and_trashes_old_file() {
+    let fx = fixture();
+    let old = placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    assert_eq!(old, "library/jkl/Lena Muster/Lied.mkv");
+    let v = reenc_verify(&fx, "mp4", "original");
+    let em = MemoryEmitter::new();
+    let out = reenc(&fx, REENC, &v, &em).await.unwrap();
+    let new = "library/jkl/Lena Muster/Lied.mp4";
+    assert_eq!(out, ReencodeOutcome::Applied { path: new.into() });
+    assert_eq!(fx.read(new), "encoded");
+    assert_eq!(
+        fx.files(),
+        [new.to_string(), format!("trash/{VID}/original/Lied.mkv")]
+    );
+    assert_eq!(types(&em), ["trash.added", "library.reencoded"]);
+    let sent = em.sent();
+    let SortEvent::TrashAdded(t) = &sent[0].event else {
+        panic!()
+    };
+    assert_eq!(t.kind, TrashKind::Original);
+    assert_eq!(t.original_path.as_str(), old);
+    let r = &reencoded(&em)[0];
+    assert_eq!(r.previous_path.as_str(), old);
+    assert_eq!(r.path.as_ref().unwrap().as_str(), new);
+    assert_eq!(r.size_before, Some("original".len() as u64));
+    assert_eq!(r.size_after, Some("encoded".len() as u64));
+    assert_eq!(r.sha256.as_ref(), Some(&v.sha256));
+    assert_eq!(r.source_sha256, v.source_sha256);
+    assert!(sent.iter().all(|e| e.causation_id == cmd_id(REENC)));
+    assert_valid(&sent);
+    // Marker follows the new file.
+    let m = marker_of(&fx);
+    assert_eq!(m.target, new);
+    assert_eq!(m.sha256.as_deref(), Some(v.sha256.as_str()));
+    assert_eq!(m.placed.unwrap().size_bytes, "encoded".len() as u64);
+    assert_eq!(m.reencodes.len(), 1);
+    let cur = library_index::current(&m).unwrap();
+    assert_eq!(cur.path, new);
+    assert_eq!(
+        library_index::by_artist(&fx.env.storage, "Lena Muster").unwrap()[0].path,
+        new
+    );
+}
+
+#[tokio::test]
+async fn reencode_of_mp4_keeps_path() {
+    let fx = fixture();
+    let old = placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    let em = MemoryEmitter::new();
+    let v = reenc_verify(&fx, "mp4", "original");
+    reenc(&fx, REENC, &v, &em).await.unwrap();
+    let new = "library/jkl/Lena Muster/Lied.mp4";
+    assert_ne!(old, new);
+    // Second re-encode of the now-.mp4 library file: same path, old version in the trash.
+    fx.put(&format!("staging/{VID}/out.mp4"), "second");
+    let mut v2 = verify("Lena Muster - Lied.mkv", None, "mp4", false);
+    v2.source_sha256 = Some(v.sha256.clone());
+    let em2 = MemoryEmitter::new();
+    let out = reenc(&fx, REENC2, &v2, &em2).await.unwrap();
+    assert_eq!(out, ReencodeOutcome::Applied { path: new.into() });
+    assert_eq!(fx.read(new), "second");
+    assert!(fx.exists(&format!("trash/{VID}/original/Lied.mp4")));
+    assert_eq!(
+        fx.read(&format!("trash/{VID}/original/Lied.mp4")),
+        "encoded"
+    );
+    assert_eq!(marker_of(&fx).reencodes.len(), 2);
+    assert_valid(&em2.sent());
+}
+
+#[tokio::test]
+async fn reencode_avoids_foreign_file_with_target_name() {
+    let fx = fixture();
+    placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    fx.put("library/jkl/Lena Muster/Lied.mp4", "foreign");
+    let v = reenc_verify(&fx, "mp4", "original");
+    let em = MemoryEmitter::new();
+    let out = reenc(&fx, REENC, &v, &em).await.unwrap();
+    assert_eq!(
+        out,
+        ReencodeOutcome::Applied {
+            path: "library/jkl/Lena Muster/Lied (2).mp4".into()
+        }
+    );
+    assert_eq!(fx.read("library/jkl/Lena Muster/Lied.mp4"), "foreign");
+    assert_eq!(fx.read("library/jkl/Lena Muster/Lied (2).mp4"), "encoded");
+}
+
+#[tokio::test]
+async fn reencode_moves_sidecar_files_next_to_the_result() {
+    let fx = fixture();
+    placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    let v = reenc_verify(&fx, "mp4", "original");
+    fx.put(&format!("staging/{VID}/out.s2.mks"), "subs");
+    fx.put(&format!("staging/{VID}/out.mp4.part"), "partial");
+    let em = MemoryEmitter::new();
+    reenc(&fx, REENC, &v, &em).await.unwrap();
+    assert_eq!(fx.read("library/jkl/Lena Muster/Lied.s2.mks"), "subs");
+    assert!(fx.exists(&format!("staging/{VID}/out.mp4.part")));
+    assert!(!fx.exists(&format!("staging/{VID}/out.s2.mks")));
+}
+
+#[tokio::test]
+async fn reencode_follows_a_relocation_during_encoding() {
+    let fx = fixture();
+    placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    let em = MemoryEmitter::new();
+    move_video(
+        &cause(),
+        &vid(VID),
+        "Lena Muster",
+        Some("Neuer Titel"),
+        LibraryMovedV1Reason::SortAssign,
+        &fx.env,
+        &em,
+    )
+    .await
+    .unwrap();
+    let v = reenc_verify(&fx, "mp4", "original");
+    let out = reenc(&fx, REENC, &v, &em).await.unwrap();
+    let new = "library/jkl/Lena Muster/Neuer Titel.mp4";
+    assert_eq!(out, ReencodeOutcome::Applied { path: new.into() });
+    let r = &reencoded(&em)[0];
+    assert_eq!(
+        r.previous_path.as_str(),
+        "library/jkl/Lena Muster/Neuer Titel.mkv"
+    );
+    // A later rename starts from the new file.
+    let em2 = MemoryEmitter::new();
+    let out = move_video(
+        &cmd_id(REENC2),
+        &vid(VID),
+        "Lena Muster",
+        Some("Anderer Titel"),
+        LibraryMovedV1Reason::SortAssign,
+        &fx.env,
+        &em2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out,
+        MoveOutcome::Moved {
+            path: "library/jkl/Lena Muster/Anderer Titel.mp4".into()
+        }
+    );
+    assert_eq!(
+        fx.read("library/jkl/Lena Muster/Anderer Titel.mp4"),
+        "encoded"
+    );
+}
+
+#[tokio::test]
+async fn reencode_of_unorganized_video_updates_index_and_assign_follows() {
+    let fx = fixture();
+    placed_original(&fx, "irgendein video.mkv", "mkv").await;
+    assert_eq!(
+        super::unorganized::unorganized(&fx.env.storage)
+            .unwrap()
+            .len(),
+        1
+    );
+    let v = reenc_verify(&fx, "mp4", "original");
+    let em = MemoryEmitter::new();
+    let out = reenc(&fx, REENC, &v, &em).await.unwrap();
+    let new = "library/_Unsortiert/irgendein video.mp4";
+    assert_eq!(out, ReencodeOutcome::Applied { path: new.into() });
+    assert_eq!(
+        super::unorganized::unorganized(&fx.env.storage).unwrap()[0].path,
+        new
+    );
+    let em2 = MemoryEmitter::new();
+    let path = assigned(
+        assign(&cmd_id(REENC2), &cmd("Lena Muster", None), &fx.env, &em2)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(fx.read(&path), "encoded");
+    assert!(path.ends_with(".mp4"));
+}
+
+async fn discarded(fx: &Fx, v: &VerifyCompletedV1) -> (MemoryEmitter, LibraryReencodedV1Reason) {
+    let em = MemoryEmitter::new();
+    let ReencodeOutcome::Discarded { reason } = reenc(fx, REENC, v, &em).await.unwrap() else {
+        panic!("discard expected")
+    };
+    assert_eq!(types(&em), ["trash.added", "library.reencoded"]);
+    let r = &reencoded(&em)[0];
+    assert_eq!(r.reason, Some(reason));
+    assert_eq!(r.outcome, LibraryReencodedV1Outcome::Discarded);
+    assert_valid(&em.sent());
+    let SortEvent::TrashAdded(t) = &em.sent()[0].event else {
+        panic!()
+    };
+    assert_eq!(t.kind, TrashKind::Reject);
+    assert_eq!(t.path.as_str(), format!("trash/{VID}/reject/out.mp4"));
+    assert!(!fx.exists(&format!("staging/{VID}/out.mp4")));
+    (em, reason)
+}
+
+use vp_common::generated::{LibraryReencodedV1Outcome, LibraryReencodedV1Reason};
+
+#[tokio::test]
+async fn reencode_discarded_when_video_was_replaced() {
+    let fx = fixture();
+    let path = placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    // Another video replaces the file: trash entry of kind `replaced` for this video.
+    let mut r2 = request("Lena Muster - Neu.mkv", "mkv", "matroska,webm", true, true);
+    r2.video_id = vid(OLD);
+    fx.put(&format!("work/{OLD}/original.mkv"), "x");
+    r2.path = format!("work/{OLD}/original.mkv")
+        .as_str()
+        .try_into()
+        .unwrap();
+    r2.replaces_video_id = Some(vid(VID));
+    let inp = PlaceInput {
+        event_id: cmd_id(REENC2),
+        source: PlaceSource::Request(Box::new(r2)),
+        replaced: Some(ReplacedFile {
+            video_id: vid(VID),
+            path: path.clone(),
+        }),
+    };
+    place(&inp, &fx.env, &MemoryEmitter::new()).await.unwrap();
+    let v = reenc_verify(&fx, "mp4", "original");
+    let (_, reason) = discarded(&fx, &v).await;
+    assert_eq!(reason, LibraryReencodedV1Reason::VideoReplaced);
+}
+
+#[tokio::test]
+async fn reencode_discarded_when_video_is_trashed_or_missing_or_changed() {
+    // Trashed: file moved to trash with an index entry of another kind.
+    let fx = fixture();
+    let path = placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    let to = format!("trash/{VID}/discarded_duplicate/Lied.mkv");
+    fx.put(&to, "original");
+    fs::remove_file(fx.root.join(&path)).unwrap();
+    crate::trash::TrashIndex::new(&fx.env.storage)
+        .create_if_absent(&crate::trash::TrashEntry {
+            trash_id: new_ulid(),
+            video_id: VID.into(),
+            kind: TrashKind::DiscardedDuplicate,
+            path: to,
+            original_path: path,
+            size_bytes: 8,
+            added_at: 0,
+            added_event_id: new_ulid(),
+            added_emitted: true,
+            command_id: None,
+            state: crate::trash::TrashState::InTrash,
+        })
+        .unwrap();
+    let v = reenc_verify(&fx, "mp4", "original");
+    assert_eq!(
+        discarded(&fx, &v).await.1,
+        LibraryReencodedV1Reason::VideoTrashed
+    );
+
+    // Missing without an index entry.
+    let fx = fixture();
+    let path = placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    fs::remove_file(fx.root.join(&path)).unwrap();
+    let v = reenc_verify(&fx, "mp4", "original");
+    assert_eq!(
+        discarded(&fx, &v).await.1,
+        LibraryReencodedV1Reason::SourceMissing
+    );
+
+    // Changed content (new size, so the stored hash no longer applies).
+    let fx = fixture();
+    let path = placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    fs::write(fx.root.join(&path), "changed content").unwrap();
+    let v = reenc_verify(&fx, "mp4", "original");
+    let (em, reason) = discarded(&fx, &v).await;
+    assert_eq!(reason, LibraryReencodedV1Reason::SourceChanged);
+    assert_eq!(fx.read(&path), "changed content");
+    assert_eq!(reencoded(&em)[0].previous_path.as_str(), path);
+
+    // Marker hash differs from `source_sha256` although the file is untouched.
+    let fx = fixture();
+    let path = placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    let v = reenc_verify(&fx, "mp4", "something else");
+    assert_eq!(
+        discarded(&fx, &v).await.1,
+        LibraryReencodedV1Reason::SourceChanged
+    );
+    assert_eq!(fx.read(&path), "original");
+}
+
+#[tokio::test]
+async fn reencode_after_touch_hashes_the_file_and_applies() {
+    let fx = fixture();
+    let path = placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    let f = fs::File::options()
+        .write(true)
+        .open(fx.root.join(&path))
+        .unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
+    let v = reenc_verify(&fx, "mp4", "original");
+    let em = MemoryEmitter::new();
+    assert!(matches!(
+        reenc(&fx, REENC, &v, &em).await.unwrap(),
+        ReencodeOutcome::Applied { .. }
+    ));
+}
+
+#[tokio::test]
+async fn reencode_of_v06_marker_without_placed_hashes_the_file() {
+    let fx = fixture();
+    let path = lib_file(&fx, VID, "Lena Muster", "Lied", "original");
+    let v = reenc_verify(&fx, "mp4", "original");
+    let em = MemoryEmitter::new();
+    let out = reenc(&fx, REENC, &v, &em).await.unwrap();
+    assert_eq!(out, ReencodeOutcome::Applied { path });
+}
+
+#[tokio::test]
+async fn reencode_without_result_or_marker_does_nothing() {
+    let fx = fixture();
+    let em = MemoryEmitter::new();
+    let v = verify("x.mkv", None, "mp4", false);
+    let mut v = v;
+    v.source_sha256 = Some(vp_common::generated::Sha256::try_from(sha_of("a").as_str()).unwrap());
+    assert_eq!(
+        reenc(&fx, REENC, &v, &em).await.unwrap(),
+        ReencodeOutcome::NoMarker
+    );
+    placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    assert_eq!(
+        reenc(&fx, REENC, &v, &em).await.unwrap(),
+        ReencodeOutcome::ResultMissing
+    );
+    assert!(em.sent().is_empty());
+}
+
+#[tokio::test]
+async fn reencode_duplicate_delivery_sends_and_moves_nothing_twice() {
+    let fx = fixture();
+    placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    let v = reenc_verify(&fx, "mp4", "original");
+    let em = MemoryEmitter::new();
+    let first = reenc(&fx, REENC, &v, &em).await.unwrap();
+    let files = fx.files();
+    let again = reenc(&fx, REENC, &v, &em).await.unwrap();
+    assert_eq!(first, again);
+    assert_eq!(fx.files(), files);
+    assert_eq!(types(&em), ["trash.added", "library.reencoded"]);
+    // Re-delivery to a second emitter yields the same IDs.
+    let em2 = MemoryEmitter::new();
+    reenc(&fx, REENC, &v, &em2).await.unwrap();
+    assert!(em2.sent().is_empty());
+}
+
+#[tokio::test]
+async fn reencode_resumes_after_emit_failure_with_same_ids() {
+    for n in 0..2 {
+        let fx = fixture();
+        placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+        let v = reenc_verify(&fx, "mp4", "original");
+        let em = MemoryEmitter::new();
+        em.fail_after(n);
+        reenc(&fx, REENC, &v, &em).await.unwrap_err();
+        em.clear_failure();
+        reenc(&fx, REENC, &v, &em).await.unwrap();
+        assert_eq!(types(&em), ["trash.added", "library.reencoded"], "{n}");
+        assert_eq!(
+            fx.files(),
+            [
+                "library/jkl/Lena Muster/Lied.mp4".to_string(),
+                format!("trash/{VID}/original/Lied.mkv")
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn reencode_resumes_after_crash_between_the_two_renames() {
+    let fx = fixture();
+    let old = placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    let v = reenc_verify(&fx, "mp4", "original");
+    // First delivery: plan saved, old file trashed, then the process dies (marker still
+    // `Planned`; neither the new file placed nor an event sent).
+    let dir = fx.root.join(format!("staging/{VID}"));
+    let mut m = marker_of(&fx);
+    let planned = {
+        let (env, marker, verify) = (fx.env.clone(), m.clone(), v.clone());
+        tokio::task::spawn_blocking(move || reencode::plan(&env, &marker, REENC, &verify))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    m.reencodes.push(planned);
+    m.save(&dir).unwrap();
+    let mut old_trash = m.reencodes[0].old_trash.clone();
+    trash(&fx.env.storage, TrashKind::Original, old_trash.as_mut()).unwrap();
+    assert!(!fx.exists(&old));
+    assert!(fx.exists(&format!("staging/{VID}/out.mp4")));
+
+    let em = MemoryEmitter::new();
+    let out = reenc(&fx, REENC, &v, &em).await.unwrap();
+    assert_eq!(
+        out,
+        ReencodeOutcome::Applied {
+            path: "library/jkl/Lena Muster/Lied.mp4".into()
+        }
+    );
+    assert_eq!(
+        fx.files(),
+        [
+            "library/jkl/Lena Muster/Lied.mp4".to_string(),
+            format!("trash/{VID}/original/Lied.mkv")
+        ]
+    );
+    assert_eq!(types(&em), ["trash.added", "library.reencoded"]);
+}
+
+#[tokio::test]
+async fn relocation_finishes_an_unfinished_swap_first() {
+    let fx = fixture();
+    placed_original(&fx, "Lena Muster - Lied.mkv", "mkv").await;
+    let v = reenc_verify(&fx, "mp4", "original");
+    let em = MemoryEmitter::new();
+    // Emit failure after the swap leaves the plan unfinished (stage `Placed`).
+    em.fail_after(0);
+    reenc(&fx, REENC, &v, &em).await.unwrap_err();
+    em.clear_failure();
+    assert!(library_index::pending_reencode(&marker_of(&fx)));
+    let out = move_video(
+        &cause(),
+        &vid(VID),
+        "Lena Muster",
+        Some("Umbenannt"),
+        LibraryMovedV1Reason::SortAssign,
+        &fx.env,
+        &em,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out,
+        MoveOutcome::Moved {
+            path: "library/jkl/Lena Muster/Umbenannt.mp4".into()
+        }
+    );
+    assert_eq!(
+        types(&em),
+        ["trash.added", "library.reencoded", "library.moved"]
+    );
+    assert_eq!(fx.read("library/jkl/Lena Muster/Umbenannt.mp4"), "encoded");
 }

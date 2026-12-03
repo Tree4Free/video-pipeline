@@ -532,6 +532,8 @@ fn describe_video(
         id: v.id,
         status: v.status.as_str().to_owned(),
         status_changed: false,
+        encode_status: v.encode_status.as_str().to_owned(),
+        encode_status_changed: false,
     }))
 }
 
