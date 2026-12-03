@@ -4,12 +4,19 @@
   import { ServicesState } from '#lib/services/state.svelte';
   import { formatRelative } from '#lib/format';
   import StatusBadge from '#lib/components/StatusBadge.svelte';
+  import { loadBackendInfo } from '#lib/backend-info';
+  import { commitStatus, formatCommit, parseCommit } from '#lib/build-info';
 
   const view = new ServicesState();
   let now = $state(Date.now());
+  /** Build of the catalog (`GET /health`): reference for the build of every instance. */
+  let backendCommit = $state<string | null>(null);
 
   onMount(() => {
     void view.load();
+    void loadBackendInfo().then((b) => {
+      backendCommit = b ? formatCommit(b) : null;
+    });
     const unsub = live.subscribe({ id: 'services', channels: ['heartbeats'] }, (msg) => {
       if (msg.type === 'heartbeat') view.applyHeartbeat(msg.instance);
     });
@@ -28,6 +35,9 @@
   });
 
   const offlineCount = $derived(view.items.filter((i) => i.status === 'offline').length);
+  const differs = (commit: string | undefined) =>
+    commitStatus(commit, backendCommit) === 'different';
+  const differentCount = $derived(view.items.filter((i) => differs(i.commit)).length);
 </script>
 
 <h1>Services</h1>
@@ -41,6 +51,12 @@
 
 {#if view.loaded}
   <p data-testid="offline-count" class:error={offlineCount > 0}>{offlineCount} offline</p>
+  {#if differentCount > 0}
+    <p class="warn" data-testid="build-mismatch" role="status">
+      {differentCount}
+      {differentCount === 1 ? 'Instanz' : 'Instanzen'} mit abweichendem Build
+    </p>
+  {/if}
   <table>
     <thead>
       <tr>
@@ -51,15 +67,41 @@
     <tbody>
       {#each view.items as i (i.instance)}
         {@const offline = i.status === 'offline'}
+        {@const differing = differs(i.commit)}
         <tr
           class:offline
+          class:differing
           aria-label={offline ? `${i.instance} (offline)` : i.instance}
           data-status={i.status}
         >
           <td>{i.instance}</td>
           <td>{i.service}</td>
           <td>{i.host}</td>
-          <td>{i.version}</td>
+          <td>
+            {i.version}
+            {#if i.commit}
+              {@const b = parseCommit(i.commit)}
+              <div class="commit">
+                {#if b.url}
+                  <a href={b.url} target="_blank" rel="noopener"><code>{formatCommit(b)}</code></a>
+                {:else}
+                  <code>{formatCommit(b)}</code>
+                {/if}
+                {#if differing}
+                  <span
+                    class="warn"
+                    role="img"
+                    title="Anderer Build als der Catalog ({backendCommit})"
+                    aria-label="Anderer Build als der Catalog ({backendCommit})"
+                  >
+                    ⚠
+                  </span>
+                {/if}
+              </div>
+            {:else}
+              <div class="commit" title="Die Instanz meldet keinen Build-Commit">–</div>
+            {/if}
+          </td>
           <td>
             <StatusBadge status={i.status} />
             {#if i.paused}<StatusBadge status="paused" />{/if}
@@ -103,6 +145,16 @@
 {/if}
 
 <style>
+  .warn {
+    color: var(--warn);
+  }
+  .commit {
+    font-size: 0.8em;
+    color: var(--muted);
+  }
+  tr.differing {
+    box-shadow: inset 4px 0 var(--warn);
+  }
   tr.offline {
     opacity: 0.65;
     box-shadow: inset 4px 0 var(--bad);

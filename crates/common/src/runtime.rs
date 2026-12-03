@@ -44,7 +44,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{ConfigError, ConfigWatch, ServiceConfig};
 use crate::generated::{
-    ServiceHeartbeatV1Capabilities, ServiceName, ServicePauseV1, ServiceResumeV1,
+    ServiceHeartbeatV1Capabilities, ServiceHeartbeatV1Commit, ServiceName, ServicePauseV1,
+    ServiceResumeV1,
 };
 use crate::heartbeat::{ServiceState, build_heartbeat};
 use crate::nats::{
@@ -109,7 +110,17 @@ fn parse_exit_with_parent(value: &str) -> Result<bool, String> {
 pub struct ServiceInfo {
     pub service: ServiceName,
     pub version: &'static str,
+    /// Build commit (`env!("VP_GIT_COMMIT")`, set by `vp-build-info`): short hash, optionally
+    /// `-dirty`, or `unknown`. Reported in the heartbeat (#367).
+    pub commit: &'static str,
     pub stream_setup: StreamSetup,
+}
+
+impl ServiceInfo {
+    /// The commit as heartbeat value; `None` if it does not match the schema pattern.
+    pub fn heartbeat_commit(&self) -> Option<ServiceHeartbeatV1Commit> {
+        ServiceHeartbeatV1Commit::try_from(self.commit).ok()
+    }
 }
 
 /// Whether a service consumes `vp.service.pause`/`vp.service.resume`.
@@ -228,11 +239,18 @@ impl Runtime {
         if status_mirror.is_some() {
             tracing::info!("mirroring published events to status pipe (VP_STATUS_PIPE)");
         }
+        if info.heartbeat_commit().is_none() {
+            tracing::warn!(
+                commit = info.commit,
+                "invalid build commit, omitted from heartbeat"
+            );
+        }
         let client = connect(&nats_cfg).await?;
         wait_connected(&client, CONNECT_TIMEOUT).await?;
         let js = jetstream::new(client.clone());
         ensure_streams(&js, info.stream_setup).await?;
         let info_service = info.service;
+        let info_commit = info.commit;
         let exit_with_parent = args.exit_with_parent;
         let storage_root = args.storage_root.map(StorageRoot::new).transpose()?;
         let publisher = Publisher::new(client.clone(), source.clone())
@@ -293,7 +311,7 @@ impl Runtime {
         )
         .map(|task| (log_stop, task));
         state.set_running();
-        tracing::info!(instance = %instance, "service runtime started");
+        tracing::info!(instance = %instance, commit = info_commit, "service runtime started");
 
         Ok(Self {
             client,
@@ -682,6 +700,7 @@ mod shutdown_tests {
         let info = ServiceInfo {
             service: ServiceName::Sorter,
             version: "test",
+            commit: "unknown",
             stream_setup: StreamSetup::CreateOnly,
         };
         let shutdown = CancellationToken::new();

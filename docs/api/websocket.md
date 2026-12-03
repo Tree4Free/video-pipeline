@@ -125,6 +125,7 @@ Nicht persistent (`vp.service.heartbeat`, Design-Doc 4.3). Der Catalog reicht je
     "service": "encoder",
     "host": "macmini",
     "version": "0.1.0",
+    "commit": "584f36312ab4",
     "status": "online",
     "status_detail": null,
     "paused": false,

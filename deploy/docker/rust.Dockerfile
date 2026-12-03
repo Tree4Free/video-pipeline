@@ -9,7 +9,8 @@
 #
 # Build-Arg `VP_GIT_COMMIT` (optional, Standard `unknown`): Commit des Builds. Im Image gibt es
 # kein `.git`, deshalb muss er übergeben werden, z. B. `--build-arg VP_GIT_COMMIT=$(git rev-parse HEAD)`.
-# Er landet im Catalog (`GET /health`), im Web-Bundle und im Label org.opencontainers.image.revision.
+# Er landet in jedem Service (Heartbeat `commit`, Catalog zusätzlich `GET /health`), im Web-Bundle
+# und im Label org.opencontainers.image.revision.
 #
 # Ziele (`--target`):
 #   runtime-static   statisch gelinkte Binärdatei auf distroless/static (Basis von runtime-catalog)
@@ -39,7 +40,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 COPY schemas/ schemas/
 COPY tools/ tools/
-# Declared late so a new commit does not invalidate the layers above; read by crates/catalog/build.rs.
+# Declared late so a new commit does not invalidate the layers above; read by the build.rs of all service crates (vp-build-info).
 ARG VP_GIT_COMMIT=unknown
 ENV VP_GIT_COMMIT=${VP_GIT_COMMIT}
 # rust-toolchain.toml ist per .dockerignore ausgeschlossen: Im Image wird die Toolchain

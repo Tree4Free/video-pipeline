@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { api } from '#lib/api/client';
-  import { buildInfo as ui, formatCommit, makeBuildInfo, type BuildInfo } from '#lib/build-info';
+  import { loadBackendInfo } from '#lib/backend-info';
+  import { buildInfo as ui, formatCommit, type BuildInfo } from '#lib/build-info';
 
   let { info = ui }: { info?: BuildInfo } = $props();
 
@@ -8,15 +8,9 @@
 
   $effect(() => {
     let cancelled = false;
-    api
-      .GET('/health')
-      .then(({ data }) => {
-        if (!cancelled && data) {
-          const c = data.commit.replace(/-dirty$/, '');
-          backend = makeBuildInfo(c.slice(0, 12), data.commit.endsWith('-dirty'));
-        }
-      })
-      .catch(() => {});
+    void loadBackendInfo().then((info) => {
+      if (!cancelled && info) backend = info;
+    });
     return () => {
       cancelled = true;
     };

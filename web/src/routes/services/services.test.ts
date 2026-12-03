@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/svelte';
+import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -38,6 +38,7 @@ vi.mock('#lib/live', () => ({
   }
 }));
 
+import { resetBackendInfo } from '#lib/backend-info';
 import Services from './+page.svelte';
 
 const send = (m: DeliveredMessage) => h.handler?.(m);
@@ -47,6 +48,7 @@ describe('services page', () => {
   beforeEach(() => {
     server.listen({ onUnhandledRequest: 'error' });
     resetMockSession(true);
+    resetBackendInfo();
     h.status = 'open';
   });
   afterEach(() => {
@@ -126,6 +128,48 @@ describe('services page', () => {
     const row = await screen.findByRole('row', { name: 'encoder@macmini' });
     await user.click(within(row).getByRole('button', { name: 'Pausieren' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('NATS nicht erreichbar');
+  });
+
+  it('shows_commit_per_instance_and_marks_differing_builds', async () => {
+    render(Services);
+    const same = await screen.findByRole('row', { name: 'catalog@nas-01' });
+    expect(same).toHaveTextContent('abc123def456');
+    expect(within(same).getByRole('link', { name: 'abc123def456' })).toHaveAttribute(
+      'href',
+      'https://github.com/Tree4Free/video-pipeline/commit/abc123def456'
+    );
+    expect(same).not.toHaveClass('differing');
+    // dirty differs from the catalog only by `-dirty`: same build
+    const dirty = screen.getByRole('row', { name: 'encoder@macmini' });
+    expect(dirty).toHaveTextContent('abc123def456-dirty');
+    expect(dirty).not.toHaveClass('differing');
+
+    const other = await screen.findByRole('row', { name: 'hash-worker@nas-01 (offline)' });
+    expect(other).toHaveTextContent('999999999999');
+    await waitFor(() => expect(other).toHaveClass('differing'));
+    expect(within(other).getByRole('img')).toHaveAccessibleName(
+      'Anderer Build als der Catalog (abc123def456)'
+    );
+    expect(screen.getByTestId('build-mismatch')).toHaveTextContent(
+      '1 Instanz mit abweichendem Build'
+    );
+  });
+
+  it('instance_without_commit_shows_dash_and_is_not_flagged', async () => {
+    render(Services);
+    const row = await screen.findByRole('row', { name: 'sorter@nas-01' });
+    expect(row).toHaveTextContent('–');
+    expect(row).not.toHaveClass('differing');
+  });
+
+  it('no_mismatch_hint_when_health_is_unavailable', async () => {
+    server.use(http.get('*/api/v1/health', () => HttpResponse.error()));
+    render(Services);
+    await screen.findByRole('row', { name: 'encoder@macmini' });
+    expect(screen.queryByTestId('build-mismatch')).toBeNull();
+    expect(screen.getByRole('row', { name: 'hash-worker@nas-01 (offline)' })).not.toHaveClass(
+      'differing'
+    );
   });
 
   it('shows_hint_when_live_connection_is_down', async () => {

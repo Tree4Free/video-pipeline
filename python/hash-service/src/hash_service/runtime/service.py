@@ -21,6 +21,7 @@ from typing import Literal
 from nats.aio.client import Client
 from nats.js.client import JetStreamContext
 
+from hash_service import build_info
 from hash_service.runtime.broadcast import subscribe_broadcast
 from hash_service.runtime.connect import NatsSettings, connect
 from hash_service.runtime.envelope import Source
@@ -60,6 +61,7 @@ class ServiceRuntime:
     started_at: datetime
     interval_s: float
     status_mirror: StatusMirror | None = None
+    commit: str | None = None
     # Not part of `tasks`: its failure must not degrade the service, and it runs past the last
     # heartbeat so that the shutdown messages are still sent.
     log_forwarder: tuple[asyncio.Event, asyncio.Task[None]] | None = None
@@ -108,6 +110,7 @@ class ServiceRuntime:
                 started_at=datetime.now(UTC),
                 interval_s=heartbeat_interval_s or heartbeat_interval_from_env(env),
                 status_mirror=status_mirror,
+                commit=build_info.commit(),
             )
             if install_signal_handlers:
                 loop = asyncio.get_running_loop()
@@ -126,6 +129,7 @@ class ServiceRuntime:
                         rt.interval_s,
                         rt.state,
                         rt.stop,
+                        rt.commit,
                     ),
                     name="heartbeat",
                 ),
@@ -151,7 +155,10 @@ class ServiceRuntime:
         for task in rt.tasks:
             task.add_done_callback(rt._on_task_done)
         rt.state.set_running()
-        logger.info("service started", extra={"instance": str(source), "version": version})
+        logger.info(
+            "service started",
+            extra={"instance": str(source), "version": version, "commit": rt.commit},
+        )
         return rt
 
     def _on_task_done(self, task: asyncio.Task[None]) -> None:
@@ -179,6 +186,7 @@ class ServiceRuntime:
                     self.started_at,
                     self.interval_s,
                     self.state,
+                    commit=self.commit,
                     failure_message="last heartbeat failed",
                 ),
                 name="heartbeat-last",
@@ -218,7 +226,13 @@ class ServiceRuntime:
             if isinstance(r, Exception) and task not in self._reported:
                 logger.error("background task failed", extra={"error": str(r)})
         await send_heartbeat(
-            self.publisher, self.service, self.version, self.started_at, self.interval_s, self.state
+            self.publisher,
+            self.service,
+            self.version,
+            self.started_at,
+            self.interval_s,
+            self.state,
+            commit=self.commit,
         )
         await self._stop_log_forwarder()
         try:

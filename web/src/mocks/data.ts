@@ -48,12 +48,16 @@ export const dashboard: Schemas['Dashboard'] = {
   unsorted_count: 4
 };
 
+/** Catalog build of the mock backend (`GET /health`); `services` below mostly match it. */
+export const BACKEND_COMMIT = 'abc123def456';
+
 export const services: Schemas['ServiceInstance'][] = [
   {
     instance: 'encoder@macmini',
     service: 'encoder',
     host: 'macmini',
     version: '0.1.0',
+    commit: 'abc123def456-dirty',
     status: 'online',
     status_detail: null,
     paused: false,
@@ -71,6 +75,7 @@ export const services: Schemas['ServiceInstance'][] = [
     service: 'analyzer',
     host: 'nas-01',
     version: '0.1.0',
+    commit: 'abc123def456',
     status: 'degraded',
     status_detail: 'SMB-Freigabe nicht erreichbar',
     paused: false,
@@ -82,6 +87,7 @@ export const services: Schemas['ServiceInstance'][] = [
     service: 'hash-worker',
     host: 'nas-01',
     version: '0.1.0',
+    commit: '999999999999',
     status: 'offline',
     status_detail: 'Heartbeat ausgeblieben',
     paused: false,
@@ -107,6 +113,7 @@ export const services: Schemas['ServiceInstance'][] = [
     service: 'catalog',
     host: 'nas-01',
     version: '0.1.0',
+    commit: 'abc123def456',
     status: 'online',
     status_detail: null,
     paused: false,

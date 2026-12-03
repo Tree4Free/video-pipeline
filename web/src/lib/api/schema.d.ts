@@ -1221,6 +1221,8 @@ export interface components {
             service: components["schemas"]["ServiceName"];
             host: string;
             version: string;
+            /** @description Build-Commit der Instanz laut Heartbeat (12 Zeichen, optional `-dirty`, sonst `unknown`, #367). Fehlt bei Sendern, die ihn nicht melden (ältere Builds). */
+            commit?: string;
             /**
              * @description `offline`, wenn der letzte Heartbeat älter als das eingestellte Zeitlimit ist
              * @enum {string}

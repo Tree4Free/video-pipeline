@@ -11,7 +11,8 @@
 # Geprüft wird: Start des Binaries (`--version`), feste UID/GID, Größe der Rust-Images ohne FFmpeg,
 # vorhandene Werkzeuge (ffmpeg/ffprobe/SvtAv1EncApp) samt kurzem Test-Encode,
 # importierbare Hash-Bibliotheken, VAAPI-Unterstützung von FFmpeg, die Web-UI im Catalog-Image samt
-# eingebettetem Commit und das Label org.opencontainers.image.revision der Rust-Images.
+# eingebettetem Commit und das Label org.opencontainers.image.revision (alle Images) sowie der
+# Build-Commit im Hash-Service-Paket (#367).
 # Der Hash-Service wird nur per `--version`/`--help` geprüft (kein NATS im Smoke-Test).
 set -euo pipefail
 
@@ -113,6 +114,11 @@ case "$service" in
     fi
     check "vpdq, pdqhash, faiss importierbar" \
       run --entrypoint python "$image" -c 'import faiss, numpy, pdqhash, vpdq'
+    # Der Build-Commit steckt als Datei im Wheel (BUILD_COMMIT, #367), 12 Zeichen.
+    build_pattern='^([0-9a-f]{7,12}(-dirty)?|unknown)$'
+    [[ -n "$expected_commit" ]] && build_pattern="^${expected_commit:0:12}$"
+    check_output "Build-Commit im Paket (hash_service.build_info)" "$build_pattern" \
+      run --entrypoint python "$image" -c 'from hash_service.build_info import commit; print(commit())'
     ;;
   *)
     echo "Unbekannter Service: ${service}" >&2
@@ -120,13 +126,11 @@ case "$service" in
     ;;
 esac
 
-# Label org.opencontainers.image.revision (Build-Arg VP_GIT_COMMIT) der Rust-Images.
-if [[ "$service" != "hash-service" ]]; then
-  label_pattern='^[0-9a-f]{7,40}$'
-  [[ -n "$expected_commit" ]] && label_pattern="^${expected_commit}"
-  check_output "Label org.opencontainers.image.revision" "$label_pattern" \
-    docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image"
-fi
+# Label org.opencontainers.image.revision (Build-Arg VP_GIT_COMMIT) aller Images.
+label_pattern='^[0-9a-f]{7,40}$'
+[[ -n "$expected_commit" ]] && label_pattern="^${expected_commit}"
+check_output "Label org.opencontainers.image.revision" "$label_pattern" \
+  docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image"
 
 case "$service" in
   catalog)

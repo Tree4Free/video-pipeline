@@ -53,6 +53,7 @@ def build_heartbeat(
     started_at: datetime,
     interval_s: float,
     state: ServiceState,
+    commit: str | None = None,
 ) -> ServiceHeartbeatV1:
     status = state.status
     return ServiceHeartbeatV1.model_validate(
@@ -61,6 +62,7 @@ def build_heartbeat(
             "instance": str(source),
             "host": source.host,
             "version": version,
+            "commit": commit,
             "status": status,
             "status_detail": state.degraded if status is Status.degraded else None,
             "started_at": started_at,
@@ -79,6 +81,7 @@ async def heartbeat_loop(
     interval_s: float,
     state: ServiceState,
     stop: asyncio.Event,
+    commit: str | None = None,
 ) -> None:
     """Sendet im Intervall und sofort bei `state.changed`; Sendefehler werden nur geloggt.
 
@@ -88,7 +91,9 @@ async def heartbeat_loop(
     try:
         while not stop.is_set():
             state.changed.clear()
-            await send_heartbeat(publisher, service, version, started_at, interval_s, state)
+            await send_heartbeat(
+                publisher, service, version, started_at, interval_s, state, commit=commit
+            )
             changed = asyncio.ensure_future(state.changed.wait())
             try:
                 await asyncio.wait(
@@ -110,10 +115,13 @@ async def send_heartbeat(
     interval_s: float,
     state: ServiceState,
     *,
+    commit: str | None = None,
     failure_message: str = "heartbeat failed",
 ) -> None:
     try:
-        hb = build_heartbeat(service, publisher.source, version, started_at, interval_s, state)
+        hb = build_heartbeat(
+            service, publisher.source, version, started_at, interval_s, state, commit
+        )
         await publisher.publish(hb, EventContext.origin())
     except Exception as e:  # noqa: BLE001
         logger.warning(failure_message, extra={"error": str(e)})

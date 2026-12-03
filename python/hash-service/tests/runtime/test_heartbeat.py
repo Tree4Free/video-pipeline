@@ -85,10 +85,21 @@ async def test_heartbeat_fields():
     assert h.capabilities.platform == "linux/amd64" and h.interval_s == 10.0
 
 
+async def test_heartbeat_commit_optional():
+    s = ServiceState()
+    assert hb(s).commit is None
+    h = build_heartbeat("hash-worker", SOURCE, "1.2.3", NOW, 10.0, s, commit="0123456789ab")
+    assert h.commit == "0123456789ab"
+    with pytest.raises(ValueError):
+        build_heartbeat("hash-worker", SOURCE, "1.2.3", NOW, 10.0, s, commit="nope")
+
+
 async def test_heartbeat_validates_against_schema():
     s = ServiceState()
     s.set_degraded("x")
-    data = json.loads(hb(s).model_dump_json(by_alias=True, exclude_none=True))
+    h = build_heartbeat("hash-worker", SOURCE, "1.2.3", NOW, 10.0, s, commit="0123456789ab-dirty")
+    data = json.loads(h.model_dump_json(by_alias=True, exclude_none=True))
+    assert data["commit"] == "0123456789ab-dirty"
     registry = Registry()
     for path in SCHEMAS.rglob("*.schema.json"):
         doc = json.loads(path.read_text(encoding="utf-8"))
