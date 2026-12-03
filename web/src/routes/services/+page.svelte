@@ -3,6 +3,7 @@
   import { live } from '#lib/live';
   import { ServicesState } from '#lib/services/state.svelte';
   import { formatRelative } from '#lib/format';
+  import { logsHref } from '#lib/logs/filters';
   import StatusBadge from '#lib/components/StatusBadge.svelte';
   import { loadBackendInfo } from '#lib/backend-info';
   import { commitStatus, formatCommit, parseCommit } from '#lib/build-info';
@@ -74,7 +75,7 @@
           aria-label={offline ? `${i.instance} (offline)` : i.instance}
           data-status={i.status}
         >
-          <td>{i.instance}</td>
+          <td>{i.instance} <a href={logsHref({ instance: i.instance })}>Logs</a></td>
           <td>{i.service}</td>
           <td>{i.host}</td>
           <td>

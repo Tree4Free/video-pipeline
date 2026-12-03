@@ -308,6 +308,50 @@ function writeConfig(
   return etagged(key, next);
 }
 
+const LEVEL_RANK: Record<string, number | undefined> = {
+  ERROR: 0,
+  WARN: 1,
+  INFO: 2,
+  DEBUG: 3,
+  TRACE: 4
+};
+
+/** Logs: filters service (repeatable), instance, level (minimum severity), q, video, correlation, range. */
+export const logHandlers: RequestHandler[] = [
+  http.get(`${BASE}/logs`, ({ request }) => {
+    if (!loggedIn) return unauthorized();
+    const p = new URL(request.url).searchParams;
+    const services = p.getAll('service');
+    const maxRank = p.get('level') ? LEVEL_RANK[p.get('level')!.toUpperCase()] : null;
+    if (p.get('level') && maxRank === undefined)
+      return badRequest(`Ungültiges Level: ${p.get('level')}`);
+    const from = p.get('from') ? Date.parse(p.get('from')!) : null;
+    const to = p.get('to') ? Date.parse(p.get('to')!) : null;
+    const q = p.get('q')?.toLowerCase();
+    const items = d.logs.filter((e) => {
+      const t = Date.parse(e.ts);
+      return (
+        (services.length === 0 || services.includes(e.service)) &&
+        (!p.get('instance') || e.instance === p.get('instance')) &&
+        (maxRank == null || LEVEL_RANK[e.level]! <= maxRank) &&
+        (!p.get('video_id') || e.video_id === Number(p.get('video_id'))) &&
+        (!p.get('correlation_id') || e.correlation_id === p.get('correlation_id')) &&
+        (from === null || t >= from) &&
+        (to === null || t < to) &&
+        (!q ||
+          e.message.toLowerCase().includes(q) ||
+          Object.values(e.fields).some((v) => String(v).toLowerCase().includes(q)))
+      );
+    });
+    const limit = Number(p.get('limit') ?? 50);
+    const start = Number(p.get('cursor') ?? 0);
+    return HttpResponse.json({
+      items: items.slice(start, start + limit),
+      next_cursor: start + limit < items.length ? String(start + limit) : null
+    });
+  })
+];
+
 export const settingsHandlers: RequestHandler[] = [
   http.get(`${BASE}/settings`, () => {
     if (!loggedIn) return unauthorized();
@@ -706,6 +750,7 @@ export const handlers: (RequestHandler | WebSocketHandler)[] = [
   ...readHandlers,
   ...videoHandlers,
   ...eventHandlers,
+  ...logHandlers,
   ...commandHandlers,
   ...liveHandlers
 ];

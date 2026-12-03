@@ -8,8 +8,8 @@ const routes = Object.keys(import.meta.glob('/src/routes/**/+page.svelte'));
 const spec = parse(readFileSync(resolve(process.cwd(), '../docs/api/openapi.yaml'), 'utf8'));
 
 describe('areas', () => {
-  it('has_ten_areas', () => {
-    expect(areas).toHaveLength(10);
+  it('has_eleven_areas', () => {
+    expect(areas).toHaveLength(11);
   });
 
   it('has_a_route_for_every_area', () => {
@@ -32,11 +32,9 @@ describe('areas', () => {
     }
     for (const a of areas) expect(used, a.apiArea).toContain(a.apiArea);
     // Alle Bereiche außer Anmeldung/System sind in der Navigation.
-    // `Logs`: API seit #370 vorhanden, die Seite und der Navigationseintrag kommen mit #371
-    // (dort diese Ausnahme entfernen).
     const nav = new Set(areas.map((a) => a.apiArea));
     for (const a of used) {
-      if (!['Anmeldung', 'System', 'Logs'].includes(a)) expect(nav, a).toContain(a);
+      if (!['Anmeldung', 'System'].includes(a)) expect(nav, a).toContain(a);
     }
   });
 });

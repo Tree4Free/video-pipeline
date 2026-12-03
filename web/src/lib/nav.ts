@@ -15,5 +15,6 @@ export const areas: Area[] = [
   { path: '/artists', label: 'Künstler', apiArea: 'Künstler' },
   { path: '/trash', label: 'Papierkorb', apiArea: 'Papierkorb' },
   { path: '/settings', label: 'Einstellungen', apiArea: 'Einstellungen' },
-  { path: '/events', label: 'Event-Log', apiArea: 'Event-Log' }
+  { path: '/events', label: 'Event-Log', apiArea: 'Event-Log' },
+  { path: '/logs', label: 'Logs', apiArea: 'Logs' }
 ];

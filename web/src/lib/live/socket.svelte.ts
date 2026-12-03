@@ -142,8 +142,11 @@ export class LiveSocket {
         this.#subs.get(msg.subscription)?.handler(msg);
         return;
       }
+      // `log` ids are numbers, not replay cursors: no dedup / lastEventId handling.
       case 'heartbeat':
       case 'progress':
+      case 'log':
+      case 'logs_dropped':
         this.#subs.get(msg.subscription)?.handler(msg);
         return;
       case 'error':

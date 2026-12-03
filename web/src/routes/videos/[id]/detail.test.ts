@@ -80,6 +80,13 @@ describe('video detail page', () => {
     );
   });
 
+  it('links_to_logs_of_the_video', async () => {
+    show(4714);
+    const link = await screen.findByRole('link', { name: 'Logs zu diesem Video' });
+    const cid = d.videos.find((v) => v.id === 4714)!.correlation_id;
+    expect(link).toHaveAttribute('href', `/logs?correlation_id=${cid}`);
+  });
+
   it('links_back_to_list_with_remembered_filters', async () => {
     sessionStorage.setItem('vp.videos.search', '?status=STORED');
     show(4714);

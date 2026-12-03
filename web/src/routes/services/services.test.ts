@@ -63,6 +63,15 @@ describe('services page', () => {
     expect(row).not.toHaveTextContent('Fortsetzen');
   });
 
+  it('links_each_instance_to_its_logs', async () => {
+    render(Services);
+    const row = await screen.findByRole('row', { name: 'encoder@macmini' });
+    expect(within(row).getByRole('link', { name: 'Logs' })).toHaveAttribute(
+      'href',
+      '/logs?instance=encoder%40macmini'
+    );
+  });
+
   it('renders_all_fields', async () => {
     render(Services);
     const row = await screen.findByRole('row', { name: 'encoder@macmini' });
