@@ -240,3 +240,190 @@ async fn outage_keeps_last_config_and_recovers() {
         "new value not observed after restart"
     );
 }
+
+const ONE: &[u8] = br#"{"probe":{"min_duration_s":7}}"#;
+const TWO: &[u8] = br#"{"probe":{"min_duration_s":11}}"#;
+const THREE: &[u8] = br#"{"probe":{"min_duration_s":13}}"#;
+
+fn default_min() -> f64 {
+    serde_json::to_value(effective_config::<AnalyzerConfig>(None).unwrap()).unwrap()["probe"]
+        ["min_duration_s"]
+        .as_f64()
+        .unwrap()
+}
+
+/// Connect a fresh client and return the KV store, retrying while the server comes back up.
+async fn store_after_restart(url: &str) -> kv::Store {
+    for _ in 0..60 {
+        if let Ok(client) = async_nats::connect(url).await {
+            let js = jetstream::new(client);
+            if let Ok(store) = js.get_key_value("vp-config").await {
+                return store;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("could not reach the bucket after restart");
+}
+
+/// Scenario A: another client updates the key right after a server restart, then nothing else is
+/// written. The watcher must still end up on the new value.
+#[tokio::test]
+async fn missed_update_during_restart_is_observed() {
+    let Some(mut server) = start_server() else {
+        return;
+    };
+    let opts = async_nats::ConnectOptions::new().retry_on_initial_connect();
+    let js = jetstream::new(opts.connect(&server.url).await.unwrap());
+    let store = bucket(&js).await;
+    let watch = ConfigWatch::<AnalyzerConfig>::start(js).await.unwrap();
+    store.put("analyzer", ONE.to_vec().into()).await.unwrap();
+    assert!(eventually(|| min_duration(&watch) == 7.0).await);
+
+    server.stop();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    server.restart();
+    let store2 = store_after_restart(&server.url).await;
+    store2.put("analyzer", TWO.to_vec().into()).await.unwrap();
+
+    assert!(
+        eventually_within(Duration::from_secs(20), || min_duration(&watch) == 11.0).await,
+        "update during restart was lost"
+    );
+}
+
+/// Scenario B: like A, but the key is deleted. The watcher must fall back to the defaults.
+#[tokio::test]
+async fn missed_delete_during_restart_falls_back_to_defaults() {
+    let Some(mut server) = start_server() else {
+        return;
+    };
+    let opts = async_nats::ConnectOptions::new().retry_on_initial_connect();
+    let js = jetstream::new(opts.connect(&server.url).await.unwrap());
+    let store = bucket(&js).await;
+    let watch = ConfigWatch::<AnalyzerConfig>::start(js).await.unwrap();
+    store.put("analyzer", ONE.to_vec().into()).await.unwrap();
+    assert!(eventually(|| min_duration(&watch) == 7.0).await);
+
+    server.stop();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    server.restart();
+    let store2 = store_after_restart(&server.url).await;
+    store2.delete("analyzer").await.unwrap();
+
+    assert!(
+        eventually_within(Duration::from_secs(20), || {
+            min_duration(&watch) == default_min() && watch.current().revision.is_none()
+        })
+        .await,
+        "delete during restart was lost"
+    );
+}
+
+/// TCP proxy in front of the server whose connections can be cut and refused on demand.
+struct Proxy {
+    addr: String,
+    up: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    cut: tokio::sync::broadcast::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Proxy {
+    async fn start(target: String) -> Proxy {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let up = std::sync::Arc::new(AtomicBool::new(true));
+        let (cut, _) = tokio::sync::broadcast::channel::<()>(4);
+        let (up2, cut2) = (up.clone(), cut.clone());
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut client, _)) = listener.accept().await else {
+                    return;
+                };
+                if !up2.load(Ordering::SeqCst) {
+                    continue; // dropped: refuse while down
+                }
+                let target = target.clone();
+                let mut stop = cut2.subscribe();
+                tokio::spawn(async move {
+                    let Ok(mut server) = tokio::net::TcpStream::connect(target).await else {
+                        return;
+                    };
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut client, &mut server) => {}
+                        _ = stop.recv() => {}
+                    }
+                });
+            }
+        });
+        Proxy {
+            addr,
+            up,
+            cut,
+            task,
+        }
+    }
+
+    fn disconnect(&self) {
+        self.up.store(false, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.cut.send(());
+    }
+
+    fn reconnect(&self) {
+        self.up.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Scenario C: the server keeps running, only the watcher's client loses its connection. Changes
+/// made meanwhile by another client must be seen after reconnecting. `last_is_delete` selects
+/// whether the final change is a put (13) or a delete.
+async fn client_only_disconnect(last_is_delete: bool) {
+    let Some(server) = start_server() else { return };
+    let opts = async_nats::ConnectOptions::new().retry_on_initial_connect();
+    let writer = jetstream::new(opts.connect(&server.url).await.unwrap());
+    let store = bucket(&writer).await;
+    let proxy = Proxy::start(server.url.clone()).await;
+    let opts = async_nats::ConnectOptions::new().retry_on_initial_connect();
+    let js = jetstream::new(opts.connect(&proxy.addr).await.unwrap());
+    let watch = ConfigWatch::<AnalyzerConfig>::start(js).await.unwrap();
+    store.put("analyzer", ONE.to_vec().into()).await.unwrap();
+    assert!(eventually(|| min_duration(&watch) == 7.0).await);
+
+    proxy.disconnect();
+    store.put("analyzer", TWO.to_vec().into()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    store.delete("analyzer").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    if !last_is_delete {
+        store.put("analyzer", THREE.to_vec().into()).await.unwrap();
+    }
+    assert_eq!(min_duration(&watch), 7.0, "snapshot changed while offline");
+    proxy.reconnect();
+
+    let ok = eventually_within(Duration::from_secs(20), || {
+        if last_is_delete {
+            min_duration(&watch) == default_min() && watch.current().revision.is_none()
+        } else {
+            min_duration(&watch) == 13.0
+        }
+    })
+    .await;
+    assert!(ok, "changes while client was disconnected were lost");
+}
+
+#[tokio::test]
+async fn missed_changes_while_client_disconnected_are_observed() {
+    client_only_disconnect(false).await;
+}
+
+#[tokio::test]
+async fn missed_delete_while_client_disconnected_falls_back_to_defaults() {
+    client_only_disconnect(true).await;
+}
