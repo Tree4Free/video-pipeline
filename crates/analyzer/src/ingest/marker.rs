@@ -159,22 +159,60 @@ pub enum EncodeVerdict {
     NotScheduled { reason: String },
 }
 
-/// Wiederholung eines abgewiesenen Encodes (`vp.job.retry`, `stage: encode`, #127): Command und
-/// fertig gebauter `encode.requested`-Umschlag (Event-ID bleibt bei Wiederholungen gleich).
+/// Wiederholung eines Encodes (`vp.job.retry`, `stage: encode`, #127, #338): Command und fertig
+/// gebaute Umschläge (Event-IDs bleiben bei Wiederholungen gleich).
+///
+/// Bibliotheksvideo: `profile` gesetzt, `request` = `encode.requested`, `scheduled` =
+/// `encode.scheduled` (`reason: retry`). Altfall (abgewiesen, Original in `work/`): `profile`
+/// leer, `request` = `sort.requested`. Marker bis v0.7 haben `profile` als String und
+/// `encode` statt `request`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RetryPlan {
     /// Event-ID des Commands.
     pub command_id: String,
-    pub profile: String,
-    pub encode: Box<Envelope>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(alias = "encode")]
+    pub request: Box<Envelope>,
+    #[serde(default)]
+    pub scheduled: Option<Box<Envelope>>,
     /// Sent by the catalog watchdog for an orphaned encode (counts against
     /// `max_auto_retries`); old markers without the field count as manual.
     #[serde(default)]
     pub automatic: bool,
 }
 
-/// Permanently rejected `vp.job.retry` (#248): command and the finished `video.rejected` envelope
-/// (the event ID stays the same on redelivery).
+/// What a `vp.encode.select` command led to (stored before anything is sent).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SelectionOutcome {
+    /// `encode.scheduled` + `encode.requested.<profile>`.
+    Scheduled {
+        profile: String,
+        scheduled: Box<Envelope>,
+        request: Box<Envelope>,
+    },
+    /// `vp.job.cancel` (`stage: encode`).
+    Cancel { cancel: Box<Envelope> },
+    /// `vp.encode.failed` (`will_retry: false`).
+    Failed { failed: Box<Envelope> },
+    /// Nothing sent.
+    Recorded { note: String },
+}
+
+/// A handled `vp.encode.select` command (one per command ID; a redelivery re-sends the stored
+/// envelopes).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelectionRecord {
+    pub command_id: String,
+    /// `queue`, `exclude` or `include`.
+    pub action: String,
+    pub outcome: SelectionOutcome,
+}
+
+/// Permanently rejected `vp.job.retry` (#248): command and the finished `video.rejected` (old
+/// videos) or `encode.failed` (library videos, #338) envelope (the event ID stays the same on
+/// redelivery).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RetryRejection {
     /// Event ID of the command.
@@ -227,9 +265,19 @@ pub struct IngestMarker {
     /// Encode decision after the sort (v0.7); set once.
     #[serde(default)]
     pub encode_decision: Option<EncodeDecision>,
-    /// Wiederholungen abgewiesener Encodes, je Command höchstens eine.
+    /// Wiederholungen von Encodes, je Command höchstens eine.
     #[serde(default)]
     pub retries: Vec<RetryPlan>,
+    /// Command ID of the `vp.encode.select` `exclude` in effect (`None` = not excluded, #338).
+    #[serde(default)]
+    pub encode_excluded: Option<String>,
+    /// ID of the `encode.scheduled` built last (rule, manual, retry); tells whether the catalog
+    /// has projected it yet.
+    #[serde(default)]
+    pub last_scheduled_event_id: Option<String>,
+    /// Handled `vp.encode.select` commands, one per command.
+    #[serde(default)]
+    pub selections: Vec<SelectionRecord>,
     /// Permanently rejected retries (`video.rejected` envelopes), one per command.
     #[serde(default)]
     pub retry_rejections: Vec<RetryRejection>,
@@ -291,6 +339,9 @@ mod tests {
             resolution: None,
             encode_decision: None,
             retries: Vec::new(),
+            encode_excluded: None,
+            last_scheduled_event_id: None,
+            selections: Vec::new(),
             retry_rejections: Vec::new(),
             resolve_rejection: None,
             size_bytes: None,
@@ -325,6 +376,9 @@ mod tests {
         obj.remove("retries");
         obj.remove("retry_rejections");
         obj.remove("resolve_rejection");
+        obj.remove("encode_excluded");
+        obj.remove("last_scheduled_event_id");
+        obj.remove("selections");
         std::fs::write(
             dir.path().join(MARKER_FILE),
             serde_json::to_vec(&v).unwrap(),
@@ -339,7 +393,43 @@ mod tests {
                 && m.retries.is_empty()
                 && m.retry_rejections.is_empty()
                 && m.resolve_rejection.is_none()
+                && m.encode_excluded.is_none()
+                && m.last_scheduled_event_id.is_none()
+                && m.selections.is_empty()
         );
+    }
+
+    /// A marker as written on `main` before #338: `retries[]` with `profile` as a string and
+    /// `encode` instead of `request`.
+    #[test]
+    fn marker_with_old_retry_plan_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = vp_common::nats::EventContext::for_video(
+            &"01JD7W3K5Q8Z9X2M4N6P8R0T1V".parse().unwrap(),
+        );
+        let source = vp_common::nats::Source::new("analyzer", "t").unwrap();
+        let payload: vp_common::generated::JobRetryV1 = serde_json::from_value(serde_json::json!({
+            "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V", "stage": "encode", "requested_by": "x"
+        }))
+        .unwrap();
+        let env = vp_common::nats::build_envelope(&payload, &source, &ctx).unwrap();
+        let mut v = serde_json::to_value(sample()).unwrap();
+        v["retries"] = serde_json::json!([{
+            "command_id": "01JD7W3K5Q8Z9X2M4N6P8R0T2W", "profile": "standard",
+            "encode": env, "automatic": true
+        }]);
+        std::fs::write(
+            dir.path().join(MARKER_FILE),
+            serde_json::to_vec(&v).unwrap(),
+        )
+        .unwrap();
+        let m = IngestMarker::load(dir.path()).unwrap();
+        assert_eq!(m.retries.len(), 1);
+        let r = &m.retries[0];
+        assert_eq!(r.profile.as_deref(), Some("standard"));
+        assert_eq!(r.request.id, env.id);
+        assert!(r.scheduled.is_none() && r.automatic);
+        assert!(m.encode_excluded.is_none() && m.selections.is_empty());
     }
 
     #[test]
