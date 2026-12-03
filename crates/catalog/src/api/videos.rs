@@ -94,6 +94,7 @@ pub(super) const FILTER_KEYS: &[&str] = &[
     "hdr",
     "has_warnings",
     "stalled",
+    "include_hidden",
     "encode_status",
     "min_size_bytes",
     "max_size_bytes",
