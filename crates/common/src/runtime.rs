@@ -63,6 +63,8 @@ const TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 const FINAL_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Upper bound for the final connection flush at the end of [`Runtime::run_until_shutdown`].
 const FINAL_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Upper bound for stopping the log forwarder (final flush plus a batch in flight).
+const LOG_FORWARDER_JOIN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Last resort: this long after the first stop request the process exits regardless of state.
 pub const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(20);
 /// Exit code used when the shutdown was forced (deadline or second signal).
@@ -354,9 +356,23 @@ impl Runtime {
         for task in self.tasks {
             join_or_abort("background", task).await;
         }
-        if let Some((stop, task)) = self.log_forwarder {
-            stop.cancel();
-            join_or_abort("log-forwarder", task).await;
+        if let Some((stop, mut task)) = self.log_forwarder {
+            if self.client.connection_state() == async_nats::connection::State::Connected {
+                // Final flush of the forwarder is bounded by `FINAL_FLUSH_TIMEOUT`; the extra
+                // second only covers a batch that is in flight at this moment.
+                stop.cancel();
+                if tokio::time::timeout(LOG_FORWARDER_JOIN_TIMEOUT, &mut task)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(task = "log-forwarder", "task did not stop in time, aborted");
+                    task.abort();
+                }
+            } else {
+                // NATS is down: nothing can be sent, and a send in flight would hold up the
+                // shutdown (#299).
+                task.abort();
+            }
         }
         flush_bounded(&self.client, FINAL_FLUSH_TIMEOUT).await;
         if let Some(mirror) = self.status_mirror {
