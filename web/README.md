@@ -17,12 +17,13 @@ cd web
 npm ci
 npm run dev          # Vite-Dev-Server, /api (inkl. WebSocket) wird an VP_API_TARGET weitergeleitet
 npm run dev:mock     # ohne Catalog: MSW-Mock-Backend im Browser, Login mit beliebigem Benutzer und Passwort „mock“
+npm run gen:event-types # src/lib/events/types.gen.ts aus ../schemas/catalog.json neu erzeugen (mit einchecken)
 npm run gen:api      # src/lib/api/schema.d.ts aus ../docs/api/openapi.yaml neu erzeugen (mit einchecken)
 npm run lint && npm run check && npm test && npm run build
 ```
 
 - `VP_API_TARGET` (Standard `http://localhost:8080`): Ziel des Dev-Proxys.
-- `npm run check` schlägt fehl, wenn `schema.d.ts` nicht zu `openapi.yaml` passt („npm run gen:api“).
+- `npm run check` schlägt fehl, wenn `types.gen.ts` nicht zu `schemas/catalog.json` passt („npm run gen:event-types“) oder `schema.d.ts` nicht zu `openapi.yaml` passt („npm run gen:api“).
 - `npm run build` prüft nachgelagert (`postbuild`), dass kein MSW-Code im Bundle liegt. `static/mockServiceWorker.js` wird dabei wieder aus `dist/` entfernt, damit es nicht ausgeliefert wird.
 
 ## Aufbau

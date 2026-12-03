@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Erzeugt Rust-Typen (typify) und pydantic-Modelle (datamodel-code-generator) aus schemas/.
+# Erzeugt Rust-Typen (typify), pydantic-Modelle (datamodel-code-generator) und die Event-Typliste
+# der Web-UI (web/src/lib/events/types.gen.ts) aus schemas/.
 # Nach jeder Schema-Änderung ausführen und das Ergebnis einchecken.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if ! command -v datamodel-codegen >/dev/null 2>&1 || ! command -v ruff >/dev/null 2>&1; then
   echo "datamodel-codegen/ruff fehlen: pip install -e 'python/hash-service[dev]'" >&2
+  exit 1
+fi
+if ! command -v node >/dev/null 2>&1; then
+  echo "node fehlt (Node >= 22 für web/scripts/gen-event-types.mjs)" >&2
   exit 1
 fi
 
@@ -31,3 +36,4 @@ datamodel-codegen \
 (cd python/hash-service && ruff check --fix --quiet src/hash_service/models/generated.py src/hash_service/models/registry.py)
 (cd python/hash-service && ruff format --quiet src/hash_service/models/generated.py src/hash_service/models/registry.py)
 cargo fmt -p vp-common
+node web/scripts/gen-event-types.mjs

@@ -41,7 +41,7 @@ cd macos-app && docker run --rm -v "$PWD/..:/src" -w /src/macos-app swift:5.10 s
 
 Nach Änderungen an `docs/api/openapi.yaml` in `web/` zusätzlich `npm run gen:api` ausführen und `src/lib/api/schema.d.ts` mit einchecken.
 
-Nach jeder Schema-Änderung den Codegen ausführen und den generierten Code mit einchecken (CI-Job `codegen` prüft auf Drift; Voraussetzung: `pip install -e 'python/hash-service[dev]'`):
+Nach jeder Schema-Änderung den Codegen ausführen und den generierten Code mit einchecken (CI-Job `codegen` prüft auf Drift; Voraussetzung: `pip install -e 'python/hash-service[dev]'` und Node ≥ 22). Das Skript erzeugt auch `web/src/lib/events/types.gen.ts`; `npm run check` prüft diese Datei nur (`npm run gen:event-types` schreibt sie einzeln):
 
 ```bash
 tools/codegen.sh

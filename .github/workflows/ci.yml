@@ -116,11 +116,14 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -e 'python/hash-service[dev]'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: tools/codegen.sh
       - name: Drift-Prüfung
         run: |
-          git add -N crates/common/src/generated python/hash-service/src/hash_service/models
-          if ! git diff --exit-code -- crates/common/src/generated python/hash-service/src/hash_service/models; then
+          git add -N crates/common/src/generated python/hash-service/src/hash_service/models web/src/lib/events/types.gen.ts
+          if ! git diff --exit-code -- crates/common/src/generated python/hash-service/src/hash_service/models web/src/lib/events/types.gen.ts; then
             echo "::error::Generierter Code ist veraltet: tools/codegen.sh ausführen und das Ergebnis einchecken."
             exit 1
           fi

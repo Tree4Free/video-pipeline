@@ -13,7 +13,7 @@
     "lint": "prettier --check . && eslint .",
     "format": "prettier --write .",
     "gen:event-types": "node scripts/gen-event-types.mjs",
-    "check": "node scripts/gen-event-types.mjs && node scripts/check-api-types.mjs && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "check": "node scripts/gen-event-types.mjs --check && node scripts/check-api-types.mjs && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "vitest run",
     "build": "vite build",
     "postbuild": "node scripts/check-no-msw.mjs"

@@ -1,5 +1,6 @@
 // Generates src/lib/events/types.gen.ts (event type list for the event log's suggestions)
-// from ../schemas/catalog.json. Offline and fast; run via `npm run check` / `npm run gen:event-types`.
+// from ../schemas/catalog.json. Offline and fast. Write it via `npm run gen:event-types` or
+// `tools/codegen.sh`; `npm run check` only verifies (`--check`) and fails on drift.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -16,5 +17,23 @@ export const EVENT_TYPES = [
 ${types.map((t) => `  '${t}'`).join(',\n')}
 ] as const;
 `;
-writeFileSync(target, out);
-console.log(`Event-Typen aktualisiert (${types.length}).`);
+
+if (process.argv.includes('--check')) {
+    let current = '';
+    try {
+        current = readFileSync(target, 'utf8');
+    } catch {
+        // missing file counts as drift
+    }
+    const norm = (s) => s.replace(/\r\n/g, '\n').trim();
+    if (norm(current) !== norm(out)) {
+        console.error(
+            'src/lib/events/types.gen.ts passt nicht zu schemas/catalog.json – bitte "npm run gen:event-types" ausführen und das Ergebnis einchecken.'
+        );
+        process.exit(1);
+    }
+    console.log('Event-Typen aktuell.');
+} else {
+    writeFileSync(target, out);
+    console.log(`Event-Typen aktualisiert (${types.length}).`);
+}
