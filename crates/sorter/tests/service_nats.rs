@@ -16,23 +16,46 @@ use vp_common::generated::{
 };
 use vp_common::nats::{EventContext, Publisher, Source, StreamSetup, ensure_streams};
 
-fn spawn(url: &str, storage: &std::path::Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_vp-sorter"))
-        .env("VP_NATS_URL", url)
-        .env("VP_INSTANCE", "e2e")
-        .env("VP_STORAGE_ROOT", storage)
-        .env("VP_HEARTBEAT_INTERVAL_S", "1")
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap()
+/// Owns the sorter process: a panicking test must not leave `vp-sorter` running.
+struct ChildGuard(Option<Child>);
+
+impl ChildGuard {
+    /// Graceful stop (SIGTERM, then wait).
+    fn stop(mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .status();
+            let _ = child.wait();
+        }
+    }
 }
 
-fn stop(mut child: Child) {
-    let _ = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status();
-    let _ = child.wait();
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn spawn(url: &str, storage: &std::path::Path) -> ChildGuard {
+    ChildGuard(Some(
+        Command::new(env!("CARGO_BIN_EXE_vp-sorter"))
+            .env("VP_NATS_URL", url)
+            .env("VP_INSTANCE", "e2e")
+            .env("VP_STORAGE_ROOT", storage)
+            .env("VP_HEARTBEAT_INTERVAL_S", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    ))
+}
+
+fn stop(child: ChildGuard) {
+    child.stop();
 }
 
 fn verify_event(video_id: &str) -> VerifyCompletedV1 {
