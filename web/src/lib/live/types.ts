@@ -1,13 +1,28 @@
 // Nachrichtenformat des Live-Streams, siehe docs/api/websocket.md.
-import type { EncodeProgress, EncodeStatus, EventEnvelope, ServiceInstance } from '../api/types';
+import type {
+  EncodeProgress,
+  EncodeStatus,
+  EventEnvelope,
+  LogEntry,
+  ServiceInstance
+} from '../api/types';
 
-export type Channel = 'events' | 'heartbeats' | 'progress';
+export type Channel = 'events' | 'heartbeats' | 'progress' | 'logs';
+
+/** Mindestschwere im Kanal `logs` (klein geschrieben, wie `GET /logs?level=`). */
+export type LogLevelFilter = 'error' | 'warn' | 'info' | 'debug' | 'trace';
 
 export interface Filter {
   event_types?: string[];
   video_ids?: number[];
   correlation_ids?: string[];
   services?: string[];
+  /** Nur Kanal `logs`: genau `<service>@<host>`. */
+  instance?: string;
+  /** Nur Kanal `logs`: Mindestschwere. */
+  level?: LogLevelFilter;
+  /** Nur Kanal `logs`: Freitext in Nachricht und Feldern. */
+  q?: string;
 }
 
 export interface Subscription {
@@ -44,13 +59,15 @@ export type ServerMessage =
     }
   | { type: 'heartbeat'; subscription: string; instance: ServiceInstance }
   | { type: 'progress'; subscription: string; event_type: string; progress: EncodeProgress }
+  | { type: 'log'; subscription: string; log: LogEntry }
+  | { type: 'logs_dropped'; subscription: string; count: number }
   | { type: 'error'; code: ErrorCode | (string & {}); message: string; ref?: string }
   | { type: 'pong'; nonce?: string };
 
 /** Nachrichten, die an Abo-Handler weitergereicht werden. */
 export type DeliveredMessage = Extract<
   ServerMessage,
-  { type: 'event' | 'heartbeat' | 'progress' | 'error' }
+  { type: 'event' | 'heartbeat' | 'progress' | 'log' | 'logs_dropped' | 'error' }
 >;
 
 export type LiveStatus = 'connecting' | 'open' | 'reconnecting' | 'closed' | 'unauthorized';

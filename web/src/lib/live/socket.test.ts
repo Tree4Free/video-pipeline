@@ -98,6 +98,23 @@ describe('LiveSocket', () => {
     expect(subs.find((m) => m.id === 'sub-2')).not.toHaveProperty('since');
   });
 
+  it('routes_log_messages_to_their_subscription_only', () => {
+    const { sock } = make();
+    const a = vi.fn();
+    const b = vi.fn();
+    sock.subscribe({ id: 'logs', channels: ['logs'] }, a);
+    sock.subscribe({ id: 'other', channels: ['logs'] }, b);
+    sock.connect();
+    last().open();
+    last().receive({ type: 'logs_dropped', subscription: 'logs', count: 7 });
+    last().receive({ type: 'log', subscription: 'other', log: { id: 1 } });
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(a.mock.calls[0]![0]).toMatchObject({ type: 'logs_dropped', count: 7 });
+    expect(b).toHaveBeenCalledTimes(1);
+    expect(b.mock.calls[0]![0]).toMatchObject({ type: 'log' });
+    expect(sock.lastEventId).toBeNull();
+  });
+
   it('drops_duplicate_event_ids', () => {
     const { sock } = make();
     const handler = vi.fn();

@@ -607,3 +607,153 @@ export const commandAccepted = (subject = 'vp.job.retry'): Schemas['CommandAccep
   subject,
   accepted_at: new Date().toISOString()
 });
+
+const logCid = (videoId: number) => videos.find((v) => v.id === videoId)!.correlation_id;
+
+const log = (
+  id: number,
+  ts: string,
+  instance: string,
+  level: Schemas['LogLevel'],
+  target: string,
+  message: string,
+  extra: Partial<Schemas['LogEntry']> = {}
+): Schemas['LogEntry'] => ({
+  id,
+  ts,
+  service: instance.split('@')[0]!,
+  instance,
+  level,
+  target,
+  message,
+  fields: {},
+  correlation_id: null,
+  video_id: null,
+  ...extra
+});
+
+/** Application logs of all services, newest first (descending `id`). */
+export const logs: Schemas['LogEntry'][] = [
+  log(
+    12,
+    '2026-11-23T19:44:10.250Z',
+    'catalog@nas-01',
+    'INFO',
+    'vp_catalog::api',
+    'config revision applied',
+    { fields: { key: 'encoder', revision: 7 } }
+  ),
+  log(
+    11,
+    '2026-11-23T19:43:58.904Z',
+    'encoder@macmini',
+    'ERROR',
+    'vp_encoder::job',
+    'encode failed: SvtAv1EncApp exited with status 1',
+    {
+      fields: { exit_code: 1, attempt: 2, retryable: true },
+      correlation_id: logCid(4711),
+      video_id: 4711
+    }
+  ),
+  log(
+    10,
+    '2026-11-23T19:43:40.100Z',
+    'hash-worker@macmini',
+    'DEBUG',
+    'vp_hash::vpdq',
+    'frame hashes computed',
+    {
+      fields: { frames: 5400, duration_ms: 812 },
+      correlation_id: logCid(4712),
+      video_id: 4712
+    }
+  ),
+  log(
+    9,
+    '2026-11-23T19:43:12.007Z',
+    'sorter@nas-01',
+    'WARN',
+    'vp_sorter::library',
+    'artist not in list, using Unbekannt',
+    {
+      fields: { name: 'Unbekannt' },
+      correlation_id: logCid(4713),
+      video_id: 4713
+    }
+  ),
+  log(
+    8,
+    '2026-11-23T19:42:31.480Z',
+    'analyzer@nas-01',
+    'INFO',
+    'vp_analyzer::ingest',
+    'file stable, ingesting',
+    {
+      fields: { path: 'inbox/Lena Muster - Sommerlied.mkv', size_bytes: 1200000000 },
+      correlation_id: logCid(4711),
+      video_id: 4711
+    }
+  ),
+  log(
+    7,
+    '2026-11-23T19:42:30.001Z',
+    'analyzer@nas-01',
+    'TRACE',
+    'vp_analyzer::inbox',
+    'scan tick',
+    {
+      fields: { files: 3 }
+    }
+  ),
+  log(
+    6,
+    '2026-11-23T19:41:05.333Z',
+    'catalog@nas-01',
+    'WARN',
+    'vp_catalog::ws',
+    'slow WebSocket consumer',
+    {
+      fields: { session: 's1', lagged: 12 }
+    }
+  ),
+  log(
+    5,
+    '2026-11-23T19:40:00.000Z',
+    'encoder@macmini',
+    'INFO',
+    'vp_encoder::main',
+    'encoder started',
+    {
+      fields: { version: '0.1.0', parallel_jobs: 1 }
+    }
+  ),
+  log(
+    4,
+    '2026-11-23T19:39:12.500Z',
+    'hash-worker@macmini',
+    'INFO',
+    'hash_service.main',
+    'hash worker started'
+  ),
+  log(
+    3,
+    '2026-11-23T19:38:50.120Z',
+    'analyzer@nas-01',
+    'ERROR',
+    'vp_analyzer::probe',
+    'ffprobe failed',
+    {
+      fields: { reason: 'invalid data found when processing input' }
+    }
+  ),
+  log(2, '2026-11-23T19:38:20.000Z', 'sorter@nas-01', 'INFO', 'vp_sorter::main', 'sorter started'),
+  log(
+    1,
+    '2026-11-23T19:38:00.000Z',
+    'catalog@nas-01',
+    'INFO',
+    'vp_catalog::main',
+    'catalog started'
+  )
+];

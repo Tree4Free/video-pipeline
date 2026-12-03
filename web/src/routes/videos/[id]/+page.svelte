@@ -8,6 +8,7 @@
     REASON_MAX
   } from '#lib/videos/detail.svelte';
   import { SEARCH_KEY } from '#lib/videos/filters';
+  import { logsHref } from '#lib/logs/filters';
   import {
     formatBytes,
     formatDuration,
@@ -128,6 +129,7 @@
     {#if v.status_since}seit {formatRelative(v.status_since)}{/if}
     · Korrelations-ID <code>{v.correlation_id}</code>
     <button onclick={() => copy(v.correlation_id)}>{copied ? 'Kopiert' : 'Kopieren'}</button>
+    · <a href={logsHref({ correlation_id: v.correlation_id })}>Logs zu diesem Video</a>
   </p>
   {#if v.replaces != null}<p>
       Ersetzt <a href={`/videos/${v.replaces}`}>Video #{v.replaces}</a>
