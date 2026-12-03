@@ -17,7 +17,7 @@ Die Fixture `batch` (`scenarios.py`) legt alle unabhängigen Eingaben gleichzeit
 | `test_reject_retry.py` | `TOO_SHORT` → Einstellung `probe.min_duration_s` senken → Retry → `STORED`; Einstellung wird danach wiederhergestellt |
 | `test_sort_reject.py` | `sorter.unorganized_fallback: false` → unbekannter Künstler → `REJECTED` / `SORT_NO_RULE`, Datei in `rejected/<id>/`, Original bleibt in `work/`; Einstellung wird danach wiederhergestellt |
 | `test_stage_rejects.py` | `HASH_FAILED` (siehe „Fehlerhaken“) |
-| `test_encode.py` | Encode-Regel greift (erst `STORED`, dann Ersetzen der Bibliotheksdatei, Original im Papierkorb); Regel greift nicht (`NONE`); manuell kodieren (`POST /videos/encode`, `reencode_not_confirmed`); `NOT_SMALLER` → `SKIPPED` und erneut einreihen; `exclude`/`include`; Encode- und Verify-Fehler → `encode_status` `FAILED`, Video bleibt `STORED` |
+| `test_encode.py` | Encode-Regel greift (erst `STORED`, dann Ersetzen der Bibliotheksdatei, Original im Papierkorb); Regel greift nicht (`NONE`); manuell kodieren (`POST /videos/encode`, `reencode_not_confirmed`); `NOT_SMALLER` → `SKIPPED` und erneut einreihen; `exclude`/`include`; bestätigtes Neu-Kodieren (`confirm_reencode`) → `DONE → QUEUED`; Retry eines `FAILED`-Encodes mit anderem Profil (`POST /videos/{id}/jobs/retry`) → `FAILED → QUEUED`; Encode- und Verify-Fehler → `encode_status` `FAILED`, Video bleibt `STORED` |
 | `test_remux.py` | MKV (H.264/AAC) → verlustfreier Remux nach `.mp4` beim Ablegen, Original im Papierkorb |
 | `test_coverage.py` | läuft zuletzt; leitet aus den Zeitleisten die Übergänge des Video-Status (`TRANSITIONS`) und des Encode-Status (`ENCODE_TRANSITIONS`) ab und vergleicht sie mit Design-Doc 10 |
 
@@ -26,7 +26,7 @@ Die Fixture `batch` (`scenarios.py`) legt alle unabhängigen Eingaben gleichzeit
 | Stufe | Auslöser | Absicherung |
 |---|---|---|
 | Hash (`HASH_FAILED`) | Dateiname enthält `__vpfault-hash__` | Hash-Worker wertet den Marker nur mit `VP_DEV_FAULTS=1` aus (`hash_service/devfaults.py`) |
-| Encode (`encode.failed`, `encode_status` `FAILED`) | MPEG-4-Video mit genau 322 px Breite | kein Code-Haken: Profilregel im Analyzer-Seed wählt das Profil `test-broken` (ungültiges `preset`) im Encoder-Seed |
+| Encode (`encode.failed`, `encode_status` `FAILED`) | MPEG-4-Video mit genau 322 px Breite (`ENCODE_FAIL`; `ENCODE_RETRY` nutzt denselben Haken) | kein Code-Haken: Profilregel im Analyzer-Seed wählt das Profil `test-broken` (ungültiges `preset`) im Encoder-Seed |
 | Verify (`verify.failed`, `encode_status` `FAILED`) | MPEG-4-Video, Dateiname enthält `__vpfault-verify__` | Der Encoder kürzt sein Ergebnis vor der Prüfung auf die Hälfte; nur mit Cargo-Feature `dev-faults` **und** `VP_DEV_FAULTS=1` (`crates/encoder/src/devfaults.rs`) |
 
 `VP_DEV_FAULTS` und das Build-Arg `CARGO_FEATURES: dev-faults` setzt nur `deploy/dev/compose.yml`; TrueNAS-/macOS-/Linux-Deployments und Release-Images kennen sie nicht (Guard-Tests in `test_config_seed.py`). Ohne Feature enthält das Encoder-Binary den Haken nicht.
@@ -39,7 +39,7 @@ Seit v0.7 führen Encode- und Verify-Fehler **nicht** mehr zu `REJECTED`: Die Bi
 
 ### KNOWN_GAPS
 
-Übergänge, die der Dev-Stack nicht auslösen kann, stehen mit Begründung in `KNOWN_GAPS` (`test_coverage.py`): derzeit die Encode-Übergänge `DONE → QUEUED` (bestätigtes Neu-Kodieren) und `FAILED → QUEUED` (Retry), siehe #356.
+Übergänge, die der Dev-Stack nicht auslösen kann, stehen mit Begründung in `KNOWN_GAPS` (`test_coverage.py`): derzeit leer.
 
 ### Laufzeit und CI
 
@@ -86,6 +86,6 @@ Der Stack muss frisch sein (der Test legt den Künstler „Künstler A“ an). `
 
 ## Bausteine für weitere Szenarien
 
-Fixtures `stack`, `api`, `data_dir`, `batch`, `restore_settings`; Helfer `media.make_video(path, seconds=, size=, seed=, vcodec=)`, `media.video_codec(path)`, `inbox.drop(src, data_dir, name)`, `Api.wait_for_status(name, {"STORED"}, timeout)`, `Api.wait_for_encode_status(video_id, {"DONE"}, timeout)`, `Api.select_encode(ids, "queue")`, `Api.trash_for(video_id, kind)`, `Api.timeline(video_id)`, `Api.wait_for(...)`, `duplicates_for`/`resolve_duplicate`, `rejects_for`/`retry_reject`/`trash_reject`, `assign_unsorted`, `trash`, `get_setting`/`put_setting`; Medien `reencode`, `trim`, `corrupt`, `with_extension`.
+Fixtures `stack`, `api`, `data_dir`, `batch`, `restore_settings`; Helfer `media.make_video(path, seconds=, size=, seed=, vcodec=)`, `media.video_codec(path)`, `inbox.drop(src, data_dir, name)`, `Api.wait_for_status(name, {"STORED"}, timeout)`, `Api.wait_for_encode_status(video_id, {"DONE"}, timeout)`, `Api.select_encode(ids, "queue")`, `Api.retry_job(video_id, profile=)`, `Api.trash_for(video_id, kind)`, `Api.timeline(video_id)`, `Api.wait_for(...)`, `duplicates_for`/`resolve_duplicate`, `rejects_for`/`retry_reject`/`trash_reject`, `assign_unsorted`, `trash`, `get_setting`/`put_setting`; Medien `reencode`, `trim`, `corrupt`, `with_extension`.
 
 Die Profile `test-fast` (libsvtav1, Preset 12) und `test-bloat` kommen aus `deploy/dev/config/encoder.json`; Analyzer-Werte (kurze Stabilitätszeit, Mindestdauer 2 s) aus `analyzer.json`.

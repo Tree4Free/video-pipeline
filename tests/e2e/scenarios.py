@@ -59,6 +59,8 @@ ENC_NO_RULE = "E2E Encode NoRule - Titel.mp4"  # H.264: the rule does not apply
 ENC_MANUAL = "E2E Encode Manual - Titel.mp4"  # H.264, encoded manually
 ENC_SKIP = "E2E Encode Skip - Titel.mp4"  # H.264, manual with `test-bloat` (NOT_SMALLER)
 ENC_EXCLUDE = "E2E Encode Exclude - Titel.mp4"  # H.264, exclude / include
+ENC_REENCODE = "E2E Encode Reencode - Titel.mp4"  # MPEG-4: encoded by rule, then re-encoded
+ENCODE_RETRY = "E2E encode-retry - Titel.mp4"  # MPEG-4, 322 px: FAILED, then retried
 REMUX_MKV = "E2E Remux Mkv - Titel.mkv"  # H.264/AAC in Matroska: remuxed to MP4 on sorting
 ENC_ARTISTS = [
     "E2E Encode Rule",
@@ -66,9 +68,11 @@ ENC_ARTISTS = [
     "E2E Encode Manual",
     "E2E Encode Skip",
     "E2E Encode Exclude",
+    "E2E Encode Reencode",
     "E2E Remux Mkv",
 ]
 BLOAT_PROFILE = "test-bloat"
+DEFAULT_PROFILE = "test-fast"  # `default_profile` of deploy/dev/config/encoder.json
 
 ORIGINALS = [DUP_REPLACE[0], DUP_DISCARD[0], DUP_NOT[0], PARTIAL[0]]
 ALL_NAMES = [
@@ -89,6 +93,8 @@ ALL_NAMES = [
     REJECT_HASH,
     ENCODE_FAIL,
     VERIFY_FAIL,
+    ENCODE_RETRY,
+    ENC_REENCODE,
     ENC_RULE,
     ENC_NO_RULE,
     ENC_MANUAL,
@@ -142,6 +148,22 @@ def submit_batch(api: Api, data_dir: Path, work: Path) -> Batch:
     drop(make_video(work / "enc-rule.mp4", seconds=8, seed=270, vcodec="mpeg4"), data_dir, ENC_RULE)
     for seed, name in enumerate([ENC_NO_RULE, ENC_MANUAL, ENC_SKIP, ENC_EXCLUDE], start=271):
         drop(make_video(work / f"enc-{seed}.mp4", seconds=8, seed=seed), data_dir, name)
+    drop(
+        make_video(work / "enc-reencode.mp4", seconds=8, seed=276, vcodec="mpeg4"),
+        data_dir,
+        ENC_REENCODE,
+    )
+    drop(
+        make_video(
+            work / "encode-retry.mp4",
+            seconds=8,
+            seed=256,
+            size=f"{BROKEN_PROFILE_WIDTH}x240",
+            vcodec="mpeg4",
+        ),
+        data_dir,
+        ENCODE_RETRY,
+    )
     drop(make_video(work / "remux.mkv", seconds=8, seed=275), data_dir, REMUX_MKV)
     ext_src = with_extension(make_video(work / "ext.mp4", seconds=8, seed=252), ".txt")
     drop(ext_src, data_dir, REJECT_EXT)
