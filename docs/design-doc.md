@@ -2,10 +2,12 @@
 
 | | |
 |---|---|
-| **Status** | Entwurf v0.6 |
+| **Status** | Entwurf v0.7 |
 | **Autor** | _[Name]_ |
-| **Stand** | 02.12.2026 |
+| **Stand** | 03.12.2026 |
 | **Reviewer** | _[Namen]_ |
+
+**Änderungen gegenüber v0.6:** Re-Encoding ist ein **optionaler Schritt am Ende**: Ein neues Video wird nach Hashing und Duplikatprüfung direkt einsortiert (verlustfrei nach MP4 umgepackt, wo möglich, sonst im Originalcontainer). Erst danach wird es kodiert – automatisch nach einstellbaren Regeln (Größe, Bitrate, Codec) oder manuell aus der UI; die kodierte Fassung ersetzt die Bibliotheksdatei an Ort und Stelle, die vorherige kommt in den Papierkorb. Betroffen: 1, 2, 3, 4.3, 5.6–5.8, 6.1, 6.6–6.8 (neu), 7.2–7.6 (7.5, 7.6 neu), 8.2, 9, 10, 13–15. Umsetzung: Tracking unter #53, Abschnitt „Umbau v0.7“.
 
 **Änderungen gegenüber v0.5:** Mac-App (Menüleiste) als Ablösung der launchd-Dienste auf dem Mac Mini (Abschnitt 11.2); launchd-Dienste nur noch als veralteter Fallback (#284).
 
@@ -24,8 +26,10 @@
 Wir bauen eine modulare, eventgesteuerte Pipeline, die Videos automatisch verarbeitet. Videos kommen per manueller Ablage in einen Eingangsordner oder später über einen eigenen Download-Service. Die Pipeline:
 
 1. liest die technischen Metadaten aus und erkennt Duplikate über Wahrnehmungs-Hashes (vPDQ aus Metas ThreatExchange-/HMA-Suite),
-2. kodiert neue Videos platzsparend nach AV1 oder H.265 und prüft das Ergebnis per Dekodier-Durchlauf,
-3. sortiert sie anhand des Dateinamens in eine Ordnerstruktur ein.
+2. sortiert neue Videos anhand des Dateinamens in eine Ordnerstruktur ein (verlustfrei nach MP4 umgepackt, wo das ohne Verlust geht),
+3. kodiert **optional** danach einzelne Videos platzsparend nach AV1 oder H.265 – automatisch nach einstellbaren Regeln (z. B. nur große Dateien) oder manuell ausgewählt –, prüft das Ergebnis per Dekodier-Durchlauf und ersetzt damit die Datei in der Bibliothek.
+
+Ein Video ist damit schon nach wenigen Minuten in der Bibliothek; das langwierige Encoding hält nichts mehr auf und lohnt sich vor allem bei großen Dateien.
 
 Jeder Schritt ist ein eigener Service in einem eigenen Container. Die Services können auf verschiedenen Rechnern laufen, etwa der Encoder auf einem Mac Mini und alles andere auf einem Intel-NAS. Sie kommunizieren ausschließlich über Events. Eine Web-UI überwacht und konfiguriert alle Services und dient zur manuellen Entscheidung über Duplikate.
 
@@ -34,9 +38,9 @@ Jeder Schritt ist ein eigener Service in einem eigenen Container. Die Services k
 ### Ziele (Phase 1)
 - Videos aus dem Eingangsordner ohne manuelles Zutun verarbeiten.
 - Duplikate auch dann erkennen, wenn sie anders kodiert, skaliert oder leicht verändert sind; ausgelegt auf **10.000+ Videos**.
-- Speicherbedarf per Re-Encoding nach AV1 oder H.265 senken; Codec, Encoder und Qualität konfigurierbar; **MP4 als Standard-Container**.
+- Speicherbedarf per **optionalem** Re-Encoding nach AV1 oder H.265 senken, nachdem das Video schon einsortiert ist; Auswahl per Regeln (Größe, Bitrate, Codec) oder manuell in der UI; Codec, Encoder und Qualität konfigurierbar; **MP4 als Standard-Container** (unkodierte Videos werden verlustfrei umgepackt, wo möglich).
 - Nach jedem Encoding ein vollständiger Dekodier-Durchlauf zur Fehlererkennung.
-- Regelbasierte Einsortierung anhand des Dateinamens.
+- Regelbasierte Einsortierung anhand des Dateinamens, unabhängig vom Encoding.
 - Metadaten, Hashes, Duplikate und Rejects samt Begründung in SQLite.
 - **Modulare Services**, jeder einzeln als Container lauffähig und auf mehrere Maschinen verteilbar.
 - **Eventgesteuert:** Jede Zustandsänderung ist ein Event; der gesamte Verlauf pro Video ist lückenlos nachvollziehbar.
@@ -83,11 +87,11 @@ Jeder Schritt ist ein eigener Service in einem eigenen Container. Die Services k
 
 | Service | Sprache | Aufgabe | Zustand | Läuft auf |
 |---|---|---|---|---|
-| **Analyzer** | Rust | Inbox (inkl. Unterordner) überwachen, Dateien übernehmen, `ffprobe`, SHA-256, Rejects; nach dem Matching Duplikat-Entscheidung und Verschieben der Datei | keiner | NAS (genau eine Instanz) |
+| **Analyzer** | Rust | Inbox (inkl. Unterordner) überwachen, Dateien übernehmen, `ffprobe`, SHA-256, Rejects; nach dem Matching Duplikat-Entscheidung und Verschieben der Datei; nach der Ablage Encode-Entscheidung (Regeln aus 6.8, manuelle Aufträge) | keiner | NAS (genau eine Instanz) |
 | **Hash-Service: Hash-Worker** | Python | vPDQ-Hashes berechnen; zustandslos und beliebig oft startbar | keiner | NAS; beim Erstbestand zusätzlich Mac |
 | **Hash-Service: Matcher** | Python | FAISS-Index halten, neue Hashes abfragen und aufnehmen, Match-Werte berechnen (gleiches Image wie der Worker, andere Rolle) | Index im Speicher plus Snapshot | NAS (genau eine Instanz) |
-| **Encoder** | Rust | Encoding nach Profil (ruft FFmpeg, SvtAv1EncApp oder xav als Prozess auf), Dekodier-Prüfung, Ergebnis-Probe | zustandslos (Arbeitsverzeichnis lokal) | Mac Mini (nativ); optional NAS |
-| **Sorter** | Rust | Künstler und Titel aus dem Dateinamen ableiten, ablegen, Kollisionen, Papierkorb | keiner | NAS |
+| **Encoder** | Rust | Optionales Encoding von Bibliotheksvideos nach Profil (ruft FFmpeg, SvtAv1EncApp oder xav als Prozess auf), Dekodier-Prüfung, Ergebnis-Probe | zustandslos (Arbeitsverzeichnis lokal) | Mac Mini (nativ); optional NAS |
+| **Sorter** | Rust | Künstler und Titel aus dem Dateinamen ableiten, verlustfrei nach MP4 umpacken (7.5), ablegen, Kollisionen, kodierte Fassung einsetzen (7.6), Papierkorb | keiner | NAS |
 | **Catalog** | Rust | Einziger Schreiber der SQLite-DB; baut aus Events den aktuellen Stand; speichert alle Events; REST-/WebSocket-API für die UI | `catalog.db` | NAS |
 | **Web-UI** | TypeScript (SPA) | Überwachung, Konfiguration, Duplikat-Workflow; wird vom Catalog ausgeliefert | keiner | NAS |
 | **NATS JetStream** | (fertiges Programm) | Event-Broker, Work-Queues, Config-Store | Streams auf Platte | NAS |
@@ -102,21 +106,21 @@ Alle Videodateien liegen auf dem NAS. Die Container binden dieselbe Freigabe unt
 ```
 /data
 ├── inbox/            manuelle Ablage (auch in Unterordnern), später Ziel des Download-Service
-├── work/<video-id>/  vom Analyzer übernommene Originale
-├── staging/<id>/     fertige Encodes, warten auf den Sorter
+├── work/<video-id>/  vom Analyzer übernommene Originale, bis der Sorter sie ablegt
+├── staging/<id>/     Remux vor der Ablage (7.5) und fertige Encodes, die der Sorter einsetzt (7.6)
 ├── library/          finale Ordnerstruktur (siehe 7.1)
-│   ├── abc/<Künstler>/<Titel>.mp4
+│   ├── abc/<Künstler>/<Titel>.mp4    (.mkv/.avi/…, wenn kein verlustfreier Remux möglich ist, 7.5)
 │   ├── def/ … jkl/ … mno/ pqrs/ tuv/ wxyz/
 │   ├── 0-9/<Künstler>/<Titel>.mp4
 │   └── _Unsortiert/<Originalname>.mp4
 ├── duplicates/<id>/  erkannte Duplikate, warten auf Entscheidung in der UI
 ├── rejected/<id>/    abgewiesene Dateien
-└── trash/<id>/       Originale nach erfolgreicher Verarbeitung und ersetzte Bestandsdateien;
+└── trash/<id>/       Originale nach Remux bzw. Re-Encoding und ersetzte Bestandsdateien;
                       endgültiges Löschen nur über die Web-UI
 ```
 
 - `inbox`, `work`, `staging`, `library`, `duplicates`, `rejected` und `trash` liegen auf **demselben Dateisystem**. Verschiebungen zwischen ihnen sind dadurch atomare `rename`-Operationen. Auf TrueNAS heißt das: **ein einziges ZFS-Dataset** für alle diese Ordner. Liegen sie in verschiedenen Datasets, wird aus jedem „Verschieben“ ein Kopieren und Löschen, was langsam und nicht atomar ist (siehe 11.1).
-- Der Encoder auf dem Mac liest das Original über SMB, kodiert auf die **lokale SSD** und kopiert das Ergebnis erst am Ende nach `staging/<id>/` (zuerst als `.part`, danach umbenennen). So bremst das Netzwerk das Encoding nicht, und abgebrochene Kopien bleiben unsichtbar.
+- Der Encoder auf dem Mac liest die Bibliotheksdatei über SMB, kodiert auf die **lokale SSD** und kopiert das Ergebnis erst am Ende nach `staging/<id>/` (zuerst als `.part`, danach umbenennen). So bremst das Netzwerk das Encoding nicht, und abgebrochene Kopien bleiben unsichtbar. Die Bibliotheksdatei selbst ändert nur der Sorter (7.6).
 
 ### 3.3 Zugriff des Mac Mini per SMB
 
@@ -216,17 +220,22 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.file.available` | Event | Analyzer (Inbox-Watcher), Download | Analyzer |
 | `vp.video.ingested` | Event | Analyzer | Catalog |
 | `vp.video.probed` | Event | Analyzer | Catalog |
-| `vp.video.rejected` | Event | Analyzer, Hash-Worker (`HASH_FAILED`), Encoder, Sorter (`SORT_NO_RULE`) | Catalog |
+| `vp.video.rejected` | Event | Analyzer, Hash-Worker (`HASH_FAILED`), Sorter (`SORT_NO_RULE`); Encoder nur noch für Altbestände vor v0.7 (6.6) | Catalog |
 | `vp.hash.requested` | Command (Work-Queue) | Analyzer | Hash-Worker |
 | `vp.video.hashed` | Event | Hash-Worker | Matcher, Catalog |
 | `vp.match.completed` | Event | Matcher | Analyzer, Catalog |
 | `vp.video.unique` | Event | Analyzer | Catalog |
 | `vp.video.duplicate_detected` | Event | Analyzer | Catalog, UI |
-| `vp.encode.requested.<profil>` | Command (Work-Queue) | Analyzer, Catalog | Encoder |
-| `vp.encode.started` / `.progress` / `.completed` / `.failed` | Event | Encoder | Catalog, UI |
-| `vp.verify.completed` / `.failed` | Event | Encoder | Catalog, Sorter |
-| `vp.sort.completed` / `.unorganized` / `.failed` | Event | Sorter | Catalog; Matcher (ersetzte Videos aus dem Index entfernen) |
+| `vp.sort.requested` | Command (v0.7) | Analyzer | Sorter, Catalog (`SORT_QUEUED`) |
+| `vp.sort.completed` / `.unorganized` / `.failed` | Event | Sorter | Catalog; Analyzer (Encode-Entscheidung, 6.8); Matcher (ersetzte Videos aus dem Index entfernen) |
 | `vp.library.moved` | Event | Sorter | Catalog (`videos.stored_path` und `sort_info` nachziehen) |
+| `vp.encode.select` | Command (v0.7) | UI → Catalog | Analyzer (manuell kodieren, ausschließen, wieder zulassen; 6.8) |
+| `vp.encode.scheduled` | Event (v0.7) | Analyzer | Catalog (`encode_status` `QUEUED`), UI |
+| `vp.encode.requested.<profil>` | Command (Work-Queue) | Analyzer | Encoder |
+| `vp.encode.started` / `.progress` / `.completed` / `.failed` | Event | Encoder | Catalog, UI; `.failed` zusätzlich Analyzer (Wiederholungen zählen) |
+| `vp.encode.skipped` | Event (v0.7) | Encoder | Catalog, UI |
+| `vp.verify.completed` / `.failed` | Event | Encoder | Catalog, Sorter |
+| `vp.library.reencoded` | Event (v0.7) | Sorter | Catalog, UI |
 | `vp.sort.suggested` | Event | Sorter | Catalog, UI |
 | `vp.artist.added` / `.renamed` / `.merged` | Event | Sorter, Catalog | Sorter, Catalog |
 | `vp.artist.removed` / `.alias_added` / `.alias_removed` | Event | Catalog | Catalog, Sorter |
@@ -242,14 +251,15 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.config.changed` | Event | Catalog | alle |
 | `vp.service.heartbeat` | Event (nicht persistent) | alle | Catalog, UI |
 
-- **`vp.job.retry` mit `orphaned: true` (#269):** Das optionale Flag (Standard `false`, nur bei `stage: encode`) bedeutet, dass der Absender (Catalog-API oder Watchdog) geprüft hat, dass kein Encoder an dem Job arbeitet. Der Analyzer darf das Video dann auch in `ENCODING` neu einreihen; der Catalog setzt es dabei auf `ENCODE_QUEUED`. Ohne das Flag bleibt es beim bisherigen Verhalten (Encoder bricht lokalen Job ab, NATS stellt erneut zu). Der Watchdog des Catalog sendet dieses Command selbst mit `requested_by: watchdog`; der Catalog ist damit weiterhin kein Producer von `video.rejected`. Das Schema steht seit #268.
-- `*.progress` und `heartbeat` laufen über einfaches NATS ohne Persistenz, damit das Event-Log nicht überläuft. Die Work-Queues liegen in eigenen Streams (`VP_HASH` für `vp.hash.requested`, `VP_ENCODE` für `vp.encode.requested.>`), alle anderen Subjects im JetStream-Stream `VP_EVENTS`. Der Catalog liest `VP_HASH`/`VP_ENCODE` nicht (ein weiterer Consumer würde Jobs verbrauchen); Aufträge kennt er nur über die Folge-Events. `ENCODE_QUEUED` leitet er daher aus den Auslösern in `VP_EVENTS` ab: `vp.video.unique`, `vp.duplicate.resolve` (`replace`/`not_duplicate`) und `vp.job.retry` mit `stage: encode` aus `REJECTED`.
+- **`vp.job.retry` mit `orphaned: true` (#269):** Das optionale Flag (Standard `false`, nur bei `stage: encode`) bedeutet, dass der Absender (Catalog-API oder Watchdog) geprüft hat, dass kein Encoder an dem Job arbeitet. Der Analyzer darf das Video dann auch mit `encode_status` `ENCODING` neu einreihen; der Catalog setzt es dabei auf `QUEUED` (bis v0.6: Status `ENCODE_QUEUED`). Ohne das Flag bleibt es beim bisherigen Verhalten (Encoder bricht lokalen Job ab, NATS stellt erneut zu). Der Watchdog des Catalog sendet dieses Command selbst mit `requested_by: watchdog`; der Catalog ist damit weiterhin kein Producer von `video.rejected`. Das Schema steht seit #268.
+- `*.progress` und `heartbeat` laufen über einfaches NATS ohne Persistenz, damit das Event-Log nicht überläuft. Die Work-Queues liegen in eigenen Streams (`VP_HASH` für `vp.hash.requested`, `VP_ENCODE` für `vp.encode.requested.>`), alle anderen Subjects im JetStream-Stream `VP_EVENTS`. Der Catalog liest `VP_HASH`/`VP_ENCODE` nicht (ein weiterer Consumer würde Jobs verbrauchen); Aufträge kennt er nur über die Folge-Events. Ab v0.7 meldet der Analyzer jede Encode-Entscheidung zusätzlich als `vp.encode.scheduled` in `VP_EVENTS`; daraus setzt der Catalog `encode_status` `QUEUED` (10). `vp.sort.requested` liegt in `VP_EVENTS`, damit der Catalog `SORT_QUEUED` sieht; der Sorter liest es über einen dauerhaften Consumer. Bis v0.6 leitete der Catalog `ENCODE_QUEUED` aus `vp.video.unique`, `vp.duplicate.resolve` (`replace`/`not_duplicate`) und `vp.job.retry` (`stage: encode`) ab; diese Regel bleibt für den Rebuild alter Event-Folgen erhalten.
 - **Schemas:** Je Subject ein Payload-Schema unter `schemas/events/` bzw. `schemas/commands/`, Zuordnung und Streams in `schemas/catalog.json`, Übersicht in `schemas/README.md`. `type` im Umschlag ist das Subject ohne `vp.` und ohne Profil-Suffix (`encode.requested`).
 - **Video-ID:** eine ULID, die der Analyzer beim Ingest vergibt – auch für Dateien, die schon vor dem Ingest abgewiesen werden. Sie ist `correlation_id` aller Events des Videos und Ordnername in `work/`, `staging/`, `duplicates/`, `rejected/` und `trash/`. Die INTEGER-ID der DB (8.2) erscheint nicht in Events; die Zuordnung läuft über `videos.correlation_id`.
 - **Inhalte, die sich aus dem Ablauf ergeben:**
   - `vp.video.ingested` enthält den SHA-256 des Originals; `vp.hash.requested` enthält logischen Pfad und SHA-256, der Hash-Worker reicht ihn in `vp.video.hashed` an den Matcher weiter.
   - `vp.match.completed` enthält alle Kandidaten mit `match_type` (`exact` über SHA-256, `perceptual`, `partial`), beiden Prozentwerten (`query_match_pct`, `target_match_pct`) und den verwendeten Schwellwerten (5.5). Paare aus der Ausnahmeliste filtert der Matcher selbst heraus; leere Kandidatenliste = kein Duplikat.
-  - `vp.encode.requested.<profil>` enthält optional `replaces_video_id` (Ersetzen-Ablauf 5.8); Encoder und Sorter reichen das Feld über `vp.verify.completed` bis zur Ablage durch, `vp.sort.completed` meldet es als `replaced_video_id`.
+  - `vp.sort.requested` enthält logischen Pfad in `work/<id>/`, Originalname, `inbox_relpath`, die Quell-Probe und optional `replaces_video_id` (Ersetzen-Ablauf 5.8); `vp.sort.completed` meldet es als `replaced_video_id` (bis v0.6 lief das Feld über `vp.encode.requested` und `vp.verify.completed`).
+  - `vp.encode.requested.<profil>` (ab v0.7) enthält den aktuellen Bibliothekspfad und `source_sha256` der Bibliotheksdatei; der Encoder reicht `source_sha256` über `vp.verify.completed` durch, der Sorter prüft damit vor dem Einsetzen, dass die Bibliotheksdatei unverändert ist (7.6).
   - Nachsortieren (7.3): `vp.sort.suggested` je passendem Video in `_Unsortiert`; bestätigt wird mit `vp.sort.assign`.
   - Vorlauf (7.2): `vp.artist.prerun` → `vp.artist.prerun_completed` (Kandidatenliste mit Häufigkeit, Beispielen und Prognose für `_Unsortiert`) → `vp.artist.import` (bestätigte Liste) → `vp.artist.added` mit `source: import`.
   - Service-Steuerung (UI-Bereich „Services“): `vp.service.pause` / `vp.service.resume` für einen Service oder eine einzelne Instanz (nicht für den Catalog, #254).
@@ -262,7 +272,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 - Jedes Encoder-Profil hat ein eigenes Work-Queue-Subject, z. B. `vp.encode.requested.av1-svt-essential` oder `vp.encode.requested.hevc-videotoolbox`.
 - Jede Encoder-Instanz meldet beim Start ihre Fähigkeiten per Heartbeat: Plattform, verfügbare Encoder, Hardware-Beschleunigung, Anzahl paralleler Jobs. Sie abonniert nur die Profile, die sie beherrscht.
 - Laufen mehrere Instanzen (Mac und NAS), verteilt JetStream die Jobs automatisch. Ein Job, der nicht bestätigt wird (Absturz), wird nach Timeout neu zugestellt. Lange Encodes senden dafür regelmäßig ein „in progress“-Signal.
-- In der UI ist das Standardprofil wählbar, optional mit Regeln wie „über 2160p → Profil X“.
+- In der UI ist das Standardprofil wählbar, optional mit Regeln wie „über 2160p → Profil X“. **Ob** ein Video überhaupt kodiert wird, entscheiden die Encode-Regeln bzw. die manuelle Auswahl (6.8).
 
 ### 4.5 Konfiguration
 
@@ -360,8 +370,8 @@ Die Startwerte sind Ausgangspunkte; die echten Werte werden mit einem Testset ka
 
 ### 5.6 Ergebnis
 
-- **Kein Duplikat:** `vp.video.unique` und `vp.encode.requested.<profil>`.
-- **Duplikat oder Ausschnitt:** Datei nach `duplicates/<id>/` verschieben und `vp.video.duplicate_detected` mit Verweis auf das Bestandsvideo, den Match-Typen (`exact`, `perceptual`, `partial`), den Prozentwerten und dem Qualitätsvergleich (5.7) senden. **Es wird nichts gelöscht und nichts kodiert**, bis in der UI entschieden ist.
+- **Kein Duplikat:** `vp.video.unique` und `vp.sort.requested`; der Sorter legt das Video direkt in der Bibliothek ab (7.2). Ob es später kodiert wird, entscheidet sich erst nach der Ablage (6.8).
+- **Duplikat oder Ausschnitt:** Datei nach `duplicates/<id>/` verschieben und `vp.video.duplicate_detected` mit Verweis auf das Bestandsvideo, den Match-Typen (`exact`, `perceptual`, `partial`), den Prozentwerten und dem Qualitätsvergleich (5.7) senden. **Es wird nichts gelöscht, einsortiert oder kodiert**, bis in der UI entschieden ist.
 
 ### 5.7 Qualitätsvergleich bei Duplikaten
 
@@ -375,15 +385,15 @@ Die Standardgewichte 16/8/4/2/1 ergeben die folgende Rangfolge strikt, weil jede
 4. höhere effektive Qualität, geschätzt über die Bitrate pro Pixel und Frame, gewichtet nach Codec-Effizienz (2),
 5. mehr Audio-Kanäle bzw. höhere Audio-Bitrate (1).
 
-Wichtig: Das Bestandsvideo ist bereits neu kodiert. Verglichen wird darum mit den **Quell-Metadaten des Bestandsvideos** aus der DB (`src_*`-Felder, darunter `src_audio_channels`, `src_audio_bitrate` und `src_video_bitrate`, siehe 8.2), nicht mit der kodierten Datei. Die effektive Qualität (Punkt 4) rechnet mit der Video-Bitrate, wenn sie für beide Videos bekannt ist, sonst mit der Gesamtbitrate. Das Audio-Kriterium (Punkt 5) ist nur dann 0 (unbekannt), wenn die Audiowerte eines der beiden Videos fehlen. Umsetzung: #234 (Catalog) und #235 (Analyzer).
+Wichtig: Das Bestandsvideo kann bereits neu kodiert sein (6.8). Verglichen wird darum immer mit den **Quell-Metadaten des Bestandsvideos** aus der DB (`src_*`-Felder, darunter `src_audio_channels`, `src_audio_bitrate` und `src_video_bitrate`, siehe 8.2), nicht mit der kodierten Datei. Die effektive Qualität (Punkt 4) rechnet mit der Video-Bitrate, wenn sie für beide Videos bekannt ist, sonst mit der Gesamtbitrate. Das Audio-Kriterium (Punkt 5) ist nur dann 0 (unbekannt), wenn die Audiowerte eines der beiden Videos fehlen. Umsetzung: #234 (Catalog) und #235 (Analyzer).
 
 ### 5.8 Duplikat-Workflow in der UI
 
 | Aktion | Wirkung |
 |---|---|
-| **Neue Datei übernehmen** | Die neue Datei durchläuft Encoding, Verifikation und Sortierung. Erst wenn sie erfolgreich abgelegt ist, wird die alte Datei nach `trash/` verschoben und kann dort endgültig gelöscht werden. Der alte DB-Eintrag wird als `REPLACED` markiert und verweist auf den neuen. Alte Hashes werden aus dem Index entfernt. |
+| **Neue Datei übernehmen** | Die neue Datei wird einsortiert (`vp.sort.requested` mit `replaces_video_id`); danach gelten für sie die Encode-Regeln wie für jedes neue Video. Erst wenn sie erfolgreich abgelegt ist, wird die alte Datei nach `trash/` verschoben und kann dort endgültig gelöscht werden. Der alte DB-Eintrag wird als `REPLACED` markiert und verweist auf den neuen. Alte Hashes werden aus dem Index entfernt. |
 | **Neue Datei verwerfen** | Die Datei in `duplicates/` wird nach `trash/` verschoben; der Eintrag bleibt als `DISCARDED` erhalten. |
-| **Kein Duplikat** | Fehlalarm: Die Datei läuft normal weiter. Das Paar kommt auf eine Ausnahmeliste und wird nicht erneut gemeldet. |
+| **Kein Duplikat** | Fehlalarm: Die Datei läuft normal weiter (Sortierung, danach Encode-Regeln). Das Paar kommt auf eine Ausnahmeliste und wird nicht erneut gemeldet. |
 | **Später entscheiden** | Keine Änderung. |
 
 Jede Aktion ist ein Command `vp.duplicate.resolve` mit Benutzer und Zeitstempel und erscheint im Event-Log. Kann der Analyzer „Neue Datei übernehmen“ bzw. „Kein Duplikat“ nicht ausführen, meldet er `vp.video.rejected` (siehe 10). Die Pipeline löscht nie selbst Dateien; sie verschiebt höchstens nach `trash/` (siehe 7.4).
@@ -392,12 +402,14 @@ Jede Aktion ist ein Command `vp.duplicate.resolve` mit Benutzer und Zeitstempel 
 
 ### 6.1 Ablauf eines Jobs
 
+Ab v0.7 kodiert der Encoder nur Videos, die **bereits in der Bibliothek liegen** und nach 6.8 ausgewählt wurden. Bis zum Abschluss bleibt die Bibliotheksdatei unverändert und abspielbar.
+
 1. Job aus der Work-Queue holen, `vp.encode.started` senden.
-2. Original von `/data/work/<id>/` lesen und in das lokale Arbeitsverzeichnis kodieren; Fortschritt als `vp.encode.progress`.
+2. Bibliotheksdatei (Pfad aus `vp.encode.requested`, bei Abweichung aktueller `stored_path` per `vp.catalog.video.get`) lesen und in das lokale Arbeitsverzeichnis kodieren; Fortschritt als `vp.encode.progress`.
 3. **Dekodier-Durchlauf** über das Ergebnis (6.6).
-4. Ergebnis per `ffprobe` prüfen und Metadaten erfassen.
+4. Ergebnis per `ffprobe` prüfen und Metadaten erfassen. Ist es nicht kleiner als die Bibliotheksdatei (bzw. um weniger als `min_saving_percent`, 6.8), wird es verworfen: `vp.encode.skipped` (`NOT_SMALLER`), die Bibliotheksdatei bleibt.
 5. Ergebnis als `.part` nach `/data/staging/<id>/` kopieren und umbenennen.
-6. `vp.verify.completed` mit allen Metadaten des Ergebnisses senden, oder `failed` mit Grund.
+6. `vp.verify.completed` mit allen Metadaten des Ergebnisses und `source_sha256` senden, oder `failed` mit Grund. Das Einsetzen in die Bibliothek übernimmt der Sorter (7.6).
 
 **Lebenszeichen (#274):** Von `vp.encode.started` bis zum Ende des Jobs sendet der Encoder mindestens
 alle 30 s ein `vp.encode.progress` – auch während Dekodier-Durchlauf, Verifikation und Staging-Kopie
@@ -407,9 +419,10 @@ gesunden Job nie für verwaist. Ein Abbruch (Cancel) unterbricht auch Verifikati
 
 **Kein Hängenbleiben in `ENCODING` (#267):** Endet die *letzte* JetStream-Zustellung eines Jobs
 (`max_deliver`) ohne Ergebnis – Infrastrukturfehler, Shutdown-Abbruch oder nicht erreichbarer
-Speicher –, sendet der Encoder `vp.encode.failed` (`will_retry: false`) und `vp.video.rejected`
-(`ENCODE_FAILED`) und bestätigt die Nachricht, statt sie still zu verwerfen. Das Original bleibt in
-`work/`; der REJECTED-Retry-Pfad kann es neu einreihen. Für Abstürze während der letzten Zustellung
+Speicher –, sendet der Encoder `vp.encode.failed` (`will_retry: false`) und bestätigt die Nachricht, statt sie
+still zu verwerfen (bis v0.6 zusätzlich `vp.video.rejected` mit `ENCODE_FAILED`). Die
+Bibliotheksdatei bleibt unverändert, das Video bleibt `STORED`/`UNORGANIZED` mit `encode_status`
+`FAILED` (10) und kann per `vp.job.retry` (`stage: encode`) neu eingereiht werden. Für Abstürze während der letzten Zustellung
 legt der Encoder je laufendem Job eine lokale Lease-Datei unter `<VP_WORKDIR>/.leases/<video_id>.json`
 an. Beim Start (vor den Consumern) räumt er die Leases der eigenen Instanz auf: lokales
 Arbeitsverzeichnis entfernen und nur dann die Abschlussereignisse senden, wenn keine Zustellung mehr
@@ -544,12 +557,14 @@ Pflichtschritt nach jedem Encoding:
 
 1. **Vollständiger Dekodier-Durchlauf:** `ffmpeg -v error -xerror -i out.mp4 -map 0 -f null -`. Jede Fehlermeldung und jeder Exit-Code ungleich 0 führen zu `VERIFY_FAILED`.
 2. **Strukturprüfung per `ffprobe`:** Zielcodec korrekt, Videostream vorhanden, Dauer weicht ≤ 1 s vom Original ab, Anzahl der Audiospuren wie erwartet.
-3. **Größenprüfung:** Ist das Ergebnis größer als das Original und `keep_original_if_larger` gesetzt, wird das Original nur nach MP4 umgepackt.
+3. **Größenprüfung:** Ist das Ergebnis nicht kleiner als die Bibliotheksdatei und `keep_original_if_larger` gesetzt, bleibt die Bibliotheksdatei unverändert (`vp.encode.skipped`, `NOT_SMALLER`). Das Umpacken nach MP4 ist ab v0.7 Sache des Sorters vor der Ablage (7.5).
 4. **Optional:** Stichproben-Qualitätsmessung (z. B. VMAF an einigen Ausschnitten) zur Kontrolle der Profile.
 
-Fehlschläge werden bis zu N-mal wiederholt (einstellbar), danach `vp.video.rejected` mit `ENCODE_FAILED` bzw. `VERIFY_FAILED`. Das Original bleibt dabei immer erhalten.
+Fehlschläge werden bis zu N-mal wiederholt (einstellbar), danach endgültig `vp.encode.failed` bzw. `vp.verify.failed` (`will_retry: false`, Grund `ENCODE_FAILED`/`VERIFY_FAILED` in `detail`). Ab v0.7 ist das **kein Reject** mehr: Das Video liegt bereits in der Bibliothek, die Datei bleibt unverändert, nur `encode_status` wird `FAILED` (10). Die UI zeigt fehlgeschlagene Encodes in der Videoliste (Filter) mit „Erneut versuchen“.
 
 ### 6.7 Durchsatz und Dauer des Erstbestands
+
+Ab v0.7 kodiert der Erstbestand nur, was die Encode-Regeln auswählen (6.8); die Bibliothek ist schon nach Hashing und Sortierung vollständig nutzbar, das Encoding läuft danach im Hintergrund und kann jederzeit pausiert werden. Die folgende Rechnung ist die Obergrenze, wenn alles kodiert wird.
 
 10.000 Videos × Ø 15 Minuten = **2.500 Stunden Videomaterial**. Die Gesamtdauer hängt allein davon ab, wie viel schneller als Echtzeit der Mac insgesamt kodiert (alle parallelen Jobs zusammen):
 
@@ -561,6 +576,37 @@ Fehlschläge werden bis zu N-mal wiederholt (einstellbar), danach `vp.video.reje
 | 8× Echtzeit | ≈ 13 Tage |
 
 Die echte Geschwindigkeit des M6 mit SVT-AV1-Essential ist noch nicht gemessen; der Benchmark in M4 legt sie fest. Die Tabelle zeigt, worauf es ankommt: Die Wahl zwischen `--speed slow` und `--speed medium` bzw. `fast` kann den Erstbestand um Wochen verkürzen, bei etwas größeren Dateien. Darum misst M4 für jede Stufe **Geschwindigkeit und Dateigröße** an 10–20 typischen Videos, und die Entscheidung fällt auf Basis dieser Zahlen. Denkbar ist auch, den Erstbestand mit einer schnelleren Stufe zu kodieren und für neue Videos die langsamere zu verwenden.
+
+### 6.8 Auswahl: welche Videos kodiert werden (ab v0.7)
+
+Encoding ist optional und läuft erst, wenn ein Video in der Bibliothek liegt. Bei kleinen Dateien spart es wenig Platz, kostet aber viel Rechenzeit; darum wird gezielt ausgewählt.
+
+**Automatisch per Regeln (Analyzer):** Nach `vp.sort.completed` bzw. `vp.sort.unorganized` prüft der Analyzer die Encode-Regeln gegen die Quell-Probe des Videos. Sind **alle** Regeln erfüllt, wählt er das Profil wie bisher (4.4), sendet `vp.encode.scheduled` (`reason: rule`) und `vp.encode.requested.<profil>`. Sonst bleibt das Video unkodiert (`encode_status` `NONE`). Spätere Verschiebungen (`vp.library.moved`, Nachsortieren) lösen keine neue Prüfung aus. Die Entscheidung hält der Analyzer im Marker `work/<id>/ingest.json` fest (das Verzeichnis bleibt mit dem Marker bestehen), damit eine erneute Zustellung von `sort.completed` keinen zweiten Job erzeugt.
+
+```yaml
+analyzer:
+  encode_policy:
+    mode: rules              # off = nur manuell; rules = Regeln plus manuell
+    min_size_mb: 1024        # kleinere Dateien nicht automatisch kodieren
+    min_bits_per_pixel: 0.05 # Videobitrate / (Breite × Höhe × fps); darunter gilt die Datei als schon effizient
+    skip_codecs: [av1]       # Codecs, die nie automatisch kodiert werden (z. B. auch hevc)
+encoder:
+  min_saving_percent: 10     # kodierte Fassung nur einsetzen, wenn sie mindestens so viel kleiner ist (6.1)
+```
+
+Alle Zahlen sind Startwerte; die Messung in #167 (Dateigröße je Profil) legt sie fest. `encode_policy` ersetzt die Encoder-Option `skip_if_already_efficient` (6.4), die mit der Umstellung entfällt.
+
+**Manuell (UI):** In der Videoliste lassen sich einzelne oder per Filter ausgewählte Videos (z. B. „größer als 500 MB, Codec H.264“) kodieren oder ausschließen. Die UI ruft dafür die Catalog-API auf; der Catalog sendet **je Video** ein Command `vp.encode.select` an den Analyzer:
+
+| `action` | Wirkung |
+|---|---|
+| `queue` | Kodieren, unabhängig von den Regeln und einem Ausschluss; optional mit `profile`. Bereits kodierte Videos nur nach Bestätigung in der UI (erneutes verlustbehaftetes Kodieren). |
+| `exclude` | Nie automatisch kodieren; ein noch nicht gestarteter Job wird abgebrochen (`vp.job.cancel`). |
+| `include` | Ausschluss aufheben; die Regeln werden sofort neu geprüft. |
+
+- **Regeln auf den Bestand anwenden:** Geänderte Regeln gelten nur für neu abgelegte Videos. Für den Bestand zeigt die UI eine Vorschau (Anzahl, Gesamtgröße der Treffer unter `encode_status` `NONE`) und reiht die Treffer auf Bestätigung als `queue` ein.
+- **Was mit dem Ergebnis passiert:** Der Sorter setzt die kodierte Fassung an Ort und Stelle ein (7.6); die vorherige Bibliotheksdatei kommt in den Papierkorb.
+- **Status:** `encode_status` je Video (`NONE`, `QUEUED`, `ENCODING`, `DONE`, `SKIPPED`, `FAILED`, `EXCLUDED`) läuft neben dem Video-Status (10).
 
 ## 7. Sorter-Service
 
@@ -610,9 +656,9 @@ Die Ordner für Gruppen und Künstler legt der Sorter bei Bedarf an; die Künstl
 3. **Künstlerlisten-Regel:** Kein Trennzeichen → der Name wird mit allen bekannten Künstlern (inklusive Aliassen) verglichen, ohne Unterscheidung von Groß- und Kleinschreibung und Akzenten. Gesucht wird der **längste** Künstlername, mit dem der Dateiname an einer Wortgrenze beginnt. Der Rest ist der Titel; Satzzeichen und Leerraum zwischen Künstler und Titel (`, ; : . - – —`) werden abgeschnitten („Lena Muster, Sommerlied“ → Titel „Sommerlied“). So gewinnt „Lena Muster Band“ gegen „Lena Muster“, wenn beide bekannt sind. Der längste Treffer entscheidet allein: Bleibt nach ihm kein Titel übrig (Name ist nur „Lena Muster“), wird nicht auf einen kürzeren Künstler („Lena“ mit Titel „Muster“) ausgewichen, sondern Schritt 4 greift.
    - **Elternordner-Hinweis** (optional, `inbox_parent_folder_as_artist_hint`, Standard: aus): Greifen Schritt 2 und 3 nicht und lag die Datei in der Inbox in einem Unterordner, dessen Name ein bekannter Künstler oder Alias ist (gleicher Vergleich wie in Schritt 3, Unterstriche als Leerzeichen), wird dieser Künstler verwendet; der ganze normalisierte Dateiname wird zum Titel. Unbekannte Ordnernamen werden ignoriert. Angewandte Regel: `parent_folder`.
 4. **Kein Treffer** (unbekannter Künstler ohne Trennzeichen, oder nur ein Titel): `_Unsortiert/<Originalname>.mp4`, Status `UNORGANIZED`.
-5. **Zielpfad bilden:** `<Gruppe>/<Künstler>/<Titel>.mp4`. Zeichen, die in Datei- oder Ordnernamen unzulässig sind (`/ \ : * ? " < > |`), werden ersetzt; Namen werden auf eine sichere Länge gekürzt: höchstens **200 Bytes (UTF-8) je Pfadbestandteil**, bei Dateien inklusive Endung, gekürzt an einer Zeichengrenze; die Reserve zu 255 Bytes deckt Kollisions-Suffix und `.part` ab. Für den Mac und SMB werden außerdem führende und abschließende Punkte und Leerzeichen entfernt, Steuerzeichen ersetzt und reservierte Windows-Gerätenamen (`CON`, `NUL`, `COM1` …) mit `_` präfixiert. Bleibt nichts übrig, wird `_` verwendet.
+5. **Zielpfad bilden:** `<Gruppe>/<Künstler>/<Titel>.mp4` (bzw. mit der Originalendung, wenn kein verlustfreier Remux möglich ist, 7.5). Zeichen, die in Datei- oder Ordnernamen unzulässig sind (`/ \ : * ? " < > |`), werden ersetzt; Namen werden auf eine sichere Länge gekürzt: höchstens **200 Bytes (UTF-8) je Pfadbestandteil**, bei Dateien inklusive Endung, gekürzt an einer Zeichengrenze; die Reserve zu 255 Bytes deckt Kollisions-Suffix und `.part` ab. Für den Mac und SMB werden außerdem führende und abschließende Punkte und Leerzeichen entfernt, Steuerzeichen ersetzt und reservierte Windows-Gerätenamen (`CON`, `NUL`, `COM1` …) mit `_` präfixiert. Bleibt nichts übrig, wird `_` verwendet.
 6. **Kollision** am Ziel: Suffix ` (2)`, ` (3)` …; nie überschreiben.
-7. Ablage per `rename` von `staging/<id>/out.mp4`, danach `vp.sort.completed` mit Künstler, Titel, angewandter Regel und finalem Pfad.
+7. Ablage (ab v0.7, ausgelöst durch `vp.sort.requested`): verlustfreier Remux nach MP4 in `staging/<id>/` (7.5) und `rename` in die Bibliothek, das Original aus `work/<id>/` kommt in den Papierkorb; ist kein Remux möglich, `rename` des Originals direkt aus `work/<id>/`. Danach `vp.sort.completed` mit Künstler, Titel, angewandter Regel und finalem Pfad. (Bis v0.6 löste `vp.verify.completed` die Ablage der kodierten Datei aus `staging/<id>/` aus.)
 
 **Reihenfolge beim Erstbestand:** Da die Künstlerliste leer startet, kann ein Video der Form „Künstler Titel“ in `_Unsortiert` landen, obwohl derselbe Künstler wenig später über ein Video mit Trennzeichen bekannt wird. Das fängt das Nachsortieren (7.3) auf. Zusätzlich gibt es einen **Vorlauf**: Vor dem Erstbestand liest der Sorter alle Dateinamen in der Inbox, sammelt die Künstler aus Namen mit Trennzeichen und zeigt die Liste in der UI zur Prüfung. Erst danach startet die Verarbeitung. So landen von Anfang an weniger Videos in `_Unsortiert`.
 
@@ -621,7 +667,7 @@ Die Ordner für Gruppen und Künstler legt der Sorter bei Bedarf an; die Künstl
 - Die Künstlerliste lebt in der DB (Tabelle `artists` mit Aliassen) und füllt sich automatisch aus Schritt 2. Sie kann in der UI gepflegt werden: anlegen, umbenennen, Aliasse zuordnen, Künstler zusammenführen.
 - Sie startet leer und wird vor dem Erstbestand über den Vorlauf (7.2) befüllt.
 - **Nachsortieren:** Kommt ein neuer Künstler dazu (`vp.artist.added`), prüft der Sorter alle Videos in `_Unsortiert` erneut. Passende Videos werden **nicht automatisch verschoben**, sondern in der UI als Vorschlag angezeigt („3 Videos passen zu Lena Muster“) und mit einem Klick bestätigt.
-- Option `unorganized_fallback` (Standard `true`): Bei `false` landen Videos ohne erkannten Künstler nicht in `_Unsortiert`, sondern der Sorter weist sie mit `vp.video.rejected` (`SORT_NO_RULE`, 5.2) ab. Der Standard bleibt `_Unsortiert`. Bei `false` verschiebt der Sorter die kodierte Datei per atomarem `rename` von `staging/<id>/` nach `rejected/<id>/` und sendet nur `vp.video.rejected` (`service: sorter`), weder `vp.sort.unorganized` noch `vp.trash.added`: Das Original bleibt in `work/<id>/` (wie bei Encoder-Rejects, 6.6), eine zu ersetzende Bibliotheksdatei bleibt unberührt, nichts geht in den Papierkorb. Die Entscheidung wird im Sort-Marker festgehalten und ändert sich bei einem späteren Wechsel der Option nicht mehr. Der Reject erscheint in der Reject-Liste; **Wiederholen (#212):** `vp.job.retry` mit `stage: sort` beantwortet der Sorter: Er verschiebt die Datei per `rename` zurück nach `staging/<id>/`, archiviert den Marker als `staging/<id>/sort.<command_id>.rejected.json` und legt das Video mit der Command-ID als Idempotenzschlüssel neu ab (aktuelle Konfiguration und Künstlerliste); der Sort-Marker hält dafür die `verify.completed`-Payload fest. Das Ergebnis ist `sort.completed`, `sort.unorganized` oder erneut `vp.video.rejected`; der Catalog setzt dabei die offenen Rejects auf `RETRIED`. „In den Papierkorb“ verschiebt die Datei aus `rejected/<id>/` (Art `reject`) **und** das Original aus `work/<id>/` als eigenen Eintrag (Art `original`); beide sind einzeln wiederherstellbar.
+- Option `unorganized_fallback` (Standard `true`): Bei `false` landen Videos ohne erkannten Künstler nicht in `_Unsortiert`, sondern der Sorter weist sie mit `vp.video.rejected` (`SORT_NO_RULE`, 5.2) ab. Der Standard bleibt `_Unsortiert`. Bei `false` verschiebt der Sorter das Original per atomarem `rename` von `work/<id>/` nach `rejected/<id>/` (ohne vorherigen Remux) und sendet nur `vp.video.rejected` (`service: sorter`), weder `vp.sort.unorganized` noch `vp.trash.added`; eine zu ersetzende Bibliotheksdatei bleibt unberührt, nichts geht in den Papierkorb. Die Entscheidung wird im Sort-Marker festgehalten und ändert sich bei einem späteren Wechsel der Option nicht mehr. Der Reject erscheint in der Reject-Liste; **Wiederholen (#212):** `vp.job.retry` mit `stage: sort` beantwortet der Sorter: Er verschiebt die Datei per `rename` zurück nach `work/<id>/`, archiviert den Marker als `sort.<command_id>.rejected.json` und legt das Video mit der Command-ID als Idempotenzschlüssel neu ab (aktuelle Konfiguration und Künstlerliste); der Sort-Marker hält dafür die `vp.sort.requested`-Payload fest. Das Ergebnis ist `sort.completed`, `sort.unorganized` oder erneut `vp.video.rejected`; der Catalog setzt dabei die offenen Rejects auf `RETRIED`. „In den Papierkorb“ verschiebt die Datei aus `rejected/<id>/` (Art `reject`). Bis v0.6 lag in `rejected/<id>/` die kodierte Datei und das Original zusätzlich in `work/<id>/` (eigener Papierkorb-Eintrag, Art `original`); solche Altfälle behandelt der Sorter weiter so.
 - In der UI kann jedes Video in `_Unsortiert` manuell einem Künstler zugeordnet und der Titel korrigiert werden. Ist der Künstler neu, wird er dabei angelegt.
 - Umbenennungen und Zusammenführungen von Künstlern verschieben die betroffenen Ordner; jede Verschiebung einer Datei meldet der Sorter als `vp.library.moved` (`video_id`, `from`, `to`, `reason`, optional `artist`/`title`); der Catalog zieht damit `stored_path` und `sort_info` nach. `moves` in `vp.artist.renamed`/`vp.artist.merged` bleibt leer, wenn der Catalog das Event veröffentlicht.
 
@@ -643,11 +689,32 @@ sorter:
 
 ### 7.4 Originale und Papierkorb
 
-- Nach `vp.sort.completed` verschiebt der Sorter das Original aus `work/<id>/` nach `trash/<id>/` und meldet `vp.trash.added`.
+- Wurde das Video vor der Ablage umgepackt (7.5), verschiebt der Sorter nach `vp.sort.completed` das Original aus `work/<id>/` nach `trash/<id>/` und meldet `vp.trash.added` (Art `original`). Ohne Remux **ist** das Original die Bibliotheksdatei; dann kommt nichts in den Papierkorb.
+- Nach dem Einsetzen einer kodierten Fassung (7.6) kommt die vorherige Bibliotheksdatei in den Papierkorb (Art `original`).
 - Ebenfalls in den Papierkorb kommen: ersetzte Bestandsdateien und verworfene Duplikate (5.8) sowie Rejects, die in der UI zum Löschen markiert werden.
 - **Endgültig gelöscht wird nur über die Web-UI** (Command `vp.trash.purge` für einzelne Einträge oder alle). Wiederherstellen ist möglich, solange die Datei im Papierkorb liegt.
 - Ein automatisches Leeren nach N Tagen ist vorgesehen, aber standardmäßig **aus**.
 - Bei „Neue Datei übernehmen“ (5.8) verschiebt der Sorter nach erfolgreichem Ablegen der neuen Datei die alte nach `trash/`.
+
+### 7.5 Verlustfreier Remux nach MP4 vor der Ablage (ab v0.7)
+
+Videos, die nie kodiert werden, sollen trotzdem möglichst als MP4 in der Bibliothek liegen (6.5). Der Sorter packt sie darum vor der Ablage **ohne Neukodierung** um – aber nur, wenn dabei nichts verloren geht:
+
+- **Kein Remux nötig:** Die Quelle ist schon MP4 (Container `mov,mp4,…`, Endung `.mp4`/`.m4v`) → das Original wird direkt per `rename` abgelegt (Endung `.mp4`).
+- **Remux möglich**, wenn laut Quell-Probe alle Streams ohne Neukodierung in MP4 passen: Video H.264, HEVC (mit `-tag:v hvc1`), AV1, VP9; Audio AAC, MP3, AC-3, E-AC-3, Opus, ALAC; Text-Untertitel nur SubRip/`mov_text` (→ `mov_text`).
+- **Originalcontainer behalten**, sobald etwas verloren ginge oder umgewandelt werden müsste: andere Codecs (z. B. VC-1/WMV, MPEG-2, DTS, TrueHD, PCM), ASS/SSA- oder Bild-Untertitel (PGS, VobSub), Cover, Anhänge, zusätzliche Videostreams. Das Video wird dann mit Originalendung abgelegt und bekommt eine Warnung (`REMUX_SKIPPED` mit Grund). Ein späteres Re-Encoding (6.8) erzeugt ohnehin MP4.
+- **Ablauf:** `ffmpeg -i <work> -map 0 -c copy [-c:s mov_text] [-tag:v hvc1] -movflags +faststart staging/<id>/out.mp4.part`, danach Strukturprüfung per `ffprobe` (gleiche Streams und Codecs, Dauer weicht ≤ 1 s ab) und ein Paket-Durchlauf ohne Dekodieren (`ffmpeg -v error -i out.mp4 -map 0 -c copy -f null -`). Erst dann `rename` nach `.mp4` und in die Bibliothek; das Original kommt in den Papierkorb (7.4). Schlägt Remux oder Prüfung fehl, wird das Original unverändert abgelegt (Warnung `REMUX_FAILED`), **kein** Reject.
+- Der Remux ist reine Ein-/Ausgabe und läuft auf dem NAS; `ffmpeg`/`ffprobe` werden als Prozess hinter einem Trait aufgerufen. `vp.sort.completed` meldet zusätzlich `remuxed` und den SHA-256 der abgelegten Datei (→ `videos.sha256_stored`).
+- Konfiguration (geplant, kommt mit dem Schema-Issue in den Block in 7.3): `sorter.remux_to_mp4: true` (bei `false` immer Originalcontainer).
+
+### 7.6 Kodierte Fassung einsetzen (ab v0.7)
+
+Der Sorter ist der einzige Service, der Bibliotheksdateien verschiebt; darum setzt er auch das Ergebnis eines Re-Encodings ein. Auslöser ist `vp.verify.completed` (Datei in `staging/<id>/`, `source_sha256`, Bibliothekspfad bei Auftrag). Die Schritte laufen je Video unter derselben Sperre wie Ablage und Nachsortieren:
+
+1. **Aktuellen Stand prüfen:** aktueller Bibliothekspfad laut Sort-Marker (berücksichtigt `vp.library.moved`). Ist das Video inzwischen ersetzt, im Papierkorb oder weicht die Datei von `source_sha256` ab (Prüfung über den im Marker gespeicherten SHA-256 plus Größe und Änderungszeit), wird nicht eingesetzt: Das Ergebnis kommt in den Papierkorb (Art `reject`) und `vp.library.reencoded` meldet `outcome: discarded` mit Grund.
+2. **Zielname:** gleicher Ordner, gleicher Dateiname mit Endung `.mp4`. Belegt eine **andere** Datei diesen Namen (vorher `.mkv`), gilt die Kollisionsregel aus 7.2 Schritt 6.
+3. **Tauschen:** zuerst die bisherige Bibliotheksdatei per `rename` nach `trash/<id>/`, dann die kodierte Fassung per `rename` aus `staging/<id>/` an den Zielpfad. Jeder Schritt steht vorher im Marker, sodass eine erneute Zustellung nach einem Absturz dort weitermacht. Begleitdateien (z. B. ausgelagerte Untertitel, 6.5) werden neben die Datei gelegt.
+4. **Melden:** `vp.trash.added` (Art `original`) und `vp.library.reencoded` (`outcome: applied`, neuer und bisheriger Pfad, Größe vorher/nachher, SHA-256, Profil). Der Catalog zieht damit `stored_path`, `sha256_stored`, die Ergebnis-Spalten und `encode_status` `DONE` nach.
 
 ## 8. Catalog-Service und Datenmodell (SQLite)
 
@@ -806,6 +873,14 @@ CREATE TABLE config_revisions (
 
 Der Block beschreibt das Endschema nach allen Migrationen; die einzelnen Schritte liegen in `crates/catalog/src/db/migrations/`, und der Test `schema_matches_design_doc` gleicht beides ab.
 
+**Geplant für v0.7 (optionales Encoding, 6.8):** Die Spalten kommen mit der Migration im Catalog-Issue in den Block oben.
+
+- `videos.encode_status TEXT NOT NULL DEFAULT 'NONE'` – `NONE | QUEUED | ENCODING | DONE | SKIPPED | FAILED | EXCLUDED` (10); Index darauf für die Filter der UI.
+- `videos.encode_status_event_id TEXT` – Event/Command, das `encode_status` zuletzt geändert hat (Gegenstück zu `status_event_id`, für Retry und Watchdog).
+- `videos.encode_detail TEXT` – Grund bei `SKIPPED`/`FAILED`.
+- Die Spalten `container` … `bit_depth` und `size_bytes` beschreiben ab v0.7 immer die **aktuelle Bibliotheksdatei** (nach Remux bzw. nach dem Einsetzen der kodierten Fassung); `encode_*` bleiben `NULL`, solange das Video nicht kodiert ist. Die eingesparte Größe ergibt sich aus `src_size_bytes − size_bytes`.
+- Migration: Bestehende Zeilen mit `encode_profile` bekommen `DONE`, alle anderen `NONE`.
+
 Die `src_*`-Werte der Tabelle `videos` stammen aus `vp.video.probed`. Die Berechnungsregeln für beste Audiospur und Video-Bitrate liegen gemeinsam in `vp_common::probe` (siehe #234), damit Analyzer, Encoder und Catalog gleich rechnen. Ältere Zeilen bleiben `NULL`, bis ein Rebuild läuft (`vp-catalog rebuild`). Eine eigene JSON-Spalte mit der vollständigen Probe wurde bewusst nicht gewählt: Einzelspalten passen zu den übrigen `src_*`-Feldern und sind filterbar, die vollständige Probe liegt ohnehin im Event-Log.
 
 ### 8.3 Datenmenge
@@ -818,15 +893,15 @@ Die `src_*`-Werte der Tabelle `videos` stammen aus `vp.video.probed`. Die Berech
 
 | Bereich | Inhalt |
 |---|---|
-| **Dashboard** | Warteschlangen je Stufe, laufende Encodes mit Fortschritt und Restzeit, Durchsatz, eingesparter Speicher, Fehlerquote |
+| **Dashboard** | Warteschlangen je Stufe (Sortierung und Encoding getrennt), laufende Encodes mit Fortschritt und Restzeit, Durchsatz, eingesparter Speicher, mögliche Einsparung (unkodierte Videos, die die Regeln treffen), Fehlerquote |
 | **Services** | alle Instanzen mit Heartbeat, Host, Version, Fähigkeiten, Auslastung; Pausieren und Fortsetzen je Service |
-| **Videos** | Suche und Filter über alle Metadaten; Detailseite mit **Zeitleiste aller Events** dieses Videos |
+| **Videos** | Suche und Filter über alle Metadaten (auch Größe, Codec, Bitrate, `encode_status`); Detailseite mit **Zeitleiste aller Events** dieses Videos; einzeln oder für die Auswahl „Kodieren“, „Nicht kodieren“, „Wieder zulassen“, „Erneut versuchen“ (6.8) |
 | **Duplikate** | offene Fälle, Vorschaubilder beider Videos (Thumbnails an den übereinstimmenden Stellen), Qualitätsvergleich, Match-Werte, Aktionen aus 5.8 |
 | **Rejects** | Liste mit Grund und Detail, „Erneut versuchen“, „In den Papierkorb“ |
 | **Unsortiert** | Videos ohne erkannten Künstler; manuell zuordnen, Titel korrigieren, Vorschläge aus dem Nachsortieren bestätigen |
 | **Künstler** | Künstlerliste mit Aliassen und Buchstabengruppe; anlegen, umbenennen, zusammenführen; Vorlauf vor dem Erstbestand prüfen (7.2) |
 | **Papierkorb** | alle Einträge mit Art, Größe und Datum; Gesamtgröße; Wiederherstellen; einzeln oder alle endgültig löschen (mit Bestätigung) |
-| **Einstellungen** | Schwellwerte der Duplikaterkennung, Encoder-Profile, Sortierregeln mit Live-Test an Beispielnamen, Ordner; Versionsverlauf mit Wiederherstellen |
+| **Einstellungen** | Schwellwerte der Duplikaterkennung, Encode-Regeln mit Vorschau auf den Bestand (6.8), Encoder-Profile, Sortierregeln mit Live-Test an Beispielnamen, Remux, Ordner; Versionsverlauf mit Wiederherstellen |
 | **Event-Log** | durchsuchbar nach Typ, Service, Zeitraum, Video |
 
 - Technik: SPA in TypeScript (z. B. SvelteKit oder React) gegen die Catalog-API; Live-Updates per WebSocket. Die gebaute UI sind statische Dateien, die der Catalog (Rust/axum) mit ausliefert; ein eigener Container ist nicht nötig.
@@ -836,14 +911,27 @@ Die `src_*`-Werte der Tabelle `videos` stammen aus `vp.video.probed`. Die Berech
 
 ## 10. Zustandsmaschine eines Videos
 
+Ab v0.7 hat jedes Video zwei Zustände: den **Video-Status** (wo steht das Video in der Pipeline) und den **Encode-Status** (optionales Encoding, erst ab `STORED`/`UNORGANIZED`).
+
 ```
-DISCOVERED → INGESTED → PROBED → HASH_QUEUED → HASHED ─┬─→ ENCODE_QUEUED → ENCODING → VERIFIED ─┬─→ STORED
-                                                       │                                        └─→ UNORGANIZED
-                                                       └─→ DUPLICATE ─┬─ (übernehmen) → ENCODE_QUEUED
+Video-Status:
+DISCOVERED → INGESTED → PROBED → HASH_QUEUED → HASHED ─┬─→ SORT_QUEUED ─┬─→ STORED
+                                                       │                └─→ UNORGANIZED
+                                                       └─→ DUPLICATE ─┬─ (übernehmen) → SORT_QUEUED
                                                                       ├─ (verwerfen)  → DISCARDED
-                                                                      └─ (kein Dup.)  → ENCODE_QUEUED
-         jede Stufe ──Fehler──→ REJECTED        UNORGANIZED ──(zugeordnet)──→ STORED        STORED → REPLACED
+                                                                      └─ (kein Dup.)  → SORT_QUEUED
+         jede Stufe bis zur Ablage ──Fehler──→ REJECTED     UNORGANIZED ──(zugeordnet)──→ STORED     STORED → REPLACED
+
+Encode-Status (nur bei STORED/UNORGANIZED):
+NONE ──(Regel oder „Kodieren“: encode.scheduled)──→ QUEUED → ENCODING ─┬─→ DONE      (library.reencoded applied)
+  │                                                                     ├─→ SKIPPED   (encode.skipped, library.reencoded discarded)
+  └──(„Nicht kodieren“)──→ EXCLUDED ──(„Wieder zulassen“)──→ NONE       └─→ FAILED    (encode/verify.failed, will_retry: false)
+                                                       FAILED, SKIPPED, DONE ──(„Kodieren“/Retry)──→ QUEUED
 ```
+
+- **Alte Event-Folgen (bis v0.6):** `HASHED → ENCODE_QUEUED → ENCODING → VERIFIED → STORED/UNORGANIZED` bleibt im Catalog für den Rebuild gültig; Videos, die so abgelegt wurden, bekommen `encode_status` `DONE`. Neue Videos durchlaufen `ENCODE_QUEUED`/`ENCODING`/`VERIFIED` nicht mehr. Vor dem Umstieg wird die Pipeline leergefahren (14, Umbau v0.7).
+- **`SORT_QUEUED`:** gesetzt durch `vp.sort.requested` (liegt in `VP_EVENTS`). Hängt ein Video dort, gilt die Hängend-Erkennung wie für andere Zwischenzustände.
+- **Fehler beim Encoding** machen ein Video ab v0.7 **nicht** mehr `REJECTED`; die Bibliotheksdatei bleibt gültig, nur der Encode-Status wird `FAILED`. Die folgenden Absätze zu `ENCODE_QUEUED`/`ENCODING` gelten ab v0.7 sinngemäß für `encode_status` `QUEUED`/`ENCODING`; die Anpassung von Watchdog und Retry ist Teil des Catalog- bzw. Analyzer-Issues.
 
 - Der Catalog leitet den Status ausschließlich aus Events ab.
 - **`HASH_QUEUED` im Betrieb:** `vp.hash.requested` liegt in `VP_HASH` und erreicht den Catalog nicht. `HASH_QUEUED` wird daher nicht erreicht; `vp.video.hashed` führt aus `PROBED` (bzw. `HASH_QUEUED`) nach `HASHED`. Der Analyzer sendet `hash.requested` unmittelbar nach `video.probed`, deshalb bedeutet `PROBED` im Betrieb „in der Hash-Queue“; für die Hängend-Erkennung übernimmt `PROBED` die Einstellungen von `HASH_QUEUED`. 
@@ -984,11 +1072,14 @@ Logs unter `~/Library/Logs/VideoPipeline/`, Arbeitsverzeichnis des Encoders unte
 ## 13. Risiken
 
 - **Falsch-positive Duplikate** (Intros, Abspann, Standbilder, ähnliche Serienfolgen) → Qualitätsfilter, Schwellwerte am Testset kalibrieren, Ausnahmeliste, nie automatisch löschen.
-- **Encoding-Dauer des Erstbestands** (2.500 h Material, nur der Mac kodiert AV1) → Benchmark in M4; schnellere Speed-Stufe für den Erstbestand; xav prüfen; die Pipeline läuft über Wochen, darum müssen Neustarts, Updates und Ruhezustand des Mac ohne Datenverlust überstanden werden.
+- **Encoding-Dauer des Erstbestands** (2.500 h Material, nur der Mac kodiert AV1) → ab v0.7 blockiert sie die Bibliothek nicht mehr, und die Encode-Regeln (6.8) kodieren nur große bzw. ineffiziente Dateien; Benchmark in M4; schnellere Speed-Stufe für den Erstbestand; xav prüfen; die Pipeline läuft über Wochen, darum müssen Neustarts, Updates und Ruhezustand des Mac ohne Datenverlust überstanden werden.
 - **Hashing auf dem schwachen NAS** → QSV-Dekodierung; zusätzlicher Hash-Worker auf dem Mac für den Erstbestand.
 - **Mehrdeutige Dateinamen** („Künstler Titel“ ohne Trennzeichen) → Künstlerliste, längster Treffer, sonst _Unsortiert; nie raten.
 - **SMB-Verbindung** zwischen Mac und NAS (Abbrüche, Ruhezustand, SMB-Signing) → lokale Arbeitskopie, Prüfung der Freigabe vor jedem Job, Durchsatz im Benchmark mitmessen.
 - **Unicode in Dateinamen** zwischen macOS und Linux/SMB → NFC-Normalisierung im Sorter.
+- **Bibliotheksdatei ändert sich während des Encodings** (Nachsortieren, Künstler umbenannt, Duplikat ersetzt) → Encoder liest über den aktuellen Pfad, der Sorter prüft vor dem Einsetzen `source_sha256` und den aktuellen Pfad (7.6); im Zweifel wird das Ergebnis verworfen, nie die Bibliotheksdatei.
+- **Encoder liest über SMB aus der Bibliothek**, während Nutzer dieselben Dateien abspielen → nur lesender Zugriff; das Tauschen per `rename` auf dem NAS stört offene Lese-Handles nicht.
+- **Remux ändert die Datei** (neuer SHA-256, `.mp4` statt Originalendung) → nur verlustfreie Fälle (7.5), Prüfung vor der Ablage, Original im Papierkorb; Duplikaterkennung nutzt weiter den SHA-256 und die Hashes des Originals.
 - **Event-Schemas** ändern sich mit der Zeit → Versionierung ab Tag eins.
 - **RAM des NAS** (8 GB für TrueNAS, ZFS-Cache, FAISS-Index und Services) → Rust statt JVM, feste Memory-Limits, Index-Größe in M3 messen; bei Bedarf Abtastrate senken oder ARC begrenzen.
 - **Quick Sync unter TrueNAS** funktioniert nicht immer auf Anhieb im Container (Gerät, Gruppenrechte, Treiber nach Updates) → früher Test in M2; Software-Dekodierung als Rückfallebene.
@@ -1008,6 +1099,7 @@ Logs unter `~/Library/Logs/VideoPipeline/`, Arbeitsverzeichnis des Encoders unte
 | **M5 Sorter** | Buchstabengruppen, Namensregeln, Künstlerliste mit Vorlauf, _Unsortiert, Nachsortieren, Kollisionen, Unicode, Papierkorb, Ersetzen-Ablauf |
 | **M6 Web-UI** | Dashboard, Services, Videos mit Zeitleiste, Duplikate, Rejects, _Unsortiert, Künstler, Papierkorb, Einstellungen, Anmeldung |
 | **M7 Betrieb** | Backups, Fehlertests (Abstürze, Netzunterbrechung, Ruhezustand des Mac), Dokumentation; Start des Erstbestands |
+| **Umbau v0.7** | Encoding optional am Ende (6.8, 7.5, 7.6, 10): Schemas zuerst, dann Analyzer, Sorter, Encoder, Catalog, Web-UI, Ende-zu-Ende-Test und Umstiegsanleitung (Pipeline leerfahren, Deploy, `vp-catalog rebuild`). Issues unter #53. |
 | **Phase 2** | Download-Service; xav mit Zielqualität, falls eine unterstützte GPU verfügbar wird |
 
 ## 15. Testplan
@@ -1018,7 +1110,9 @@ Logs unter `~/Library/Logs/VideoPipeline/`, Arbeitsverzeichnis des Encoders unte
 - **Robustheit:** Jeden Service in jeder Phase beenden; Netzwerk zum Mac trennen; NATS neu starten. Erwartung: kein Datenverlust, keine doppelten Einträge, Wiederaufnahme ohne Eingriff.
 - **Inbox:** Dateien in mehreren Unterordner-Ebenen; Ordner, die während des Kopierens entstehen; macOS-Begleitdateien (`._*`, `.DS_Store`) werden ignoriert; leere Unterordner werden aufgeräumt.
 - **Dateinamen:** alle drei Namensformen; Titel mit weiteren Bindestrichen; Künstler, deren Name Präfix eines anderen ist („Lena“ / „Lena Muster“); Künstler mit Umlaut, Ziffer oder Sonderzeichen am Anfang (Buchstabengruppe); Sonderzeichen, Umlaute (NFC/NFD), sehr lange Namen, Kollisionen. Vorab mit einer Liste echter Dateinamen aus dem Bestand prüfen, wie viele in _Unsortiert landen würden.
-- **Ende-zu-Ende:** Video ablegen → Zeitleiste in der UI zeigt alle Schritte mit Zeitstempeln und Host.
+- **Remux (7.5):** je eine Quelle pro Fall (MP4, MKV mit H.264/AAC, MKV mit HEVC, MKV mit ASS-Untertitel, AVI/WMV, MKV mit DTS) → richtige Entscheidung zwischen Remux und Originalcontainer, Dauer und Streams unverändert.
+- **Optionales Encoding (6.8, 7.6):** Regeln greifen nur bei den erwarteten Videos; manuelles Kodieren/Ausschließen; Ergebnis größer als Original → Datei bleibt; Video wird während des Encodings umsortiert bzw. ersetzt → Ergebnis wird an den neuen Pfad gesetzt bzw. verworfen; Absturz zwischen den beiden `rename` in 7.6 → Wiederaufnahme ohne Datenverlust.
+- **Ende-zu-Ende:** Video ablegen → Zeitleiste in der UI zeigt alle Schritte mit Zeitstempeln und Host; das Video ist nach Sortierung abspielbar, bevor ein Encode beginnt.
 
 ## 16. Offene Fragen
 
