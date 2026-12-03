@@ -90,21 +90,27 @@ impl VerifyExpectation {
 pub enum SizeDecision {
     /// Ergebnis behalten.
     KeepResult,
-    /// Ergebnis verwerfen, Original nur umpacken (`remux_only = true`).
-    RemuxOriginal,
+    /// Ergebnis ist nicht klein genug: verwerfen, die Bibliotheksdatei bleibt
+    /// (`vp.encode.skipped`, Design-Doc 6.6).
+    Skip,
 }
 
-/// Größenregel (6.6): Ist ein **Encoding** größer als das Original und
-/// `keep_original_if_larger` gesetzt, wird nur umgepackt. Ein Remux-Ergebnis
-/// bleibt immer erhalten (sonst Endlosschleife); Gleichstand behält das Ergebnis.
+/// Größenregel (6.6, v0.7): Ein **Encoding** wird nur behalten, wenn es mindestens
+/// `min_saving_percent` Prozent kleiner ist als die Quelle (Bibliotheksdatei). Sonst
+/// [`SizeDecision::Skip`], sofern `keep_original_if_larger` gesetzt ist. „Nicht kleiner“
+/// ist immer `Skip` (auch bei 0 %); genau `min_saving_percent` kleiner behält das Ergebnis.
+/// Ein Remux-Ergebnis bleibt immer erhalten.
 pub fn size_decision(
-    original_bytes: u64,
+    source_bytes: u64,
     result_bytes: u64,
     mode: PlanMode,
     keep_original_if_larger: bool,
+    min_saving_percent: f64,
 ) -> SizeDecision {
-    if mode == PlanMode::Encode && keep_original_if_larger && result_bytes > original_bytes {
-        SizeDecision::RemuxOriginal
+    let threshold = source_bytes as f64 * (1.0 - min_saving_percent / 100.0);
+    let not_small_enough = result_bytes >= source_bytes || result_bytes as f64 > threshold;
+    if mode == PlanMode::Encode && keep_original_if_larger && not_small_enough {
+        SizeDecision::Skip
     } else {
         SizeDecision::KeepResult
     }
@@ -259,6 +265,8 @@ pub enum VerifyReport {
     Passed {
         result: ProbeInfo,
         size: SizeDecision,
+        /// Size of the verified result file.
+        result_bytes: u64,
         vmaf: Option<f64>,
     },
     Failed {
@@ -274,6 +282,7 @@ pub struct Verifier<D, P = FfprobeRunner> {
     prober: Prober<P>,
     settings: VerifySettings,
     keep_original_if_larger: bool,
+    min_saving_percent: f64,
 }
 
 impl Verifier<FfmpegDecodeRunner, FfprobeRunner> {
@@ -284,6 +293,7 @@ impl Verifier<FfmpegDecodeRunner, FfprobeRunner> {
             Prober::new(FfprobeRunner::new().with_binary(tools.ffprobe.clone())),
             cfg.verify_settings(),
             cfg.keep_original_if_larger,
+            cfg.min_saving_percent,
         )
     }
 }
@@ -294,12 +304,14 @@ impl<D: DecodeRunner, P: ProbeRunner> Verifier<D, P> {
         prober: Prober<P>,
         settings: VerifySettings,
         keep_original_if_larger: bool,
+        min_saving_percent: f64,
     ) -> Self {
         Self {
             decode,
             prober,
             settings,
             keep_original_if_larger,
+            min_saving_percent,
         }
     }
 
@@ -343,6 +355,7 @@ impl<D: DecodeRunner, P: ProbeRunner> Verifier<D, P> {
                     result_bytes,
                     input.mode,
                     self.keep_original_if_larger,
+                    self.min_saving_percent,
                 );
                 let vmaf = if self.settings.sample_vmaf && size == SizeDecision::KeepResult {
                     self.sample_vmaf(input.original, input.result, result.duration_s)
@@ -350,7 +363,12 @@ impl<D: DecodeRunner, P: ProbeRunner> Verifier<D, P> {
                 } else {
                     None
                 };
-                VerifyReport::Passed { result, size, vmaf }
+                VerifyReport::Passed {
+                    result,
+                    size,
+                    result_bytes,
+                    vmaf,
+                }
             }
             _ => {
                 failures.sort_by_key(|(check, _)| *check);
@@ -616,7 +634,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let result = dir.path().join("out.mp4");
         std::fs::write(&result, vec![0u8; 1000]).unwrap();
-        let verifier = Verifier::new(decode, Prober::new(probe), settings(sample_vmaf), true);
+        let verifier = Verifier::new(decode, Prober::new(probe), settings(sample_vmaf), true, 0.0);
         verifier
             .verify(VerifyInput {
                 original: Path::new("orig.mkv"),
@@ -813,14 +831,17 @@ mod tests {
             2000,
         )
         .await;
-        let VerifyReport::Passed { result, size, vmaf } = report else {
+        let VerifyReport::Passed {
+            result, size, vmaf, ..
+        } = report
+        else {
             panic!("erwartet Passed");
         };
         assert_eq!(result.video_codec, "h264");
         assert_eq!(size, SizeDecision::KeepResult);
         assert_eq!(vmaf, None);
 
-        // Ergebnis (1000 B) größer als Original (500 B) → umpacken.
+        // Ergebnis (1000 B) größer als Original (500 B) → verwerfen.
         let report = run_verify(
             FakeDecode::new(decode_ok()),
             probe_ok(H264_JSON),
@@ -833,7 +854,8 @@ mod tests {
         assert!(matches!(
             report,
             VerifyReport::Passed {
-                size: SizeDecision::RemuxOriginal,
+                size: SizeDecision::Skip,
+                result_bytes: 1000,
                 ..
             }
         ));
@@ -842,12 +864,18 @@ mod tests {
     #[test]
     fn size_decision_rules() {
         use PlanMode::{Encode, Remux};
-        use SizeDecision::{KeepResult, RemuxOriginal};
-        assert_eq!(size_decision(100, 101, Encode, true), RemuxOriginal);
-        assert_eq!(size_decision(100, 101, Remux, true), KeepResult);
-        assert_eq!(size_decision(100, 101, Encode, false), KeepResult);
-        assert_eq!(size_decision(100, 100, Encode, true), KeepResult);
-        assert_eq!(size_decision(100, 50, Encode, true), KeepResult);
+        use SizeDecision::{KeepResult, Skip};
+        // 0 %: equal size is skipped, one byte smaller is kept.
+        assert_eq!(size_decision(100, 100, Encode, true, 0.0), Skip);
+        assert_eq!(size_decision(100, 99, Encode, true, 0.0), KeepResult);
+        assert_eq!(size_decision(100, 101, Encode, true, 0.0), Skip);
+        // 10 %: exactly 90 % is kept, just above is skipped.
+        assert_eq!(size_decision(100, 90, Encode, true, 10.0), KeepResult);
+        assert_eq!(size_decision(100, 91, Encode, true, 10.0), Skip);
+        assert_eq!(size_decision(100, 50, Encode, true, 10.0), KeepResult);
+        // The rule can be switched off, and remux results are always kept.
+        assert_eq!(size_decision(100, 101, Encode, false, 10.0), KeepResult);
+        assert_eq!(size_decision(100, 101, Remux, true, 10.0), KeepResult);
     }
 
     #[test]

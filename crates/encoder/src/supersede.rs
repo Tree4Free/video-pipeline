@@ -102,6 +102,16 @@ mod tests {
     }
 
     #[test]
+    fn library_path_request_is_checked_against_work_marker() {
+        // v0.7: the request names a library file, but the marker still lives in `work/<id>/`.
+        let mut req = request();
+        req.path = "library/Artist/a.mp4".parse().unwrap();
+        let (_d, s) = storage(Some(&marker(NEW)));
+        assert!(is_superseded(&s, &req, OLD));
+        assert!(!is_superseded(&s, &req, NEW));
+    }
+
+    #[test]
     fn missing_or_unreadable_marker_proceeds() {
         let (_d, s) = storage(None);
         assert!(!is_superseded(&s, &request(), OLD));
