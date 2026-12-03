@@ -1004,7 +1004,7 @@ export interface components {
          * @description Zustandsmaschine aus Design-Doc 10
          * @enum {string}
          */
-        VideoStatus: "DISCOVERED" | "INGESTED" | "PROBED" | "HASH_QUEUED" | "HASHED" | "DUPLICATE" | "ENCODE_QUEUED" | "ENCODING" | "VERIFIED" | "STORED" | "UNORGANIZED" | "REJECTED" | "DISCARDED" | "REPLACED";
+        VideoStatus: "DISCOVERED" | "INGESTED" | "PROBED" | "HASH_QUEUED" | "HASHED" | "DUPLICATE" | "SORT_QUEUED" | "ENCODE_QUEUED" | "ENCODING" | "VERIFIED" | "STORED" | "UNORGANIZED" | "REJECTED" | "DISCARDED" | "REPLACED";
         /**
          * @description Reason-Codes aus Design-Doc 5.2
          * @enum {string}

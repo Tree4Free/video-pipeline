@@ -256,7 +256,7 @@ class StuckJobsWatchdogConfig(SchemaModel):
     enabled: bool | None = Field(True, description="Watchdog für verwaiste Encodes aktivieren.")
     encoding_liveness_s: conint(ge=300) | None = Field(
         900,
-        description="Zeit ohne Event und ohne lebendigen vp.encode.progress, nach der ein Video in ENCODING/ENCODE_QUEUED als verwaist gilt. Mindestens 300 s, weil ein Progress-Eintrag im Catalog nach 300 s ohne Fortschritt verfällt (der Encoder sendet alle 2 s); kleinere Werte könnten einen laufenden Job als verwaist erscheinen lassen.",
+        description="Zeit ohne Event und ohne lebendigen vp.encode.progress, nach der ein Video mit encode_status ENCODING als verwaist gilt. Mindestens 300 s, weil ein Progress-Eintrag im Catalog nach 300 s ohne Fortschritt verfällt (der Encoder sendet alle 2 s); kleinere Werte könnten einen laufenden Job als verwaist erscheinen lassen.",
     )
     interval_s: conint(ge=10, le=3600) | None = Field(60, description="Wie oft der Watchdog läuft.")
     max_auto_retries: conint(ge=0, le=10) | None = Field(
@@ -271,6 +271,7 @@ class CatalogConfigIntermediateState(StrEnum):
     PROBED = "PROBED"
     HASH_QUEUED = "HASH_QUEUED"
     HASHED = "HASHED"
+    SORT_QUEUED = "SORT_QUEUED"
     ENCODE_QUEUED = "ENCODE_QUEUED"
     ENCODING = "ENCODING"
     VERIFIED = "VERIFIED"
@@ -1314,7 +1315,7 @@ class StuckJobsConfig(SchemaModel):
     )
     watchdog: StuckJobsWatchdogConfig | None = Field(
         {},
-        description="Automatische Behandlung verwaister Encodes (#269): Ein Video in ENCODING/ENCODE_QUEUED ohne Event und ohne lebendigen vp.encode.progress seit encoding_liveness_s wird automatisch wiederholt (job.retry mit orphaned: true), höchstens max_auto_retries-mal; danach weist der Analyzer es ab.",
+        description="Automatische Behandlung verwaister Encodes (#269): Ein Video mit encode_status ENCODING (bis v0.6: Status ENCODING) ohne Event und ohne lebendigen vp.encode.progress seit encoding_liveness_s wird automatisch wiederholt (job.retry mit orphaned: true), höchstens max_auto_retries-mal; danach meldet der Analyzer vp.encode.failed (will_retry: false) und encode_status wird FAILED.",
         title="StuckJobsWatchdogConfig",
         validate_default=True,
     )

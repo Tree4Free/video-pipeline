@@ -8,6 +8,7 @@ export const VIDEO_STATUSES: Schemas['VideoStatus'][] = [
   'HASH_QUEUED',
   'HASHED',
   'DUPLICATE',
+  'SORT_QUEUED',
   'ENCODE_QUEUED',
   'ENCODING',
   'VERIFIED',

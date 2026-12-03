@@ -21,6 +21,8 @@ pub enum VideoStatus {
     HashQueued,
     Hashed,
     Duplicate,
+    /// v0.7: waiting for the sorter to store the file.
+    SortQueued,
     EncodeQueued,
     Encoding,
     Verified,
@@ -32,13 +34,14 @@ pub enum VideoStatus {
 }
 
 impl VideoStatus {
-    pub const ALL: [VideoStatus; 14] = [
+    pub const ALL: [VideoStatus; 15] = [
         Self::Discovered,
         Self::Ingested,
         Self::Probed,
         Self::HashQueued,
         Self::Hashed,
         Self::Duplicate,
+        Self::SortQueued,
         Self::EncodeQueued,
         Self::Encoding,
         Self::Verified,
@@ -57,6 +60,7 @@ impl VideoStatus {
             Self::HashQueued => "HASH_QUEUED",
             Self::Hashed => "HASHED",
             Self::Duplicate => "DUPLICATE",
+            Self::SortQueued => "SORT_QUEUED",
             Self::EncodeQueued => "ENCODE_QUEUED",
             Self::Encoding => "ENCODING",
             Self::Verified => "VERIFIED",
@@ -96,6 +100,80 @@ impl ToSql for VideoStatus {
 }
 
 impl FromSql for VideoStatus {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        value
+            .as_str()?
+            .parse()
+            .map_err(|e: DbError| FromSqlError::Other(Box::new(e)))
+    }
+}
+
+/// `videos.encode_status`: second state machine for the optional encoding (Design-Doc 6.8, 10).
+///
+/// `NotEncoded` is serialized as `NONE` (schema `defs/encode-status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum EncodeStatus {
+    #[default]
+    NotEncoded,
+    Queued,
+    Encoding,
+    Done,
+    Skipped,
+    Failed,
+    Excluded,
+}
+
+impl EncodeStatus {
+    pub const ALL: [EncodeStatus; 7] = [
+        Self::NotEncoded,
+        Self::Queued,
+        Self::Encoding,
+        Self::Done,
+        Self::Skipped,
+        Self::Failed,
+        Self::Excluded,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotEncoded => "NONE",
+            Self::Queued => "QUEUED",
+            Self::Encoding => "ENCODING",
+            Self::Done => "DONE",
+            Self::Skipped => "SKIPPED",
+            Self::Failed => "FAILED",
+            Self::Excluded => "EXCLUDED",
+        }
+    }
+}
+
+impl fmt::Display for EncodeStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for EncodeStatus {
+    type Err = DbError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|v| v.as_str() == s)
+            .ok_or_else(|| DbError::InvalidValue {
+                column: "videos.encode_status",
+                value: s.to_owned(),
+            })
+    }
+}
+
+impl ToSql for EncodeStatus {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::from(self.as_str()))
+    }
+}
+
+impl FromSql for EncodeStatus {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         value
             .as_str()?
@@ -146,6 +224,12 @@ pub struct Video {
     pub status: VideoStatus,
     /// ID of the event/command that last changed `status` (`None` for rows predating migration 5).
     pub status_event_id: Option<String>,
+    /// Optional encoding (second state machine, v0.7).
+    pub encode_status: EncodeStatus,
+    /// ID of the event/command that last changed `encode_status`.
+    pub encode_status_event_id: Option<String>,
+    /// Reason for `SKIPPED`/`FAILED`.
+    pub encode_detail: Option<String>,
     pub stored_path: Option<String>,
     pub replaced_by: Option<i64>,
     pub sha256_original: String,
@@ -174,7 +258,8 @@ pub struct NewVideo {
     pub created_at: String,
 }
 
-pub(crate) const COLUMNS: &str = "id, correlation_id, original_name, origin, origin_ref, status, status_event_id, stored_path, \
+pub(crate) const COLUMNS: &str = "id, correlation_id, original_name, origin, origin_ref, status, status_event_id, \
+    encode_status, encode_status_event_id, encode_detail, stored_path, \
     replaced_by, sha256_original, sha256_stored, \
     src_container, src_video_codec, src_audio_codecs, src_size_bytes, src_bitrate, \
     src_width, src_height, src_fps, src_bit_depth, src_hdr, \
@@ -192,6 +277,9 @@ pub(crate) fn map_row(r: &Row<'_>) -> rusqlite::Result<Video> {
         origin_ref: r.get("origin_ref")?,
         status: r.get("status")?,
         status_event_id: r.get("status_event_id")?,
+        encode_status: r.get("encode_status")?,
+        encode_status_event_id: r.get("encode_status_event_id")?,
+        encode_detail: r.get("encode_detail")?,
         stored_path: r.get("stored_path")?,
         replaced_by: r.get("replaced_by")?,
         sha256_original: r.get("sha256_original")?,
@@ -320,6 +408,23 @@ pub fn set_status(
     expect_one(conn.execute(
         "UPDATE videos SET status = ?2, updated_at = ?3, status_event_id = ?4 WHERE id = ?1",
         params![id, status, at, event_id],
+    )?)
+}
+
+/// Sets `encode_status` with its reason and the ID of the causing event/command.
+/// Returns `false` if the video does not exist.
+pub fn set_encode_status(
+    conn: &Connection,
+    id: i64,
+    status: EncodeStatus,
+    detail: Option<&str>,
+    at: &str,
+    event_id: Option<&str>,
+) -> Result<bool> {
+    expect_one(conn.execute(
+        "UPDATE videos SET encode_status = ?2, encode_detail = ?3, updated_at = ?4,
+                           encode_status_event_id = ?5 WHERE id = ?1",
+        params![id, status, detail, at, event_id],
     )?)
 }
 
@@ -657,6 +762,35 @@ pub(crate) mod tests {
             assert_eq!(s.as_str().parse::<VideoStatus>().unwrap(), s);
         }
         assert!("nope".parse::<VideoStatus>().is_err());
+    }
+
+    #[test]
+    fn encode_status_roundtrip_and_set() {
+        for s in EncodeStatus::ALL {
+            assert_eq!(s.as_str().parse::<EncodeStatus>().unwrap(), s);
+        }
+        assert_eq!(EncodeStatus::NotEncoded.as_str(), "NONE");
+        assert!("nope".parse::<EncodeStatus>().is_err());
+        let conn = testutil::conn();
+        let id = add(&conn, "c1");
+        let v = get(&conn, id).unwrap().unwrap();
+        assert_eq!(v.encode_status, EncodeStatus::NotEncoded);
+        assert_eq!((v.encode_status_event_id, v.encode_detail), (None, None));
+        assert!(
+            set_encode_status(
+                &conn,
+                id,
+                EncodeStatus::Failed,
+                Some("boom"),
+                "t",
+                Some("e1")
+            )
+            .unwrap()
+        );
+        let v = get(&conn, id).unwrap().unwrap();
+        assert_eq!(v.encode_status, EncodeStatus::Failed);
+        assert_eq!(v.encode_status_event_id.as_deref(), Some("e1"));
+        assert_eq!(v.encode_detail.as_deref(), Some("boom"));
     }
 
     #[test]

@@ -113,7 +113,9 @@ pub fn stage_for(status: VideoStatus, last_reject: Option<(&str, &str)>) -> Opti
         Verified => Some(JobStage::Sort),
         Rejected => last_reject.and_then(|(service, reason)| stage_for_service(service, reason)),
         // Duplikate werden entschieden, Endzustände nicht wiederholt.
-        Duplicate | Stored | Unorganized | Discarded | Replaced => None,
+        // SORT_QUEUED has no retry (the sorter owns the pending job); stalled ones show up as
+        // `stalled` in the UI.
+        Duplicate | SortQueued | Stored | Unorganized | Discarded | Replaced => None,
     }
 }
 

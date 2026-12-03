@@ -4,11 +4,15 @@ use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use vp_common::generated::{
-    EncodeCompletedV1, Envelope, JobRetryV1, JobStage, ProbeInfo, ServiceName, SortCompletedV1,
-    VerifyCompletedV1, VideoHashedV1, VideoIngestedV1, VideoProbedV1, VideoRejectedV1,
+    EncodeCompletedV1, Envelope, JobRetryV1, JobStage, LibraryReencodedV1,
+    LibraryReencodedV1Outcome, ProbeInfo, ServiceName, SortCompletedV1, SortUnorganizedV1,
+    VerifyCompletedV1, VideoHashedV1, VideoIngestedV1, VideoProbedV1, VideoRejectedV1, Warning,
 };
 
 use super::ProjectionError;
+use super::state::STORED_STATES;
+use crate::db::DbError;
+use crate::db::events;
 use crate::db::frames::{self, PDQ_HASH_LEN, VpdqFrame};
 use crate::db::rejects::{self, NewReject, RejectResolution};
 use crate::db::videos::{self, EncodeInfo, MediaInfo, NewVideo, Video, VideoStatus};
@@ -90,6 +94,27 @@ impl Ctx<'_> {
             Some(&Value::Array(list).to_string()),
             &self.at,
         )?;
+        Ok(())
+    }
+
+    /// Records a forbidden `encode_status` transition in `videos.warnings`.
+    pub fn invalid_encode_transition(
+        &self,
+        from: crate::db::videos::EncodeStatus,
+        to: crate::db::videos::EncodeStatus,
+    ) -> Result<(), ProjectionError> {
+        if let Some(v) = self.video {
+            self.push_warning(
+                v.id,
+                json!({
+                    "kind": "invalid_encode_transition",
+                    "event_id": (*self.env.id).clone(),
+                    "type": (*self.env.type_).clone(),
+                    "from": from.to_string(),
+                    "to": to.to_string(),
+                }),
+            )?;
+        }
         Ok(())
     }
 
@@ -186,6 +211,8 @@ pub(super) fn dispatch(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
         "encode.completed" => encode_completed(c),
         "verify.completed" => verify_completed(c),
         "sort.completed" => sort_completed(c),
+        "sort.unorganized" => sort_unorganized(c),
+        "library.reencoded" => library_reencoded(c),
         "video.rejected" => rejected(c),
         "encode.requested" => encode_requested(c),
         "job.retry" => job_retry(c),
@@ -256,6 +283,10 @@ fn encode_completed(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
     let (Some(v), Some(p)) = (c.require_video(), c.parse::<EncodeCompletedV1>()) else {
         return Ok(false);
     };
+    // v0.7: the result only becomes valid with `library.reencoded`.
+    if STORED_STATES.contains(&v.status) {
+        return Ok(true);
+    }
     let result = MediaInfo {
         size_bytes: Some(p.size_bytes as i64),
         ..v.result.clone()
@@ -274,6 +305,9 @@ fn verify_completed(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
     let (Some(v), Some(p)) = (c.require_video(), c.parse::<VerifyCompletedV1>()) else {
         return Ok(false);
     };
+    if STORED_STATES.contains(&v.status) {
+        return Ok(true);
+    }
     let encode = EncodeInfo {
         encode_profile: Some(p.profile.to_string()),
         encode_settings: Some(serde_json::to_value(&p.settings)?.to_string()),
@@ -291,8 +325,51 @@ fn verify_completed(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
     Ok(true)
 }
 
+/// Fields shared by `sort.completed` and `sort.unorganized`.
+struct Placed {
+    path: String,
+    replaced_video_id: Option<String>,
+    /// v0.7 only: hash of the stored file.
+    sha256: Option<String>,
+    /// v0.7 only: metadata of the stored file.
+    result: Option<ProbeInfo>,
+    warnings: Vec<Warning>,
+}
+
 fn sort_completed(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
-    let (Some(v), Some(p)) = (c.require_video(), c.parse::<SortCompletedV1>()) else {
+    let Some(p) = c.parse::<SortCompletedV1>() else {
+        return Ok(false);
+    };
+    placed(
+        c,
+        Placed {
+            path: p.path.to_string(),
+            replaced_video_id: p.replaced_video_id.map(|id| id.to_string()),
+            sha256: p.sha256.map(|h| h.to_string()),
+            result: p.result,
+            warnings: p.warnings,
+        },
+    )
+}
+
+fn sort_unorganized(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
+    let Some(p) = c.parse::<SortUnorganizedV1>() else {
+        return Ok(false);
+    };
+    placed(
+        c,
+        Placed {
+            path: p.path.to_string(),
+            replaced_video_id: p.replaced_video_id.map(|id| id.to_string()),
+            sha256: p.sha256.map(|h| h.to_string()),
+            result: p.result,
+            warnings: p.warnings,
+        },
+    )
+}
+
+fn placed(c: &Ctx<'_>, p: Placed) -> Result<bool, ProjectionError> {
+    let Some(v) = c.require_video() else {
         return Ok(false);
     };
     if let Some(old_id) = &p.replaced_video_id {
@@ -314,7 +391,7 @@ fn sort_completed(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
                         json!({
                             "kind": "invalid_transition",
                             "event_id": (*c.env.id).clone(),
-                            "type": "sort.completed",
+                            "type": (*c.env.type_).clone(),
                             "from": old.status.to_string(),
                             "to": VideoStatus::Replaced.to_string(),
                         }),
@@ -323,7 +400,75 @@ fn sort_completed(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
             }
         }
     }
-    videos::set_stored(c.tx, v.id, Some(&p.path), v.sha256_stored.as_deref(), &c.at)?;
+    let sha = p.sha256.as_deref().or(v.sha256_stored.as_deref());
+    videos::set_stored(c.tx, v.id, Some(&p.path), sha, &c.at)?;
+    if let Some(result) = &p.result {
+        // The result columns describe the stored file; `encode_*` stay as they are.
+        videos::set_encode_result(c.tx, v.id, &media(result), &v.encode, &c.at)?;
+    }
+    push_warnings(c, v.id, &p.warnings)?;
+    Ok(true)
+}
+
+fn push_warnings(c: &Ctx<'_>, video_id: i64, list: &[Warning]) -> Result<(), ProjectionError> {
+    for w in list {
+        c.push_warning_once(
+            video_id,
+            json!({"code": w.code.to_string(), "message": w.message.to_string()}),
+        )?;
+    }
+    Ok(())
+}
+
+/// `library.reencoded`: `applied` swaps in the encoded file (path, hash, result columns,
+/// `encode_*`); `discarded` leaves the library file alone. `encode_status` follows in
+/// `projection::project_encode_status`.
+fn library_reencoded(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
+    let (Some(v), Some(p)) = (c.require_video(), c.parse::<LibraryReencodedV1>()) else {
+        return Ok(false);
+    };
+    if p.outcome == LibraryReencodedV1Outcome::Discarded {
+        return Ok(true);
+    }
+    if !STORED_STATES.contains(&v.status) {
+        tracing::warn!(event = %*c.env.id, status = %v.status, "library.reencoded for a video that is not stored; event stored only");
+        return Ok(false);
+    }
+    let (Some(path), Some(sha), Some(result), Some(settings)) =
+        (&p.path, &p.sha256, &p.result, &p.settings)
+    else {
+        tracing::warn!(event = %*c.env.id, "library.reencoded applied without path/sha256/result/settings; event stored only");
+        return Ok(false);
+    };
+    match videos::set_stored(c.tx, v.id, Some(path.as_str()), Some(sha.as_str()), &c.at) {
+        Ok(_) => {}
+        Err(DbError::Sqlite(rusqlite::Error::SqliteFailure(e, _)))
+            if e.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            tracing::warn!(event = %*c.env.id, video = v.id, "library.reencoded: target path already in use");
+            c.push_warning_once(
+                v.id,
+                json!({"kind": "path_conflict", "type": "library.reencoded", "to": path.to_string()}),
+            )?;
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let encoded_on = events::last_source_of_type(
+        c.tx,
+        &v.correlation_id,
+        "encode.completed",
+        &c.at,
+        &c.env.id,
+    )?
+    .and_then(|s| s.split_once('@').map(|(_, h)| h.to_owned()));
+    let encode = EncodeInfo {
+        encode_profile: Some(p.profile.to_string()),
+        encode_settings: Some(serde_json::to_value(settings)?.to_string()),
+        encoded_on,
+        encode_seconds: p.encode_seconds,
+    };
+    videos::set_encode_result(c.tx, v.id, &media(result), &encode, &c.at)?;
+    push_warnings(c, v.id, &p.warnings)?;
     Ok(true)
 }
 
