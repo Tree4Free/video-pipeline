@@ -12,10 +12,12 @@ use std::time::Duration;
 use futures::StreamExt;
 use serde_json::{Value, json};
 use vp_analyzer::decide::{DecideConfig, DecideOutcome, Decider, RetryOutcome};
+use vp_analyzer::encode::{EncodeOutcome, Sorted};
 use vp_analyzer::ingest::NatsEmit;
 use vp_analyzer::ingest::marker::IngestMarker;
 use vp_common::generated::{
-    CatalogVideoGetResponseV1, DuplicateResolveV1, JobRetryV1, MatchCompletedV1,
+    CatalogVideoGetResponseV1, DuplicateResolveV1, EncodePolicyConfig, JobRetryV1,
+    MatchCompletedV1, SortCompletedV1,
 };
 use vp_common::nats::{
     DEFAULT_QUERY_TIMEOUT, EventContext, NatsQueryClient, Publisher, Source, StreamSetup,
@@ -112,6 +114,7 @@ async fn run(
         while let Some(msg) = sub.next().await {
             if msg.subject.as_str().starts_with("vp.video.")
                 || msg.subject.as_str().starts_with("vp.encode.")
+                || msg.subject.as_str().starts_with("vp.sort.")
             {
                 let v: Value = serde_json::from_slice(&msg.payload).unwrap();
                 seen.push((msg.subject.to_string(), v));
@@ -123,17 +126,15 @@ async fn run(
 }
 
 #[tokio::test]
-async fn no_match_publishes_unique_and_encode_request() {
+async fn no_match_publishes_unique_and_sort_request() {
     let Some((seen, dir, outcome)) = run(json!([])).await else {
         return; // kein nats-server
     };
     assert!(matches!(outcome, DecideOutcome::Unique { .. }));
     let subjects: Vec<_> = seen.iter().map(|(s, _)| s.as_str()).collect();
-    assert_eq!(
-        subjects,
-        ["vp.video.unique", "vp.encode.requested.standard"]
-    );
-    assert_eq!(seen[1].1["type"], "encode.requested");
+    assert_eq!(subjects, ["vp.video.unique", "vp.sort.requested"]);
+    assert_eq!(seen[1].1["type"], "sort.requested");
+    assert_eq!(seen[1].1["data"]["sha256"], SHA);
     assert!(
         dir.path()
             .join(format!("work/{NEW_ID}/original.mkv"))
@@ -162,10 +163,10 @@ async fn match_publishes_duplicate_detected_and_moves_file() {
     );
 }
 
-/// `match.completed` mit Treffer → `duplicate.resolve replace` → `encode.requested` (#123).
+/// `match.completed` mit Treffer → `duplicate.resolve replace` → `sort.requested` (#123, v0.7).
 /// Das Command wird doppelt zugestellt: es darf nur eine Anforderung geben.
 #[tokio::test]
-async fn resolve_replace_requeues_file_and_publishes_encode_request() {
+async fn resolve_replace_requeues_file_and_publishes_sort_request() {
     let Some(server) = nats_server::NatsServer::start() else {
         return; // kein nats-server
     };
@@ -238,24 +239,24 @@ async fn resolve_replace_requeues_file_and_publishes_encode_request() {
         .await
         .unwrap();
 
-    let mut encode = Vec::new();
+    let mut sort = Vec::new();
+    let mut encode_requests = 0;
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
         while let Some(msg) = sub.next().await {
-            if msg.subject.as_str().starts_with("vp.encode.requested.") {
+            if msg.subject.as_str() == "vp.sort.requested" {
                 let v: Value = serde_json::from_slice(&msg.payload).unwrap();
-                encode.push((msg.subject.to_string(), v));
+                sort.push((msg.subject.to_string(), v));
+            } else if msg.subject.as_str().starts_with("vp.encode.requested.") {
+                encode_requests += 1;
             }
         }
     })
     .await;
     // Die Wiederholung trägt dieselbe Event-ID (JetStream-Dedupe), bleibt also im Stream einmalig.
-    assert!(!encode.is_empty());
-    assert!(
-        encode
-            .iter()
-            .all(|(s, v)| s == "vp.encode.requested.standard" && v["id"] == encode[0].1["id"])
-    );
-    assert_eq!(encode[0].1["data"]["replaces_video_id"], OLD_ID);
+    assert!(!sort.is_empty());
+    assert!(sort.iter().all(|(_, v)| v["id"] == sort[0].1["id"]));
+    assert_eq!(sort[0].1["data"]["replaces_video_id"], OLD_ID);
+    assert_eq!(encode_requests, 0, "encoding is decided after the sort");
     assert!(
         dir.path()
             .join(format!("work/{NEW_ID}/original.mkv"))
@@ -388,4 +389,96 @@ async fn job_retry_without_original_publishes_video_rejected() {
     let sent: serde_json::Value = serde_json::from_slice(&msg.payload).unwrap();
     assert_eq!(sent["data"]["service"], "analyzer");
     assert_eq!(sent["data"]["reason"], "ENCODE_FAILED");
+}
+
+/// `sort.completed` → `encode.scheduled` + `encode.requested.<profil>`; zweite Zustellung und
+/// spätere `sort.completed` erzeugen nichts Neues.
+#[tokio::test]
+async fn sort_completed_publishes_encode_scheduled_and_request_once() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    prepare(dir.path());
+    let client = async_nats::connect(server.url()).await.unwrap();
+    let js = async_nats::jetstream::new(client.clone());
+    ensure_streams(&js, StreamSetup::CreateOrUpdate)
+        .await
+        .unwrap();
+    let mut sub = client.subscribe("vp.encode.>").await.unwrap();
+    client.flush().await.unwrap();
+
+    let source = Source::new("analyzer", "nats-test").unwrap();
+    let decider = Decider::new(
+        StorageRoot::new(dir.path()).unwrap(),
+        NatsEmit(Publisher::new(client.clone(), source.clone())),
+        NatsQueryClient::new(client.clone(), DEFAULT_QUERY_TIMEOUT),
+        Prober::new(FfprobeRunner::new()),
+        source.clone(),
+    );
+    let policy: EncodePolicyConfig =
+        serde_json::from_value(json!({ "min_size_mb": 0, "min_bits_per_pixel": 0 })).unwrap();
+    let cfg = DecideConfig {
+        default_profile: "standard".into(),
+        encode_policy: policy,
+        ..Default::default()
+    };
+    let stored_sha = "b".repeat(64);
+    let completed = || -> SortCompletedV1 {
+        serde_json::from_value(json!({
+            "video_id": NEW_ID, "artist": "Lena Muster", "title": "Sommerlied",
+            "rule": "manual", "path": "library/jkl/Lena Muster/Sommerlied.mp4",
+            "sha256": stored_sha, "remuxed": false
+        }))
+        .unwrap()
+    };
+    let ev = completed();
+    let env = build_envelope(&ev, &source, &EventContext::for_video(&ev.video_id)).unwrap();
+    let out = decider
+        .on_sorted(&env, &Sorted::from(&ev), &cfg)
+        .await
+        .unwrap();
+    assert!(matches!(out, EncodeOutcome::Scheduled { .. }), "{out:?}");
+    // Redelivery and a later sort.completed (manual assignment).
+    decider
+        .on_sorted(&env, &Sorted::from(&ev), &cfg)
+        .await
+        .unwrap();
+    let ev2 = completed();
+    let env2 = build_envelope(&ev2, &source, &EventContext::for_video(&ev2.video_id)).unwrap();
+    let out = decider
+        .on_sorted(&env2, &Sorted::from(&ev2), &cfg)
+        .await
+        .unwrap();
+    assert!(
+        matches!(out, EncodeOutcome::AlreadyDecided { .. }),
+        "{out:?}"
+    );
+
+    let mut seen = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(msg) = sub.next().await {
+            let v: Value = serde_json::from_slice(&msg.payload).unwrap();
+            seen.push((msg.subject.to_string(), v));
+        }
+    })
+    .await;
+    assert_eq!(seen[0].0, "vp.encode.scheduled");
+    assert_eq!(seen[0].1["data"]["reason"], "rule");
+    // Re-sent envelopes carry the same event IDs (JetStream dedupe).
+    let requested: Vec<_> = seen
+        .iter()
+        .filter(|(s, _)| s == "vp.encode.requested.standard")
+        .collect();
+    assert!(!requested.is_empty());
+    assert!(
+        requested
+            .iter()
+            .all(|(_, v)| v["id"] == requested[0].1["id"])
+    );
+    assert_eq!(
+        requested[0].1["data"]["path"],
+        "library/jkl/Lena Muster/Sommerlied.mp4"
+    );
+    assert_eq!(requested[0].1["data"]["source_sha256"], stored_sha);
 }
