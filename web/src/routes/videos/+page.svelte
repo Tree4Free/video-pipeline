@@ -7,6 +7,7 @@
   import { countActive, parseFilters, toSearch } from '#lib/url-state';
   import {
     ADVANCED_KEYS,
+    ENCODE_STATUSES,
     ORIGINS,
     SEARCH_KEY,
     SORTS,
@@ -15,20 +16,42 @@
     type VideoFilters
   } from '#lib/videos/filters';
   import { VideoList } from '#lib/videos/list.svelte';
+  import { MAX_IDS, VideoSelection } from '#lib/videos/selection.svelte';
   import { formatBytes, formatDuration, formatRelative } from '#lib/format';
+  import { encodeStatusLabel } from '#lib/labels';
+  import {
+    loadProfileNames,
+    reencodeCandidates,
+    retryEncodes,
+    selectForEncoding,
+    summarizeSelection
+  } from '#lib/encode/api';
+  import EncodeStatusBadge from '#lib/components/EncodeStatusBadge.svelte';
+  import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 
+  const MIB = 1024 * 1024;
+  const RETRY_MAX = 100;
   const list = new VideoList();
+  const selection = new VideoSelection();
   const initial = parseFilters<VideoFilters>(page.url, SPEC);
   let filters: VideoFilters = $state(initial);
   let qInput = $state(initial.q);
   let artists: Schemas['Artist'][] = $state([]);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let profiles: string[] = $state([]);
+  let profile = $state('');
+  let busy = $state(false);
+  let actionMessage: string | null = $state(null);
+  let actionError: string | null = $state(null);
+  /** Videos waiting for the “encode again” confirmation. */
+  let reencodeIds: number[] | null = $state(null);
 
   const key = $derived(toSearch(filters, SPEC));
   const advancedCount = $derived(countActive(filters, SPEC, ADVANCED_KEYS));
   let open = $state(countActive(initial, SPEC, ADVANCED_KEYS) > 0);
 
   onMount(() => {
+    void loadProfileNames().then((p) => (profiles = p));
     void (async () => {
       const res = await api.GET('/artists', { params: { query: { limit: 500, sort: 'name' } } });
       if (res.data) artists = res.data.items ?? [];
@@ -59,6 +82,7 @@
       if (k !== page.url.search) {
         void goto(page.url.pathname + k, { replace: true, reset: false });
       }
+      selection.clear();
       void list.reload($state.snapshot(filters));
     });
   });
@@ -82,6 +106,110 @@
     return v === '' ? null : v === 'true';
   };
   const triValue = (b: boolean | null) => (b === null ? '' : String(b));
+
+  const mib = (bytes: number | null) => (bytes === null ? '' : Math.round(bytes / MIB));
+  const sizeInput = (e: Event) => {
+    const n = num(e);
+    return n === null ? null : Math.round(n * MIB);
+  };
+  const codecList = (e: Event) =>
+    (e.currentTarget as HTMLInputElement).value
+      .split(',')
+      .map((c) => c.trim().toLowerCase())
+      .filter(Boolean);
+
+  const failedSelected = $derived(
+    selection.allMatching
+      ? []
+      : list.items.filter((v) => selection.ids.has(v.id) && v.encode_status === 'FAILED')
+  );
+  const selectedCount = $derived(selection.count(list.total));
+  const allVisible = $derived(
+    list.items.length > 0 && list.items.every((v) => selection.ids.has(v.id))
+  );
+  const tooLarge = $derived(selection.tooLarge(list.total));
+
+  async function run(fn: () => Promise<void>) {
+    busy = true;
+    actionError = null;
+    actionMessage = null;
+    try {
+      await fn();
+    } catch (e) {
+      actionError = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  const finish = async () => {
+    selection.clear();
+    await list.reload($state.snapshot(filters));
+  };
+
+  const queue = () =>
+    run(async () => {
+      const res = await selectForEncoding({
+        action: 'queue',
+        confirm_reencode: false,
+        ...(profile ? { profile } : {}),
+        ...selection.target($state.snapshot(filters))
+      });
+      actionMessage = summarizeSelection(res);
+      const again = reencodeCandidates(res);
+      if (again.length > 0) {
+        reencodeIds = again;
+        return;
+      }
+      await finish();
+    });
+
+  const confirmReencode = () =>
+    run(async () => {
+      const ids = reencodeIds ?? [];
+      let taken = 0;
+      for (let i = 0; i < ids.length; i += MAX_IDS) {
+        const res = await selectForEncoding({
+          action: 'queue',
+          confirm_reencode: true,
+          ...(profile ? { profile } : {}),
+          video_ids: ids.slice(i, i + MAX_IDS)
+        });
+        taken += res.items.length;
+      }
+      reencodeIds = null;
+      actionMessage = `${taken} bereits kodierte Videos erneut übernommen`;
+      await finish();
+    });
+
+  const cancelReencode = () => {
+    reencodeIds = null;
+    void finish();
+  };
+
+  const setExcluded = (action: 'exclude' | 'include') =>
+    run(async () => {
+      const res = await selectForEncoding({
+        action,
+        confirm_reencode: false,
+        ...selection.target($state.snapshot(filters))
+      });
+      actionMessage = summarizeSelection(res);
+      await finish();
+    });
+
+  const retry = () =>
+    run(async () => {
+      const out = await retryEncodes(
+        failedSelected.slice(0, RETRY_MAX).map((v) => v.id),
+        profile || undefined
+      );
+      actionMessage = `${out.ok.length} Wiederholungen angefordert`;
+      if (out.failed.length > 0) {
+        actionError = out.failed.map((f) => `Video ${f.id}: ${f.message}`).join('; ');
+      }
+      await finish();
+    });
 
   function reset() {
     clearTimeout(timer);
@@ -130,6 +258,23 @@
     {/each}
   </fieldset>
 
+  <fieldset>
+    <legend>Encode-Status</legend>
+    {#each ENCODE_STATUSES as s (s)}
+      <label class="inline">
+        <input
+          type="checkbox"
+          checked={filters.encode_status.includes(s)}
+          onchange={(e) =>
+            (filters.encode_status = e.currentTarget.checked
+              ? [...filters.encode_status, s]
+              : filters.encode_status.filter((x) => x !== s))}
+        />
+        {encodeStatusLabel[s]}
+      </label>
+    {/each}
+  </fieldset>
+
   <details bind:open>
     <summary>Weitere Filter{advancedCount > 0 ? ` (${advancedCount})` : ''}</summary>
     <div class="grid">
@@ -154,6 +299,55 @@
           {/if}
           {#each artists as a (a.id)}<option value={String(a.id)}>{a.name}</option>{/each}
         </select>
+      </label>
+      <label>
+        Größe min (MiB)
+        <input
+          type="number"
+          min="0"
+          value={mib(filters.min_size_bytes)}
+          oninput={(e) => (filters.min_size_bytes = sizeInput(e))}
+        />
+      </label>
+      <label>
+        Größe max (MiB)
+        <input
+          type="number"
+          min="0"
+          value={mib(filters.max_size_bytes)}
+          oninput={(e) => (filters.max_size_bytes = sizeInput(e))}
+        />
+      </label>
+      <label>
+        Codec (kommagetrennt)
+        <input value={filters.codec.join(', ')} onchange={(e) => (filters.codec = codecList(e))} />
+      </label>
+      <label>
+        Codec ausschließen
+        <input
+          value={filters.exclude_codec.join(', ')}
+          onchange={(e) => (filters.exclude_codec = codecList(e))}
+        />
+      </label>
+      <label>
+        Bits pro Pixel min
+        <input
+          type="number"
+          min="0"
+          step="0.01"
+          value={filters.min_bits_per_pixel ?? ''}
+          oninput={(e) => (filters.min_bits_per_pixel = num(e))}
+        />
+      </label>
+      <label>
+        Bits pro Pixel max
+        <input
+          type="number"
+          min="0"
+          step="0.01"
+          value={filters.max_bits_per_pixel ?? ''}
+          oninput={(e) => (filters.max_bits_per_pixel = num(e))}
+        />
       </label>
       <label>Codec (Ergebnis) <input bind:value={filters.video_codec} /></label>
       <label>Codec (Quelle) <input bind:value={filters.src_video_codec} /></label>
@@ -229,21 +423,84 @@
   <p data-testid="total">
     {list.items.length}{list.total !== null ? ` von ${list.total}` : ''} Videos
   </p>
+  {#if selectedCount > 0}
+    <div class="toolbar" role="toolbar" aria-label="Auswahl">
+      <span data-testid="selected">
+        {selection.allMatching ? 'ca. ' : ''}{selectedCount} ausgewählt
+      </span>
+      {#if allVisible && !selection.allMatching && list.total !== null && list.total > list.items.length}
+        <button type="button" class="link" onclick={() => selection.selectAllMatching()}>
+          Alle {list.total} Treffer auswählen
+        </button>
+      {/if}
+      <button type="button" class="link" onclick={() => selection.clear()}>Auswahl aufheben</button>
+      <label class="inline">
+        Profil
+        <select bind:value={profile} disabled={busy}>
+          <option value="">automatisch (Regeln)</option>
+          {#each profiles as p (p)}<option value={p}>{p}</option>{/each}
+        </select>
+      </label>
+      <button
+        type="button"
+        class="primary"
+        disabled={busy || tooLarge}
+        onclick={() => void queue()}
+      >
+        Kodieren
+      </button>
+      <button type="button" disabled={busy || tooLarge} onclick={() => void setExcluded('exclude')}>
+        Nicht kodieren
+      </button>
+      <button type="button" disabled={busy || tooLarge} onclick={() => void setExcluded('include')}>
+        Wieder zulassen
+      </button>
+      {#if failedSelected.length > 0}
+        <button type="button" disabled={busy} onclick={() => void retry()}>Erneut versuchen</button>
+      {/if}
+      {#if tooLarge}
+        <span class="error">
+          Zu viele Videos: höchstens {selection.allMatching ? '10000' : MAX_IDS} pro Aktion.
+        </span>
+      {/if}
+    </div>
+  {/if}
+  {#if actionMessage}<p role="status">{actionMessage}</p>{/if}
+  {#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
   <table>
     <thead>
       <tr>
-        <th>Name</th><th>Status</th><th>Künstler</th><th>Dauer</th><th>Größe (vorher → nachher)</th>
+        <th>
+          <input
+            type="checkbox"
+            aria-label="Alle sichtbaren auswählen"
+            checked={allVisible}
+            onchange={(e) => selection.setVisible(list.items, e.currentTarget.checked)}
+          />
+        </th>
+        <th>Name</th><th>Status</th><th>Encoding</th><th>Künstler</th><th>Dauer</th><th>
+          Größe (vorher → nachher)
+        </th>
         <th>Codec</th><th>Aktualisiert</th>
       </tr>
     </thead>
     <tbody>
       {#each list.items as v (v.id)}
         <tr>
+          <td>
+            <input
+              type="checkbox"
+              aria-label={`Auswählen: ${v.original_name}`}
+              checked={selection.ids.has(v.id)}
+              onchange={() => selection.toggle(v.id)}
+            />
+          </td>
           <td><a href={`/videos/${v.id}`}>{v.original_name}</a></td>
           <td>
             {v.status}
             {#if v.stalled}<span class="error">▲ hängt</span>{/if}
           </td>
+          <td><EncodeStatusBadge status={v.encode_status} detail={v.encode_detail} /></td>
           <td>{v.artist?.name ?? ''}</td>
           <td>{formatDuration(v.duration_s)}</td>
           <td>{formatBytes(v.src_size_bytes)} → {formatBytes(v.size_bytes)}</td>
@@ -254,6 +511,20 @@
     </tbody>
   </table>
 {/if}
+
+<ConfirmDialog
+  open={reencodeIds !== null}
+  title="Erneut kodieren?"
+  confirmLabel="Erneut kodieren"
+  danger
+  {busy}
+  onconfirm={() => void confirmReencode()}
+  oncancel={cancelReencode}
+>
+  <p>
+    {reencodeIds?.length ?? 0} Videos sind bereits kodiert. Erneut verlustbehaftet kodieren?
+  </p>
+</ConfirmDialog>
 
 {#if list.loading}<p>Lade …</p>{/if}
 {#if list.nextCursor && !list.loading}
@@ -287,6 +558,21 @@
   fieldset {
     border: 1px solid var(--line);
     border-radius: 6px;
+  }
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.8rem;
+    align-items: center;
+    margin: 0.5rem 0;
+  }
+  button.link {
+    border: none;
+    background: none;
+    color: var(--accent, inherit);
+    text-decoration: underline;
+    padding: 0;
+    cursor: pointer;
   }
   select {
     font: inherit;

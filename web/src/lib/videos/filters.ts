@@ -1,5 +1,5 @@
-import type { Schemas } from '#lib/api';
-import type { FilterSpec } from '#lib/url-state';
+import type { EncodeSelectionFilter, Schemas } from '#lib/api';
+import { defaultFilters, type FilterSpec } from '#lib/url-state';
 
 export const VIDEO_STATUSES: Schemas['VideoStatus'][] = [
   'DISCOVERED',
@@ -17,6 +17,16 @@ export const VIDEO_STATUSES: Schemas['VideoStatus'][] = [
   'REJECTED',
   'DISCARDED',
   'REPLACED'
+];
+
+export const ENCODE_STATUSES: Schemas['EncodeStatus'][] = [
+  'NONE',
+  'QUEUED',
+  'ENCODING',
+  'DONE',
+  'SKIPPED',
+  'FAILED',
+  'EXCLUDED'
 ];
 
 export const SORTS = [
@@ -40,6 +50,7 @@ export const ORIGINS = ['manual', 'download'] as const;
 export interface VideoFilters {
   q: string;
   status: string[];
+  encode_status: string[];
   stalled: boolean | null;
   origin: string;
   artist_id: number | null;
@@ -47,6 +58,12 @@ export interface VideoFilters {
   src_video_codec: string;
   encode_profile: string;
   encoded_on: string;
+  min_size_bytes: number | null;
+  max_size_bytes: number | null;
+  codec: string[];
+  exclude_codec: string[];
+  min_bits_per_pixel: number | null;
+  max_bits_per_pixel: number | null;
   min_height: number | null;
   max_height: number | null;
   min_duration_s: number | null;
@@ -61,6 +78,7 @@ export interface VideoFilters {
 export const VIDEO_FILTER_SPEC: FilterSpec<VideoFilters> = {
   q: { type: 'string' },
   status: { type: 'string[]' },
+  encode_status: { type: 'string[]' },
   stalled: { type: 'boolean' },
   origin: { type: 'enum', values: ORIGINS, default: '' },
   artist_id: { type: 'number' },
@@ -68,6 +86,12 @@ export const VIDEO_FILTER_SPEC: FilterSpec<VideoFilters> = {
   src_video_codec: { type: 'string' },
   encode_profile: { type: 'string' },
   encoded_on: { type: 'string' },
+  min_size_bytes: { type: 'number' },
+  max_size_bytes: { type: 'number' },
+  codec: { type: 'string[]' },
+  exclude_codec: { type: 'string[]' },
+  min_bits_per_pixel: { type: 'number' },
+  max_bits_per_pixel: { type: 'number' },
   min_height: { type: 'number' },
   max_height: { type: 'number' },
   min_duration_s: { type: 'number' },
@@ -83,6 +107,12 @@ export const VIDEO_FILTER_SPEC: FilterSpec<VideoFilters> = {
 export const ADVANCED_KEYS: (keyof VideoFilters)[] = [
   'origin',
   'artist_id',
+  'min_size_bytes',
+  'max_size_bytes',
+  'codec',
+  'exclude_codec',
+  'min_bits_per_pixel',
+  'max_bits_per_pixel',
   'video_codec',
   'src_video_codec',
   'encode_profile',
@@ -109,4 +139,22 @@ export function toApiQuery(f: VideoFilters) {
     else set(k, f[k]);
   }
   return q as NonNullable<import('#lib/api/schema').paths['/videos']['get']['parameters']['query']>;
+}
+
+/** Filter part of `POST /videos/encode`: like `toApiQuery`, but without `sort`. */
+export function toSelectionFilter(f: VideoFilters): EncodeSelectionFilter {
+  const q: Record<string, unknown> = { ...toApiQuery(f) };
+  delete q.sort;
+  return q as EncodeSelectionFilter;
+}
+
+/** Inverse of `toSelectionFilter` (e.g. `filter` of `GET /encode/preview` → list URL). */
+export function filtersFromSelection(s: EncodeSelectionFilter): VideoFilters {
+  const f = defaultFilters(VIDEO_FILTER_SPEC) as unknown as Record<string, unknown>;
+  for (const [k, v] of Object.entries(s)) {
+    if (!(k in f) || k === 'sort' || v === undefined || v === null) continue;
+    f[k] =
+      (k === 'created_from' || k === 'created_to') && typeof v === 'string' ? v.slice(0, 10) : v;
+  }
+  return f as unknown as VideoFilters;
 }

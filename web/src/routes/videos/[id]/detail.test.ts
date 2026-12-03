@@ -249,6 +249,177 @@ describe('video detail page', () => {
     expect(await screen.findByLabelText('Encoding-Fortschritt')).toHaveValue(61);
   });
 
+  describe('encode section', () => {
+    type Body = Record<string, unknown>;
+    let bodies: Body[] = [];
+    const accepted = d.commandAccepted('vp.encode.select');
+    const encodeHandler = (items = [accepted], skipped: unknown[] = []) =>
+      http.post('/api/v1/videos/encode', async ({ request }) => {
+        bodies.push((await request.json()) as Body);
+        return HttpResponse.json({ items, skipped }, { status: 202 });
+      });
+    const names = () =>
+      within(screen.getByRole('region', { name: 'Encoding' }))
+        .getAllByRole('button')
+        .map((b) => b.textContent?.trim());
+
+    beforeEach(() => {
+      bodies = [];
+    });
+
+    it('shows_status_reason_and_sizes_for_failed', async () => {
+      show(4721);
+      const sec = await screen.findByRole('region', { name: 'Encoding' });
+      expect(sec).toHaveTextContent('fehlgeschlagen');
+      expect(sec).toHaveTextContent('Grund: Encoder-Prozess beendet (Exit 1)');
+      expect(names()).toEqual(['Kodieren', 'Nicht kodieren', 'Erneut versuchen']);
+    });
+
+    it('shows_sizes_and_saving_for_done', async () => {
+      show(4714);
+      const sec = await screen.findByRole('region', { name: 'Encoding' });
+      expect(sec).toHaveTextContent('kodiert');
+      expect(sec).toHaveTextContent('→');
+      expect(sec).toHaveTextContent('Einsparung');
+    });
+
+    it('no_encoding_section_for_non_library_video', async () => {
+      show(4712);
+      await screen.findByRole('heading', { level: 1 });
+      expect(screen.queryByRole('region', { name: 'Encoding' })).toBeNull();
+    });
+
+    it('excluded_offers_include_only', async () => {
+      show(4722);
+      await screen.findByRole('region', { name: 'Encoding' });
+      expect(names()).toEqual(['Kodieren', 'Wieder zulassen']);
+    });
+
+    it('skipped_shows_reason', async () => {
+      show(4723);
+      expect(await screen.findByText(/Quelle ist bereits effizient/)).toBeVisible();
+    });
+
+    it('queue_sends_profile_and_locks_until_next_event', async () => {
+      server.use(encodeHandler());
+      const user = userEvent.setup();
+      show(4713);
+      const sec = await screen.findByRole('region', { name: 'Encoding' });
+      await waitFor(() =>
+        expect(within(sec).getByRole('option', { name: 'av1-xav' })).toBeInTheDocument()
+      );
+      await user.selectOptions(within(sec).getByLabelText('Profil'), 'av1-xav');
+      await user.click(within(sec).getByRole('button', { name: 'Kodieren' }));
+      expect(await within(sec).findByRole('button', { name: 'angefordert …' })).toBeDisabled();
+      expect(bodies).toEqual([
+        { action: 'queue', confirm_reencode: false, profile: 'av1-xav', video_ids: [4713] }
+      ]);
+      send({
+        type: 'event',
+        subscription: 'video-4713',
+        event: { ...d.videoEvents(4713)[0]!, id: '01JD7X3K9V5T2M8Q4R6W0YZZZZ' }
+      });
+      expect(await within(sec).findByRole('button', { name: 'Kodieren' })).toBeEnabled();
+    });
+
+    it('done_requires_confirmation_before_reencode', async () => {
+      server.use(encodeHandler());
+      const user = userEvent.setup();
+      show(4714);
+      const sec = await screen.findByRole('region', { name: 'Encoding' });
+      await user.click(within(sec).getByRole('button', { name: 'Kodieren' }));
+      const dlg = await screen.findByRole('dialog', { name: 'Erneut kodieren?' });
+      expect(bodies).toEqual([]);
+      await user.click(within(dlg).getByRole('button', { name: 'Abbrechen' }));
+      await waitFor(() => expect(dlg).not.toHaveAttribute('open'));
+      expect(bodies).toEqual([]);
+      await user.click(within(sec).getByRole('button', { name: 'Kodieren' }));
+      await user.click(
+        within(await screen.findByRole('dialog', { name: 'Erneut kodieren?' })).getByRole(
+          'button',
+          { name: 'Erneut kodieren' }
+        )
+      );
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ confirm_reencode: true, video_ids: [4714] });
+    });
+
+    it('exclude_then_include_update_status', async () => {
+      const user = userEvent.setup();
+      show(4713);
+      const sec = await screen.findByRole('region', { name: 'Encoding' });
+      await user.click(within(sec).getByRole('button', { name: 'Nicht kodieren' }));
+      expect(await within(sec).findByText('ausgeschlossen')).toBeVisible();
+      await user.click(within(sec).getByRole('button', { name: 'Wieder zulassen' }));
+      expect(await within(sec).findByText('nicht kodiert')).toBeVisible();
+    });
+
+    it('failed_retry_calls_jobs_retry', async () => {
+      let called = false;
+      server.use(
+        http.post('/api/v1/videos/4721/jobs/retry', () => {
+          called = true;
+          return HttpResponse.json(accepted, { status: 202 });
+        })
+      );
+      const user = userEvent.setup();
+      show(4721);
+      await user.click(await screen.findByRole('button', { name: 'Erneut versuchen' }));
+      await waitFor(() => expect(called).toBe(true));
+    });
+
+    it('api_error_is_shown_as_alert', async () => {
+      server.use(http.post('/api/v1/videos/encode', () => problem(503, 'NATS nicht erreichbar')));
+      const user = userEvent.setup();
+      show(4713);
+      await user.click(await screen.findByRole('button', { name: 'Kodieren' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('NATS nicht erreichbar');
+    });
+
+    it('encode_status_changed_reloads_video', async () => {
+      let status = 'NONE';
+      server.use(
+        http.get('/api/v1/videos/4713', () =>
+          HttpResponse.json({ ...d.videoDetail(4713)!, encode_status: status } as never)
+        )
+      );
+      show(4713);
+      const sec = await screen.findByRole('region', { name: 'Encoding' });
+      expect(within(sec).getByText('nicht kodiert')).toBeVisible();
+      status = 'QUEUED';
+      send({
+        type: 'event',
+        subscription: 'video-4713',
+        event: { ...d.videoEvents(4713)[0]!, id: '01JD7X3K9V5T2M8Q4R6W0YZZZY' },
+        video: {
+          id: 4713,
+          status: 'UNORGANIZED',
+          encode_status: 'QUEUED',
+          encode_status_changed: true
+        }
+      });
+      expect(await within(sec).findByText('wartet')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Abbrechen' })).toBeVisible();
+    });
+
+    it('progress_is_shown_for_encode_status_encoding', async () => {
+      server.use(
+        http.get('/api/v1/videos/4714', () =>
+          HttpResponse.json({ ...d.videoDetail(4714)!, encode_status: 'ENCODING' } as never)
+        )
+      );
+      show(4714);
+      await screen.findByRole('region', { name: 'Encoding' });
+      send({
+        type: 'progress',
+        subscription: 'video-4714',
+        event_type: 'encode.progress',
+        progress: { ...d.progress, video_id: 4714, percent: 42 }
+      });
+      expect(await screen.findByLabelText('Encoding-Fortschritt')).toHaveValue(42);
+    });
+  });
+
   describe('cancel job', () => {
     const pageButton = () =>
       screen.getAllByRole('button', { name: 'Abbrechen' }).find((b) => !b.closest('dialog'))!;

@@ -11,8 +11,12 @@ export const MOCK_PASSWORD = 'mock';
 let loggedIn = false;
 bindMockSession(() => loggedIn);
 
+/** Mutable copy of the seed videos (encode selection changes `encode_status`). */
+let videoStore = structuredClone(d.videos);
+
 export function resetMockSession(value = false): void {
   loggedIn = value;
+  videoStore = structuredClone(d.videos);
 }
 
 const unauthorized = () =>
@@ -61,19 +65,74 @@ const notFound = (detail = 'Video nicht gefunden') =>
     { status: 404, headers: { 'Content-Type': 'application/problem+json' } }
   );
 
-/** Videos: minimal filtering (`q`, `status`, `stalled`) so that mock mode is usable. */
+/** `POST /videos/encode` for explicit IDs; skip reasons as in openapi.yaml. */
+function selectVideos(req: Schemas['EncodeSelectionRequest'], ids: number[]) {
+  const items: Schemas['CommandAccepted'][] = [];
+  const skipped: Schemas['EncodeSelectionResult']['skipped'] = [];
+  for (const id of ids) {
+    const v = videoStore.find((x) => x.id === id);
+    const skip = (reason: Schemas['EncodeSelectionResult']['skipped'][number]['reason']) =>
+      skipped.push({ video_id: id, reason });
+    if (!v) skip('not_found');
+    else if (v.status !== 'STORED' && v.status !== 'UNORGANIZED') skip('not_in_library');
+    else if (req.action === 'queue') {
+      if (v.encode_status === 'QUEUED' || v.encode_status === 'ENCODING') skip('already_active');
+      else if (v.encode_status === 'DONE' && !req.confirm_reencode) skip('reencode_not_confirmed');
+      else items.push(d.commandAccepted('vp.encode.select'));
+    } else if (req.action === 'exclude') {
+      if (v.encode_status === 'EXCLUDED') skip('already_excluded');
+      else {
+        v.encode_status = 'EXCLUDED';
+        items.push(d.commandAccepted('vp.encode.select'));
+      }
+    } else if (v.encode_status !== 'EXCLUDED') skip('not_excluded');
+    else {
+      v.encode_status = 'NONE';
+      items.push(d.commandAccepted('vp.encode.select'));
+    }
+  }
+  return { items, skipped };
+}
+
+/** Videos: minimal filtering so that mock mode is usable. */
+function filterToQuery(f: Record<string, unknown>): [string, string][] {
+  return Object.entries(f).flatMap(([k, v]) =>
+    Array.isArray(v) ? v.map((x): [string, string] => [k, String(x)]) : [[k, String(v)]]
+  );
+}
+
+function filterVideos(p: URLSearchParams) {
+  const q = p.get('q')?.toLowerCase();
+  const status = p.getAll('status');
+  const encode = p.getAll('encode_status');
+  const codec = p.getAll('codec').map((c) => c.toLowerCase());
+  const exclude = p.getAll('exclude_codec').map((c) => c.toLowerCase());
+  const bound = (k: string) => (p.get(k) === null ? null : Number(p.get(k)));
+  const [minSize, maxSize] = [bound('min_size_bytes'), bound('max_size_bytes')];
+  const [minBpp, maxBpp] = [bound('min_bits_per_pixel'), bound('max_bits_per_pixel')];
+  return videoStore.filter((v) => {
+    const size = v.size_bytes ?? v.src_size_bytes ?? null;
+    const vc = v.video_codec?.toLowerCase() ?? '';
+    return (
+      (!q || v.original_name.toLowerCase().includes(q)) &&
+      (status.length === 0 || status.includes(v.status)) &&
+      (encode.length === 0 || encode.includes(v.encode_status)) &&
+      (minSize === null || (size !== null && size >= minSize)) &&
+      (maxSize === null || (size !== null && size <= maxSize)) &&
+      (codec.length === 0 || codec.includes(vc)) &&
+      !exclude.includes(vc) &&
+      (minBpp === null || (v.bits_per_pixel != null && v.bits_per_pixel >= minBpp)) &&
+      (maxBpp === null || (v.bits_per_pixel != null && v.bits_per_pixel <= maxBpp)) &&
+      (p.get('stalled') !== 'true' || v.stalled)
+    );
+  });
+}
+
 export const videoHandlers: RequestHandler[] = [
   http.get(`${BASE}/videos`, ({ request }) => {
     if (!loggedIn) return unauthorized();
     const p = new URL(request.url).searchParams;
-    const q = p.get('q')?.toLowerCase();
-    const status = p.getAll('status');
-    let items = d.videos.filter(
-      (v) =>
-        (!q || v.original_name.toLowerCase().includes(q)) &&
-        (status.length === 0 || status.includes(v.status)) &&
-        (p.get('stalled') !== 'true' || v.stalled)
-    );
+    let items = filterVideos(p);
     const total = items.length;
     const limit = Number(p.get('limit') ?? 50);
     const start = Number(p.get('cursor') ?? 0);
@@ -84,7 +143,22 @@ export const videoHandlers: RequestHandler[] = [
   http.get(`${BASE}/videos/:id`, ({ params }) => {
     if (!loggedIn) return unauthorized();
     const v = d.videoDetail(Number(params.id));
-    return v ? HttpResponse.json(v) : notFound();
+    const live = videoStore.find((x) => x.id === Number(params.id));
+    return v && live ? HttpResponse.json({ ...v, encode_status: live.encode_status }) : notFound();
+  }),
+  http.post(`${BASE}/videos/encode`, async ({ request }) => {
+    if (!loggedIn) return unauthorized();
+    const req = (await request.json()) as Schemas['EncodeSelectionRequest'];
+    const ids =
+      req.video_ids ??
+      filterVideos(new URLSearchParams(filterToQuery(req.filter ?? {}))).map((v) => v.id);
+    return HttpResponse.json(selectVideos(req, ids), { status: 202 });
+  }),
+  http.post(`${BASE}/videos/:id/jobs/retry`, ({ params }) => {
+    if (!loggedIn) return unauthorized();
+    const v = videoStore.find((x) => x.id === Number(params.id));
+    if (!v) return notFound();
+    return HttpResponse.json(d.commandAccepted(), { status: 202 });
   }),
   http.get(`${BASE}/videos/:id/events`, ({ params }) => {
     if (!loggedIn) return unauthorized();

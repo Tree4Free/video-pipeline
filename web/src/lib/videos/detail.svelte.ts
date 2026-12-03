@@ -2,6 +2,7 @@ import { api, ApiError, idempotencyHeaders, unwrap } from '#lib/api';
 import type { EncodeProgress, EventEnvelope, Schemas } from '#lib/api';
 import type { DeliveredMessage } from '#lib/live';
 import { byTime } from '#lib/events/causality';
+import { selectForEncoding, summarizeSelection } from '#lib/encode/api';
 
 export const EVENT_PAGE_SIZE = 500;
 export const EVENT_CAP = 2000;
@@ -19,8 +20,18 @@ export const CANCELLABLE: readonly Schemas['VideoStatus'][] = [
 
 export const REASON_MAX = 500;
 
-export const isCancellable = (v: Pick<Schemas['VideoDetail'], 'status' | 'stalled'>): boolean =>
-  CANCELLABLE.includes(v.status) || v.stalled === true;
+export const isCancellable = (
+  v: Pick<Schemas['VideoDetail'], 'status' | 'stalled'> &
+    Partial<Pick<Schemas['VideoDetail'], 'encode_status'>>
+): boolean =>
+  CANCELLABLE.includes(v.status) ||
+  v.encode_status === 'QUEUED' ||
+  v.encode_status === 'ENCODING' ||
+  v.stalled === true;
+
+/** Library videos (`STORED`, `UNORGANIZED`) can be selected for encoding. */
+export const isLibraryVideo = (v: Pick<Schemas['VideoDetail'], 'status'>): boolean =>
+  v.status === 'STORED' || v.status === 'UNORGANIZED';
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -40,6 +51,10 @@ export class VideoDetailState {
   cancelRequested = $state(false);
   cancelMessage: string | null = $state(null);
   cancelError: string | null = $state(null);
+  /** Encode selection accepted; waits for the next event. */
+  encodeRequested = $state(false);
+  encodeMessage: string | null = $state(null);
+  encodeError: string | null = $state(null);
   readonly id: number;
 
   constructor(id: number) {
@@ -110,9 +125,31 @@ export class VideoDetailState {
       }
       this.retryRequested = false;
       this.cancelRequested = false;
-      if (m.video?.status_changed) void this.reloadVideo();
+      this.encodeRequested = false;
+      if (m.video?.status_changed || m.video?.encode_status_changed) void this.reloadVideo();
     } else if (m.type === 'progress') {
       if (m.progress.video_id === this.id) this.progress = m.progress;
+    }
+  }
+
+  async encodeAction(
+    action: 'queue' | 'exclude' | 'include',
+    opts: { profile?: string; confirmReencode?: boolean } = {}
+  ): Promise<void> {
+    this.encodeError = null;
+    this.encodeMessage = null;
+    try {
+      const res = await selectForEncoding({
+        action,
+        confirm_reencode: opts.confirmReencode ?? false,
+        ...(opts.profile ? { profile: opts.profile } : {}),
+        video_ids: [this.id]
+      });
+      this.encodeMessage = summarizeSelection(res);
+      if (action === 'queue' && res.items.length > 0) this.encodeRequested = true;
+      await this.reloadVideo();
+    } catch (e) {
+      this.encodeError = msg(e);
     }
   }
 
