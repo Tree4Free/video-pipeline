@@ -3378,6 +3378,10 @@ export interface operations {
                         /** @enum {string} */
                         status: "ok" | "degraded";
                         nats_connected?: boolean;
+                        /** @description Cargo-Version des Catalog. */
+                        version: string;
+                        /** @description Git-Commit, aus dem der Catalog gebaut wurde (12 Zeichen, optional `-dirty`), sonst `unknown`. Die UI vergleicht ihn mit ihrem eigenen. */
+                        commit: string;
                     };
                 };
             };

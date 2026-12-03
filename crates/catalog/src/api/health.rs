@@ -13,5 +13,9 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
         .await
         .is_ok();
     // `nats_connected` folgt mit der NATS-Anbindung (#11/#14).
-    Json(json!({ "status": if db_ok { "ok" } else { "degraded" } }))
+    Json(json!({
+        "status": if db_ok { "ok" } else { "degraded" },
+        "version": env!("CARGO_PKG_VERSION"),
+        "commit": env!("VP_GIT_COMMIT"),
+    }))
 }
