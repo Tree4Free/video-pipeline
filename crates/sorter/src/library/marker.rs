@@ -8,7 +8,9 @@ use std::io::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use vp_common::generated::{LibraryMovedV1Reason, SortRequestedV1, SortRule, VerifyCompletedV1};
+use vp_common::generated::{
+    LibraryMovedV1Reason, LibraryReencodedV1Reason, SortRequestedV1, SortRule, VerifyCompletedV1,
+};
 
 /// Dateiname des Markers im Staging-Ordner.
 pub const MARKER_FILE: &str = "sort.json";
@@ -137,6 +139,75 @@ pub struct MovePlan {
     pub emitted: usize,
 }
 
+/// Fortschritt des Einsetzens einer kodierten Fassung (Design-Doc 7.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReencodeStage {
+    /// Geplant, noch nichts verschoben.
+    Planned,
+    /// Apply: bisherige Bibliotheksdatei liegt im Papierkorb. Discard: Ergebnis und
+    /// Begleitdateien liegen im Papierkorb.
+    OldTrashed,
+    /// Apply: kodierte Fassung (und Begleitdateien) liegen in der Bibliothek.
+    Placed,
+    /// Alle Events gesendet, Marker fortgeschrieben.
+    Done,
+}
+
+/// Verschiebung einer Begleitdatei (z. B. `out.s2.mks`) neben die eingesetzte Datei.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidecarMove {
+    pub from: String,
+    /// Logischer Zielpfad (nach dem Verschieben der tatsächliche Pfad).
+    pub to: String,
+}
+
+/// Entscheidung über eine kodierte Fassung.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReencodeDecision {
+    /// Einsetzen: `to` ist der Zielpfad (nach dem `rename` der tatsächliche).
+    Apply {
+        to: String,
+        size_before: u64,
+        sidecars: Vec<SidecarMove>,
+    },
+    /// Verwerfen; Ergebnis und Begleitdateien kommen als `reject` in den Papierkorb.
+    Discard {
+        reason: LibraryReencodedV1Reason,
+        detail: String,
+    },
+}
+
+/// Plan, eine kodierte Fassung an Stelle der Bibliotheksdatei einzusetzen oder zu verwerfen
+/// (`vp.verify.completed` mit `source_sha256`); hält Zielpfade und Event-IDs fest. Die Pläne
+/// bleiben als Historie im Marker.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReencodePlan {
+    /// Event-ID des `vp.verify.completed` (Idempotenzschlüssel).
+    pub verify_event_id: String,
+    pub verify: VerifyCompletedV1,
+    pub decision: ReencodeDecision,
+    /// Bibliotheksdatei vor dem Tausch (`previous_path` des Events).
+    pub previous_path: String,
+    /// Apply: bisherige Bibliotheksdatei (Art `original`).
+    pub old_trash: Option<TrashPlan>,
+    /// Discard: Ergebnis und Begleitdateien (Art `reject`).
+    #[serde(default)]
+    pub result_trash: Vec<TrashPlan>,
+    /// Hash und Stat der bisherigen Datei (Historie).
+    pub previous_sha256: Option<String>,
+    pub previous_placed: Option<PlacedFile>,
+    /// Größe und Änderungszeit der eingesetzten Datei nach dem `rename` (Apply).
+    pub placed: Option<PlacedFile>,
+    /// ID des `vp.library.reencoded`.
+    pub event_id: String,
+    pub stage: ReencodeStage,
+    /// Anzahl bereits gesendeter Events (`trash.added` zuerst, dann `library.reencoded`).
+    #[serde(default)]
+    pub emitted: usize,
+}
+
 /// Größe und Änderungszeit der abgelegten Bibliotheksdatei.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlacedFile {
@@ -184,10 +255,10 @@ pub struct SortMarker {
     /// wiederholen (#212). Bei Markern aus `verify.completed`: `None`.
     #[serde(default)]
     pub request: Option<SortRequestedV1>,
-    /// SHA-256 der abgelegten Datei (ab v0.7; Quelle für `source_sha256` des Re-Encodes, 7.6).
+    /// SHA-256 der aktuellen Bibliotheksdatei (ab v0.7; Quelle für `source_sha256` des Re-Encodes, 7.6).
     #[serde(default)]
     pub sha256: Option<String>,
-    /// Größe und Änderungszeit der abgelegten Datei direkt nach dem `rename` (ab v0.7). Damit
+    /// Größe und Änderungszeit der aktuellen Bibliotheksdatei direkt nach dem `rename` (ab v0.7). Damit
     /// prüft das Einsetzen einer kodierten Fassung, ob die Datei unverändert ist (7.6, #329).
     #[serde(default)]
     pub placed: Option<PlacedFile>,
@@ -198,6 +269,11 @@ pub struct SortMarker {
     /// unverändert; den aktuellen Stand liefert `relocate::current`).
     #[serde(default)]
     pub moves: Vec<MovePlan>,
+    /// Eingesetzte oder verworfene kodierte Fassungen (7.6), älteste zuerst. Nach einem
+    /// Einsetzen beschreiben `sha256`, `placed` und der aktuelle Pfad (siehe
+    /// `library_index::set_current_path`) die neue Datei; die Historie steht hier.
+    #[serde(default)]
+    pub reencodes: Vec<ReencodePlan>,
 }
 
 impl SortMarker {
@@ -254,6 +330,7 @@ mod tests {
             placed: None,
             assign: None,
             moves: Vec::new(),
+            reencodes: Vec::new(),
         }
     }
 
@@ -280,6 +357,7 @@ mod tests {
             "placed",
             "assign",
             "moves",
+            "reencodes",
         ] {
             v.as_object_mut().unwrap().remove(k);
         }
@@ -289,6 +367,7 @@ mod tests {
             (m.original_name, m.inbox_relpath, m.assign),
             (None, None, None)
         );
+        assert!(m.reencodes.is_empty());
     }
 
     #[test]

@@ -11,6 +11,8 @@
 //!   Original aus `work/<id>/` wandert nach `trash/`.
 //!
 //! Eine ersetzte Bestandsdatei (`replaces_video_id`) kommt in beiden Fällen nach `trash/`.
+//! Danach setzt [`apply_reencode`] die kodierte Fassung an Stelle der Bibliotheksdatei ein oder
+//! verwirft sie (Design-Doc 7.6, Modul [`reencode`]).
 //! Alles wird über einen [`SortEmitter`] gemeldet. Das Modul kennt kein NATS.
 //!
 //! **Idempotenz:** Jeder Schritt wird im Marker `staging/<id>/sort.json` festgehalten
@@ -31,6 +33,7 @@ mod assign;
 mod collision;
 pub mod library_index;
 pub mod marker;
+pub mod reencode;
 pub mod relocate;
 pub mod retry;
 mod unorganized;
@@ -41,10 +44,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use vp_common::generated::{
-    ArtistAddedV1, ArtistPrerunCompletedV1, ArtistSource, LibraryMovedV1, RejectReason,
-    ServiceName, SortCompletedV1, SortFailedV1, SortRequestedV1, SortRule, SortSuggestedV1,
-    SortUnorganizedV1, TrashAddedV1, TrashKind, TrashPurgedV1, TrashRestoredV1, Ulid,
-    VerifyCompletedV1, VideoId, VideoRejectedV1,
+    ArtistAddedV1, ArtistPrerunCompletedV1, ArtistSource, LibraryMovedV1, LibraryReencodedV1,
+    RejectReason, ServiceName, SortCompletedV1, SortFailedV1, SortRequestedV1, SortRule,
+    SortSuggestedV1, SortUnorganizedV1, TrashAddedV1, TrashKind, TrashPurgedV1, TrashRestoredV1,
+    Ulid, VerifyCompletedV1, VideoId, VideoRejectedV1,
 };
 use vp_common::paths::{PathError, StorageRoot};
 
@@ -54,6 +57,7 @@ pub use marker::{
     AssignPlan, AssignStage, MovePlan, MoveStage, PlacedFile, SortMarker, SortResult, Stage,
     TrashPlan,
 };
+pub use reencode::{ReencodeOutcome, apply_reencode};
 pub use relocate::{MoveOutcome, move_artist, move_video};
 pub use unorganized::{UnorganizedEntry, unorganized};
 
@@ -167,6 +171,8 @@ pub enum SortEvent {
     Failed(SortFailedV1),
     Suggested(SortSuggestedV1),
     Moved(LibraryMovedV1),
+    /// Kodierte Fassung eingesetzt oder verworfen (7.6).
+    Reencoded(LibraryReencodedV1),
     /// Aus [`crate::trash`]: Wiederherstellen und endgültiges Löschen.
     Restored(TrashRestoredV1),
     Purged(TrashPurgedV1),
@@ -185,6 +191,7 @@ impl SortEvent {
             Self::Failed(_) => "sort.failed",
             Self::Suggested(_) => "sort.suggested",
             Self::Moved(_) => "library.moved",
+            Self::Reencoded(_) => "library.reencoded",
             Self::Restored(_) => "trash.restored",
             Self::Purged(_) => "trash.purged",
         }
@@ -202,6 +209,7 @@ impl SortEvent {
             Self::Failed(e) => serde_json::to_value(e),
             Self::Suggested(e) => serde_json::to_value(e),
             Self::Moved(e) => serde_json::to_value(e),
+            Self::Reencoded(e) => serde_json::to_value(e),
             Self::Restored(e) => serde_json::to_value(e),
             Self::Purged(e) => serde_json::to_value(e),
         };
@@ -775,6 +783,7 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
         placed: None,
         assign: None,
         moves: Vec::new(),
+        reencodes: Vec::new(),
     };
     // Alle Werte müssen in die generierten Typen passen, sonst scheitert die Ablage jetzt
     // und nicht erst nach dem Verschieben.

@@ -10,6 +10,7 @@ use vp_common::generated::{
 };
 
 use super::marker::{AssignPlan, AssignStage, SortMarker, SortResult, Stage};
+use super::reencode::finish_pending;
 use super::relocate::{MoveOutcome, move_video};
 use super::{
     EmitError, LibraryEnv, LibraryError, SortEmitter, SortEnvelope, SortEvent, conv,
@@ -53,6 +54,9 @@ pub async fn assign<E: SortEmitter>(
         )
         .await;
     };
+
+    // Unfertigen Tausch einer kodierten Fassung (7.6) zuerst abschließen: danach stimmt der Pfad.
+    finish_pending(&mut marker, &staging_dir, env, emitter).await?;
 
     // Bereits einsortierte Bibliotheksdatei: neu zuordnen (Verschiebung + `vp.library.moved`).
     if marker.assign.is_none() && matches!(marker.result, SortResult::Sorted { .. }) {

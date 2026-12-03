@@ -1,5 +1,6 @@
 //! Laufzeit des Sorters: Künstlerliste laden und aktuell halten, `vp.sort.requested` (ab v0.7)
-//! und `vp.verify.completed` (bis v0.6) ablegen (Design-Doc 4.3, 7.2–7.4).
+//! und `vp.verify.completed` (bis v0.6) ablegen sowie kodierte Fassungen einsetzen
+//! (`vp.verify.completed` mit `source_sha256`, Design-Doc 4.3, 7.2–7.4, 7.6).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,7 +26,7 @@ use crate::artists_cache::{ArtistCache, ArtistEvent};
 use crate::emit::NatsSortEmitter;
 use crate::library::{
     EmitError, LibraryEnv, LibraryError, PlaceInput, PlaceSource, ReplacedFile, SortEmitter,
-    SortEnvelope, SortEvent, assign, move_artist, place, retry, unorganized,
+    SortEnvelope, SortEvent, apply_reencode, assign, move_artist, place, retry, unorganized,
 };
 use crate::naming::{SorterConfig, fold};
 use crate::prerun::{self, ScannedFile};
@@ -158,8 +159,9 @@ pub async fn handle_sort_request<Q: QueryClient, E: SortEmitter>(
 
 /// Handles a `vp.verify.completed`. Free function so it is testable without NATS.
 ///
-/// With `source_sha256` the event belongs to the v0.7 re-encode flow (7.6), which #329 handles;
-/// until then it is only acknowledged and no file is touched.
+/// With `source_sha256` the event belongs to the v0.7 re-encode flow (7.6): the encoded file
+/// replaces the library file, or is discarded when the video changed meanwhile. Without it
+/// (until v0.6) the result is placed for the first time.
 pub async fn handle_verify<Q: QueryClient, E: SortEmitter>(
     envelope: &Envelope,
     verify: VerifyCompletedV1,
@@ -170,11 +172,41 @@ pub async fn handle_verify<Q: QueryClient, E: SortEmitter>(
     cache: &ArtistCache,
 ) -> Result<(), HandlerError> {
     if verify.source_sha256.is_some() {
-        tracing::info!(video_id = %verify.video_id.0.as_str(), "verify.completed of a re-encode; handled by #329");
-        return Ok(());
+        return handle_reencode(envelope, &verify, emitter, storage, config, cache).await;
     }
     let source = PlaceSource::Verified(Box::new(verify));
     place_source(envelope, source, queries, emitter, storage, config, cache).await
+}
+
+/// Puts the encoded file of a re-encode in place of the library file (7.6).
+async fn handle_reencode<E: SortEmitter>(
+    envelope: &Envelope,
+    verify: &VerifyCompletedV1,
+    emitter: &E,
+    storage: &StorageRoot,
+    config: &GeneratedConfig,
+    cache: &ArtistCache,
+) -> Result<(), HandlerError> {
+    let video_id = verify.video_id.0.to_string();
+    let env = LibraryEnv {
+        storage: storage.clone(),
+        config: Arc::new(SorterConfig::from(config)),
+        artists: cache.snapshot(),
+    };
+    let emitter = CachingEmitter {
+        inner: emitter,
+        cache,
+    };
+    match apply_reencode(&envelope.id, verify, &env, &emitter).await {
+        Ok(outcome) => {
+            tracing::info!(%video_id, ?outcome, "re-encode finished");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!(%video_id, error = %e, "re-encode failed temporarily; will retry");
+            Err(HandlerError::Retry(format!("{video_id}: {e}")))
+        }
+    }
 }
 
 /// Auto-Leeren nach so vielen Tagen; `None` (Default) = aus.
@@ -1445,16 +1477,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn verify_with_source_sha256_is_acknowledged_without_moving_files() {
+    async fn verify_with_source_sha256_applies_the_encoded_file() {
+        let fx = fixture();
+        let (em, q) = (MemoryEmitter::new(), MockQueryClient::new());
+        // First placement without `source_sha256` (v0.6 flow), then a re-encode of that file.
+        fx.handle(&verify_event("Lena Muster - Lied.mkv", false), &q, &em)
+            .await
+            .unwrap();
+        let placed = "library/jkl/Lena Muster/Lied.mp4";
+        assert_eq!(fs::read_to_string(fx.root.join(placed)).unwrap(), "encoded");
+        let marker = crate::library::SortMarker::load(&fx.root.join(format!("staging/{VID}")))
+            .unwrap()
+            .unwrap();
+        fx.put(&format!("staging/{VID}/out.mp4"), "second");
+        let (env, mut again) = verify_event("Lena Muster - Lied.mkv", false);
+        again.source_sha256 = Some(marker.sha256.unwrap().as_str().try_into().unwrap());
+        let em2 = MemoryEmitter::new();
+        fx.handle(&(env, again), &q, &em2).await.unwrap();
+        assert_eq!(fs::read_to_string(fx.root.join(placed)).unwrap(), "second");
+        let types: Vec<_> = em2.sent().iter().map(|e| e.event.event_type()).collect();
+        assert_eq!(types, ["trash.added", "library.reencoded"]);
+    }
+
+    #[tokio::test]
+    async fn verify_with_source_sha256_without_marker_is_acknowledged_untouched() {
         let fx = fixture();
         let (em, q) = (MemoryEmitter::new(), MockQueryClient::new());
         let (env, mut verify) = verify_event("Lena Muster - Lied.mkv", false);
         verify.source_sha256 = Some("a".repeat(64).as_str().try_into().unwrap());
-        handle_verify(&env, verify, &q, &em, &fx.storage, &fx.cfg, &fx.cache)
-            .await
-            .unwrap();
+        fx.handle(&(env, verify), &q, &em).await.unwrap();
         assert!(fx.exists(&format!("staging/{VID}/out.mp4")));
-        assert!(!fx.exists("library/jkl/Lena Muster/Lied.mp4"));
         assert!(em.sent().is_empty());
     }
 
