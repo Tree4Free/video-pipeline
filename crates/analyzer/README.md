@@ -19,6 +19,18 @@ Je Datei, strikt nacheinander:
 
 `ingest.json` hält Stufe (`created → moved → ingested → probed → done`, bzw. `rejecting → rejected`) und den **vorab gebauten Umschlag** des nächsten Events (`pending`). Reihenfolge: Umschlag speichern → senden → Stufe weiterschalten. Beim Start setzt `resume_all` alle unfertigen Ingests fort (vor Watcher und Consumer) und sendet `pending` mit **derselben Event-ID** erneut (JetStream-Dedupe, Catalog dedupliziert über die Event-ID). Ein erneutes `file.available` mit bekannter Event-ID legt kein zweites Video an. Dateien werden nie gelöscht; bei Rejects bleibt der Marker in `work/<id>/` liegen.
 
+### Inbox: NFD-Namen, Wiederholung, Diagnose (#362)
+
+- macOS liefert Dateinamen über SMB zerlegt (NFD). Der Ingest normalisiert den logischen Pfad
+  (`source_path`, `original_name`, `inbox_relpath`) nach NFC, merkt sich den Pfad auf der Platte
+  aber in `source_fs_relpath` und benutzt ihn für das `rename`. Die Datei wird nicht umbenannt.
+- Die Inbox-Schleife (`inbox::run_inbox_loop`) wiederholt fehlgeschlagene Übernahmen mit
+  `DEFER_BACKOFF` (30 s, 120 s, 600 s, danach 600 s), statt die Datei bis zum Neustart liegen
+  zu lassen. Wartende Dateien stehen im Heartbeat (`degraded`).
+- Logs: Vollscan-Zusammenfassung (`inbox full scan`, `info` bei Änderungen, sonst `debug`),
+  ignorierte Dateien mit Grund (`debug`), nicht lesbare Ordner (`warn`), Ausfall des Watchers
+  (`error` und `degraded`).
+
 ### Eine Instanz
 
 Beim Start wird `work/.analyzer.lock` exklusiv per `flock` gesperrt; ist sie belegt, bricht der Analyzer mit Fehlermeldung ab. Nur lokales Dateisystem (NAS), nicht SMB/NFS.
