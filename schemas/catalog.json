@@ -842,6 +842,27 @@
       "consumers": [
         "catalog"
       ]
+    },
+    {
+      "subject": "vp.log.batch.<service>",
+      "type": "log.batch",
+      "version": 1,
+      "kind": "event",
+      "schema": "events/log.batch.v1.schema.json",
+      "example": "examples/log.batch.v1.json",
+      "persistent": false,
+      "stream": null,
+      "producers": [
+        "analyzer",
+        "hash-worker",
+        "matcher",
+        "encoder",
+        "sorter",
+        "catalog"
+      ],
+      "consumers": [
+        "catalog"
+      ]
     }
   ],
   "queries": [

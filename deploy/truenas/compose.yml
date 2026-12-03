@@ -15,6 +15,7 @@ x-vp-common: &vp-common
 
 x-vp-env: &vp-env
   RUST_LOG: ${RUST_LOG:-info}
+  VP_LOG_FORWARD_LEVEL: ${VP_LOG_FORWARD_LEVEL:-info}
   VP_NATS_URL: ${VP_NATS_URL:-tls://nats:4222}
   VP_NATS_CA_FILE: /etc/nats-tls/ca.pem
   VP_STORAGE_ROOT: /data

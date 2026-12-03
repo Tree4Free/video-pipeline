@@ -10,6 +10,8 @@
 //! 5. Heartbeat-Task (Status `starting`, nach erfolgreichem Start `running`) und die
 //!    Core-Abos auf `vp.service.pause`/`vp.service.resume` (siehe [`crate::pause`]), nur für
 //!    pausierbare Dienste ([`is_pausable`])
+//! 6. Log-Weiterleitung ([`crate::telemetry::forward`], #366), wenn `telemetry::init` sie
+//!    eingerichtet hat: eigener `Publisher` ohne Status-Pipe, Level aus `VP_LOG_FORWARD_LEVEL`
 //!
 //! [`Runtime::run_until_shutdown`] wartet auf das Ende, sendet einen letzten Heartbeat mit
 //! `stopping`, leert die Verbindung und schreibt danach die Status-Pipe leer (höchstens
@@ -28,6 +30,7 @@
 //! | `VP_INSTANCE` | Host-Teil des Instanznamens | `HOSTNAME`, `/etc/hostname` |
 //! | `VP_HEARTBEAT_INTERVAL_S` | Heartbeat-Abstand in Sekunden | `10` |
 //! | `VP_EXIT_WITH_PARENT` | `1`/`true`: geordneter Shutdown, sobald der Elternprozess endet (Mac-App); wird der Prozess direkt von `init`/`launchd` gestartet (PPID 1), endet er sofort | aus |
+//! | `VP_LOG_FORWARD_LEVEL` | Mindestlevel der über NATS weitergeleiteten Logs (`off\|error\|warn\|info\|debug\|trace`), unabhängig von `RUST_LOG` (siehe [`crate::telemetry`]) | `info` |
 //! | `VP_STATUS_PIPE` | absoluter Pfad einer FIFO; jedes erfolgreich veröffentlichte Event wird als JSON-Zeile `{"subject", "event"}` hineingespiegelt (nicht blockierend, verlustbehaftet; beim regulären Stop werden eingereihte Zeilen bis zu 1 s nachgeschrieben, siehe [`crate::status_pipe`]); relativer Pfad = Konfigurationsfehler, fehlender Leser = Warnung ohne Spiegel | aus |
 
 use std::path::PathBuf;
@@ -52,6 +55,7 @@ use crate::parent::{PARENT_POLL_INTERVAL, spawn_parent_watch};
 use crate::paths::{PathError, StorageRoot};
 use crate::pause::{PauseGate, Target};
 use crate::status_pipe::{STATUS_CLOSE_TIMEOUT, StatusMirror, StatusPipeError};
+use crate::telemetry;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -59,6 +63,8 @@ const TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 const FINAL_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Upper bound for the final connection flush at the end of [`Runtime::run_until_shutdown`].
 const FINAL_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Upper bound for stopping the log forwarder (final flush plus a batch in flight).
+const LOG_FORWARDER_JOIN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Last resort: this long after the first stop request the process exits regardless of state.
 pub const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(20);
 /// Exit code used when the shutdown was forced (deadline or second signal).
@@ -191,6 +197,9 @@ pub struct Runtime {
     tasks: Vec<JoinHandle<()>>,
     /// Closed at the end of `run_until_shutdown` so the `stopping` line is not lost.
     status_mirror: Option<StatusMirror>,
+    /// Log forwarder (#366) with its own stop token: it is stopped last so that it still sends
+    /// the log lines of the shutdown itself.
+    log_forwarder: Option<(CancellationToken, JoinHandle<()>)>,
 }
 
 impl Runtime {
@@ -223,6 +232,7 @@ impl Runtime {
         wait_connected(&client, CONNECT_TIMEOUT).await?;
         let js = jetstream::new(client.clone());
         ensure_streams(&js, info.stream_setup).await?;
+        let info_service = info.service;
         let exit_with_parent = args.exit_with_parent;
         let storage_root = args.storage_root.map(StorageRoot::new).transpose()?;
         let publisher = Publisher::new(client.clone(), source.clone())
@@ -273,6 +283,15 @@ impl Runtime {
             state.clone(),
             shutdown.clone(),
         ));
+        // Own publisher without status mirror: log batches must not reach the Mac app's pipe.
+        let log_stop = CancellationToken::new();
+        let log_forwarder = telemetry::forward::spawn_forwarder(
+            Publisher::new(client.clone(), source.clone()),
+            info_service,
+            instance.clone(),
+            log_stop.clone(),
+        )
+        .map(|task| (log_stop, task));
         state.set_running();
         tracing::info!(instance = %instance, "service runtime started");
 
@@ -287,6 +306,7 @@ impl Runtime {
             heartbeat_task,
             tasks,
             status_mirror,
+            log_forwarder,
         })
     }
 
@@ -335,6 +355,24 @@ impl Runtime {
         join_or_abort("heartbeat", self.heartbeat_task).await;
         for task in self.tasks {
             join_or_abort("background", task).await;
+        }
+        if let Some((stop, mut task)) = self.log_forwarder {
+            if self.client.connection_state() == async_nats::connection::State::Connected {
+                // Final flush of the forwarder is bounded by `FINAL_FLUSH_TIMEOUT`; the extra
+                // second only covers a batch that is in flight at this moment.
+                stop.cancel();
+                if tokio::time::timeout(LOG_FORWARDER_JOIN_TIMEOUT, &mut task)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(task = "log-forwarder", "task did not stop in time, aborted");
+                    task.abort();
+                }
+            } else {
+                // NATS is down: nothing can be sent, and a send in flight would hold up the
+                // shutdown (#299).
+                task.abort();
+            }
         }
         flush_bounded(&self.client, FINAL_FLUSH_TIMEOUT).await;
         if let Some(mirror) = self.status_mirror {

@@ -68,6 +68,27 @@
         }
       },
       "default": {}
+    },
+    "logs": {
+      "title": "LogsConfig",
+      "description": "Aufbewahrung der weitergeleiteten Anwendungs-Logs (#366): Der Catalog löscht Einträge, die älter als retention_days sind oder die max_rows überschreiten (älteste zuerst).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "retention_days": {
+          "description": "Wie lange Log-Einträge aufbewahrt werden.",
+          "type": "integer",
+          "minimum": 1,
+          "default": 14
+        },
+        "max_rows": {
+          "description": "Obergrenze der gespeicherten Log-Einträge.",
+          "type": "integer",
+          "minimum": 1000,
+          "default": 200000
+        }
+      },
+      "default": {}
     }
   },
   "$defs": {

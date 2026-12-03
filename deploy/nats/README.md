@@ -34,7 +34,7 @@ Ein Benutzer pro Service. Die Rechte folgen dem Event-Katalog (Design-Doc 4.3, m
 | `admin` | alles im Konto `VP` (nats-CLI, Backups #48, Fehlersuche) | alles |
 | `sys` | Systemkonto | – |
 
-Zusätzlich für alle Services: `vp.service.heartbeat` veröffentlichen; `vp.service.pause`/`resume` per Core-Abo lesen (Analyzer, Encoder und Sorter außerdem `vp.job.retry`, der Encoder `vp.job.cancel`, der Sorter die Künstler-Events `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed}`); KV `vp-config` lesen und beobachten; fehlende Pipeline-Streams anlegen (`INFO` → `CREATE`; nicht löschen oder leeren). `STREAM.UPDATE` (Limits ändern) dürfen nur `catalog` und `admin`.
+Zusätzlich für alle Services: `vp.service.heartbeat` und das eigene `vp.log.batch.<service>` (Log-Weiterleitung, #366; der Catalog liest `vp.log.batch.>`) veröffentlichen; `vp.service.pause`/`resume` per Core-Abo lesen (Analyzer, Encoder und Sorter außerdem `vp.job.retry`, der Encoder `vp.job.cancel`, der Sorter die Künstler-Events `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed}`); KV `vp-config` lesen und beobachten; fehlende Pipeline-Streams anlegen (`INFO` → `CREATE`; nicht löschen oder leeren). `STREAM.UPDATE` (Limits ändern) dürfen nur `catalog` und `admin`.
 
 Den Download-Service (Phase 2) als Benutzer `download` erst mit dem Service aktivieren (auskommentierter Block in `nats.conf`).
 
@@ -77,7 +77,7 @@ Die Services legen fehlende Streams und ihre festen Consumer beim Start idempote
 | KV `vp-config` (Stream `KV_vp-config`) | `$KV.vp-config.<service>` | 64 Versionen je Schlüssel, `allow_direct` | 64 MiB |
 
 - Alle Streams: Dateispeicher, 1 Replikat, Duplikatfenster 2 min. Die Services setzen `Nats-Msg-Id` = Event-ID (#9), so werden doppelt gesendete Events verworfen.
-- **Nicht persistent** (Core-NATS, in keinem Stream): `vp.encode.progress`, `vp.service.heartbeat`, Request/Reply `vp.catalog.*` und `vp.matcher.recheck`.
+- **Nicht persistent** (Core-NATS, in keinem Stream): `vp.encode.progress`, `vp.service.heartbeat`, `vp.log.batch.<service>`, Request/Reply `vp.catalog.*` und `vp.matcher.recheck`.
 - `vp.service.pause`/`resume` sind persistent (Katalog, landen im Event-Log); jede Instanz liest sie per Core-Abo (siehe Broadcasts).
 - KV-Schlüssel: `analyzer`, `hash-service` (Worker und Matcher), `encoder`, `sorter`, `catalog` (#2). Konfiguration ist nicht geheim: Jeder Service darf den ganzen Bucket lesen, schreiben darf nur der Catalog.
 

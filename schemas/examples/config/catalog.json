@@ -14,5 +14,9 @@
       "max_auto_retries": 2,
       "interval_s": 60
     }
+  },
+  "logs": {
+    "retention_days": 14,
+    "max_rows": 200000
   }
 }

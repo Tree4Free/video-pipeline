@@ -111,7 +111,10 @@ impl StuckPolicy {
 
 impl Default for StuckPolicy {
     fn default() -> Self {
-        Self::from_config(&CatalogConfig { stuck_jobs: None })
+        Self::from_config(&CatalogConfig {
+            stuck_jobs: None,
+            logs: None,
+        })
     }
 }
 

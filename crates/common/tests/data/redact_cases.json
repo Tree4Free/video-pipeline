@@ -1,0 +1,37 @@
+{
+  "$comment": "Gemeinsamer Testvektor für die Log-Maskierung (#366). Rust: crates/common/src/telemetry/redact.rs; Python: hash_service.runtime.logs (#369). `keys`: Feldname und ob sein Wert maskiert wird. `texts`: Eingabe und erwartete Ausgabe für Nachricht und Feldwerte.",
+  "redacted_value": "[redacted]",
+  "keys": [
+    { "name": "password", "sensitive": true },
+    { "name": "PASSWORD", "sensitive": true },
+    { "name": "db_passwd", "sensitive": true },
+    { "name": "client_secret", "sensitive": true },
+    { "name": "access_token", "sensitive": true },
+    { "name": "Api_Key", "sensitive": true },
+    { "name": "apikey", "sensitive": true },
+    { "name": "Authorization", "sensitive": true },
+    { "name": "credentials", "sensitive": true },
+    { "name": "Set-Cookie", "sensitive": true },
+    { "name": "video_id", "sensitive": false },
+    { "name": "path", "sensitive": false },
+    { "name": "user", "sensitive": false },
+    { "name": "message", "sensitive": false }
+  ],
+  "texts": [
+    { "input": "plain message", "expected": "plain message" },
+    { "input": "", "expected": "" },
+    { "input": "connect nats://vp:hunter2@nas:4222 failed", "expected": "connect nats://vp:***@nas:4222 failed" },
+    { "input": "https://user:p%40ss@example.org/path?q=1", "expected": "https://user:***@example.org/path?q=1" },
+    { "input": "tls://u:a@b@host:4222", "expected": "tls://u:***@host:4222" },
+    { "input": "postgres://admin:s3cr3t@db/vp and redis://x:y@cache", "expected": "postgres://admin:***@db/vp and redis://x:***@cache" },
+    { "input": "https://example.org/a@b", "expected": "https://example.org/a@b" },
+    { "input": "https://user@example.org/", "expected": "https://user@example.org/" },
+    { "input": "nats://host:4222", "expected": "nats://host:4222" },
+    { "input": "Authorization: Bearer abc.def-123", "expected": "Authorization: Bearer ***" },
+    { "input": "header \"bearer eyJhbGciOi\" rejected", "expected": "header \"Bearer ***\" rejected" },
+    { "input": "BEARER tok, next", "expected": "Bearer ***, next" },
+    { "input": "no bearer", "expected": "no bearer" },
+    { "input": "unbearable pain", "expected": "unbearable pain" },
+    { "input": "rejected video ünïcode 日本語 nats://a:b@h", "expected": "rejected video ünïcode 日本語 nats://a:***@h" }
+  ]
+}

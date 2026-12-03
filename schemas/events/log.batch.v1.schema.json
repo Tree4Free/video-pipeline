@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.log.batch",
+  "description": "Gebündelte Anwendungs-Logs einer Service-Instanz (#366); Subject `vp.log.batch.<service>`, nicht persistent (Core-NATS). Verlustbehaftet: Einträge, die nicht gesendet werden konnten, zählt `dropped`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "service",
+    "instance",
+    "dropped",
+    "records"
+  ],
+  "properties": {
+    "service": {
+      "$ref": "../defs/service-name.schema.json"
+    },
+    "instance": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Instanz als '<service>@<host>'."
+    },
+    "dropped": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Anzahl der Einträge, die seit dem zuletzt gesendeten Batch verworfen wurden (voller Puffer, Sendefehler)."
+    },
+    "records": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ts",
+          "level",
+          "target",
+          "message",
+          "fields"
+        ],
+        "properties": {
+          "ts": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+            "description": "Zeitpunkt des Log-Eintrags (UTC)."
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "ERROR",
+              "WARN",
+              "INFO",
+              "DEBUG",
+              "TRACE"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Modul bzw. Logger, z. B. 'vp_analyzer::ingest'."
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 8192,
+            "description": "Nachricht; längere Texte werden vom Sender mit '…' gekürzt. Zugangsdaten sind maskiert."
+          },
+          "fields": {
+            "type": "object",
+            "maxProperties": 32,
+            "description": "Strukturierte Felder des Eintrags (nur skalare Werte). Felder mit Zugangsdaten tragen den Wert '[redacted]'.",
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            }
+          },
+          "video_id": {
+            "$ref": "../defs/video-id.schema.json",
+            "description": "Nur gesetzt, wenn ein Feld `video_id` eine gültige ULID ist."
+          }
+        }
+      }
+    }
+  }
+}
