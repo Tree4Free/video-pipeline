@@ -21,6 +21,9 @@ use vp_common::runtime::{HealthHandle, Runtime};
 
 use crate::decide::{DecideConfig, DecideError, Decider};
 use crate::encode::Sorted;
+use crate::inbox::{
+    DegradedReasons, InboxLoop, REASON_CROSS_DEVICE, REASON_PROBE_DEFER, run_inbox_loop,
+};
 use crate::ingest::{IngestError, IngestInput, IngestOutcome, Ingestor, NatsEmit};
 use crate::quality::QualityConfig;
 use crate::rejects::RejectRules;
@@ -104,7 +107,7 @@ fn watcher_config(root: &std::path::Path, cfg: &AnalyzerConfig) -> WatcherConfig
 #[derive(Clone)]
 struct DeferTracker {
     pending: Arc<AtomicUsize>,
-    health: HealthHandle,
+    reasons: Arc<DegradedReasons>,
 }
 
 impl DeferTracker {
@@ -114,12 +117,15 @@ impl DeferTracker {
         } else {
             self.pending.fetch_sub(1, Ordering::SeqCst) - 1
         };
-        self.health.set_degraded((n > 0).then(|| {
-            format!(
-                "{n} Datei(en) warten auf die Probe: {}",
-                detail.unwrap_or("ffprobe nicht verfügbar")
-            )
-        }));
+        self.reasons.set(
+            REASON_PROBE_DEFER,
+            (n > 0).then(|| {
+                format!(
+                    "{n} Datei(en) warten auf die Probe: {}",
+                    detail.unwrap_or("ffprobe nicht verfügbar")
+                )
+            }),
+        );
     }
 }
 
@@ -169,10 +175,20 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         runtime.source.clone(),
         rules_from(&cfg),
     ));
+    let health: HealthHandle = runtime.health();
+    let reasons = Arc::new(DegradedReasons::new(move |text| health.set_degraded(text)));
     let tracker = DeferTracker {
         pending: Arc::default(),
-        health: runtime.health(),
+        reasons: reasons.clone(),
     };
+    let inbox_cfg = cfg.inbox.clone().unwrap_or_default();
+    tracing::info!(
+        storage_root = %root.root().display(),
+        inbox = %root.root().join("inbox").display(),
+        stability_period_s = inbox_cfg.stability_period_s.get(),
+        full_scan_interval_s = inbox_cfg.full_scan_interval_s,
+        "analyzer inbox configuration"
+    );
 
     // Regeländerungen gelten für neue Dateien; Watcher-Zeiten erst nach Neustart.
     let mut cfg_rx = cfg_watch.subscribe();
@@ -199,26 +215,21 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     }
 
     // 2. Inbox-Watcher, sequenzielle Übernahme.
-    let mut stable = watcher::spawn(watcher_config(root.root(), &cfg)).context("Inbox-Watcher")?;
-    let mut gate = runtime.pause_gate();
+    let stable = watcher::spawn(watcher_config(root.root(), &cfg)).context("Inbox-Watcher")?;
     let (ing, trk, sd) = (ingestor.clone(), tracker.clone(), shutdown.clone());
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                () = gate.wait_until_running() => {}
-                () = sd.cancelled() => return,
-            }
-            let file = tokio::select! {
-                f = stable.recv() => match f { Some(f) => f, None => return },
-                () = sd.cancelled() => return,
-            };
-            let name = file.inbox_relpath.clone();
-            match ing.ingest(IngestInput::Inbox(file)).await {
-                Ok(outcome) => handle_outcome(outcome, &ing, &trk, &sd),
-                Err(e) => log_ingest_error(&name, &e, &trk),
-            }
-        }
-    });
+    let err_reasons = reasons.clone();
+    tokio::spawn(run_inbox_loop(
+        stable,
+        ingestor.clone(),
+        runtime.pause_gate(),
+        InboxLoop {
+            backoff: DEFER_BACKOFF.to_vec(),
+            reasons: reasons.clone(),
+            shutdown: shutdown.clone(),
+            on_outcome: move |outcome| handle_outcome(outcome, &ing, &trk, &sd),
+            on_error: move |name: &str, e: &IngestError| log_ingest_error(name, e, &err_reasons),
+        },
+    ));
 
     // 3. vp.file.available (Download-Service).
     let consumer = get_or_create_consumer(
@@ -247,7 +258,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
                         Err(HandlerError::Permanent(format!("{name}: {e}")))
                     }
                     Err(e) => {
-                        log_ingest_error(&name, &e, &trk);
+                        log_ingest_error(&name, &e, &trk.reasons);
                         Err(HandlerError::Retry(format!("{name}: {e}")))
                     }
                 }
@@ -517,12 +528,15 @@ async fn spawn_encode_select_consumer(runtime: &Runtime, ctx: &SortedCtx) -> any
     Ok(())
 }
 
-fn log_ingest_error(name: &str, e: &IngestError, tracker: &DeferTracker) {
+fn log_ingest_error(name: &str, e: &IngestError, reasons: &DegradedReasons) {
     tracing::error!(%name, error = %e, "Ingest fehlgeschlagen");
     if matches!(e, IngestError::CrossDevice { .. }) {
-        tracker.health.set_degraded(Some(format!(
-            "{name}: Quelle liegt auf einem anderen Dateisystem als work/ (kein Kopieren)"
-        )));
+        reasons.set(
+            REASON_CROSS_DEVICE,
+            Some(format!(
+                "{name}: Quelle liegt auf einem anderen Dateisystem als work/ (kein Kopieren)"
+            )),
+        );
     }
 }
 
