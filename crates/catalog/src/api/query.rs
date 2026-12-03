@@ -19,6 +19,40 @@ impl QueryParams {
         )
     }
 
+    /// Builds parameters from a JSON object (`filter` of `POST /videos/encode`): strings,
+    /// numbers and booleans become one value, arrays repeat the key, `null` is ignored. Keys
+    /// outside `allowed` and other value types are `400`.
+    pub fn from_json_object(
+        obj: &serde_json::Map<String, serde_json::Value>,
+        allowed: &[&str],
+    ) -> Result<Self, ApiError> {
+        use serde_json::Value;
+        fn scalar(key: &str, v: &Value) -> Result<String, ApiError> {
+            match v {
+                Value::String(s) => Ok(s.clone()),
+                Value::Number(n) => Ok(n.to_string()),
+                Value::Bool(b) => Ok(b.to_string()),
+                _ => Err(ApiError::bad_request(format!("invalid value for `{key}`"))),
+            }
+        }
+        let mut out = Vec::new();
+        for (key, value) in obj {
+            if !allowed.contains(&key.as_str()) {
+                return Err(ApiError::bad_request(format!("unknown filter `{key}`")));
+            }
+            match value {
+                Value::Null => {}
+                Value::Array(items) => {
+                    for item in items {
+                        out.push((key.clone(), scalar(key, item)?));
+                    }
+                }
+                other => out.push((key.clone(), scalar(key, other)?)),
+            }
+        }
+        Ok(Self(out))
+    }
+
     /// Letzter Wert zum Schlüssel.
     pub fn get(&self, key: &str) -> Option<&str> {
         self.0
@@ -71,5 +105,19 @@ mod tests {
                 .is_err()
         );
         assert_eq!(q.get("nope"), None);
+    }
+
+    #[test]
+    fn json_object_becomes_params() {
+        let v = serde_json::json!({"a": ["x", "y"], "b": 5, "c": true, "d": null, "e": "s"});
+        let q = QueryParams::from_json_object(v.as_object().unwrap(), &["a", "b", "c", "d", "e"])
+            .unwrap();
+        assert_eq!(q.all("a"), ["x", "y"]);
+        assert_eq!(q.get("b"), Some("5"));
+        assert_eq!(q.get("c"), Some("true"));
+        assert_eq!(q.get("d"), None);
+        let nested = serde_json::json!({"a": {"x": 1}});
+        assert!(QueryParams::from_json_object(nested.as_object().unwrap(), &["a"]).is_err());
+        assert!(QueryParams::from_json_object(v.as_object().unwrap(), &["a"]).is_err());
     }
 }

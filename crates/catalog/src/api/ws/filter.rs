@@ -140,6 +140,8 @@ mod tests {
                 id,
                 status: "HASHED".into(),
                 status_changed: true,
+                encode_status: "NONE".into(),
+                encode_status_changed: false,
             }),
         }
     }

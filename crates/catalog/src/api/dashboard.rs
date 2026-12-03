@@ -40,11 +40,12 @@ async fn get_dashboard(
     let policy = state.stuck_policy.get();
     let active = state.progress.active();
 
-    let (queues, tp, saved, error_rate, stalled, (dups, rejects, unsorted)) = state
+    let (queues, encode_queues, tp, saved, error_rate, stalled, (dups, rejects, unsorted)) = state
         .readers
         .read(move |conn| {
             Ok((
                 dashboard::queues(conn)?,
+                dashboard::encode_queues(conn)?,
                 dashboard::throughput(conn, &from)?,
                 dashboard::storage_saved_bytes(conn)?,
                 dashboard::error_rate(conn, &from)?,
@@ -60,11 +61,18 @@ async fn get_dashboard(
             json!({ "status": status.as_str(), "count": count, "oldest_since": oldest })
         })
         .collect();
+    let encode_queues: Vec<Value> = encode_queues
+        .into_iter()
+        .map(|(status, count, oldest)| {
+            json!({ "encode_status": status.as_str(), "count": count, "oldest_since": oldest })
+        })
+        .collect();
     let active = serde_json::to_value(active).map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(json!({
         "generated_at": now.to_rfc3339_opts(SecondsFormat::Millis, true),
         "window": window,
         "queues": queues,
+        "encode_queues": encode_queues,
         "active_encodes": active,
         "throughput": {
             "videos_stored": tp.videos_stored,

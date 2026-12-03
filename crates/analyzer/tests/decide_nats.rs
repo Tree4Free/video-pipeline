@@ -15,8 +15,9 @@ use vp_analyzer::decide::{DecideConfig, DecideOutcome, Decider, RetryOutcome};
 use vp_analyzer::encode::{EncodeOutcome, Sorted};
 use vp_analyzer::ingest::NatsEmit;
 use vp_analyzer::ingest::marker::IngestMarker;
+use vp_analyzer::select::SelectOutcome;
 use vp_common::generated::{
-    CatalogVideoGetResponseV1, DuplicateResolveV1, EncodePolicyConfig, JobRetryV1,
+    CatalogVideoGetResponseV1, DuplicateResolveV1, EncodePolicyConfig, EncodeSelectV1, JobRetryV1,
     MatchCompletedV1, SortCompletedV1,
 };
 use vp_common::nats::{
@@ -265,9 +266,10 @@ async fn resolve_replace_requeues_file_and_publishes_sort_request() {
     assert!(!dir.path().join(format!("duplicates/{NEW_ID}")).exists());
 }
 
-/// `job.retry(encode)` for a video the catalog reports as `REJECTED` re-requests encoding (#127).
+/// `job.retry(encode)` for an old video the catalog reports as `REJECTED` sorts the original again
+/// (sort before encoding, #338).
 #[tokio::test]
-async fn job_retry_of_rejected_video_publishes_encode_request() {
+async fn job_retry_of_rejected_video_publishes_sort_request() {
     let Some(server) = nats_server::NatsServer::start() else {
         return;
     };
@@ -296,7 +298,7 @@ async fn job_retry_of_rejected_video_publishes_encode_request() {
             }
         }
     });
-    let mut sub = client.subscribe("vp.encode.>").await.unwrap();
+    let mut sub = client.subscribe("vp.sort.>").await.unwrap();
     client.flush().await.unwrap();
 
     let source = Source::new("analyzer", "nats-test").unwrap();
@@ -318,12 +320,111 @@ async fn job_retry_of_rejected_video_publishes_encode_request() {
         ..Default::default()
     };
     let out = decider.on_job_retry(&env, &cmd, &cfg).await.unwrap();
-    assert!(matches!(out, RetryOutcome::Requeued { .. }));
+    assert!(matches!(out, RetryOutcome::Resorted { .. }));
     let msg = tokio::time::timeout(Duration::from_secs(2), sub.next())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(msg.subject.as_str(), "vp.encode.requested.standard");
+    assert_eq!(msg.subject.as_str(), "vp.sort.requested");
+}
+
+/// `encode.select` (`queue`) for a library video publishes `encode.scheduled` and
+/// `encode.requested.<profile>` on the server (#338).
+#[tokio::test]
+async fn encode_select_queue_publishes_scheduled_and_requested() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    prepare(dir.path());
+    let lib = dir.path().join("library/jkl/Lena Muster");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("Sommerlied.mp4"), b"video").unwrap();
+    let client = async_nats::connect(server.url()).await.unwrap();
+    let js = async_nats::jetstream::new(client.clone());
+    ensure_streams(&js, StreamSetup::CreateOrUpdate)
+        .await
+        .unwrap();
+    let mut get = client.subscribe("vp.catalog.video.get").await.unwrap();
+    let responder = client.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = get.next().await {
+            let resp: CatalogVideoGetResponseV1 = serde_json::from_value(json!({
+                "video_id": NEW_ID, "status": "STORED", "original_name": "new.mkv",
+                "origin": "manual", "sha256_original": SHA, "duration_s": 60.0,
+                "source": { "audio_codecs": [], "width": 1920, "height": 1080 },
+                "stored_path": "library/jkl/Lena Muster/Sommerlied.mp4",
+                "sha256_stored": SHA, "encode_status": "NONE"
+            }))
+            .unwrap();
+            if let Some(reply) = msg.reply {
+                responder
+                    .publish(reply, serde_json::to_vec(&resp).unwrap().into())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    let mut sub = client.subscribe("vp.encode.>").await.unwrap();
+    client.flush().await.unwrap();
+
+    // The library file is probed with a real ffprobe in production; a stub keeps the test
+    // independent of ffmpeg.
+    let source = Source::new("analyzer", "nats-test").unwrap();
+    let decider = Decider::new(
+        StorageRoot::new(dir.path()).unwrap(),
+        NatsEmit(Publisher::new(client.clone(), source.clone())),
+        NatsQueryClient::new(client.clone(), DEFAULT_QUERY_TIMEOUT),
+        Prober::new(StubProbe),
+        source.clone(),
+    );
+    let cmd: EncodeSelectV1 = serde_json::from_value(
+        json!({ "video_id": NEW_ID, "action": "queue", "requested_by": "tester" }),
+    )
+    .unwrap();
+    let env = build_envelope(&cmd, &source, &EventContext::for_video(&cmd.video_id)).unwrap();
+    let cfg = DecideConfig {
+        default_profile: "standard".into(),
+        profiles: vec!["standard".into()],
+        ..Default::default()
+    };
+    let out = decider.on_encode_select(&env, &cmd, &cfg).await.unwrap();
+    assert!(matches!(out, SelectOutcome::Scheduled { .. }), "{out:?}");
+    let mut subjects = Vec::new();
+    for _ in 0..2 {
+        let msg = tokio::time::timeout(Duration::from_secs(2), sub.next())
+            .await
+            .unwrap()
+            .unwrap();
+        subjects.push(msg.subject.to_string());
+    }
+    assert_eq!(
+        subjects,
+        ["vp.encode.scheduled", "vp.encode.requested.standard"]
+    );
+}
+
+/// Fixed ffprobe answer for the library file.
+struct StubProbe;
+
+impl vp_common::probe::ProbeRunner for StubProbe {
+    async fn run(
+        &self,
+        _path: &Path,
+    ) -> Result<vp_common::probe::RawProbeOutput, vp_common::probe::ProbeError> {
+        Ok(vp_common::probe::RawProbeOutput {
+            success: true,
+            exit_code: Some(0),
+            stdout: json!({
+                "streams": [{ "codec_type": "video", "codec_name": "h264", "width": 1920,
+                    "height": 1080, "avg_frame_rate": "25/1", "pix_fmt": "yuv420p" }],
+                "format": { "format_name": "matroska,webm", "duration": "60", "size": "5" }
+            })
+            .to_string()
+            .into_bytes(),
+            stderr: String::new(),
+        })
+    }
 }
 
 /// `job.retry(encode)` without the original in `work/` publishes `video.rejected` (#248).

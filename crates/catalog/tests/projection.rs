@@ -1112,6 +1112,11 @@ fn apply_described_reports_the_video_and_status_changes() {
     assert_eq!(outcome, Outcome::Stored);
     let v = video.expect("video known after ingest");
     assert_eq!((v.status.as_str(), v.status_changed), ("INGESTED", true));
+    assert_eq!(
+        (v.encode_status.as_str(), v.encode_status_changed),
+        ("NONE", true),
+        "a new video counts as changed"
+    );
 
     // Duplicate delivery: nothing stored, nothing to announce.
     assert_eq!(short(&e, &fx), (Outcome::Duplicate, None));

@@ -54,7 +54,7 @@ fn parse_revision(raw: &str) -> Result<u64, ApiError> {
         .ok_or(ApiError::NotFound)
 }
 
-fn store_err(e: StoreError) -> ApiError {
+pub(super) fn store_err(e: StoreError) -> ApiError {
     match e {
         StoreError::Conflict => {
             ApiError::PreconditionFailed("the configuration was changed in the meantime".into())
@@ -83,7 +83,7 @@ fn parse_if_match(headers: &HeaderMap) -> Result<Option<u64>, ApiError> {
         .ok_or_else(|| ApiError::bad_request("`If-Match` must be a revision number"))
 }
 
-fn issues_to_error(issues: Vec<ValidationIssue>) -> ApiError {
+pub(super) fn issues_to_error(issues: Vec<ValidationIssue>) -> ApiError {
     let n = issues.len();
     let first = issues
         .first()

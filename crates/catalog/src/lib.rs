@@ -5,6 +5,7 @@
 pub mod api;
 pub mod backup;
 pub mod db;
+pub mod encode_rules;
 pub mod live;
 pub mod naming;
 pub mod progress;

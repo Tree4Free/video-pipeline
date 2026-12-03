@@ -844,53 +844,41 @@ fn rejected_fixture(status: &str) -> Fixture {
 }
 
 #[tokio::test]
-async fn retry_of_rejected_encode_requests_encoding_again() {
+async fn retry_of_rejected_video_sorts_the_original_again() {
     let f = rejected_fixture("REJECTED");
     let (env, cmd) = retry_cmd("encode", None);
     let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
     assert_eq!(
         out,
-        RetryOutcome::Requeued {
-            video_id: NEW_ID.into(),
-            profile: "standard".into()
+        RetryOutcome::Resorted {
+            video_id: NEW_ID.into()
         }
     );
-    assert_eq!(subjects(&f), ["vp.encode.requested.standard"]);
-    let enc = data_of(&f, "vp.encode.requested.standard");
-    assert_valid("commands", "encode.requested", &enc);
-    assert_eq!(enc["path"], format!("work/{NEW_ID}/original.mkv"));
-    assert_eq!(enc["inbox_relpath"], "Konzerte/new.mkv");
+    assert_eq!(subjects(&f), ["vp.sort.requested"]);
+    let sort = data_of(&f, "vp.sort.requested");
+    assert_valid("commands", "sort.requested", &sort);
+    assert_eq!(sort["path"], format!("work/{NEW_ID}/original.mkv"));
+    assert_eq!(sort["inbox_relpath"], "Konzerte/new.mkv");
+    assert_eq!(sort["sha256"], SHA);
+    assert!(sort.get("replaces_video_id").is_none());
     let (_, sent) = f.emit.sent().remove(0);
     assert_eq!(sent.causation_id.as_ref(), Some(&env.id));
-}
-
-#[tokio::test]
-async fn retry_with_profile_uses_that_profile() {
-    let f = rejected_fixture("REJECTED");
-    let (env, cmd) = retry_cmd("encode", Some("archive"));
-    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
-    assert!(matches!(out, RetryOutcome::Requeued { ref profile, .. } if profile == "archive"));
-    assert_eq!(subjects(&f), ["vp.encode.requested.archive"]);
+    let m = marker_in(&f, "work");
+    assert_eq!(m.retries.len(), 1);
+    assert!(m.retries[0].profile.is_none() && m.retries[0].scheduled.is_none());
     assert_eq!(
-        data_of(&f, "vp.encode.requested.archive")["profile"],
-        "archive"
+        m.last_event_id.as_deref(),
+        Some(sent.id.to_string().as_str())
     );
 }
 
 #[tokio::test]
-async fn retry_with_unknown_profile_sends_video_rejected() {
+async fn retry_of_rejected_video_ignores_the_profile() {
     let f = rejected_fixture("REJECTED");
     let (env, cmd) = retry_cmd("encode", Some("nope"));
     let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
-    assert!(matches!(out, RetryOutcome::Rejected { .. }));
-    assert_eq!(subjects(&f), vec!["vp.video.rejected"]);
-    let d = data_of(&f, "vp.video.rejected");
-    assert_eq!(d["reason"], "ENCODE_FAILED");
-    assert_eq!(d["service"], "analyzer");
-    assert_eq!(d["path"], format!("work/{NEW_ID}/original.mkv"));
-    assert!(d["detail"].as_str().unwrap().contains("nope"));
-    let sent = f.emit.sent();
-    assert_eq!(sent[0].1.causation_id.as_ref().unwrap(), &env.id);
+    assert!(matches!(out, RetryOutcome::Resorted { .. }), "{out:?}");
+    assert_eq!(subjects(&f), ["vp.sort.requested"]);
 }
 
 #[tokio::test]
@@ -932,9 +920,8 @@ async fn retry_after_catalog_projection_requests_encoding() {
     let own = env.id.to_string();
     let f = fixture_for_response(queued_response("ENCODE_QUEUED", Some(&own)));
     let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
-    assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
-    assert_eq!(f.emit.sent().len(), 1);
-    assert!(subjects(&f)[0].starts_with("vp.encode.requested."));
+    assert!(matches!(out, RetryOutcome::Resorted { .. }), "{out:?}");
+    assert_eq!(subjects(&f), ["vp.sort.requested"]);
 }
 
 #[tokio::test]
@@ -1016,7 +1003,7 @@ async fn retry_twice_with_same_command_sends_same_event_id() {
     f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
     // Redelivery: the stored plan is re-sent without asking the catalog again.
     let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
-    assert!(matches!(out, RetryOutcome::Requeued { .. }));
+    assert!(matches!(out, RetryOutcome::Resorted { .. }));
     let sent = f.emit.sent();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0].1.id, sent[1].1.id);
@@ -1036,12 +1023,12 @@ fn orphaned_cmd(requested_by: &str) -> (Envelope, JobRetryV1) {
 }
 
 #[tokio::test]
-async fn orphaned_retry_of_encoding_video_requests_encoding_again() {
+async fn orphaned_retry_of_old_encoding_video_sorts_again() {
     let f = fixture_for_response(queued_response("ENCODING", None));
     let (env, cmd) = orphaned_cmd("watchdog");
     let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
-    assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
-    assert_eq!(subjects(&f), ["vp.encode.requested.standard"]);
+    assert!(matches!(out, RetryOutcome::Resorted { .. }), "{out:?}");
+    assert_eq!(subjects(&f), ["vp.sort.requested"]);
     let m = marker_in(&f, "work");
     assert_eq!(m.retries.len(), 1);
     assert!(m.retries[0].automatic);
@@ -1058,7 +1045,7 @@ async fn orphaned_retry_redelivery_resends_identical_envelope() {
     let (env, cmd) = orphaned_cmd("watchdog");
     f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
     let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
-    assert!(matches!(out, RetryOutcome::Requeued { .. }));
+    assert!(matches!(out, RetryOutcome::Resorted { .. }));
     let sent = f.emit.sent();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0].1.id, sent[1].1.id);
@@ -1071,7 +1058,7 @@ async fn automatic_retries_are_limited_then_video_rejected() {
     for _ in 0..2 {
         let (env, cmd) = orphaned_cmd("watchdog");
         let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
-        assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
+        assert!(matches!(out, RetryOutcome::Resorted { .. }), "{out:?}");
     }
     let (env, cmd) = orphaned_cmd("watchdog");
     let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
@@ -1103,13 +1090,13 @@ async fn manual_retry_after_give_up_resets_the_budget() {
     // The user retries the rejected video by hand (here still reported as orphaned).
     let (env, cmd) = orphaned_cmd("tester");
     let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
-    assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
+    assert!(matches!(out, RetryOutcome::Resorted { .. }), "{out:?}");
     assert!(!marker_in(&f, "work").retries.last().unwrap().automatic);
     // ...and the watchdog gets a fresh budget.
     for _ in 0..2 {
         let (env, cmd) = orphaned_cmd("watchdog");
         let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
-        assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
+        assert!(matches!(out, RetryOutcome::Resorted { .. }), "{out:?}");
     }
     let (env, cmd) = orphaned_cmd("watchdog");
     let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
@@ -1225,4 +1212,285 @@ async fn discard_failure_sends_nothing() {
     let out = f.decider.on_duplicate_resolve(&env, &cmd, &cfg()).await;
     assert!(matches!(out, Err(DecideError::Permanent(_))), "{out:?}");
     assert_eq!(subjects(&f), ["vp.video.duplicate_detected"]);
+}
+
+// ---------------------------------------------------------------- library retries (#338)
+
+const LIB_PATH: &str = "library/jkl/Lena Muster/Sommerlied.mp4";
+const STORED_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// A video in the library with the given `encode_status` (and projection event ID).
+fn library_response(
+    encode_status: Option<&str>,
+    event_id: Option<&str>,
+) -> CatalogVideoGetResponseV1 {
+    let mut v = serde_json::to_value(rejected_response("STORED")).unwrap();
+    v["stored_path"] = json!(LIB_PATH);
+    v["sha256_stored"] = json!(STORED_SHA);
+    if let Some(s) = encode_status {
+        v["encode_status"] = json!(s);
+    }
+    if let Some(e) = event_id {
+        v["encode_status_event_id"] = json!(e);
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+fn library_fixture(encode_status: Option<&str>, event_id: Option<&str>) -> Fixture {
+    let f = fixture_for_response(library_response(encode_status, event_id));
+    let file = f.dir.path().join(LIB_PATH);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, b"video").unwrap();
+    f
+}
+
+#[tokio::test]
+async fn retry_of_failed_library_video_schedules_from_library() {
+    let f = library_fixture(Some("FAILED"), None);
+    let (env, cmd) = retry_cmd("encode", None);
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert_eq!(
+        out,
+        RetryOutcome::Requeued {
+            video_id: NEW_ID.into(),
+            profile: "standard".into()
+        }
+    );
+    assert_eq!(
+        subjects(&f),
+        ["vp.encode.scheduled", "vp.encode.requested.standard"]
+    );
+    let scheduled = data_of(&f, "vp.encode.scheduled");
+    assert_valid("events", "encode.scheduled", &scheduled);
+    assert_eq!(scheduled["reason"], "retry");
+    assert_eq!(scheduled["requested_by"], "tester");
+    assert_eq!(scheduled["path"], LIB_PATH);
+    let req = data_of(&f, "vp.encode.requested.standard");
+    assert_valid("commands", "encode.requested", &req);
+    assert_eq!(req["path"], LIB_PATH);
+    assert_eq!(req["source_sha256"], STORED_SHA);
+    assert_eq!(req["original_name"], "new.mkv");
+    assert_eq!(req["source_probe"]["height"], 1080);
+    let sent = f.emit.sent();
+    assert_eq!(sent[0].1.causation_id.as_ref(), Some(&env.id));
+    assert_eq!(sent[1].1.causation_id.as_ref(), Some(&sent[0].1.id));
+    let m = marker_in(&f, "work");
+    assert_eq!(m.retries.len(), 1);
+    assert_eq!(
+        m.last_event_id.as_deref(),
+        Some(sent[1].1.id.to_string().as_str())
+    );
+    assert_eq!(
+        m.last_scheduled_event_id.as_deref(),
+        Some(sent[0].1.id.to_string().as_str())
+    );
+}
+
+#[tokio::test]
+async fn retry_with_profile_for_library_video() {
+    let f = library_fixture(Some("FAILED"), None);
+    let (env, cmd) = retry_cmd("encode", Some("archive"));
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Requeued { ref profile, .. } if profile == "archive"));
+    assert_eq!(
+        subjects(&f),
+        ["vp.encode.scheduled", "vp.encode.requested.archive"]
+    );
+    assert_eq!(data_of(&f, "vp.encode.scheduled")["profile"], "archive");
+}
+
+#[tokio::test]
+async fn retry_with_unknown_profile_for_library_video_sends_encode_failed() {
+    let f = library_fixture(Some("FAILED"), None);
+    let (env, cmd) = retry_cmd("encode", Some("nope"));
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Failed { .. }), "{out:?}");
+    assert_eq!(subjects(&f), ["vp.encode.failed"]);
+    let d = data_of(&f, "vp.encode.failed");
+    assert_valid("events", "encode.failed", &d);
+    assert_eq!(d["will_retry"], false);
+    assert_eq!(d["error"], "RETRY_REJECTED");
+    assert_eq!(d["profile"], "standard");
+    assert!(d["detail"].as_str().unwrap().contains("nope"));
+}
+
+#[tokio::test]
+async fn retry_queued_with_own_command_id() {
+    let (env, cmd) = retry_cmd("encode", None);
+    let own = env.id.to_string();
+    let f = library_fixture(Some("QUEUED"), Some(&own));
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
+    assert_eq!(
+        subjects(&f),
+        ["vp.encode.scheduled", "vp.encode.requested.standard"]
+    );
+}
+
+#[tokio::test]
+async fn orphaned_retry_of_encoding_library_video() {
+    for status in ["ENCODING", "QUEUED"] {
+        let f = library_fixture(Some(status), None);
+        let (env, cmd) = orphaned_cmd("watchdog");
+        let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+        assert!(
+            matches!(out, RetryOutcome::Requeued { .. }),
+            "{status}: {out:?}"
+        );
+        assert_eq!(
+            subjects(&f),
+            ["vp.encode.scheduled", "vp.encode.requested.standard"]
+        );
+        assert!(marker_in(&f, "work").retries[0].automatic);
+    }
+}
+
+#[tokio::test]
+async fn library_video_without_retryable_state_is_not_applicable() {
+    let foreign = "01JZ0000000000000000000000";
+    for (status, event_id) in [
+        (None, None),
+        (Some("NONE"), None),
+        (Some("ENCODING"), None),
+        (Some("ENCODING"), Some(foreign)),
+        (Some("QUEUED"), Some(foreign)),
+        (Some("QUEUED"), None),
+        (Some("DONE"), None),
+        (Some("EXCLUDED"), None),
+        (Some("SKIPPED"), None),
+    ] {
+        let f = library_fixture(status, event_id);
+        let (env, cmd) = retry_cmd("encode", None);
+        let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+        assert_eq!(
+            out,
+            RetryOutcome::NotApplicable {
+                video_id: NEW_ID.into()
+            },
+            "{status:?} {event_id:?}"
+        );
+        assert!(f.emit.sent().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn automatic_retries_exhausted_send_encode_failed_not_video_rejected() {
+    let f = library_fixture(Some("ENCODING"), None);
+    for _ in 0..2 {
+        let (env, cmd) = orphaned_cmd("watchdog");
+        let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+        assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
+    }
+    let (env, cmd) = orphaned_cmd("watchdog");
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Failed { .. }), "{out:?}");
+    let d = data_of(&f, "vp.encode.failed");
+    assert_valid("events", "encode.failed", &d);
+    assert_eq!(d["will_retry"], false);
+    assert_eq!(d["error"], "AUTO_RETRIES_EXHAUSTED");
+    assert_eq!(d["attempt"], 3);
+    assert!(d["detail"].as_str().unwrap().contains("verwaist"));
+    assert!(!subjects(&f).contains(&"vp.video.rejected".to_owned()));
+    assert_eq!(marker_in(&f, "work").retries.len(), 2);
+    // Redelivery of the give-up re-sends the same envelope.
+    f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    let failed: Vec<_> = f
+        .emit
+        .sent()
+        .into_iter()
+        .filter(|(s, _)| s == "vp.encode.failed")
+        .collect();
+    assert_eq!(failed.len(), 2);
+    assert_eq!(failed[0].1.id, failed[1].1.id);
+    assert_eq!(marker_in(&f, "work").retry_rejections.len(), 1);
+    assert_eq!(f.queries.calls("vp.catalog.video.get"), 3);
+}
+
+#[tokio::test]
+async fn manual_retry_resets_budget_for_library_video() {
+    let f = library_fixture(Some("ENCODING"), None);
+    for _ in 0..3 {
+        let (env, cmd) = orphaned_cmd("watchdog");
+        f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    }
+    let (env, cmd) = orphaned_cmd("tester");
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
+    assert!(!marker_in(&f, "work").retries.last().unwrap().automatic);
+    for _ in 0..2 {
+        let (env, cmd) = orphaned_cmd("watchdog");
+        let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+        assert!(matches!(out, RetryOutcome::Requeued { .. }), "{out:?}");
+    }
+    let (env, cmd) = orphaned_cmd("watchdog");
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Failed { .. }), "{out:?}");
+}
+
+#[tokio::test]
+async fn library_retry_with_missing_file_sends_encode_failed() {
+    let f = library_fixture(Some("FAILED"), None);
+    fs::remove_file(f.dir.path().join(LIB_PATH)).unwrap();
+    let (env, cmd) = retry_cmd("encode", None);
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Failed { .. }), "{out:?}");
+    assert_eq!(subjects(&f), ["vp.encode.failed"]);
+    assert_eq!(data_of(&f, "vp.encode.failed")["error"], "RETRY_REJECTED");
+}
+
+#[tokio::test]
+async fn library_retry_without_marker_or_path_sends_encode_failed() {
+    let f = library_fixture(Some("FAILED"), None);
+    fs::remove_file(f.dir.path().join(format!("work/{NEW_ID}/ingest.json"))).unwrap();
+    let (env, cmd) = retry_cmd("encode", None);
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Failed { .. }), "{out:?}");
+    assert_eq!(subjects(&f), ["vp.encode.failed"]);
+
+    let mut resp = serde_json::to_value(library_response(Some("FAILED"), None)).unwrap();
+    resp.as_object_mut().unwrap().remove("stored_path");
+    let f = fixture_for_response(serde_json::from_value(resp).unwrap());
+    let (env, cmd) = retry_cmd("encode", None);
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Failed { .. }), "{out:?}");
+    assert_eq!(subjects(&f), ["vp.encode.failed"]);
+}
+
+#[tokio::test]
+async fn library_retry_redelivery_resends_same_event_ids() {
+    let f = library_fixture(Some("FAILED"), None);
+    let (env, cmd) = retry_cmd("encode", None);
+    f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Requeued { .. }));
+    let sent = f.emit.sent();
+    assert_eq!(sent.len(), 4);
+    assert_eq!(sent[0].1.id, sent[2].1.id);
+    assert_eq!(sent[1].1.id, sent[3].1.id);
+    assert_eq!(marker_in(&f, "work").retries.len(), 1);
+    assert_eq!(f.queries.calls("vp.catalog.video.get"), 1);
+}
+
+#[tokio::test]
+async fn library_retry_failure_redelivery_sends_same_event_id() {
+    let f = library_fixture(Some("FAILED"), None);
+    fs::remove_file(f.dir.path().join(LIB_PATH)).unwrap();
+    let (env, cmd) = retry_cmd("encode", None);
+    f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    let sent = f.emit.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].1.id, sent[1].1.id);
+    assert_eq!(f.queries.calls("vp.catalog.video.get"), 1);
+}
+
+#[tokio::test]
+async fn rejected_video_without_original_still_sends_video_rejected() {
+    // The old path: no library file, no original in work/.
+    let f = rejected_fixture("REJECTED");
+    fs::remove_file(f.dir.path().join(format!("work/{NEW_ID}/original.mkv"))).unwrap();
+    let (env, cmd) = retry_cmd("encode", None);
+    let out = f.decider.on_job_retry(&env, &cmd, &cfg()).await.unwrap();
+    assert!(matches!(out, RetryOutcome::Rejected { .. }), "{out:?}");
+    assert_eq!(subjects(&f), ["vp.video.rejected"]);
 }

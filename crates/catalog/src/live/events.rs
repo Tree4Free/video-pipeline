@@ -18,6 +18,9 @@ pub struct VideoShort {
     pub id: i64,
     pub status: String,
     pub status_changed: bool,
+    /// `encode_status` (second state machine, v0.7).
+    pub encode_status: String,
+    pub encode_status_changed: bool,
 }
 
 /// A persisted and projected event.

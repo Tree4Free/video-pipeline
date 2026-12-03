@@ -7,8 +7,9 @@ use std::time::Duration;
 use anyhow::Context as _;
 use tokio_util::sync::CancellationToken;
 use vp_common::generated::{
-    AnalyzerConfig, CatalogConfig, DuplicateResolveV1, EncoderConfig, FileAvailableV1, JobRetryV1,
-    MatchCompletedV1, SortCompletedV1, SortUnorganizedV1, StuckJobsWatchdogConfig,
+    AnalyzerConfig, CatalogConfig, DuplicateResolveV1, EncodeSelectV1, EncoderConfig,
+    FileAvailableV1, JobRetryV1, MatchCompletedV1, SortCompletedV1, SortUnorganizedV1,
+    StuckJobsWatchdogConfig,
 };
 use vp_common::message::Message;
 use vp_common::nats::{
@@ -375,6 +376,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     };
     spawn_sorted_consumer::<SortCompletedV1>(&runtime, "vp.sort.completed", &ctx).await?;
     spawn_sorted_consumer::<SortUnorganizedV1>(&runtime, "vp.sort.unorganized", &ctx).await?;
+    spawn_encode_select_consumer(&runtime, &ctx).await?;
 
     // 6. vp.job.retry (stage encode): re-request encoding of rejected videos (#127). Broadcast
     // like the other services (Core subscription, at most once; no per-instance consumer).
@@ -461,6 +463,55 @@ where
         };
         if let Err(e) = run_consumer_gated(consumer, &store, handler, sd, 1, gate).await {
             tracing::error!(error = %e, %subject, "sort consumer ended");
+        }
+    });
+    Ok(())
+}
+
+/// Durable consumer `analyzer-encode-select`: manual encode selection, one video at a time
+/// (design doc 6.8).
+async fn spawn_encode_select_consumer(runtime: &Runtime, ctx: &SortedCtx) -> anyhow::Result<()> {
+    let consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("analyzer", "vp.encode.select"),
+    )
+    .await?;
+    let gate = runtime.pause_gate();
+    let store = MemoryProcessedStore::default();
+    let sd = runtime.shutdown.clone();
+    let (decider, analyzer, encoder, catalog) = (
+        ctx.decider.clone(),
+        ctx.analyzer.clone(),
+        ctx.encoder.clone(),
+        ctx.catalog.clone(),
+    );
+    tokio::spawn(async move {
+        let handler = |incoming: vp_common::nats::Incoming<EncodeSelectV1>, _d| {
+            let cfg = decide_config(
+                &analyzer.current().value,
+                &encoder.current().value,
+                &catalog.current().value,
+            );
+            let decider = decider.clone();
+            async move {
+                let id = incoming.payload.video_id.0.to_string();
+                match decider
+                    .on_encode_select(&incoming.envelope, &incoming.payload, &cfg)
+                    .await
+                {
+                    Ok(outcome) => {
+                        tracing::info!(video_id = %id, ?outcome, "encode.select handled");
+                        Ok(())
+                    }
+                    Err(DecideError::Retry(e)) => Err(HandlerError::Retry(format!("{id}: {e}"))),
+                    Err(DecideError::Permanent(e)) => {
+                        Err(HandlerError::Permanent(format!("{id}: {e}")))
+                    }
+                }
+            }
+        };
+        if let Err(e) = run_consumer_gated(consumer, &store, handler, sd, 1, gate).await {
+            tracing::error!(error = %e, "encode.select consumer ended");
         }
     });
     Ok(())

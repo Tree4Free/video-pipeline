@@ -181,6 +181,8 @@ fn stored(n: u64, ty: &str, source: &str, video: Option<i64>) -> StoredEvent {
             id,
             status: "HASHED".into(),
             status_changed: true,
+            encode_status: "NONE".into(),
+            encode_status_changed: false,
         }),
     }
 }
@@ -416,7 +418,8 @@ async fn bus_event_reaches_the_subscriber_with_video() {
     assert_eq!(m["event"]["source"], "hash-worker@nas");
     assert_eq!(
         m["video"],
-        json!({"id": 7, "status": "HASHED", "status_changed": true})
+        json!({"id": 7, "status": "HASHED", "status_changed": true,
+            "encode_status": "NONE", "encode_status_changed": false})
     );
     // An event without a video has no `video`.
     s.app
@@ -640,7 +643,8 @@ async fn replay_adds_video_projection() {
     let m = recv(&mut ws).await;
     assert_eq!(
         m["video"],
-        json!({"id": id, "status": "HASHED", "status_changed": false})
+        json!({"id": id, "status": "HASHED", "status_changed": false,
+            "encode_status": "NONE", "encode_status_changed": false})
     );
 }
 
