@@ -82,7 +82,7 @@ export async function loadArtistVideos(
 ): Promise<{ items: Schemas['VideoSummary'][]; total: number }> {
   const res = unwrap(
     await api.GET('/videos', {
-      params: { query: { artist_id: artistId, limit: MERGE_PREVIEW_LIMIT } }
+      params: { query: { artist_id: artistId, limit: MERGE_PREVIEW_LIMIT, include_hidden: true } }
     })
   );
   const items = res.items ?? [];

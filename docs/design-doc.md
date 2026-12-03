@@ -905,7 +905,7 @@ Die `src_*`-Werte der Tabelle `videos` stammen aus `vp.video.probed`. Die Berech
 |---|---|
 | **Dashboard** | Warteschlangen je Stufe (Sortierung und Encoding getrennt), laufende Encodes mit Fortschritt und Restzeit, Durchsatz, eingesparter Speicher, mögliche Einsparung (unkodierte Videos, die die Regeln treffen), Fehlerquote |
 | **Services** | alle Instanzen mit Heartbeat, Host, Version, Fähigkeiten, Auslastung; Pausieren und Fortsetzen je Service |
-| **Videos** | Suche und Filter über alle Metadaten (auch Größe, Codec, Bitrate, `encode_status`); Detailseite mit **Zeitleiste aller Events** dieses Videos; einzeln oder für die Auswahl „Kodieren“, „Nicht kodieren“, „Wieder zulassen“, „Erneut versuchen“ (6.8) |
+| **Videos** | Suche und Filter über alle Metadaten (auch Größe, Codec, Bitrate, `encode_status`); die Standardansicht blendet verworfene, abgewiesene und ersetzte Videos (`DISCARDED`, `REJECTED`, `REPLACED`; ihre Dateien liegen im Papierkorb oder sind gelöscht) aus, ein Schalter und der Statusfilter blenden sie wieder ein, die Zeilen bleiben im Katalog; Detailseite mit **Zeitleiste aller Events** dieses Videos; einzeln oder für die Auswahl „Kodieren“, „Nicht kodieren“, „Wieder zulassen“, „Erneut versuchen“ (6.8) |
 | **Duplikate** | offene Fälle, Vorschaubilder beider Videos (Thumbnails an den übereinstimmenden Stellen), Qualitätsvergleich, Match-Werte, Aktionen aus 5.8 |
 | **Rejects** | Liste mit Grund und Detail, „Erneut versuchen“, „In den Papierkorb“ |
 | **Unsortiert** | Videos ohne erkannten Künstler; manuell zuordnen, Titel korrigieren, Vorschläge aus dem Nachsortieren bestätigen |

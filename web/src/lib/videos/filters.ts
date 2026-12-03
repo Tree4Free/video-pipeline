@@ -52,6 +52,8 @@ export interface VideoFilters {
   status: string[];
   encode_status: string[];
   stalled: boolean | null;
+  /** `true`: also list REJECTED, DISCARDED and REPLACED videos (hidden by default). */
+  include_hidden: boolean | null;
   origin: string;
   artist_id: number | null;
   video_codec: string;
@@ -80,6 +82,7 @@ export const VIDEO_FILTER_SPEC: FilterSpec<VideoFilters> = {
   status: { type: 'string[]' },
   encode_status: { type: 'string[]' },
   stalled: { type: 'boolean' },
+  include_hidden: { type: 'boolean' },
   origin: { type: 'enum', values: ORIGINS, default: '' },
   artist_id: { type: 'number' },
   video_codec: { type: 'string' },

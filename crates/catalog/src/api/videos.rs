@@ -178,6 +178,7 @@ pub(super) fn parse_filter(q: &QueryParams, state: &AppState) -> Result<VideoFil
     };
     Ok(VideoFilter {
         statuses,
+        include_hidden: parse_bool(q, "include_hidden")?.unwrap_or(false),
         text: text("q"),
         origin,
         src_video_codec: text("src_video_codec"),

@@ -251,6 +251,24 @@ describe('artists page', () => {
     expect(screen.getByRole('row', { name: 'Max Beispiel' })).toBeInTheDocument();
   });
 
+  it('merge_preview_requests_hidden_videos_too', async () => {
+    const reqs: URL[] = [];
+    server.events.on('request:start', ({ request }) => reqs.push(new URL(request.url)));
+    const user = userEvent.setup();
+    render(Artists);
+    await screen.findAllByTestId('artist-row');
+    await user.click(rowOf('Max Beispiel').getByRole('button', { name: 'Zusammenführen' }));
+    const dlg = dialogOf(/Max Beispiel.* zusammenführen/);
+    await user.type(dlg.getByRole('combobox'), 'lena');
+    await user.click(await dlg.findByRole('option', { name: /Lena Muster/ }));
+    await dlg.findByRole('list', { name: 'Ordnerverschiebungen' });
+    const preview = reqs.filter(
+      (u) => u.pathname === '/api/v1/videos' && u.searchParams.get('artist_id') === '2'
+    );
+    expect(preview.length).toBeGreaterThan(0);
+    for (const u of preview) expect(u.searchParams.get('include_hidden')).toBe('true');
+  });
+
   it('truncates_merge_preview_with_notice', async () => {
     server.use(
       http.get('/api/v1/videos', ({ request }) => {

@@ -257,17 +257,86 @@ async fn ids(app: &TestApp, c: &str, query: &str) -> Vec<i64> {
 #[tokio::test]
 async fn list_pages_with_cursor() {
     let (app, c) = seeded().await;
-    let p1 = list(&app, &c, "limit=2&sort=created_at").await;
+    let p1 = list(&app, &c, "limit=2&sort=created_at&include_hidden=true").await;
     assert_eq!(p1["total"], 5);
     assert_eq!(p1["items"][0]["id"], 1);
     let cur = p1["next_cursor"].as_str().unwrap().to_owned();
-    let p2 = list(&app, &c, &format!("limit=2&sort=created_at&cursor={cur}")).await;
+    let p2 = list(
+        &app,
+        &c,
+        &format!("limit=2&sort=created_at&include_hidden=true&cursor={cur}"),
+    )
+    .await;
     assert_eq!(p2["items"][0]["id"], 3);
     let cur = p2["next_cursor"].as_str().unwrap().to_owned();
-    let p3 = list(&app, &c, &format!("limit=2&sort=created_at&cursor={cur}")).await;
+    let p3 = list(
+        &app,
+        &c,
+        &format!("limit=2&sort=created_at&include_hidden=true&cursor={cur}"),
+    )
+    .await;
     assert_eq!(p3["items"].as_array().unwrap().len(), 1);
     assert!(p3["next_cursor"].is_null());
     assert!(p3.as_object().unwrap().contains_key("next_cursor"));
+}
+
+#[tokio::test]
+async fn list_hides_rejected_discarded_replaced_by_default() {
+    let (app, c) = seeded().await;
+    app.writer
+        .call(|conn| {
+            videos::set_status(
+                conn,
+                3,
+                VideoStatus::Discarded,
+                "2026-01-06T00:00:00.000Z",
+                None,
+            )
+        })
+        .await
+        .unwrap();
+    let sorted = |q: &'static str| {
+        let (app, c) = (&app, &c);
+        async move {
+            let mut v = ids(app, c, q).await;
+            v.sort_unstable();
+            v
+        }
+    };
+    assert_eq!(sorted("").await, [1, 2]);
+    assert_eq!(sorted("include_hidden=false").await, [1, 2]);
+    assert_eq!(sorted("include_hidden=true").await, [1, 2, 3, 4, 5]);
+    assert_eq!(
+        sorted("status=REJECTED").await,
+        [4],
+        "an explicit status wins"
+    );
+    assert_eq!(sorted("status=DISCARDED&status=REPLACED").await, [3, 5]);
+    // Counter and pagination follow the filter.
+    let p = list(&app, &c, "limit=1&sort=created_at").await;
+    assert_eq!(p["total"], 2);
+    assert_eq!(p["items"][0]["id"], 1);
+    assert!(p["next_cursor"].is_string());
+    let cur = p["next_cursor"].as_str().unwrap().to_owned();
+    let p = list(&app, &c, &format!("limit=1&sort=created_at&cursor={cur}")).await;
+    assert_eq!(p["items"][0]["id"], 2);
+    assert!(p["next_cursor"].is_null());
+    let p = list(&app, &c, "include_hidden=true&limit=1").await;
+    assert_eq!(p["total"], 5);
+
+    // The detail page and the timeline stay reachable for hidden videos.
+    let api = OpenApi::load();
+    for id in [3, 4, 5] {
+        let r = get(&app.router, &format!("/api/v1/videos/{id}"), Some(&c)).await;
+        check(&api, "getVideo", &r, StatusCode::OK);
+        let r = get(
+            &app.router,
+            &format!("/api/v1/videos/{id}/events"),
+            Some(&c),
+        )
+        .await;
+        check(&api, "getVideoTimeline", &r, StatusCode::OK);
+    }
 }
 
 #[tokio::test]
@@ -288,6 +357,7 @@ async fn invalid_params_are_400() {
         "max_duration_s=x",
         "hdr=yes",
         "has_warnings=1",
+        "include_hidden=1",
         "stalled=maybe",
         "created_from=yesterday",
         "created_to=2026-01-01",
@@ -357,19 +427,24 @@ async fn filter_hdr_warnings_dates() {
     let (app, c) = seeded().await;
     assert_eq!(ids(&app, &c, "hdr=true").await, [1]);
     assert_eq!(
-        ids(&app, &c, "hdr=false&sort=created_at").await,
+        ids(&app, &c, "hdr=false&sort=created_at&include_hidden=true").await,
         [2, 3, 4, 5]
     );
     assert_eq!(ids(&app, &c, "has_warnings=true").await, [1]);
     assert_eq!(
-        ids(&app, &c, "has_warnings=false&sort=created_at").await,
+        ids(
+            &app,
+            &c,
+            "has_warnings=false&sort=created_at&include_hidden=true"
+        )
+        .await,
         [2, 3, 4, 5]
     );
     assert_eq!(
         ids(
             &app,
             &c,
-            "created_from=2026-01-02T00:00:00Z&created_to=2026-01-04T00:00:00Z&sort=created_at"
+            "created_from=2026-01-02T00:00:00Z&created_to=2026-01-04T00:00:00Z&sort=created_at&include_hidden=true"
         )
         .await,
         [2, 3]
@@ -378,7 +453,7 @@ async fn filter_hdr_warnings_dates() {
         ids(
             &app,
             &c,
-            "created_from=2026-01-04T01:00:00%2B01:00&sort=created_at"
+            "created_from=2026-01-04T01:00:00%2B01:00&sort=created_at&include_hidden=true"
         )
         .await,
         [4, 5]
@@ -400,7 +475,12 @@ async fn stalled_follows_policy_changes_without_restart() {
     ));
     assert!(ids(&app, &c, "stalled=true").await.is_empty());
     assert_eq!(
-        ids(&app, &c, "stalled=false&sort=created_at").await,
+        ids(
+            &app,
+            &c,
+            "stalled=false&sort=created_at&include_hidden=true"
+        )
+        .await,
         [1, 2, 3, 4, 5]
     );
     let v = check(
@@ -429,10 +509,15 @@ async fn filter_stalled() {
     let (app, c) = seeded().await;
     assert_eq!(ids(&app, &c, "stalled=true").await, [2]);
     assert_eq!(
-        ids(&app, &c, "stalled=false&sort=created_at").await,
+        ids(
+            &app,
+            &c,
+            "stalled=false&sort=created_at&include_hidden=true"
+        )
+        .await,
         [1, 3, 4, 5]
     );
-    let all = list(&app, &c, "sort=created_at").await;
+    let all = list(&app, &c, "sort=created_at&include_hidden=true").await;
     let flags: Vec<bool> = all["items"]
         .as_array()
         .unwrap()
@@ -446,24 +531,55 @@ async fn filter_stalled() {
 async fn sort_values() {
     let (app, c) = seeded().await;
     assert_eq!(
-        ids(&app, &c, "").await,
+        ids(&app, &c, "include_hidden=true").await,
         [5, 4, 3, 2, 1],
         "default -created_at"
     );
-    assert_eq!(ids(&app, &c, "sort=created_at").await, [1, 2, 3, 4, 5]);
-    assert_eq!(ids(&app, &c, "sort=-created_at").await, [5, 4, 3, 2, 1]);
-    assert_eq!(ids(&app, &c, "sort=updated_at").await.len(), 5);
-    assert_eq!(ids(&app, &c, "sort=-updated_at").await.len(), 5);
-    assert_eq!(ids(&app, &c, "sort=original_name").await, [1, 2, 4, 5, 3]);
-    assert_eq!(ids(&app, &c, "sort=-original_name").await, [3, 5, 4, 2, 1]);
     assert_eq!(
-        ids(&app, &c, "sort=size_bytes").await[0],
+        ids(&app, &c, "sort=created_at&include_hidden=true").await,
+        [1, 2, 3, 4, 5]
+    );
+    assert_eq!(
+        ids(&app, &c, "sort=-created_at&include_hidden=true").await,
+        [5, 4, 3, 2, 1]
+    );
+    assert_eq!(
+        ids(&app, &c, "sort=updated_at&include_hidden=true")
+            .await
+            .len(),
+        5
+    );
+    assert_eq!(
+        ids(&app, &c, "sort=-updated_at&include_hidden=true")
+            .await
+            .len(),
+        5
+    );
+    assert_eq!(
+        ids(&app, &c, "sort=original_name&include_hidden=true").await,
+        [1, 2, 4, 5, 3]
+    );
+    assert_eq!(
+        ids(&app, &c, "sort=-original_name&include_hidden=true").await,
+        [3, 5, 4, 2, 1]
+    );
+    assert_eq!(
+        ids(&app, &c, "sort=size_bytes&include_hidden=true").await[0],
         1,
         "only video 1 has a result size"
     );
-    assert_eq!(ids(&app, &c, "sort=-size_bytes").await[0], 1);
-    assert_eq!(ids(&app, &c, "sort=duration_s").await[..2], [2, 1]);
-    assert_eq!(ids(&app, &c, "sort=-duration_s").await[..2], [1, 2]);
+    assert_eq!(
+        ids(&app, &c, "sort=-size_bytes&include_hidden=true").await[0],
+        1
+    );
+    assert_eq!(
+        ids(&app, &c, "sort=duration_s&include_hidden=true").await[..2],
+        [2, 1]
+    );
+    assert_eq!(
+        ids(&app, &c, "sort=-duration_s&include_hidden=true").await[..2],
+        [1, 2]
+    );
 }
 
 #[tokio::test]
