@@ -163,6 +163,7 @@ pub fn build_heartbeat(
     };
     ServiceHeartbeatV1 {
         capabilities: state.capabilities(),
+        commit: None,
         host: ServiceHeartbeatV1Host::try_from(host).expect("host is non-empty"),
         instance: ServiceHeartbeatV1Instance::try_from(instance).expect("instance is non-empty"),
         interval_s: Some(interval.as_secs_f64()),

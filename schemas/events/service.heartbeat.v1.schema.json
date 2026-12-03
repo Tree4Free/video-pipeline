@@ -29,6 +29,11 @@
       "minLength": 1,
       "description": "Version des Services."
     },
+    "commit": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{7,40}(-dirty)?|unknown)$",
+      "description": "Build-Commit (kurz, ggf. '-dirty'), #367."
+    },
     "status": {
       "type": "string",
       "enum": [

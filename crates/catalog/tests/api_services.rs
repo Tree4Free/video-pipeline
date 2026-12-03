@@ -18,6 +18,7 @@ fn hb(status: ServiceHeartbeatV1Status) -> ServiceHeartbeatV1 {
             parallel_jobs: std::num::NonZeroU64::new(2),
             ..Default::default()
         }),
+        commit: None,
         host: "nas".try_into().unwrap(),
         instance: "encoder-nas".try_into().unwrap(),
         interval_s: Some(10.0),
