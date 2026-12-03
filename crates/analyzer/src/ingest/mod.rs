@@ -8,7 +8,7 @@ pub mod marker;
 
 use std::future::Future;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde_json::json;
@@ -19,7 +19,7 @@ use vp_common::generated::{
 };
 use vp_common::message::Message;
 use vp_common::nats::{EventContext, NatsError, Publisher, Source, build_envelope};
-use vp_common::paths::{PathError, StorageRoot};
+use vp_common::paths::{PathError, StorageRoot, nfc, validate_logical};
 use vp_common::probe::{ProbeInfo, ProbeRunner, Prober};
 
 use crate::rejects::{RejectRules, Verdict, check_extension, evaluate_probe, file_extension};
@@ -163,6 +163,15 @@ pub enum IngestInput {
     },
 }
 
+/// Ergebnis von [`Ingestor::begin`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Begun {
+    /// Marker gespeichert; weiter mit [`Ingestor::resume_one`].
+    Started { video_id: String },
+    /// Quelle fehlt: nichts zu tun.
+    Ignored,
+}
+
 /// Ergebnis eines Ingests.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IngestOutcome {
@@ -221,27 +230,50 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
     /// Übernimmt eine Datei und führt den Ingest bis zum Abschluss (oder Defer) durch.
     pub async fn ingest(&self, input: IngestInput) -> Result<IngestOutcome, IngestError> {
         let _serial = self.serial.lock().await;
+        match self.prepare(input)? {
+            Some(marker) => self.drive(marker).await,
+            None => Ok(IngestOutcome::Ignored),
+        }
+    }
+
+    /// Legt den Marker an (bzw. findet ihn) und speichert ihn, ohne die Datei zu verschieben.
+    /// Danach setzt [`Ingestor::resume_one`] den Ingest fort; scheitert das, bleibt der Marker
+    /// bestehen und der Aufrufer kann es wiederholen.
+    pub async fn begin(&self, input: IngestInput) -> Result<Begun, IngestError> {
+        let _serial = self.serial.lock().await;
+        Ok(match self.prepare(input)? {
+            Some(marker) => Begun::Started {
+                video_id: marker.video_id,
+            },
+            None => Begun::Ignored,
+        })
+    }
+
+    /// `None`, wenn die Quelle fehlt (nichts zu tun).
+    fn prepare(&self, input: IngestInput) -> Result<Option<IngestMarker>, IngestError> {
         let marker = match input {
             IngestInput::Inbox(file) => {
-                let logical = self.root.to_logical(&file.path)?;
+                let (logical, fs_relpath) = self.inbox_paths(&file.path)?;
                 if !file.path.exists() {
-                    return Ok(IngestOutcome::Ignored);
+                    return Ok(None);
                 }
-                self.new_marker(
-                    logical.to_string(),
+                let mut marker = self.new_marker(
+                    logical,
                     Origin::Manual,
                     None,
-                    Some(file.inbox_relpath),
+                    Some(nfc(&file.inbox_relpath)),
                     None,
-                )
+                );
+                marker.source_fs_relpath = Some(fs_relpath);
+                marker
             }
             IngestInput::Available { envelope, payload } => {
                 if let Some(existing) = self.find_by_source_event(envelope.id.as_str()) {
-                    return self.drive(existing).await;
+                    return Ok(Some(existing));
                 }
                 let phys = self.root.to_physical(payload.path.as_str())?;
                 if !phys.exists() {
-                    return Ok(IngestOutcome::Ignored);
+                    return Ok(None);
                 }
                 self.new_marker(
                     payload.path.to_string(),
@@ -255,7 +287,43 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
         let dir = self.work_dir(&marker.video_id);
         std::fs::create_dir_all(&dir).map_err(io_err(&dir))?;
         marker.save(&dir).map_err(io_err(&dir))?;
-        self.drive(marker).await
+        Ok(Some(marker))
+    }
+
+    /// Pfad einer Inbox-Datei unter der Wurzel: (logischer Pfad in NFC, Pfad auf der Platte).
+    /// Dateisysteme wie SMB von macOS liefern zerlegte Namen (NFD); der logische Pfad wird
+    /// normalisiert, der Platten-Pfad bleibt für das `rename` erhalten.
+    fn inbox_paths(&self, physical: &Path) -> Result<(String, String), PathError> {
+        let rest = physical
+            .strip_prefix(self.root.root())
+            .map_err(|_| PathError::OutsideRoot(physical.to_owned()))?;
+        let mut segs = Vec::new();
+        for c in rest.components() {
+            match c {
+                Component::Normal(s) => segs.push(s.to_str().ok_or_else(|| {
+                    PathError::InvalidComponent(s.to_string_lossy().into_owned())
+                })?),
+                Component::ParentDir => return Err(PathError::ParentDir),
+                _ => return Err(PathError::OutsideRoot(physical.to_owned())),
+            }
+        }
+        let raw = segs.join("/");
+        let logical = segs.iter().map(|s| nfc(s)).collect::<Vec<_>>().join("/");
+        validate_logical(&logical)?;
+        Ok((logical, raw))
+    }
+
+    /// Physischer Pfad der Quelle: bevorzugt die Schreibweise auf der Platte.
+    fn source_physical(&self, m: &IngestMarker) -> Result<PathBuf, IngestError> {
+        match &m.source_fs_relpath {
+            Some(rel) => {
+                check_structure(rel)?;
+                Ok(rel
+                    .split('/')
+                    .fold(self.root.root().to_path_buf(), |p, seg| p.join(seg)))
+            }
+            None => Ok(self.root.to_physical(&m.source_path)?),
+        }
     }
 
     fn new_marker(
@@ -280,6 +348,7 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
             origin_ref,
             source_event_id,
             source_path,
+            source_fs_relpath: None,
             stage: Stage::Created,
             pending: None,
             reject: None,
@@ -456,7 +525,7 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
 
     /// `true`, wenn die Datei jetzt in `work/` liegt.
     fn move_to_work(&self, m: &mut IngestMarker) -> Result<bool, IngestError> {
-        let src = self.root.to_physical(&m.source_path)?;
+        let src = self.source_physical(m)?;
         let dst = self.root.to_physical(&self.work_logical(m))?;
         if src.exists() {
             Self::rename(&src, &dst)?;
@@ -602,6 +671,28 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
         }
         Ok(())
     }
+}
+
+/// Strukturprüfung wie [`validate_logical`], aber ohne NFC-Pflicht (Namen auf der Platte).
+fn check_structure(rel: &str) -> Result<(), PathError> {
+    if rel.is_empty() {
+        return Err(PathError::Empty);
+    }
+    let bytes = rel.as_bytes();
+    if rel.starts_with('/') || rel.starts_with('\\') || (bytes.len() >= 2 && bytes[1] == b':') {
+        return Err(PathError::Absolute);
+    }
+    for seg in rel.split('/') {
+        match seg {
+            "" | "." => return Err(PathError::InvalidComponent(seg.to_owned())),
+            ".." => return Err(PathError::ParentDir),
+            _ if seg.contains(['\0', '\\']) => {
+                return Err(PathError::InvalidComponent(seg.to_owned()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn payload<M: Message>(value: serde_json::Value) -> Result<M, IngestError> {

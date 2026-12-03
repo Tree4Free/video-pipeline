@@ -63,6 +63,34 @@ pub struct StableFile {
     pub inbox_relpath: String,
 }
 
+/// Warum eine Datei in der Inbox nicht übernommen wird.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IgnoreReason {
+    /// Versteckte Datei (`.name`).
+    Hidden,
+    /// Liegt in einem versteckten Ordner.
+    HiddenFolder,
+    /// Systemdatei (`._*`, `.DS_Store`, `Thumbs.db`, `desktop.ini`).
+    SystemFile,
+    /// Unfertige Kopie (`.part`, `.tmp`).
+    PartialCopy,
+    /// Name ist kein gültiges UTF-8.
+    NonUtf8,
+}
+
+/// Ergebnis eines rekursiven Vollscans.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScanStats {
+    /// Verfolgte Dateien (Kandidaten und bereits gemeldete).
+    pub files: usize,
+    /// Davon in diesem Scan neu als Kandidat aufgenommen.
+    pub new_candidates: usize,
+    /// Ignorierte Dateien.
+    pub ignored: usize,
+    /// Nicht lesbare Verzeichnisse.
+    pub unreadable_dirs: usize,
+}
+
 /// Fehler beim Start des Watchers.
 #[derive(Debug, thiserror::Error)]
 pub enum WatcherError {
@@ -134,6 +162,8 @@ pub struct InboxTracker {
     candidates: HashMap<PathBuf, Candidate>,
     reported: HashMap<PathBuf, Fingerprint>,
     empty_since: HashMap<PathBuf, Instant>,
+    /// Pfade, für die Ignorieren bzw. ein Lesefehler schon geloggt wurde (je Pfad einmal).
+    logged: HashSet<PathBuf>,
 }
 
 impl InboxTracker {
@@ -143,6 +173,7 @@ impl InboxTracker {
             candidates: HashMap::new(),
             reported: HashMap::new(),
             empty_since: HashMap::new(),
+            logged: HashSet::new(),
         }
     }
 
@@ -152,12 +183,15 @@ impl InboxTracker {
 
     /// Rekursiver Vollscan der Inbox. Nimmt neue Dateien als Kandidaten auf und vergisst
     /// Dateien, die nicht mehr da sind (z. B. weil der Ingest sie übernommen hat).
-    pub fn full_scan(&mut self, now: Instant) {
+    pub fn full_scan(&mut self, now: Instant) -> ScanStats {
         let mut seen = HashSet::new();
+        let mut stats = ScanStats::default();
         let inbox = self.config.inbox.clone();
-        self.walk_files(&inbox, now, &mut seen);
+        self.walk_files(&inbox, now, &mut seen, &mut stats);
         self.candidates.retain(|path, _| seen.contains(path));
         self.reported.retain(|path, _| seen.contains(path));
+        stats.files = seen.len();
+        stats
     }
 
     /// Verarbeitet einen Pfad aus einem FS-Event: Dateien werden Kandidaten, Verzeichnisse
@@ -172,7 +206,7 @@ impl InboxTracker {
         };
         if meta.is_dir() {
             let mut seen = HashSet::new();
-            self.walk_files(path, now, &mut seen);
+            self.walk_files(path, now, &mut seen, &mut ScanStats::default());
         } else if meta.is_file() {
             self.observe_file(path, &meta, now);
         }
@@ -303,59 +337,85 @@ impl InboxTracker {
         }
     }
 
-    fn walk_files(&mut self, dir: &Path, now: Instant, seen: &mut HashSet<PathBuf>) {
+    fn walk_files(
+        &mut self,
+        dir: &Path,
+        now: Instant,
+        seen: &mut HashSet<PathBuf>,
+        stats: &mut ScanStats,
+    ) {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(err) => {
-                debug!(path = %dir.display(), error = %err, "Verzeichnis nicht lesbar");
+                stats.unreadable_dirs += 1;
+                if self.logged.insert(dir.to_path_buf()) {
+                    warn!(path = %dir.display(), error = %err, "inbox directory not readable");
+                }
                 return;
             }
         };
         for entry in entries.flatten() {
-            let name = entry.file_name();
-            if is_hidden(&name) {
-                continue;
-            }
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
             let path = entry.path();
             if file_type.is_dir() {
-                self.walk_files(&path, now, seen);
+                if is_hidden(&entry.file_name()) {
+                    if self.logged.insert(path.clone()) {
+                        debug!(path = %path.display(), reason = ?IgnoreReason::HiddenFolder, "inbox folder ignored");
+                    }
+                    continue;
+                }
+                self.walk_files(&path, now, seen, stats);
             } else if file_type.is_file()
                 && let Ok(meta) = entry.metadata()
-                && self.observe_file(&path, &meta, now)
             {
-                seen.insert(path);
+                match self.observe_file(&path, &meta, now) {
+                    Observed::Ignored => stats.ignored += 1,
+                    Observed::Known => {
+                        seen.insert(path);
+                    }
+                    Observed::New => {
+                        stats.new_candidates += 1;
+                        seen.insert(path);
+                    }
+                }
             }
             // Symlinks und Sonderdateien werden nicht verfolgt.
         }
     }
 
-    /// Nimmt eine Datei als Kandidaten auf. Liefert `true`, wenn sie verfolgt wird
-    /// (Kandidat oder bereits gemeldet), `false`, wenn sie ignoriert wird.
-    fn observe_file(&mut self, path: &Path, meta: &Metadata, now: Instant) -> bool {
-        let Some(relpath) = self.relpath(path) else {
-            return false;
+    /// Nimmt eine Datei als Kandidaten auf.
+    fn observe_file(&mut self, path: &Path, meta: &Metadata, now: Instant) -> Observed {
+        let reason = match self.relpath(path) {
+            None => Some(IgnoreReason::NonUtf8),
+            Some(relpath) => ignore_reason(&relpath),
         };
-        if is_ignored_relpath(&relpath) {
-            return false;
+        if let Some(reason) = reason {
+            if self.logged.insert(path.to_path_buf()) {
+                debug!(path = %path.display(), ?reason, "inbox file ignored");
+            }
+            return Observed::Ignored;
         }
         let fingerprint = Fingerprint::of(meta);
         if let Some(reported) = self.reported.get(path) {
             if reported.same_file(&fingerprint) {
-                return true;
+                return Observed::Known;
             }
             // Neue Datei unter einem bereits gemeldeten Namen.
             self.reported.remove(path);
         }
-        self.candidates
-            .entry(path.to_path_buf())
-            .or_insert_with(|| Candidate {
+        if self.candidates.contains_key(path) {
+            return Observed::Known;
+        }
+        self.candidates.insert(
+            path.to_path_buf(),
+            Candidate {
                 fingerprint,
                 unchanged_since: now,
-            });
-        true
+            },
+        );
+        Observed::New
     }
 
     /// Relativer Pfad mit `/` als Trenner, oder `None` außerhalb der Inbox, für die Inbox
@@ -365,13 +425,7 @@ impl InboxTracker {
         let mut parts = Vec::new();
         for component in rel.components() {
             match component {
-                Component::Normal(part) => match part.to_str() {
-                    Some(part) => parts.push(part),
-                    None => {
-                        warn!(path = %path.display(), "Dateiname ist kein UTF-8, übersprungen");
-                        return None;
-                    }
-                },
+                Component::Normal(part) => parts.push(part.to_str()?),
                 _ => return None,
             }
         }
@@ -382,23 +436,46 @@ impl InboxTracker {
     }
 }
 
+/// Ergebnis von [`InboxTracker::observe_file`].
+enum Observed {
+    Ignored,
+    /// Schon bekannt (Kandidat oder gemeldet).
+    Known,
+    New,
+}
+
 fn is_hidden(name: &std::ffi::OsStr) -> bool {
     name.as_encoded_bytes().first() == Some(&b'.')
 }
 
-/// Ignoriert, wenn der Dateiname ignoriert wird oder ein Ordner auf dem Weg versteckt ist.
-fn is_ignored_relpath(relpath: &str) -> bool {
+/// Grund, aus dem der Pfad ignoriert wird (Dateiname oder versteckter Ordner auf dem Weg).
+pub fn ignore_reason(relpath: &str) -> Option<IgnoreReason> {
     let mut parts = relpath.split('/').peekable();
     while let Some(part) = parts.next() {
         if parts.peek().is_some() {
             if part.starts_with('.') {
-                return true;
+                return Some(IgnoreReason::HiddenFolder);
             }
+        } else if !is_ignored_name(part) {
+            return None;
         } else {
-            return is_ignored_name(part);
+            let lower = part.to_ascii_lowercase();
+            return Some(
+                if part.starts_with("._")
+                    || part == ".DS_Store"
+                    || lower == "thumbs.db"
+                    || lower == "desktop.ini"
+                {
+                    IgnoreReason::SystemFile
+                } else if part.starts_with('.') {
+                    IgnoreReason::Hidden
+                } else {
+                    IgnoreReason::PartialCopy
+                },
+            );
         }
     }
-    true
+    Some(IgnoreReason::Hidden)
 }
 
 /// Startet den Watcher in einem eigenen Thread und liefert die stabilen Dateien.
@@ -420,7 +497,18 @@ pub fn spawn(config: WatcherConfig) -> Result<mpsc::Receiver<StableFile>, Watche
     let (tx, rx) = mpsc::channel(64);
     thread::Builder::new()
         .name("inbox-watcher".into())
-        .spawn(move || run(config, tx))
+        .spawn(move || {
+            // A panic closes the channel; the receiver side reports the outage.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(config, tx)));
+            if let Err(payload) = result {
+                let msg = payload
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_owned())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown panic".into());
+                tracing::error!(panic = %msg, "inbox watcher thread panicked");
+            }
+        })
         .map_err(WatcherError::Thread)?;
     Ok(rx)
 }
@@ -450,7 +538,8 @@ fn run(config: WatcherConfig, tx: mpsc::Sender<StableFile>) {
     let full_scan_interval = config.full_scan_interval;
     let mut tracker = InboxTracker::new(config);
     let start = Instant::now();
-    tracker.full_scan(start);
+    let mut last_scan = ScanStats::default();
+    log_scan(&tracker.full_scan(start), &mut last_scan, true);
     let mut next_full_scan = start + full_scan_interval;
     let mut next_poll = start + poll_interval;
 
@@ -478,7 +567,7 @@ fn run(config: WatcherConfig, tx: mpsc::Sender<StableFile>) {
 
         let now = Instant::now();
         if rescan || now >= next_full_scan {
-            tracker.full_scan(now);
+            log_scan(&tracker.full_scan(now), &mut last_scan, false);
             tracker.cleanup(now);
             next_full_scan = now + full_scan_interval;
         }
@@ -493,6 +582,26 @@ fn run(config: WatcherConfig, tx: mpsc::Sender<StableFile>) {
         }
     }
     debug!("Inbox-Watcher beendet");
+}
+
+/// Summary of a full scan: `info` on the first scan and whenever something changed, else `debug`.
+fn log_scan(stats: &ScanStats, last: &mut ScanStats, first: bool) {
+    let changed = stats.files != last.files
+        || stats.ignored != last.ignored
+        || stats.unreadable_dirs != last.unreadable_dirs
+        || stats.new_candidates > 0;
+    if first || changed {
+        info!(
+            files = stats.files,
+            new_candidates = stats.new_candidates,
+            ignored = stats.ignored,
+            unreadable_dirs = stats.unreadable_dirs,
+            "inbox full scan"
+        );
+    } else {
+        debug!(files = stats.files, "inbox full scan, unchanged");
+    }
+    *last = *stats;
 }
 
 fn handle_event(
@@ -578,9 +687,86 @@ mod tests {
                 "{name} sollte nicht ignoriert werden"
             );
         }
-        assert!(is_ignored_relpath(".Trashes/501/video.mp4"));
-        assert!(is_ignored_relpath("a/.hidden/video.mp4"));
-        assert!(!is_ignored_relpath("a/b/video.mp4"));
+        assert!(ignore_reason(".Trashes/501/video.mp4").is_some());
+        assert!(ignore_reason("a/.hidden/video.mp4").is_some());
+        assert!(ignore_reason("a/b/video.mp4").is_none());
+    }
+
+    #[test]
+    fn ignore_reason_covers_all_reasons() {
+        assert_eq!(ignore_reason(".hidden.mp4"), Some(IgnoreReason::Hidden));
+        assert_eq!(
+            ignore_reason("a/.hidden/v.mp4"),
+            Some(IgnoreReason::HiddenFolder)
+        );
+        for name in ["._v.mp4", ".DS_Store", "Thumbs.db", "desktop.ini"] {
+            assert_eq!(
+                ignore_reason(name),
+                Some(IgnoreReason::SystemFile),
+                "{name}"
+            );
+        }
+        for name in ["v.mp4.part", "v.TMP"] {
+            assert_eq!(
+                ignore_reason(name),
+                Some(IgnoreReason::PartialCopy),
+                "{name}"
+            );
+        }
+        assert_eq!(ignore_reason("a/v.mp4"), None);
+    }
+
+    #[test]
+    fn full_scan_reports_stats() {
+        let (dir, mut tracker) = setup();
+        let root = dir.path();
+        write(root, "a.mp4", b"1");
+        write(root, "sub/b.mkv", b"2");
+        write(root, "sub/._b.mkv", b"x");
+        write(root, "c.mp4.part", b"x");
+        let t0 = Instant::now();
+        let stats = tracker.full_scan(t0);
+        assert_eq!(
+            stats,
+            ScanStats {
+                files: 2,
+                new_candidates: 2,
+                ignored: 2,
+                unreadable_dirs: 0
+            }
+        );
+        // Second scan: nothing new.
+        let stats = tracker.full_scan(t0);
+        assert_eq!((stats.files, stats.new_candidates), (2, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn full_scan_counts_unreadable_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, mut tracker) = setup();
+        let locked = dir.path().join("gesperrt");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        // root can read anything; only assert when the directory is really unreadable.
+        let unreadable = fs::read_dir(&locked).is_err();
+        let stats = tracker.full_scan(Instant::now());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        if unreadable {
+            assert_eq!(stats.unreadable_dirs, 1);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nfd_file_is_reported_with_raw_relpath() {
+        let (dir, mut tracker) = setup();
+        let nfd = "Ku\u{308}nstler/Mu\u{308}ller.mp4";
+        write(dir.path(), nfd, b"1");
+        let t0 = Instant::now();
+        tracker.full_scan(t0);
+        let files = tracker.poll(t0 + STABLE);
+        assert_eq!(relpaths(&files), [nfd]);
     }
 
     #[test]

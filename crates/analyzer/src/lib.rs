@@ -3,6 +3,7 @@
 pub mod decide;
 pub mod encode;
 pub mod encode_policy;
+pub mod inbox;
 pub mod ingest;
 pub mod lock;
 pub mod profile;
