@@ -118,14 +118,6 @@ pub struct Step {
     pub weight: f64,
 }
 
-/// Was der Plan tut.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PlanMode {
-    Encode,
-    Remux,
-}
-
 /// Benötigte Werkzeuge und FFmpeg-Encoder (Abgleich mit [`crate::capabilities`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Requirements {
@@ -264,9 +256,8 @@ pub struct PlanIo {
 /// Ergebnis von [`plan`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EncodePlan {
-    /// Verwendetes Backend (`svtav1-essential`, `ffmpeg`, `remux`, `xav`).
+    /// Verwendetes Backend (`svtav1-essential`, `ffmpeg`, `xav`).
     pub backend: &'static str,
-    pub mode: PlanMode,
     pub container: Container,
     /// Codec des Ergebnisvideos.
     pub video_codec: String,
@@ -350,15 +341,8 @@ pub fn plan(
         requirements.tools.insert(Tool::Ffmpeg);
     }
 
-    let mode = if matches!(profile, Backend::Remux) {
-        PlanMode::Remux
-    } else {
-        PlanMode::Encode
-    };
-
     Ok(EncodePlan {
         backend: backend.id(),
-        mode,
         container: stream_map.container,
         video_codec: built.video_codec,
         output,

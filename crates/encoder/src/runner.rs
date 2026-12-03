@@ -527,7 +527,12 @@ mod tests {
     fn plan_with_steps(steps: &[(&str, f64)]) -> EncodePlan {
         let probe = crate::probe_ext::testing::probe();
         let mut plan = crate::plan::plan(
-            &crate::config::Backend::Remux,
+            &crate::config::Backend::Ffmpeg(
+                serde_json::from_value(
+                    serde_json::json!({"tool": "ffmpeg", "vcodec": "libx265", "crf": 24}),
+                )
+                .unwrap(),
+            ),
             &probe,
             &Default::default(),
             &crate::plan::PlanIo {

@@ -1,6 +1,5 @@
 profile: hevc-x265
 backend: ffmpeg
-mode: Encode
 container: Mp4
 video_codec: hevc
 output: /var/lib/vp/encoder/01JABCDEF/out.mp4

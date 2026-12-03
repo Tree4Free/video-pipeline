@@ -21,7 +21,7 @@ use tokio::io::AsyncReadExt;
 use vp_common::probe::{FfprobeRunner, ProbeError, ProbeInfo, ProbeRunner, Prober};
 
 use crate::config::{EncoderConfig, EncoderConfigExt, ToolPaths, VerifySettings};
-use crate::plan::{EncodePlan, PlanMode};
+use crate::plan::EncodePlan;
 
 /// Maximale Länge des `detail`-Textes.
 const MAX_DETAIL_CHARS: usize = 2000;
@@ -99,17 +99,15 @@ pub enum SizeDecision {
 /// `min_saving_percent` Prozent kleiner ist als die Quelle (Bibliotheksdatei). Sonst
 /// [`SizeDecision::Skip`], sofern `keep_original_if_larger` gesetzt ist. „Nicht kleiner“
 /// ist immer `Skip` (auch bei 0 %); genau `min_saving_percent` kleiner behält das Ergebnis.
-/// Ein Remux-Ergebnis bleibt immer erhalten.
 pub fn size_decision(
     source_bytes: u64,
     result_bytes: u64,
-    mode: PlanMode,
     keep_original_if_larger: bool,
     min_saving_percent: f64,
 ) -> SizeDecision {
     let threshold = source_bytes as f64 * (1.0 - min_saving_percent / 100.0);
     let not_small_enough = result_bytes >= source_bytes || result_bytes as f64 > threshold;
-    if mode == PlanMode::Encode && keep_original_if_larger && not_small_enough {
+    if keep_original_if_larger && not_small_enough {
         SizeDecision::Skip
     } else {
         SizeDecision::KeepResult
@@ -253,7 +251,6 @@ pub struct VerifyInput<'a> {
     pub original: &'a Path,
     pub original_bytes: u64,
     pub result: &'a Path,
-    pub mode: PlanMode,
     pub expect: &'a VerifyExpectation,
 }
 
@@ -353,7 +350,6 @@ impl<D: DecodeRunner, P: ProbeRunner> Verifier<D, P> {
                 let size = size_decision(
                     input.original_bytes,
                     result_bytes,
-                    input.mode,
                     self.keep_original_if_larger,
                     self.min_saving_percent,
                 );
@@ -627,7 +623,6 @@ mod tests {
         probe: FakeProbe,
         sample_vmaf: bool,
         exp: &VerifyExpectation,
-        mode: PlanMode,
         original_bytes: u64,
     ) -> VerifyReport {
         // Die Ergebnisdatei muss für die Größenprüfung existieren.
@@ -640,7 +635,6 @@ mod tests {
                 original: Path::new("orig.mkv"),
                 original_bytes,
                 result: &result,
-                mode,
                 expect: exp,
             })
             .await
@@ -747,7 +741,6 @@ mod tests {
             probe_ok(json),
             false,
             &expectation(),
-            PlanMode::Encode,
             2000,
         )
         .await;
@@ -770,7 +763,6 @@ mod tests {
             probe,
             false,
             &expectation(),
-            PlanMode::Encode,
             2000,
         )
         .await;
@@ -801,7 +793,6 @@ mod tests {
             probe_ok(H264_JSON),
             false,
             &exp,
-            PlanMode::Encode,
             2000,
         )
         .await;
@@ -827,7 +818,6 @@ mod tests {
             probe_ok(H264_JSON),
             false,
             &expectation(),
-            PlanMode::Encode,
             2000,
         )
         .await;
@@ -847,7 +837,6 @@ mod tests {
             probe_ok(H264_JSON),
             false,
             &expectation(),
-            PlanMode::Encode,
             500,
         )
         .await;
@@ -863,19 +852,17 @@ mod tests {
 
     #[test]
     fn size_decision_rules() {
-        use PlanMode::{Encode, Remux};
         use SizeDecision::{KeepResult, Skip};
         // 0 %: equal size is skipped, one byte smaller is kept.
-        assert_eq!(size_decision(100, 100, Encode, true, 0.0), Skip);
-        assert_eq!(size_decision(100, 99, Encode, true, 0.0), KeepResult);
-        assert_eq!(size_decision(100, 101, Encode, true, 0.0), Skip);
+        assert_eq!(size_decision(100, 100, true, 0.0), Skip);
+        assert_eq!(size_decision(100, 99, true, 0.0), KeepResult);
+        assert_eq!(size_decision(100, 101, true, 0.0), Skip);
         // 10 %: exactly 90 % is kept, just above is skipped.
-        assert_eq!(size_decision(100, 90, Encode, true, 10.0), KeepResult);
-        assert_eq!(size_decision(100, 91, Encode, true, 10.0), Skip);
-        assert_eq!(size_decision(100, 50, Encode, true, 10.0), KeepResult);
-        // The rule can be switched off, and remux results are always kept.
-        assert_eq!(size_decision(100, 101, Encode, false, 10.0), KeepResult);
-        assert_eq!(size_decision(100, 101, Remux, true, 10.0), KeepResult);
+        assert_eq!(size_decision(100, 90, true, 10.0), KeepResult);
+        assert_eq!(size_decision(100, 91, true, 10.0), Skip);
+        assert_eq!(size_decision(100, 50, true, 10.0), KeepResult);
+        // The rule can be switched off.
+        assert_eq!(size_decision(100, 101, false, 10.0), KeepResult);
     }
 
     #[test]
@@ -894,15 +881,7 @@ mod tests {
     async fn vmaf_takes_minimum_of_samples() {
         let decode = FakeDecode::new(decode_ok());
         *decode.vmaf.lock().unwrap() = vec![vmaf_out(95.0), vmaf_out(90.5), vmaf_out(93.0)];
-        let report = run_verify(
-            decode,
-            probe_ok(H264_JSON),
-            true,
-            &expectation(),
-            PlanMode::Encode,
-            2000,
-        )
-        .await;
+        let report = run_verify(decode, probe_ok(H264_JSON), true, &expectation(), 2000).await;
         let VerifyReport::Passed { vmaf, .. } = report else {
             panic!("erwartet Passed");
         };
@@ -913,15 +892,7 @@ mod tests {
     async fn vmaf_failure_is_not_a_failed_check() {
         let decode = FakeDecode::new(decode_ok());
         *decode.vmaf.lock().unwrap() = vec![Err(())];
-        let report = run_verify(
-            decode,
-            probe_ok(H264_JSON),
-            true,
-            &expectation(),
-            PlanMode::Encode,
-            2000,
-        )
-        .await;
+        let report = run_verify(decode, probe_ok(H264_JSON), true, &expectation(), 2000).await;
         let VerifyReport::Passed { vmaf, .. } = report else {
             panic!("erwartet Passed");
         };
@@ -934,15 +905,7 @@ mod tests {
             success: false,
             stderr: "No such filter: 'libvmaf'".into(),
         })];
-        let report = run_verify(
-            decode,
-            probe_ok(H264_JSON),
-            true,
-            &expectation(),
-            PlanMode::Encode,
-            2000,
-        )
-        .await;
+        let report = run_verify(decode, probe_ok(H264_JSON), true, &expectation(), 2000).await;
         assert!(matches!(report, VerifyReport::Passed { vmaf: None, .. }));
     }
 
@@ -1001,7 +964,6 @@ mod tests {
         use crate::mapping::StreamMap;
         let plan = EncodePlan {
             backend: "ffmpeg",
-            mode: PlanMode::Encode,
             container: Container::Mp4,
             video_codec: "av1".into(),
             output: "out.mp4".into(),

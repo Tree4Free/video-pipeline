@@ -6,7 +6,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use vp_encoder::PlanMode;
 use vp_encoder::config::{EncoderConfig, ToolPaths};
 use vp_encoder::verify::{
     SizeDecision, Verifier, VerifyCheck, VerifyExpectation, VerifyInput, VerifyReport,
@@ -75,7 +74,6 @@ async fn verify(original: &Path, result: &Path, exp: &VerifyExpectation) -> Veri
             original,
             original_bytes,
             result,
-            mode: PlanMode::Encode,
             expect: exp,
         })
         .await

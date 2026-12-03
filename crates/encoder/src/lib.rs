@@ -3,7 +3,7 @@
 //! - [`config`] – Encoder-Konfiguration aus dem Schema, [`config::Backend`], [`config::ToolPaths`]
 //! - [`probe_ext`] – Hilfen über dem gemeinsamen `vp_common::probe::ProbeInfo`
 //! - [`plan()`] – reine Planung → [`EncodePlan`] (Prozesse, Mapping, Warnungen)
-//! - [`backend`] – `svtav1-essential`, `ffmpeg`, `remux`
+//! - [`backend`] – `svtav1-essential`, `ffmpeg`, `xav`
 //! - [`mapping`] – MP4-Regeln (6.5)
 //! - [`runner`] – Ausführung mit Pipes, Fortschritt, Abbruch
 //! - [`source`] – Encode-Quelle: Bibliotheksdatei, ggf. über den Catalog aufgelöst
@@ -32,4 +32,4 @@ pub mod supersede;
 pub mod svt_color;
 pub mod verify;
 
-pub use plan::{EncodePlan, PlanError, PlanIo, PlanMode, PlanWarning, plan};
+pub use plan::{EncodePlan, PlanError, PlanIo, PlanWarning, plan};
