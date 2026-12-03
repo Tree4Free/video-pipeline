@@ -97,7 +97,7 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// Hält einen verbotenen Übergang in `videos.warnings` fest.
+    /// Records a forbidden `encode_status` transition in `videos.warnings`.
     pub fn invalid_encode_transition(
         &self,
         from: crate::db::videos::EncodeStatus,
@@ -118,6 +118,7 @@ impl Ctx<'_> {
         Ok(())
     }
 
+    /// Hält einen verbotenen Übergang in `videos.warnings` fest.
     pub fn invalid_transition(
         &self,
         from: Option<VideoStatus>,
