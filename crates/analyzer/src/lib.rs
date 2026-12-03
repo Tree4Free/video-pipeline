@@ -8,5 +8,6 @@ pub mod lock;
 pub mod profile;
 pub mod quality;
 pub mod rejects;
+pub mod select;
 pub mod service;
 pub mod watcher;

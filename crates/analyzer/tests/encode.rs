@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use vp_analyzer::decide::{DecideConfig, DecideError, Decider};
 use vp_analyzer::encode::{EncodeOutcome, Sorted};
 use vp_analyzer::ingest::MemoryEmit;
-use vp_analyzer::ingest::marker::{Decision, EncodeVerdict, IngestMarker, Stage};
+use vp_analyzer::ingest::marker::{
+    Decision, EncodeVerdict, IngestMarker, RetryPlan, SelectionOutcome, SelectionRecord, Stage,
+};
 use vp_common::generated::{Envelope, SortCompletedV1, SortUnorganizedV1, VideoUniqueV1};
 use vp_common::nats::{EventContext, MockQueryClient, Source, build_envelope};
 use vp_common::paths::StorageRoot;
@@ -465,4 +467,150 @@ async fn missing_marker_is_permanent() {
         .unwrap_err();
     assert!(matches!(err, DecideError::Permanent(_)), "{err:?}");
     assert!(f.emit.sent().is_empty());
+}
+
+// ---------------------------------------------------------------- selection (#338)
+
+fn edit_marker(f: &Fixture, edit: impl FnOnce(&mut IngestMarker)) {
+    let work = f.dir.path().join("work").join(ID);
+    let mut m = IngestMarker::load(&work).unwrap();
+    edit(&mut m);
+    m.save(&work).unwrap();
+}
+
+#[tokio::test]
+async fn excluded_video_is_not_scheduled_by_rules() {
+    let f = fixture();
+    edit_marker(&f, |m| {
+        m.encode_excluded = Some("01JD7W3K5Q8Z9X2M4N6P8R0X00".into())
+    });
+    let (env, ev) = completed();
+    let out = f
+        .decider
+        .on_sorted(&env, &Sorted::from(&ev), &cfg())
+        .await
+        .unwrap();
+    assert!(
+        matches!(out, EncodeOutcome::NotScheduled { ref reason, .. } if reason == "excluded by user"),
+        "{out:?}"
+    );
+    assert!(f.emit.sent().is_empty());
+    let m = marker(&f);
+    assert!(matches!(
+        m.encode_decision.unwrap().verdict,
+        EncodeVerdict::NotScheduled { .. }
+    ));
+    assert!(m.last_scheduled_event_id.is_none());
+}
+
+#[tokio::test]
+async fn manually_queued_video_is_not_scheduled_again_by_rules() {
+    let f = fixture();
+    edit_marker(&f, |m| {
+        let cause = serde_json::from_value::<vp_common::generated::JobRetryV1>(json!({
+            "video_id": ID, "stage": "encode", "requested_by": "x"
+        }))
+        .unwrap();
+        let env =
+            build_envelope(&cause, &source(), &EventContext::for_video(&cause.video_id)).unwrap();
+        m.selections.push(SelectionRecord {
+            command_id: "01JD7W3K5Q8Z9X2M4N6P8R0X00".into(),
+            action: "queue".into(),
+            outcome: SelectionOutcome::Scheduled {
+                profile: "standard".into(),
+                scheduled: Box::new(env.clone()),
+                request: Box::new(env),
+            },
+        });
+    });
+    let (env, ev) = completed();
+    let out = f
+        .decider
+        .on_sorted(&env, &Sorted::from(&ev), &cfg())
+        .await
+        .unwrap();
+    assert!(
+        matches!(out, EncodeOutcome::NotScheduled { ref reason, .. } if reason == "already queued manually"),
+        "{out:?}"
+    );
+    assert!(f.emit.sent().is_empty());
+}
+
+#[tokio::test]
+async fn redelivery_after_exclude_sends_nothing() {
+    let f = fixture();
+    let (env, ev) = completed();
+    f.decider
+        .on_sorted(&env, &Sorted::from(&ev), &cfg())
+        .await
+        .unwrap();
+    assert_eq!(f.emit.sent().len(), 2);
+    edit_marker(&f, |m| {
+        m.encode_excluded = Some("01JD7W3K5Q8Z9X2M4N6P8R0X00".into())
+    });
+    let out = f
+        .decider
+        .on_sorted(&env, &Sorted::from(&ev), &cfg())
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        EncodeOutcome::Excluded {
+            video_id: ID.into()
+        }
+    );
+    assert_eq!(f.emit.sent().len(), 2);
+}
+
+#[tokio::test]
+async fn rule_decision_records_the_scheduled_event_id() {
+    let f = fixture();
+    let (env, ev) = completed();
+    f.decider
+        .on_sorted(&env, &Sorted::from(&ev), &cfg())
+        .await
+        .unwrap();
+    let sent = f.emit.sent();
+    assert_eq!(
+        marker(&f).last_scheduled_event_id.as_deref(),
+        Some(sent[0].1.id.to_string().as_str())
+    );
+}
+
+/// An old video re-queued by `job.retry` through the sort is decided like a new one.
+#[tokio::test]
+async fn resorted_legacy_video_gets_an_encode_decision() {
+    let f = fixture_with(Stage::EncodeRequested);
+    let (env, ev) = completed();
+    edit_marker(&f, |m| {
+        let unique: Envelope = {
+            let p = VideoUniqueV1 {
+                video_id: serde_json::from_value(json!(ID)).unwrap(),
+                encode_profile: None,
+            };
+            build_envelope(&p, &source(), &EventContext::for_video(&p.video_id)).unwrap()
+        };
+        m.decision = Some(Decision::Unique {
+            profile: "standard".into(),
+            unique: Box::new(unique.clone()),
+            encode: Box::new(unique.clone()),
+        });
+        m.retries.push(RetryPlan {
+            command_id: "01JD7W3K5Q8Z9X2M4N6P8R0X00".into(),
+            profile: None,
+            request: Box::new(unique),
+            scheduled: None,
+            automatic: false,
+        });
+    });
+    let out = f
+        .decider
+        .on_sorted(&env, &Sorted::from(&ev), &cfg())
+        .await
+        .unwrap();
+    assert!(matches!(out, EncodeOutcome::Scheduled { .. }), "{out:?}");
+    assert_eq!(
+        subjects(&f),
+        ["vp.encode.scheduled", "vp.encode.requested.standard"]
+    );
 }

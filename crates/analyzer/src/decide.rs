@@ -11,6 +11,11 @@
 //! (gleiche Event-IDs → JetStream-Dedupe) und verschieben nie ein zweites Mal.
 //! Nichts wird gelöscht oder kodiert. Marker aus der Zeit bis v0.6 (`Decision::Unique`,
 //! `ResolutionInfo.encode`) werden gelesen und senden wie bisher `encode.requested`.
+//!
+//! `vp.job.retry` (`stage: encode`): Bibliotheksvideos (`STORED`/`UNORGANIZED`) werden aus dem
+//! Bibliothekspfad erneut kodiert (`encode.scheduled` mit `reason: retry` + `encode.requested`);
+//! eine dauerhaft abgelehnte Wiederholung meldet `encode.failed` (`will_retry: false`). Alte
+//! `REJECTED`-Videos mit Original in `work/` werden per `sort.requested` neu eingereiht.
 
 use std::path::{Path, PathBuf};
 
@@ -18,21 +23,21 @@ use serde_json::json;
 use vp_common::WATCHDOG_REQUESTER;
 use vp_common::generated::{
     AnalyzerConfigProfileRule, CatalogVideoGetRequestV1, CatalogVideoGetResponseV1,
-    DuplicateResolution, DuplicateResolveV1, EncodePolicyConfig, EncodeProfile, EncodeRequestedV1,
-    Envelope, JobRetryV1, JobStage, MatchCandidate, MatchCompletedV1, QualityComparison,
-    RejectReason, ServiceName, SortRequestedV1, VideoDuplicateDetectedV1, VideoId, VideoRejectedV1,
-    VideoUniqueV1,
+    DuplicateResolution, DuplicateResolveV1, EncodeFailedV1, EncodePolicyConfig, EncodeRequestedV1,
+    EncodeScheduledV1, EncodeScheduledV1Reason, Envelope, JobRetryV1, JobStage, MatchCandidate,
+    MatchCompletedV1, QualityComparison, RejectReason, ServiceName, SortRequestedV1,
+    VideoDuplicateDetectedV1, VideoId, VideoRejectedV1, VideoUniqueV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{EventContext, NatsError, QueryClient, QueryError, Source, build_envelope};
 use vp_common::paths::StorageRoot;
 use vp_common::probe::{ProbeRunner, Prober};
 
+use crate::encode::{LibraryFile, resolve_profile};
 use crate::ingest::marker::{
     Decision, IngestMarker, ResolutionInfo, ResolveRejection, RetryPlan, RetryRejection, Stage,
 };
 use crate::ingest::{Emit, IngestError};
-use crate::profile::select_profile;
 use crate::quality::{QualityConfig, VideoQuality, compare, quality_from_media};
 
 /// Konfigurationsstand für eine Entscheidung (Snapshot aus Analyzer- und Encoder-Konfiguration).
@@ -85,14 +90,19 @@ pub enum ResolveOutcome {
 /// Result of `vp.job.retry`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RetryOutcome {
-    /// `encode.requested.<profile>` sent (again) for the rejected video.
+    /// Library video: `encode.scheduled` (`reason: retry`) and `encode.requested.<profile>` sent
+    /// (again).
     Requeued { video_id: String, profile: String },
+    /// Old `REJECTED` video: `sort.requested` sent (again) for the original in `work/`.
+    Resorted { video_id: String },
     /// Other stage than `encode`; not the analyzer's job.
     NotMine,
-    /// The catalog reports neither `REJECTED` nor `ENCODE_QUEUED` set by this very command
-    /// (waiting/running jobs are the encoder's).
+    /// The catalog reports no retryable state (waiting/running jobs are the encoder's).
     NotApplicable { video_id: String },
-    /// The retry is permanently impossible: `video.rejected` sent instead (#248).
+    /// Library video: the retry is permanently impossible (or the automatic retries are used
+    /// up); `encode.failed` (`will_retry: false`) sent.
+    Failed { video_id: String, detail: String },
+    /// Old video: the retry is permanently impossible; `video.rejected` sent instead (#248).
     Rejected { video_id: String, detail: String },
 }
 
@@ -108,6 +118,29 @@ fn retry_applicable(video: &CatalogVideoGetResponseV1, command_id: &str, orphane
             .status_event_id
             .as_ref()
             .is_some_and(|e| e.as_str() == command_id),
+        _ => false,
+    }
+}
+
+/// Library video (`STORED`/`UNORGANIZED`): `encode_status` `FAILED`, `QUEUED` set by this very
+/// command (the catalog projected the retry first), or `QUEUED`/`ENCODING` when the command says
+/// the encode is `orphaned`.
+pub(crate) fn library_retry_applicable(
+    video: &CatalogVideoGetResponseV1,
+    command_id: &str,
+    orphaned: bool,
+) -> bool {
+    use vp_common::generated::EncodeStatus::{Encoding, Failed, Queued};
+    match video.encode_status {
+        Some(Failed) => true,
+        Some(Queued) => {
+            orphaned
+                || video
+                    .encode_status_event_id
+                    .as_ref()
+                    .is_some_and(|e| e.as_str() == command_id)
+        }
+        Some(Encoding) => orphaned,
         _ => false,
     }
 }
@@ -156,8 +189,8 @@ pub(crate) fn invalid(e: impl std::fmt::Display) -> DecideError {
 pub struct Decider<E: Emit, Q: QueryClient, P: ProbeRunner> {
     pub(crate) root: StorageRoot,
     pub(crate) emit: E,
-    queries: Q,
-    prober: Prober<P>,
+    pub(crate) queries: Q,
+    pub(crate) prober: Prober<P>,
     pub(crate) source: Source,
     /// Eine Entscheidung nach der anderen.
     pub(crate) serial: tokio::sync::Mutex<()>,
@@ -421,18 +454,8 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         if m.stage == Stage::DuplicateDetected {
             let file = dir.join(m.file_name());
             let probe = self.probe_of(&mut m, &file).await?;
-            let mut data = json!({
-                "video_id": m.video_id,
-                "path": format!("work/{}/{}", m.video_id, m.file_name()),
-                "original_name": m.original_name,
-                "inbox_relpath": m.inbox_relpath,
-                "source_probe": probe,
-                "sha256": m.sha256,
-            });
-            if let Some(r) = &replaces {
-                data["replaces_video_id"] = json!(r);
-            }
-            let sort_payload: SortRequestedV1 = payload(data)?;
+            let sort_payload: SortRequestedV1 =
+                payload(sort_request_data(&m, &probe, replaces.as_deref()))?;
             let sort = build_envelope(&sort_payload, &self.source, &EventContext::caused_by(env))?;
             m.last_event_id = Some(sort.id.to_string());
             m.resolution = Some(ResolutionInfo {
@@ -477,17 +500,20 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         })
     }
 
-    /// Handles `vp.job.retry` with `stage: encode` for a video the encoder rejected (#127),
-    /// accepting `REJECTED`, `ENCODE_QUEUED` set by this command (#249), or `ENCODING` when the
-    /// command is `orphaned` (#269; watchdog retries are limited by `max_auto_retries`):
-    /// sends `encode.requested.<profile>` again; the catalog projection marks the reject `RETRIED`.
+    /// Handles `vp.job.retry` with `stage: encode`.
     ///
-    /// The envelope is stored in the marker before sending, so a redelivered command re-sends the
-    /// same event ID (JetStream dedupe, catalog dedupe).
+    /// - Library video (`STORED`/`UNORGANIZED`, `encode_status` `FAILED`, `QUEUED` set by this
+    ///   command, or `QUEUED`/`ENCODING` with `orphaned`; watchdog retries are limited by
+    ///   `max_auto_retries`): probes the current library file and sends `encode.scheduled`
+    ///   (`reason: retry`) + `encode.requested.<profile>` with the library path and
+    ///   `source_sha256`. A permanent failure (no marker, file missing, unknown profile, retries
+    ///   used up) is reported as `encode.failed` (`will_retry: false`), never `video.rejected`.
+    /// - Old video (`REJECTED`, `ENCODE_QUEUED` set by this command, `ENCODING` with `orphaned`)
+    ///   whose original still lies in `work/<id>/`: sends `sort.requested` (sort before
+    ///   encoding); without the original `video.rejected` as before (#248).
     ///
-    /// Transitional (v0.7): this path still works on the original in `work/`. For a video that
-    /// is already in the library it rejects with "original missing" until the retry path is
-    /// moved to library videos (#338).
+    /// The envelopes are stored in the marker before sending, so a redelivered command re-sends
+    /// the same event IDs (JetStream dedupe, catalog dedupe).
     pub async fn on_job_retry(
         &self,
         env: &Envelope,
@@ -509,23 +535,25 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         // Redelivery: the first delivery already stored the plan; the catalog status has moved on.
         if let Some(m) = marker.as_ref() {
             if let Some(plan) = m.retries.iter().find(|r| r.command_id == command_id) {
-                self.emit
-                    .emit_to::<EncodeRequestedV1>(&plan.profile, &plan.encode)
-                    .await?;
-                return Ok(RetryOutcome::Requeued {
-                    video_id: id,
-                    profile: plan.profile.clone(),
-                });
+                return self.resend_retry(&id, plan).await;
             }
             if let Some(r) = m
                 .retry_rejections
                 .iter()
                 .find(|r| r.command_id == command_id)
             {
+                let detail = reject_detail(&r.rejected);
+                if r.rejected.type_.as_str() == EncodeFailedV1::TYPE {
+                    self.emit.emit::<EncodeFailedV1>(&r.rejected).await?;
+                    return Ok(RetryOutcome::Failed {
+                        video_id: id,
+                        detail,
+                    });
+                }
                 self.emit.emit::<VideoRejectedV1>(&r.rejected).await?;
                 return Ok(RetryOutcome::Rejected {
                     video_id: id,
-                    detail: reject_detail(&r.rejected),
+                    detail,
                 });
             }
         }
@@ -536,25 +564,56 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
             })
             .await
             .map_err(|e| query_error(&e))?;
-        if !retry_applicable(&video, &command_id, cmd.orphaned) {
+        let automatic = cmd.orphaned && cmd.requested_by.as_str() == WATCHDOG_REQUESTER;
+        let used = marker.as_ref().map_or(0, automatic_retries_in_a_row);
+        let exhausted = automatic && used >= cfg.max_auto_retries as usize;
+        let library = matches!(video.status.as_str(), "STORED" | "UNORGANIZED");
+        let applicable = if library {
+            library_retry_applicable(&video, &command_id, cmd.orphaned)
+        } else {
+            retry_applicable(&video, &command_id, cmd.orphaned)
+        };
+        if !applicable {
             tracing::debug!(
                 video_id = %id,
                 status = video.status.as_str(),
+                encode_status = ?video.encode_status,
                 status_event_id = ?video.status_event_id.as_ref().map(|e| e.as_str()),
-                "job.retry(encode): video not rejected, ignored"
+                "job.retry(encode): nothing to retry, ignored"
             );
             return Ok(RetryOutcome::NotApplicable { video_id: id });
         }
         let mut marker = marker;
-        let automatic = cmd.orphaned && cmd.requested_by.as_str() == WATCHDOG_REQUESTER;
-        let used = marker.as_ref().map_or(0, automatic_retries_in_a_row);
-        let detail = if automatic && used >= cfg.max_auto_retries as usize {
+        if library {
+            let detail = if exhausted {
+                (
+                    "AUTO_RETRIES_EXHAUSTED",
+                    format!(
+                        "Encode verwaist (kein Fortschritt); {used} automatische Wiederholungen ausgeschöpft"
+                    ),
+                )
+            } else {
+                match self
+                    .retry_library(env, cmd, cfg, &video, &work, &mut marker, automatic)
+                    .await
+                {
+                    Err(DecideError::Permanent(detail)) => {
+                        ("RETRY_REJECTED", format!("job.retry abgelehnt: {detail}"))
+                    }
+                    other => return other,
+                }
+            };
+            return self
+                .fail_library_retry(env, cmd, cfg, &video, &work, &mut marker, detail)
+                .await;
+        }
+        let detail = if exhausted {
             format!(
                 "Encode verwaist (kein Fortschritt); {used} automatische Wiederholungen ausgeschöpft"
             )
         } else {
             match self
-                .requeue_encode(env, cmd, cfg, &work, &mut marker, &command_id, automatic)
+                .resort_original(env, &work, &mut marker, &command_id, automatic)
                 .await
             {
                 Err(DecideError::Permanent(detail)) => format!("job.retry abgelehnt: {detail}"),
@@ -586,17 +645,41 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         })
     }
 
-    /// Builds the `encode.requested` plan for a rejected or orphaned video, stores it in the
-    /// marker and sends it. `Permanent` errors are turned into `video.rejected` by the caller.
+    /// Sends the stored envelopes of a retry again (same event IDs).
+    async fn resend_retry(&self, id: &str, plan: &RetryPlan) -> Result<RetryOutcome, DecideError> {
+        match &plan.profile {
+            Some(profile) => {
+                if let Some(scheduled) = &plan.scheduled {
+                    self.emit.emit::<EncodeScheduledV1>(scheduled).await?;
+                }
+                self.emit
+                    .emit_to::<EncodeRequestedV1>(profile, &plan.request)
+                    .await?;
+                Ok(RetryOutcome::Requeued {
+                    video_id: id.to_owned(),
+                    profile: profile.clone(),
+                })
+            }
+            None => {
+                self.emit.emit::<SortRequestedV1>(&plan.request).await?;
+                Ok(RetryOutcome::Resorted {
+                    video_id: id.to_owned(),
+                })
+            }
+        }
+    }
+
+    /// Library video: builds the retry from the current library file, stores it in the marker
+    /// and sends it. `Permanent` errors become `encode.failed` in the caller.
     #[allow(clippy::too_many_arguments)]
-    async fn requeue_encode(
+    async fn retry_library(
         &self,
         env: &Envelope,
         cmd: &JobRetryV1,
         cfg: &DecideConfig,
+        video: &CatalogVideoGetResponseV1,
         work: &Path,
         marker: &mut Option<IngestMarker>,
-        command_id: &str,
         automatic: bool,
     ) -> Result<RetryOutcome, DecideError> {
         let id = cmd.video_id.0.to_string();
@@ -604,53 +687,114 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
             tracing::warn!(video_id = %id, "job.retry(encode): no ingest marker under work/");
             return Err(invalid(format!("{id}: kein Arbeitsordner unter work/")));
         };
+        let file = LibraryFile::of(video)?;
+        let probe = self.library_probe(&file).await?;
+        let profile = resolve_profile(cmd.profile.as_ref(), &probe, cfg).inspect_err(|e| {
+            tracing::error!(video_id = %id, error = %e, "job.retry(encode): profile refused");
+        })?;
+        let (scheduled, request) = self.library_plan(
+            env,
+            m,
+            &file,
+            &probe,
+            &profile,
+            EncodeScheduledV1Reason::Retry,
+            Some(cmd.requested_by.as_str()),
+        )?;
+        m.last_event_id = Some(request.id.to_string());
+        m.last_scheduled_event_id = Some(scheduled.id.to_string());
+        m.retries.push(RetryPlan {
+            command_id: env.id.to_string(),
+            profile: Some(profile.clone()),
+            request: request.clone(),
+            scheduled: Some(scheduled.clone()),
+            automatic,
+        });
+        m.save(work).map_err(io_err(work))?;
+        self.emit.emit::<EncodeScheduledV1>(&scheduled).await?;
+        self.emit
+            .emit_to::<EncodeRequestedV1>(&profile, &request)
+            .await?;
+        Ok(RetryOutcome::Requeued {
+            video_id: id,
+            profile,
+        })
+    }
+
+    /// Stores and sends `encode.failed` (`will_retry: false`) for a refused library retry.
+    #[allow(clippy::too_many_arguments)]
+    async fn fail_library_retry(
+        &self,
+        env: &Envelope,
+        cmd: &JobRetryV1,
+        cfg: &DecideConfig,
+        video: &CatalogVideoGetResponseV1,
+        work: &Path,
+        marker: &mut Option<IngestMarker>,
+        (error, detail): (&str, String),
+    ) -> Result<RetryOutcome, DecideError> {
+        let profile = failed_profile(cmd.profile.as_ref(), video, cfg);
+        let attempt = marker.as_ref().map_or(0, |m| m.retries.len()) + 1;
+        let failed = self.encode_failed(env, &cmd.video_id, &profile, attempt, error, &detail)?;
+        if let Some(m) = marker.as_mut() {
+            m.retry_rejections.push(RetryRejection {
+                command_id: env.id.to_string(),
+                rejected: Box::new(failed.clone()),
+            });
+            m.save(work).map_err(io_err(work))?;
+        }
+        // Without a marker the envelope is not stored: the Core subscription (at most once)
+        // plus the processed-ID store cover redelivery.
+        self.emit.emit::<EncodeFailedV1>(&failed).await?;
+        let id = cmd.video_id.0.to_string();
+        tracing::warn!(video_id = %id, %error, %detail, "job.retry(encode) refused; encode.failed sent");
+        Ok(RetryOutcome::Failed {
+            video_id: id,
+            detail,
+        })
+    }
+
+    /// Old `REJECTED` video: puts the original in `work/<id>/` through the sort again (the
+    /// encode decision follows after the sort). `Permanent` errors are turned into
+    /// `video.rejected` by the caller.
+    async fn resort_original(
+        &self,
+        env: &Envelope,
+        work: &Path,
+        marker: &mut Option<IngestMarker>,
+        command_id: &str,
+        automatic: bool,
+    ) -> Result<RetryOutcome, DecideError> {
+        let Some(m) = marker.as_mut() else {
+            tracing::warn!("job.retry(encode): no ingest marker under work/");
+            return Err(invalid("kein Arbeitsordner unter work/".to_owned()));
+        };
+        let id = m.video_id.clone();
         if !work.join(m.file_name()).exists() {
             tracing::warn!(video_id = %id, "job.retry(encode): original missing");
             return Err(invalid(format!("{id}: Original fehlt in work/")));
         }
         let file = work.join(m.file_name());
         let probe = self.probe_of(m, &file).await?;
-        let profile = match &cmd.profile {
-            Some(p) => {
-                let name: &str = p;
-                if !cfg.profiles.iter().any(|n| n == name) {
-                    tracing::error!(video_id = %id, profile = name, "job.retry(encode): unknown profile");
-                    return Err(invalid(format!("{id}: unbekanntes Profil {name}")));
-                }
-                name.to_owned()
-            }
-            None => select_profile(&probe, &cfg.rules, &cfg.default_profile),
-        };
-        let encode_profile = EncodeProfile::try_from(profile.as_str())
-            .map_err(|e| invalid(format!("ungültiges Profil {profile:?}: {e}")))?;
-        let mut data = json!({
-            "video_id": m.video_id,
-            "profile": encode_profile,
-            "path": format!("work/{}/{}", m.video_id, m.file_name()),
-            "original_name": m.original_name,
-            "inbox_relpath": m.inbox_relpath,
-            "source_probe": probe,
-        });
-        if let Some(r) = m.resolution.as_ref().filter(|r| r.action == "replace") {
-            data["replaces_video_id"] = json!(r.existing_video_id);
-        }
-        let encode_payload: EncodeRequestedV1 = payload(data)?;
-        let encode = build_envelope(&encode_payload, &self.source, &EventContext::caused_by(env))?;
-        m.last_event_id = Some(encode.id.to_string());
+        let replaces = m
+            .resolution
+            .as_ref()
+            .filter(|r| r.action == "replace")
+            .map(|r| r.existing_video_id.clone());
+        let sort_payload: SortRequestedV1 =
+            payload(sort_request_data(m, &probe, replaces.as_deref()))?;
+        let sort = build_envelope(&sort_payload, &self.source, &EventContext::caused_by(env))?;
+        m.last_event_id = Some(sort.id.to_string());
         m.retries.push(RetryPlan {
             command_id: command_id.to_owned(),
-            profile: profile.clone(),
-            encode: Box::new(encode.clone()),
+            profile: None,
+            request: Box::new(sort.clone()),
+            scheduled: None,
             automatic,
         });
         m.save(work).map_err(io_err(work))?;
-        self.emit
-            .emit_to::<EncodeRequestedV1>(&profile, &encode)
-            .await?;
-        Ok(RetryOutcome::Requeued {
-            video_id: id,
-            profile,
-        })
+        self.emit.emit::<SortRequestedV1>(&sort).await?;
+        Ok(RetryOutcome::Resorted { video_id: id })
     }
 
     /// `vp.video.rejected` (`ENCODE_FAILED`, service analyzer) for a permanently refused command.
@@ -847,7 +991,41 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
     }
 }
 
-fn query_error(e: &QueryError) -> DecideError {
+/// Payload of `sort.requested` for the original in `work/<id>/`.
+fn sort_request_data(
+    m: &IngestMarker,
+    probe: &vp_common::probe::ProbeInfo,
+    replaces: Option<&str>,
+) -> serde_json::Value {
+    let mut data = json!({
+        "video_id": m.video_id,
+        "path": format!("work/{}/{}", m.video_id, m.file_name()),
+        "original_name": m.original_name,
+        "inbox_relpath": m.inbox_relpath,
+        "source_probe": probe,
+        "sha256": m.sha256,
+    });
+    if let Some(r) = replaces {
+        data["replaces_video_id"] = json!(r);
+    }
+    data
+}
+
+/// Profile named in `encode.failed`: the command's (if configured), else the catalog's, else
+/// the default.
+pub(crate) fn failed_profile(
+    cmd_profile: Option<&vp_common::generated::EncodeProfile>,
+    video: &CatalogVideoGetResponseV1,
+    cfg: &DecideConfig,
+) -> String {
+    cmd_profile
+        .map(|p| (**p).clone())
+        .filter(|p| cfg.profiles.iter().any(|n| n == p))
+        .or_else(|| video.encode_profile.as_ref().map(|p| (**p).clone()))
+        .unwrap_or_else(|| cfg.default_profile.clone())
+}
+
+pub(crate) fn query_error(e: &QueryError) -> DecideError {
     if e.is_retryable() {
         DecideError::Retry(e.to_string())
     } else {
@@ -865,4 +1043,54 @@ fn reject_detail(e: &Envelope) -> String {
 
 pub(crate) fn payload<M: Message>(value: serde_json::Value) -> Result<M, DecideError> {
     serde_json::from_value(value).map_err(|e| invalid(format!("{}: {e}", M::TYPE)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn video(encode_status: Option<&str>, event_id: Option<&str>) -> CatalogVideoGetResponseV1 {
+        let mut v = serde_json::json!({
+            "video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V", "status": "STORED", "original_name": "a.mkv",
+            "origin": "manual", "sha256_original": "a".repeat(64),
+            "source": { "audio_codecs": [] }
+        });
+        if let Some(s) = encode_status {
+            v["encode_status"] = serde_json::json!(s);
+        }
+        if let Some(e) = event_id {
+            v["encode_status_event_id"] = serde_json::json!(e);
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn library_retry_applicable_table() {
+        let own = "01JD7W3K5Q8Z9X2M4N6P8R0A00";
+        let foreign = "01JD7W3K5Q8Z9X2M4N6P8R0B00";
+        let cases = [
+            // (status, event id, orphaned, applicable)
+            (None, None, false, false),
+            (Some("NONE"), None, true, false),
+            (Some("DONE"), None, true, false),
+            (Some("SKIPPED"), None, true, false),
+            (Some("EXCLUDED"), None, true, false),
+            (Some("FAILED"), None, false, true),
+            (Some("FAILED"), Some(foreign), true, true),
+            (Some("QUEUED"), Some(own), false, true),
+            (Some("QUEUED"), Some(foreign), false, false),
+            (Some("QUEUED"), None, false, false),
+            (Some("QUEUED"), Some(foreign), true, true),
+            (Some("ENCODING"), Some(own), false, false),
+            (Some("ENCODING"), None, false, false),
+            (Some("ENCODING"), None, true, true),
+        ];
+        for (status, event_id, orphaned, expected) in cases {
+            assert_eq!(
+                library_retry_applicable(&video(status, event_id), own, orphaned),
+                expected,
+                "{status:?} {event_id:?} orphaned={orphaned}"
+            );
+        }
+    }
 }
