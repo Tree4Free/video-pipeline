@@ -374,7 +374,11 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ViolationLog {
     ) {
         let mut text = FieldText(String::new());
         event.record(&mut text);
-        if text.0.contains("Permissions Violation") {
+        // Only count events emitted by our own code; async-nats logs the same `-ERR` at
+        // debug/info level as well, which would make the count depend on its internals.
+        if event.metadata().target().starts_with("vp_common")
+            && text.0.contains("Permissions Violation")
+        {
             self.0.lock().unwrap().push(text.0);
         }
     }
@@ -404,16 +408,28 @@ async fn violation_detector_sees_denied_subscription() {
     let log = ViolationLog::default();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(log.clone()));
     let cfg = NatsConfig::new(server.url(), "catalog").with_credentials("catalog", "dev-catalog");
-    let client = vp_common::nats::connect(&cfg).await.unwrap();
-    let _ = client.subscribe("vp.service.pause").await;
-    client.flush().await.unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        log.0.lock().unwrap().len(),
-        1,
-        "{:?}",
-        log.0.lock().unwrap()
-    );
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let client = vp_common::nats::connect(&cfg).await.unwrap();
+        vp_common::nats::wait_connected(&client, Duration::from_secs(10))
+            .await
+            .expect("client did not connect");
+        let _ = client.subscribe("vp.service.pause").await;
+        tokio::time::timeout(Duration::from_secs(5), client.flush())
+            .await
+            .expect("flush timed out")
+            .unwrap();
+        // Poll until the violation shows up, then wait a grace period to catch duplicates.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while log.0.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Never hold the lock across the assertion: the failure message would deadlock.
+        let seen = log.0.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+    })
+    .await
+    .expect("test timed out");
 }
 
 /// Starting the runtime under the production NATS permissions must not trigger violations (#254).
