@@ -3,6 +3,7 @@ import { render, screen, waitFor } from '@testing-library/svelte';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../mocks/node';
 import { makeBuildInfo } from '#lib/build-info';
+import { resetBackendInfo } from '#lib/backend-info';
 import BuildInfo from './BuildInfo.svelte';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -21,7 +22,10 @@ const health = (commit: string) =>
   http.get('*/api/v1/health', () => HttpResponse.json({ status: 'ok', version: '0.1.0', commit }));
 
 describe('BuildInfo', () => {
-  beforeEach(() => server.listen({ onUnhandledRequest: 'error' }));
+  beforeEach(() => {
+    resetBackendInfo();
+    server.listen({ onUnhandledRequest: 'error' });
+  });
   afterEach(() => {
     server.resetHandlers();
     server.close();

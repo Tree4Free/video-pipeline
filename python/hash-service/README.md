@@ -47,4 +47,6 @@ Die Integrationstests (Marker `nats`) starten einen echten `nats-server` (`NATS_
 - Indextyp: `VP_MATCHER_INDEX` (Standard `multihash:16x16`, Alternative `hash:20`, siehe `hash_service.index`). Weicht der Snapshot vom konfigurierten Typ ab, wird neu aufgebaut. Ungültige Werte brechen den Start ab.
 - Beim Start wird der Snapshot geladen und **immer** mit dem Catalog abgeglichen (`vp.catalog.hashes.export`, seitenweise). Fehlender oder defekter Snapshot = vollständiger Neuaufbau. Bis dahin meldet der Heartbeat `degraded`, und `vp.video.hashed` wird nicht verarbeitet.
 
+**Build-Commit (#367):** `hash_service.build_info.commit()` liefert den Commit für das Heartbeat-Feld `commit`: zuerst die Datei `hash_service/BUILD_COMMIT` (schreibt das Dockerfile aus dem Build-Arg `VP_GIT_COMMIT` bzw. `macos-app/scripts/build-python.sh`; per `.gitignore` ausgeschlossen, per `artifacts` im Wheel), sonst `git` im Paketverzeichnis (Entwicklung), sonst `unknown`.
+
 **Heartbeat-Status:** Priorität `stopping` > `starting` > `paused` > `degraded` > `running`, identisch zu Rust (`crates/common/README.md`). Ausgefallene Hintergrund-Tasks setzen sofort `degraded`.

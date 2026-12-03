@@ -55,9 +55,12 @@ export const authHandlers: RequestHandler[] = [
   http.get(`${BASE}/auth/session`, () => (loggedIn ? HttpResponse.json(d.session) : unauthorized()))
 ];
 
-export const readHandlers: RequestHandler[] = Object.entries(lists).map(([path, body]) =>
-  http.get(`${BASE}${path}`, authed(body))
-);
+export const readHandlers: RequestHandler[] = [
+  ...Object.entries(lists).map(([path, body]) => http.get(`${BASE}${path}`, authed(body))),
+  http.get(`${BASE}/health`, () =>
+    HttpResponse.json({ status: 'ok', version: '0.1.0', commit: d.BACKEND_COMMIT })
+  )
+];
 
 const notFound = (detail = 'Video nicht gefunden') =>
   HttpResponse.json(
