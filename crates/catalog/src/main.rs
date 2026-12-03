@@ -55,6 +55,11 @@ async fn main() -> anyhow::Result<()> {
         None => {}
     }
     vp_common::telemetry::init("catalog")?;
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        commit = env!("VP_GIT_COMMIT"),
+        "starting vp-catalog"
+    );
     let config = cli
         .server
         .into_config(std::env::var("VP_CATALOG_PASSWORD_HASH").ok())?;

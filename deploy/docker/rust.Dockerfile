@@ -7,6 +7,10 @@
 #   docker buildx build -f deploy/docker/rust.Dockerfile \
 #     --build-arg CRATE=sorter --target runtime-ffmpeg .
 #
+# Build-Arg `VP_GIT_COMMIT` (optional, Standard `unknown`): Commit des Builds. Im Image gibt es
+# kein `.git`, deshalb muss er übergeben werden, z. B. `--build-arg VP_GIT_COMMIT=$(git rev-parse HEAD)`.
+# Er landet im Catalog (`GET /health`), im Web-Bundle und im Label org.opencontainers.image.revision.
+#
 # Ziele (`--target`):
 #   runtime-static   statisch gelinkte Binärdatei auf distroless/static (Basis von runtime-catalog)
 #   runtime-catalog  wie runtime-static, zusätzlich die gebaute Web-UI unter /usr/share/vp/web (catalog)
@@ -35,6 +39,9 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 COPY schemas/ schemas/
 COPY tools/ tools/
+# Declared late so a new commit does not invalidate the layers above; read by crates/catalog/build.rs.
+ARG VP_GIT_COMMIT=unknown
+ENV VP_GIT_COMMIT=${VP_GIT_COMMIT}
 # rust-toolchain.toml ist per .dockerignore ausgeschlossen: Im Image wird die Toolchain
 # des Basis-Images verwendet, ohne dass rustup zur Build-Zeit nachlädt.
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
@@ -58,6 +65,9 @@ COPY web/package.json web/package-lock.json ./
 RUN --mount=type=cache,id=npm-cache,target=/root/.npm \
     npm ci --no-audit --no-fund
 COPY schemas/ /src/schemas/
+# Declared after `npm ci` so the dependency layer stays cached; read by web/vite.config.ts.
+ARG VP_GIT_COMMIT=unknown
+ENV VP_GIT_COMMIT=${VP_GIT_COMMIT}
 COPY web/ ./
 RUN npm run build
 
@@ -89,7 +99,9 @@ FROM ${STATIC_IMAGE} AS runtime-static
 ARG CRATE
 ARG VP_UID=568
 ARG VP_GID=568
+ARG VP_GIT_COMMIT=unknown
 LABEL org.opencontainers.image.title="vp-${CRATE}" \
+      org.opencontainers.image.revision="${VP_GIT_COMMIT}" \
       org.opencontainers.image.source="https://github.com/Tree4Free/video-pipeline" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=builder /out/vp-service /usr/local/bin/vp-service
@@ -110,7 +122,9 @@ FROM ${ALPINE_IMAGE} AS runtime-ffmpeg
 ARG CRATE
 ARG VP_UID=568
 ARG VP_GID=568
+ARG VP_GIT_COMMIT=unknown
 LABEL org.opencontainers.image.title="vp-${CRATE}" \
+      org.opencontainers.image.revision="${VP_GIT_COMMIT}" \
       org.opencontainers.image.source="https://github.com/Tree4Free/video-pipeline" \
       org.opencontainers.image.licenses="MIT AND GPL-2.0-or-later"
 # hadolint ignore=DL3018

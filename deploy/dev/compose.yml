@@ -131,7 +131,10 @@ services:
       context: ../..
       dockerfile: deploy/docker/rust.Dockerfile
       target: runtime-catalog
-      args: { CRATE: catalog }
+      args:
+        CRATE: catalog
+        # Commit shown in the UI/`GET /health`: VP_GIT_COMMIT=$(git rev-parse HEAD) docker compose ...
+        VP_GIT_COMMIT: ${VP_GIT_COMMIT:-unknown}
     # Der Passwort-Hash (nur Dev) steht in .env.example
     env_file:
       - path: .env.example

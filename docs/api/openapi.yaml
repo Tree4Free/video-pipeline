@@ -2003,13 +2003,22 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [status]
+                required: [status, version, commit]
                 properties:
                   status:
                     type: string
                     enum: [ok, degraded]
                   nats_connected:
                     type: boolean
+                  version:
+                    type: string
+                    description: Cargo-Version des Catalog.
+                  commit:
+                    type: string
+                    description: >-
+                      Git-Commit, aus dem der Catalog gebaut wurde (12 Zeichen, optional
+                      `-dirty`), sonst `unknown`. Die UI vergleicht ihn mit ihrem eigenen.
+                    pattern: '^([0-9a-f]{7,40}(-dirty)?|unknown)$'
 
 components:
   securitySchemes:

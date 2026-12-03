@@ -150,6 +150,17 @@ async fn health_needs_no_login() {
     let r = get(&app.router, "/api/v1/health", None).await;
     let body = check(&api, "getHealth", &r, StatusCode::OK);
     assert_eq!(body["status"], "ok");
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    let commit = body["commit"].as_str().expect("commit is a string");
+    assert!(
+        commit == "unknown"
+            || commit
+                .strip_suffix("-dirty")
+                .unwrap_or(commit)
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        "unexpected commit {commit}"
+    );
 }
 
 #[tokio::test]

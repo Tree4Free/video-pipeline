@@ -4,10 +4,16 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { svelteTesting } from '@testing-library/svelte/vite';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
+import { resolveCommit } from './build-info.ts';
 
+const { commit, dirty } = resolveCommit(process.env);
 const target = process.env.VP_API_TARGET ?? 'http://localhost:8080';
 
 export default defineConfig({
+  define: {
+    __VP_COMMIT__: JSON.stringify(commit),
+    __VP_COMMIT_DIRTY__: JSON.stringify(dirty)
+  },
   plugins: [
     sveltekit({
       preprocess: vitePreprocess(),
@@ -20,7 +26,7 @@ export default defineConfig({
   server: { proxy: { '/api': { target, changeOrigin: true, ws: true } } },
   test: {
     environment: 'jsdom',
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'build-info.test.ts'],
     setupFiles: ['src/test-setup.ts']
   }
 });

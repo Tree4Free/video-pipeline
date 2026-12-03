@@ -99,7 +99,9 @@ jobs:
           context: .
           file: ${{ matrix.dockerfile }}
           target: ${{ matrix.target }}
-          build-args: CRATE=${{ matrix.crate }}
+          build-args: |
+            CRATE=${{ matrix.crate }}
+            VP_GIT_COMMIT=${{ github.sha }}
           platforms: ${{ matrix.platform }}
           load: true
           tags: vp-${{ matrix.service }}:test
@@ -107,7 +109,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}-${{ steps.platform.outputs.pair }}
 
       - name: Smoke-Tests
-        run: deploy/docker/test-image.sh "${{ matrix.service }}" "vp-${{ matrix.service }}:test"
+        run: deploy/docker/test-image.sh "${{ matrix.service }}" "vp-${{ matrix.service }}:test" "${{ github.sha }}"
 
       - name: Login GHCR
         if: env.PUSH == 'true'
@@ -125,7 +127,9 @@ jobs:
           context: .
           file: ${{ matrix.dockerfile }}
           target: ${{ matrix.target }}
-          build-args: CRATE=${{ matrix.crate }}
+          build-args: |
+            CRATE=${{ matrix.crate }}
+            VP_GIT_COMMIT=${{ github.sha }}
           platforms: ${{ matrix.platform }}
           labels: org.opencontainers.image.revision=${{ github.sha }}
           outputs: type=image,name=${{ env.IMAGE_PREFIX }}/${{ matrix.service }},push-by-digest=true,name-canonical=true,push=true

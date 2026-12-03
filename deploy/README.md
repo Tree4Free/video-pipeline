@@ -31,7 +31,20 @@ Lokal bauen und testen (Build-Kontext ist die Repo-Wurzel):
 docker buildx build -f deploy/docker/rust.Dockerfile --build-arg CRATE=sorter \
   --target runtime-ffmpeg -t vp-sorter:test .
 deploy/docker/test-image.sh sorter vp-sorter:test
+```
 
+Der Commit des Builds (Web-UI-Fußzeile, `GET /health`, Image-Label) kommt aus dem Build-Arg
+`VP_GIT_COMMIT` (im Image gibt es kein `.git`; Standard `unknown`). Lokal:
+
+```bash
+sha="$(git rev-parse HEAD)"
+docker buildx build -f deploy/docker/rust.Dockerfile --build-arg CRATE=catalog \
+  --build-arg VP_GIT_COMMIT="$sha" --target runtime-catalog -t vp-catalog:test .
+deploy/docker/test-image.sh catalog vp-catalog:test "$sha"   # dritter Parameter optional
+# Dev-Compose: VP_GIT_COMMIT="$sha" docker compose -f deploy/dev/compose.yml build catalog
+```
+
+```bash
 docker buildx build -f deploy/docker/hash-service.Dockerfile -t vp-hash-service:test .
 docker run --rm vp-hash-service:test worker      # bzw. matcher
 deploy/docker/test-image.sh hash-service vp-hash-service:test
