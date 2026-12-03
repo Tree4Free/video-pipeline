@@ -308,6 +308,34 @@ fn pending_buffer_is_bounded() {
     assert!(p.since.is_some());
 }
 
+#[tokio::test]
+async fn failed_flush_keeps_records_and_waits_for_the_next_interval() {
+    let fx = fixture();
+    fx.sink
+        .writer
+        .call(|c| Ok(c.execute_batch("DROP TABLE logs")?))
+        .await
+        .unwrap();
+    let mut pending = Pending::default();
+    let long_ago = Instant::now() - Duration::from_secs(3600);
+    let rows = records_from_batch(
+        "vp.log.batch.encoder",
+        decode::<LogBatchV1>(&raw("encoder", json!([record("INFO", "x")])).payload)
+            .unwrap()
+            .payload,
+        Utc::now(),
+    )
+    .unwrap();
+    pending.push(rows, 100, long_ago);
+    let mut throttle = WarnThrottle::new(Duration::from_secs(60));
+    flush(&fx.sink, &mut pending, &mut throttle).await;
+    assert_eq!(pending.rows.len(), 1, "records stay pending");
+    assert!(
+        pending.since.unwrap() > Instant::now() - Duration::from_secs(60),
+        "retry is delayed by a full interval, not immediate"
+    );
+}
+
 #[test]
 fn warnings_are_throttled_per_kind() {
     let mut t = WarnThrottle::new(Duration::from_secs(60));

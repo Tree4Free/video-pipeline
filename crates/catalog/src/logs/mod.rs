@@ -267,6 +267,9 @@ async fn flush(sink: &Sink, pending: &mut Pending, throttle: &mut WarnThrottle) 
         Ok((rows, Ok(ids))) => (rows, ids),
         Ok((rows, Err(e))) => {
             pending.rows = rows;
+            // Restart the interval; otherwise `since` stays in the past and the ingest loop
+            // would retry in a tight loop for as long as the store keeps failing.
+            pending.since = Some(Instant::now());
             warn_throttled(throttle, "store_failed", 1, || {
                 format!("cannot store log records, will retry: {e}")
             });
