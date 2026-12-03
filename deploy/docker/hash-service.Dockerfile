@@ -37,10 +37,10 @@ COPY python/hash-service/ ./
 # Declared late so a new commit does not invalidate the layers above. `hash_service.build_info`
 # reads the file (the image has no `.git`); invalid values are ignored there (-> `unknown`).
 ARG VP_GIT_COMMIT=unknown
-RUN printf '%s' "${VP_GIT_COMMIT}" > src/hash_service/BUILD_COMMIT
 # Installiert das lokale Paket; Versionen der Abhängigkeiten legt pyproject.toml fest.
 # hadolint ignore=DL3013
-RUN pip install --no-compile ".[hashing]"
+RUN printf '%s' "${VP_GIT_COMMIT}" > src/hash_service/BUILD_COMMIT \
+    && pip install --no-compile ".[hashing]"
 
 # ---------------------------------------------------------------------------
 # Laufzeit
