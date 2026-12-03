@@ -92,7 +92,7 @@ async fn happy_path_real_ffmpeg() {
     }
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
-    let original = data.join("work").join(ID).join("original.mp4");
+    let original = data.join("library").join("clip.mp4");
     std::fs::create_dir_all(original.parent().unwrap()).unwrap();
     let st = Command::new("ffmpeg")
         .args([
@@ -152,10 +152,11 @@ async fn happy_path_real_ffmpeg() {
         make_decoder: move |t: Duration| {
             FfmpegDecodeRunner::new(ffmpeg.clone()).with_timeout(Some(t))
         },
+        query: vp_common::nats::MockQueryClient::new(),
     };
     let request: EncodeRequestedV1 = serde_json::from_value(json!({
         "video_id": ID,
-        "path": format!("work/{ID}/original.mp4"),
+        "path": "library/clip.mp4",
         "original_name": "clip.mp4",
         "profile": "test",
     }))

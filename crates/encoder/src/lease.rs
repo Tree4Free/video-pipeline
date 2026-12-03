@@ -4,7 +4,7 @@
 //! outside the job workdir because `prepare_workdir` wipes that directory. It is removed when the
 //! handler returns (also on panic). If the process dies, the lease stays; on the next start
 //! [`reconcile`] removes the stale workdir and, if NATS will not redeliver the job any more
-//! (`attempt >= max_deliver`), reports `encode.failed` (`will_retry: false`) + `video.rejected`
+//! (`attempt >= max_deliver`), reports `encode.failed` (`will_retry: false`)
 //! so the video does not stay in `ENCODING`.
 //!
 //! The stored `max_deliver` may be stale if `max_retries` changed between runs; reconcile uses
@@ -79,7 +79,7 @@ impl Drop for LeaseGuard {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct ReconcileReport {
     /// Last delivery was interrupted: terminal events sent.
-    pub rejected: usize,
+    pub given_up: usize,
     /// Deliveries remain: NATS redelivers, nothing emitted.
     pub redelivered: usize,
     /// Lease of another instance, left alone.
@@ -142,7 +142,7 @@ where
                 report.kept += 1;
                 continue;
             }
-            report.rejected += 1;
+            report.given_up += 1;
         } else {
             tracing::info!(%video_id, attempt = lease.attempt, "Interrupted job will be redelivered by NATS");
             report.redelivered += 1;
@@ -150,7 +150,7 @@ where
         let _ = std::fs::remove_file(&path);
     }
     tracing::info!(
-        rejected = report.rejected,
+        given_up = report.given_up,
         redelivered = report.redelivered,
         foreign = report.foreign,
         kept = report.kept,

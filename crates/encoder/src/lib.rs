@@ -6,6 +6,7 @@
 //! - [`backend`] – `svtav1-essential`, `ffmpeg`, `remux`
 //! - [`mapping`] – MP4-Regeln (6.5)
 //! - [`runner`] – Ausführung mit Pipes, Fortschritt, Abbruch
+//! - [`source`] – Encode-Quelle: Bibliotheksdatei, ggf. über den Catalog aufgelöst
 //! - [`verify`] – Verifikation der Ergebnisdatei (6.6)
 //! - [`job`] – Job-Ablauf ohne NATS: Planen → Encoding → Verifikation → `staging/`
 //! - [`service`] – NATS-Anbindung: Work-Queue je Profil, Speicher-Check, Heartbeat, Commands
@@ -26,6 +27,7 @@ pub mod probe_ext;
 pub mod progress;
 pub mod runner;
 pub mod service;
+pub mod source;
 pub mod supersede;
 pub mod svt_color;
 pub mod verify;

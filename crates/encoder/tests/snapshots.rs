@@ -12,7 +12,7 @@ use vp_common::config::effective_config;
 use vp_common::generated::{AudioConfig, SubtitleConfig};
 use vp_common::probe::{ProbeInfo, parse_probe_json};
 use vp_encoder::config::{Backend, EncoderConfig, ImageSubtitlePolicy};
-use vp_encoder::plan::{EncodePlan, PlanIo, ProgressChannel, ProgressSource};
+use vp_encoder::plan::{EncodePlan, PlanIo, PlanMode, ProgressChannel, ProgressSource};
 use vp_encoder::{PlanError, plan};
 
 fn fixture(name: &str) -> String {
@@ -178,7 +178,7 @@ fn every_design_doc_profile() {
 }
 
 #[test]
-fn already_efficient_hevc_is_remuxed() {
+fn already_efficient_hevc_is_encoded_not_remuxed() {
     let profiles = profiles();
     let p = plan(
         &profiles["av1-svt-essential"],
@@ -187,7 +187,8 @@ fn already_efficient_hevc_is_remuxed() {
         &io(),
     )
     .unwrap();
-    assert_snapshot("skip-already-efficient", &render("av1-svt-essential", &p));
+    // `skip_if_already_efficient` is deprecated and ignored since v0.7.
+    assert_eq!(p.mode, PlanMode::Encode);
 }
 
 #[test]

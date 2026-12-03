@@ -65,7 +65,10 @@ fn make_video(path: &std::path::Path, duration_s: u32, size: &str) -> bool {
         .arg("lavfi")
         .arg("-i")
         .arg(format!("sine=d={duration_s}"))
-        .args(["-pix_fmt", "yuv420p", "-y"])
+        // mpeg4 at high quality: clearly larger than any AV1 result, so the size rule keeps it.
+        .args([
+            "-c:v", "mpeg4", "-q:v", "2", "-c:a", "aac", "-pix_fmt", "yuv420p", "-y",
+        ])
         .arg(path)
         .status()
         .is_ok_and(|s| s.success())
@@ -91,7 +94,7 @@ async fn encodes_job_into_staging_and_emits_events() {
     };
     let dir = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
-    let orig_dir = dir.path().join("work").join(ID);
+    let orig_dir = dir.path().join("library").join("Artist");
     std::fs::create_dir_all(&orig_dir).unwrap();
     if !prepare_video(&orig_dir.join("original.mp4"), 3, "160x120") {
         return;
@@ -104,7 +107,7 @@ async fn encodes_job_into_staging_and_emits_events() {
     let publisher = Publisher::new(client.clone(), Source::new("analyzer", "e2e").unwrap());
     let req: EncodeRequestedV1 = serde_json::from_value(json!({
         "video_id": ID,
-        "path": format!("work/{ID}/original.mp4"),
+        "path": "library/Artist/original.mp4",
         "original_name": "original.mp4",
         "profile": PROFILE,
     }))
@@ -126,7 +129,7 @@ async fn encodes_job_into_staging_and_emits_events() {
             if ty.starts_with("encode.") && ty != "encode.requested" || ty.starts_with("verify.") {
                 types.push(ty.clone());
             }
-            if ty == "verify.completed" || ty == "video.rejected" {
+            if ty == "verify.completed" || ty == "encode.skipped" || ty == "encode.failed" {
                 break;
             }
         }
@@ -144,6 +147,84 @@ async fn encodes_job_into_staging_and_emits_events() {
         "staging/{ID}/out.mp4 fehlt"
     );
     assert!(!staged.join("out.mp4.part").exists());
+    let library = dir.path().join("library/Artist/original.mp4");
+    assert!(library.is_file(), "library file must stay untouched");
+}
+
+/// The library file moved after the request: the encoder asks the catalog for the current
+/// `stored_path` (`vp.catalog.video.get`) and encodes from there.
+#[tokio::test]
+async fn moved_library_file_is_resolved_via_catalog() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let new_dir = dir.path().join("library").join("Neu");
+    std::fs::create_dir_all(&new_dir).unwrap();
+    if !prepare_video(&new_dir.join("moved.mp4"), 3, "160x120") {
+        return;
+    }
+
+    let client = async_nats::connect(server.url()).await.unwrap();
+    let mut get = client.subscribe("vp.catalog.video.get").await.unwrap();
+    let responder = client.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = get.next().await {
+            let resp = json!({
+                "video_id": ID, "status": "stored", "original_name": "original.mp4",
+                "origin": "manual", "sha256_original": "a".repeat(64),
+                "stored_path": "library/Neu/moved.mp4",
+                "source": { "audio_codecs": [] }
+            });
+            if let Some(reply) = msg.reply {
+                responder
+                    .publish(reply, serde_json::to_vec(&resp).unwrap().into())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    let mut sub = client.subscribe("vp.>").await.unwrap();
+    client.flush().await.unwrap();
+    let child = spawn(&server.url(), dir.path(), work.path());
+
+    let publisher = Publisher::new(client.clone(), Source::new("analyzer", "e2e").unwrap());
+    let req: EncodeRequestedV1 = serde_json::from_value(json!({
+        "video_id": ID,
+        "path": "library/Artist/original.mp4",
+        "original_name": "original.mp4",
+        "profile": PROFILE,
+    }))
+    .unwrap();
+
+    let mut started_path = None;
+    let mut published = false;
+    let result = tokio::time::timeout(Duration::from_secs(120), async {
+        while let Some(msg) = sub.next().await {
+            let env: Value = serde_json::from_slice(&msg.payload).unwrap_or_default();
+            let ty = env["type"].as_str().unwrap_or_default();
+            if ty == "service.heartbeat" && !published {
+                publisher
+                    .publish_to(PROFILE, &req, &EventContext::origin())
+                    .await
+                    .unwrap();
+                published = true;
+            }
+            if ty == "encode.started" {
+                started_path = env["data"]["path"].as_str().map(str::to_owned);
+            }
+            if matches!(ty, "verify.completed" | "encode.skipped" | "encode.failed") {
+                assert_eq!(ty, "verify.completed", "{env}");
+                assert_eq!(env["data"]["original_path"], "library/Neu/moved.mp4");
+                break;
+            }
+        }
+    })
+    .await;
+    stop(child);
+    result.expect("Events innerhalb von 120 s");
+    assert_eq!(started_path.as_deref(), Some("library/Neu/moved.mp4"));
 }
 
 #[tokio::test]
@@ -195,7 +276,7 @@ async fn shutdown_during_encode_redelivers_and_completes() {
     let dir = tempfile::tempdir().unwrap();
     let work_a = tempfile::tempdir().unwrap();
     let work_b = tempfile::tempdir().unwrap();
-    let orig_dir = dir.path().join("work").join(ID);
+    let orig_dir = dir.path().join("library").join("Artist");
     std::fs::create_dir_all(&orig_dir).unwrap();
     // Lang genug, dass das Encoding auch auf schnellen Maschinen mehrere Sekunden dauert.
     if !prepare_video(&orig_dir.join("original.mp4"), 60, "640x360") {
@@ -238,7 +319,7 @@ async fn shutdown_during_encode_redelivers_and_completes() {
     let publisher = Publisher::new(client.clone(), Source::new("analyzer", "e2e").unwrap());
     let req: EncodeRequestedV1 = serde_json::from_value(json!({
         "video_id": ID,
-        "path": format!("work/{ID}/original.mp4"),
+        "path": "library/Artist/original.mp4",
         "original_name": "original.mp4",
         "profile": PROFILE,
     }))
@@ -259,7 +340,7 @@ async fn shutdown_during_encode_redelivers_and_completes() {
                 }
                 "encode.started" => started = true,
                 "encode.progress" if started => progressed = true,
-                "verify.completed" | "video.rejected" | "encode.completed" => {
+                "verify.completed" | "encode.skipped" | "encode.failed" | "encode.completed" => {
                     panic!("Job endete vor dem Shutdown: {env}")
                 }
                 _ => {}
@@ -289,7 +370,7 @@ async fn shutdown_during_encode_redelivers_and_completes() {
     assert!(
         !after_a.iter().any(|t| matches!(
             t.as_str(),
-            "verify.completed" | "video.rejected" | "encode.completed"
+            "verify.completed" | "encode.skipped" | "encode.failed" | "encode.completed"
         )),
         "Ergebnis-Event nach Abbruch: {after_a:?}"
     );
@@ -321,7 +402,7 @@ async fn shutdown_during_encode_redelivers_and_completes() {
                     completed += 1;
                     break;
                 }
-                "video.rejected" => panic!("Job abgelehnt: {env}"),
+                "encode.skipped" | "encode.failed" => panic!("Job nicht abgeschlossen: {env}"),
                 _ => {}
             }
         }

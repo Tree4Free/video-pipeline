@@ -51,6 +51,10 @@ Die Freigabe hängt der **Nutzer selbst** ein; die App prüft nur, ob `storage_r
 (Abschnitt 6). Der Encoder liest und schreibt über `storage_root`. **Empfohlen: autofs**, weil es nach Ruhezustand und
 Netzwechsel neu einhängt.
 
+Ab v0.7 kodiert der Encoder die **Bibliotheksdatei** unter `library/` und liest sie dafür über diesen SMB-Mount; der Mount
+muss daher lesbar sein. Der Encoder weist nichts mehr ab: Fehlschläge enden als `encode.failed`/`verify.failed`, ein nicht
+kleineres Ergebnis als `encode.skipped`, und die Bibliotheksdatei bleibt unverändert.
+
 **a) `/etc/nsmb.conf`: SMB-Signing aus (Durchsatz, Design-Doc 3.3)** – nur, wenn das NAS es zulässt:
 
 ```ini
