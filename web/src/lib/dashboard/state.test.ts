@@ -56,6 +56,22 @@ describe('DashboardState', () => {
     expect(s.data?.active_encodes).toHaveLength(1);
   });
 
+  it('load_fills_preview', async () => {
+    const s = new DashboardState();
+    await s.load();
+    expect(s.preview?.source).toBe('stored');
+  });
+
+  it('preview_failure_keeps_dashboard_without_error', async () => {
+    const { http, HttpResponse } = await import('msw');
+    server.use(http.get('/api/v1/encode/preview', () => new HttpResponse(null, { status: 500 })));
+    const s = new DashboardState();
+    await s.load();
+    expect(s.preview).toBeNull();
+    expect(s.error).toBeNull();
+    expect(s.data).not.toBeNull();
+  });
+
   it('progress_updates_bar', async () => {
     const s = new DashboardState();
     await s.load();

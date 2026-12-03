@@ -128,7 +128,32 @@ function filterVideos(p: URLSearchParams) {
   });
 }
 
+/** `GET /encode/preview`: query overrides the defaults of `analyzer.encode_policy`. */
+function encodePreview(p: URLSearchParams): Schemas['EncodePreview'] {
+  const draft = ['mode', 'min_size_mb', 'min_bits_per_pixel', 'skip_codecs'].some((k) => p.has(k));
+  const mode: 'off' | 'rules' = p.get('mode') === 'off' ? 'off' : 'rules';
+  const minSizeMb = Number(p.get('min_size_mb') ?? 1024);
+  const minBpp = Number(p.get('min_bits_per_pixel') ?? 0.05);
+  const skip = p.has('skip_codecs') ? p.getAll('skip_codecs').filter((c) => c !== '') : ['av1'];
+  const policy = { mode, min_size_mb: minSizeMb, min_bits_per_pixel: minBpp, skip_codecs: skip };
+  const source = draft ? ('draft' as const) : ('stored' as const);
+  if (mode === 'off') return { source, policy, count: 0, total_size_bytes: 0, filter: null };
+  const filter: Schemas['EncodeSelectionFilter'] = {
+    status: ['STORED', 'UNORGANIZED'],
+    encode_status: ['NONE'],
+    ...(minSizeMb > 0 ? { min_size_bytes: minSizeMb * 1_048_576 } : {}),
+    ...(skip.length > 0 ? { exclude_codec: skip } : {}),
+    ...(minBpp > 0 ? { min_bits_per_pixel: minBpp } : {})
+  };
+  const hits = filterVideos(new URLSearchParams(filterToQuery(filter)));
+  const total = hits.reduce((n, v) => n + (v.size_bytes ?? v.src_size_bytes ?? 0), 0);
+  return { source, policy, count: hits.length, total_size_bytes: total, filter };
+}
+
 export const videoHandlers: RequestHandler[] = [
+  http.get(`${BASE}/encode/preview`, ({ request }) =>
+    loggedIn ? HttpResponse.json(encodePreview(new URL(request.url).searchParams)) : unauthorized()
+  ),
   http.get(`${BASE}/videos`, ({ request }) => {
     if (!loggedIn) return unauthorized();
     const p = new URL(request.url).searchParams;
