@@ -33,5 +33,6 @@ export const EVENT_TYPES = [
   'trash.restored',
   'trash.purged',
   'config.changed',
-  'service.heartbeat'
+  'service.heartbeat',
+  'log.batch'
 ] as const;
