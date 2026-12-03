@@ -11,7 +11,7 @@ use vp_catalog::db::duplicates::{self, NewDuplicate};
 use vp_catalog::db::events::{self, EventRecord};
 use vp_catalog::db::rejects::{self, NewReject};
 use vp_catalog::db::sort_info::{self, SortInfo};
-use vp_catalog::db::videos::{self, EncodeInfo, MediaInfo, NewVideo, VideoStatus};
+use vp_catalog::db::videos::{self, EncodeInfo, EncodeStatus, MediaInfo, NewVideo, VideoStatus};
 
 fn corr(n: u64) -> String {
     Ulid::from_parts(1_700_000_000_000 + n, 0).to_string()
@@ -722,4 +722,162 @@ async fn thumbnail_path_escape_is_404() {
             .load(std::sync::atomic::Ordering::SeqCst),
         0
     );
+}
+
+/// Library-style videos for the encode filters (1920x1080 @ 25 fps; 10_368_000 bit/s = 0.2 bpp).
+async fn encode_seed() -> (TestApp, String) {
+    let app = test_app();
+    app.writer
+        .call(|conn| {
+            let specs = [
+                // (status, encode status, codec, size, video bit rate)
+                (
+                    VideoStatus::Stored,
+                    EncodeStatus::NotEncoded,
+                    "h264",
+                    2000,
+                    Some(10_368_000),
+                ),
+                (
+                    VideoStatus::Stored,
+                    EncodeStatus::Done,
+                    "av1",
+                    1000,
+                    Some(5_184_000),
+                ),
+                (
+                    VideoStatus::Unorganized,
+                    EncodeStatus::NotEncoded,
+                    "HEVC",
+                    3000,
+                    None,
+                ),
+                (
+                    VideoStatus::SortQueued,
+                    EncodeStatus::NotEncoded,
+                    "vp9",
+                    4000,
+                    Some(20_736_000),
+                ),
+            ];
+            for (i, (status, enc, codec, size, bitrate)) in specs.into_iter().enumerate() {
+                let n = i as u64 + 1;
+                let id = videos::insert(
+                    conn,
+                    &NewVideo {
+                        correlation_id: corr(n),
+                        original_name: format!("e{n}.mkv"),
+                        origin: "manual".into(),
+                        origin_ref: None,
+                        status,
+                        sha256_original: format!("{n:064x}"),
+                        created_at: "2026-01-01T00:00:00.000Z".into(),
+                    },
+                )?;
+                let src = MediaInfo {
+                    video_codec: Some(codec.into()),
+                    size_bytes: Some(size),
+                    width: Some(1920),
+                    height: Some(1080),
+                    fps: Some(25.0),
+                    video_bitrate: bitrate,
+                    ..Default::default()
+                };
+                videos::set_source_info(conn, id, &src, None, Some(60.0), "t")?;
+                let detail = (enc == EncodeStatus::Done).then_some("ok");
+                videos::set_encode_status(conn, id, enc, detail, "t", None)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let cookie = login(&app.router).await;
+    (app, cookie)
+}
+
+async fn sorted_ids(app: &TestApp, c: &str, query: &str) -> Vec<i64> {
+    let mut v = ids(app, c, query).await;
+    v.sort_unstable();
+    v
+}
+
+#[tokio::test]
+async fn filter_encode_status_size_codec_and_bits_per_pixel() {
+    let (app, c) = encode_seed().await;
+    let q = |query: &'static str| sorted_ids(&app, &c, query);
+    assert_eq!(q("encode_status=NONE").await, [1, 3, 4]);
+    assert_eq!(q("encode_status=DONE").await, [2]);
+    assert_eq!(
+        q("encode_status=NONE&encode_status=DONE").await,
+        [1, 2, 3, 4]
+    );
+    assert_eq!(q("encode_status=QUEUED").await, Vec::<i64>::new());
+    // Size of the current file, inclusive.
+    assert_eq!(q("min_size_bytes=2000").await, [1, 3, 4]);
+    assert_eq!(q("max_size_bytes=2000").await, [1, 2]);
+    assert_eq!(q("min_size_bytes=2000&max_size_bytes=3000").await, [1, 3]);
+    // Codec, case-insensitive; excluding keeps unknown codecs.
+    assert_eq!(q("codec=hevc").await, [3]);
+    assert_eq!(q("codec=H264&codec=av1").await, [1, 2]);
+    assert_eq!(q("exclude_codec=AV1&exclude_codec=hevc").await, [1, 4]);
+    assert_eq!(q("exclude_codec=").await, [1, 2, 3, 4]);
+    // Bits per pixel, inclusive; unknown never matches.
+    assert_eq!(q("min_bits_per_pixel=0.2").await, [1, 4]);
+    assert_eq!(q("max_bits_per_pixel=0.2").await, [1, 2]);
+    assert_eq!(q("min_bits_per_pixel=0").await, [1, 2, 4]);
+    // Combined.
+    assert_eq!(
+        q("encode_status=NONE&exclude_codec=av1&min_bits_per_pixel=0.2&min_size_bytes=2000").await,
+        [1, 4]
+    );
+}
+
+#[tokio::test]
+async fn summary_and_detail_carry_encode_fields() {
+    let (app, c) = encode_seed().await;
+    let l = list(&app, &c, "sort=created_at").await;
+    let by_id = |id: i64| {
+        l["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let v1 = by_id(1);
+    assert_eq!(v1["encode_status"], "NONE");
+    assert!(v1["encode_detail"].is_null());
+    assert!((v1["bits_per_pixel"].as_f64().unwrap() - 0.2).abs() < 1e-12);
+    let v2 = by_id(2);
+    assert_eq!(
+        (v2["encode_status"].as_str(), v2["encode_detail"].as_str()),
+        (Some("DONE"), Some("ok"))
+    );
+    assert!(by_id(3)["bits_per_pixel"].is_null());
+    let r = get(&app.router, "/api/v1/videos/2", Some(&c)).await;
+    let d = check(&OpenApi::load(), "getVideo", &r, StatusCode::OK);
+    assert_eq!(
+        (d["encode_status"].as_str(), d["encode_detail"].as_str()),
+        (Some("DONE"), Some("ok"))
+    );
+}
+
+#[tokio::test]
+async fn invalid_encode_filters_are_400() {
+    let (app, c) = encode_seed().await;
+    let api = OpenApi::load();
+    for q in [
+        "encode_status=nope",
+        "min_size_bytes=-1",
+        "max_size_bytes=x",
+        "codec=a-b",
+        "exclude_codec=h%2064",
+        "min_bits_per_pixel=-0.1",
+        "max_bits_per_pixel=NaN",
+        "max_bits_per_pixel=inf",
+    ] {
+        let r = get(&app.router, &format!("/api/v1/videos?{q}"), Some(&c)).await;
+        check(&api, "listVideos", &r, StatusCode::BAD_REQUEST);
+    }
 }

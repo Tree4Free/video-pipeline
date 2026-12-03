@@ -20,7 +20,7 @@ use super::query::QueryParams;
 use crate::db::events::{self, EventFilter};
 use crate::db::sort_info::SortInfo;
 use crate::db::videos::{
-    MediaInfo, StalledFilter, Video, VideoFilter, VideoSort, VideoStatus, is_stalled,
+    EncodeStatus, MediaInfo, StalledFilter, Video, VideoFilter, VideoSort, VideoStatus, is_stalled,
 };
 use crate::db::{DbError, Page, SortDirection, artists, duplicates, rejects, sort_info, videos};
 use crate::thumbnails::{DEFAULT_WIDTH, ThumbError, WIDTHS};
@@ -75,7 +75,84 @@ fn parse_sort(q: &QueryParams) -> Result<(VideoSort, SortDirection), ApiError> {
     Ok((sort, direction))
 }
 
-fn parse_filter(q: &QueryParams, state: &AppState) -> Result<VideoFilter, ApiError> {
+/// Filter keys of `GET /videos` (and of the `filter` object of `POST /videos/encode`).
+pub(super) const FILTER_KEYS: &[&str] = &[
+    "status",
+    "q",
+    "origin",
+    "src_video_codec",
+    "video_codec",
+    "encode_profile",
+    "encoded_on",
+    "artist_id",
+    "created_from",
+    "created_to",
+    "min_height",
+    "max_height",
+    "min_duration_s",
+    "max_duration_s",
+    "hdr",
+    "has_warnings",
+    "stalled",
+    "encode_status",
+    "min_size_bytes",
+    "max_size_bytes",
+    "codec",
+    "exclude_codec",
+    "min_bits_per_pixel",
+    "max_bits_per_pixel",
+];
+
+/// Codec names are lower-case ffprobe `codec_name`s.
+fn codec_list(q: &QueryParams, key: &str) -> Result<Vec<String>, ApiError> {
+    q.all(key)
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let c = s.to_ascii_lowercase();
+            if c.chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+            {
+                Ok(c)
+            } else {
+                Err(ApiError::bad_request(format!("invalid codec in `{key}`")))
+            }
+        })
+        .collect()
+}
+
+fn finite_non_negative(q: &QueryParams, key: &str) -> Result<Option<f64>, ApiError> {
+    let v = non_negative::<f64>(q, key)?;
+    if v.is_some_and(|n| !n.is_finite()) {
+        return Err(ApiError::bad_request(format!("invalid value for `{key}`")));
+    }
+    Ok(v)
+}
+
+/// The encode-related filter fields only (everything else default).
+pub(super) fn parse_encode_fields(q: &QueryParams) -> Result<VideoFilter, ApiError> {
+    let encode_statuses = q
+        .all("encode_status")
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            EncodeStatus::from_str(s)
+                .map_err(|_| ApiError::bad_request(format!("unknown encode_status {s:?}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(VideoFilter {
+        encode_statuses,
+        min_size_bytes: non_negative(q, "min_size_bytes")?,
+        max_size_bytes: non_negative(q, "max_size_bytes")?,
+        codecs: codec_list(q, "codec")?,
+        exclude_codecs: codec_list(q, "exclude_codec")?,
+        min_bits_per_pixel: finite_non_negative(q, "min_bits_per_pixel")?,
+        max_bits_per_pixel: finite_non_negative(q, "max_bits_per_pixel")?,
+        ..VideoFilter::default()
+    })
+}
+
+pub(super) fn parse_filter(q: &QueryParams, state: &AppState) -> Result<VideoFilter, ApiError> {
     let statuses = q
         .all("status")
         .into_iter()
@@ -124,6 +201,7 @@ fn parse_filter(q: &QueryParams, state: &AppState) -> Result<VideoFilter, ApiErr
         sha256: None,
         sort,
         direction,
+        ..parse_encode_fields(q)?
     })
 }
 
@@ -357,6 +435,8 @@ fn detail_json(d: &DetailData) -> Value {
     put("origin", json!(v.origin));
     put("origin_ref", json!(v.origin_ref));
     put("status", json!(v.status.as_str()));
+    put("encode_status", json!(v.encode_status.as_str()));
+    put("encode_detail", json!(v.encode_detail));
     put("stalled", json!(d.stalled));
     // Näherung: es gibt keine Statusspalte mit Zeit, das jüngste Event ist der letzte Übergang.
     put(

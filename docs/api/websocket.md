@@ -97,12 +97,18 @@ Jedes persistente Event aus dem Stream `VP_EVENTS`, nachdem der Catalog es gespe
     "causation_id": "01JD7X1A2B3C4D5E6F7G8H9J0K",
     "data": { }
   },
-  "video": { "id": 4711, "status": "HASHED", "status_changed": true }
+  "video": {
+    "id": 4711,
+    "status": "HASHED",
+    "status_changed": true,
+    "encode_status": "NONE",
+    "encode_status_changed": false
+  }
 }
 ```
 
 - `replay: true` kennzeichnet nachgeholte Events (`since`).
-- `video` ist eine kleine Projektion, damit Listen ohne zusätzlichen REST-Aufruf aktualisiert werden können; fehlt, wenn das Event kein Video betrifft.
+- `video` ist eine kleine Projektion, damit Listen ohne zusätzlichen REST-Aufruf aktualisiert werden können; fehlt, wenn das Event kein Video betrifft. `status` und `encode_status` (optionales Encoding, `NONE`, `QUEUED`, `ENCODING`, `DONE`, `SKIPPED`, `FAILED`, `EXCLUDED`) sind der Stand nach dem Event; `status_changed` und `encode_status_changed` sagen, ob dieses Event den jeweiligen Wert geändert hat (beim Nachholen mit `replay: true` immer `false`).
 - Ergebnisse von Commands erkennt die UI daran, dass `event.causation_id` gleich der `command_id` aus der `202`-Antwort ist.
 - Die Reihenfolge entspricht der Speicherreihenfolge (ULIDs aufsteigend). Zustellung ist „mindestens einmal“: die UI ignoriert bereits gesehene `event.id`.
 
