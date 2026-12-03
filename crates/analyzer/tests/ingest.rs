@@ -578,3 +578,103 @@ async fn resume_all_skips_broken_marker() {
     let out = again.resume_all().await.unwrap();
     assert!(out.is_empty());
 }
+
+const NFD_DIR: &str = "Ku\u{308}nstler";
+const NFC_DIR: &str = "K\u{fc}nstler";
+const NFD_FILE: &str = "Lena Mu\u{308}ller - Lied.mp4";
+const NFC_FILE: &str = "Lena M\u{fc}ller - Lied.mp4";
+
+fn put_inbox_nfd(f: &Fixture, dir: &str, name: &str) -> StableFile {
+    assert_ne!(vp_common::paths::nfc(name), name, "test name must be NFD");
+    assert_ne!(vp_common::paths::nfc(dir), dir, "test dir must be NFD");
+    let folder = f.dir.path().join("inbox").join(dir);
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(name);
+    fs::write(&path, CONTENT).unwrap();
+    StableFile {
+        path,
+        inbox_relpath: format!("{dir}/{name}"),
+    }
+}
+
+/// macOS sends NFD names over SMB; they must be ingested instead of failing with `NotNfc` (#362).
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn inbox_file_with_nfd_name_is_ingested() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let file = put_inbox_nfd(&f, NFD_DIR, NFD_FILE);
+    let src = file.path.clone();
+    let id = done(f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap());
+
+    assert_eq!(
+        fs::read(f.dir.path().join(format!("work/{id}/original.mp4"))).unwrap(),
+        CONTENT
+    );
+    assert!(!src.exists());
+    let sent = f.emit.sent();
+    let ing = &sent[0].1;
+    assert_eq!(&**ing.type_, "video.ingested");
+    assert_eq!(ing.data["original_name"], NFC_FILE);
+    assert_eq!(ing.data["inbox_relpath"], format!("{NFC_DIR}/{NFC_FILE}"));
+
+    let (envelope_v, mk) = validators();
+    for (_, e) in &sent {
+        let value = serde_json::to_value(e).unwrap();
+        assert!(envelope_v.is_valid(&value));
+    }
+    let payload_v = mk("events/video.ingested.v1.schema.json");
+    let value = serde_json::to_value(ing).unwrap();
+    let errs: Vec<_> = payload_v
+        .iter_errors(&value["data"])
+        .map(|x| x.to_string())
+        .collect();
+    assert!(errs.is_empty(), "{errs:?}");
+    let marker = IngestMarker::load(&work_dirs(&f)[0]).unwrap();
+    assert_eq!(marker.source_path, format!("inbox/{NFC_DIR}/{NFC_FILE}"));
+    assert_eq!(
+        marker.source_fs_relpath.as_deref(),
+        Some(format!("inbox/{NFD_DIR}/{NFD_FILE}").as_str())
+    );
+}
+
+/// NFD name with a wrong extension: rejected, with the NFC name.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn nfd_file_with_wrong_extension_is_rejected_with_nfc_name() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let file = put_inbox_nfd(&f, NFD_DIR, "Mu\u{308}ller.txt");
+    let out = f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap();
+    assert!(matches!(out, IngestOutcome::Rejected { .. }), "{out:?}");
+    let sent = f.emit.sent();
+    let rej = &sent.last().unwrap().1;
+    assert_eq!(&**rej.type_, "video.rejected");
+    assert_eq!(rej.data["original_name"], "M\u{fc}ller.txt");
+}
+
+/// A marker written before `source_fs_relpath` existed still resumes (source in the inbox).
+#[tokio::test]
+async fn old_marker_without_fs_relpath_resumes() {
+    let f = fixture([Mode::Duration(60.0)]);
+    put_inbox(&f, "a.mp4");
+    let id = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
+    let dir = f.dir.path().join(format!("work/{id}"));
+    fs::create_dir_all(&dir).unwrap();
+    let marker = serde_json::json!({
+        "video_id": id, "original_name": "a.mp4", "original_ext": "mp4",
+        "inbox_relpath": "a.mp4", "origin": "manual", "origin_ref": null,
+        "source_event_id": null, "source_path": "inbox/a.mp4", "stage": "created",
+        "pending": null, "reject": null, "sha256": null, "size_bytes": null,
+        "duration_s": null, "last_event_id": null
+    });
+    fs::write(dir.join("ingest.json"), marker.to_string()).unwrap();
+
+    let out = f.ingestor.resume_all().await.unwrap();
+    assert_eq!(
+        out,
+        [IngestOutcome::Done {
+            video_id: id.into()
+        }]
+    );
+    assert!(!f.dir.path().join("inbox/a.mp4").exists());
+    assert!(dir.join("original.mp4").exists());
+}
