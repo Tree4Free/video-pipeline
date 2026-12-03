@@ -1042,12 +1042,15 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * WebSocket-Live-Stream (Events, Heartbeats, Fortschritt)
+         * WebSocket-Live-Stream (Events, Heartbeats, Fortschritt, Logs)
          * @description WebSocket-Upgrade. Nachrichtenformat und Abo-Filter: siehe `docs/api/websocket.md`.
          *     Die Sitzung wird über das Cookie geprüft; ohne Sitzung `401` vor dem Upgrade. Ein
          *     `Origin`-Header, der nicht zum `Host` der Anfrage passt, wird mit `403` abgelehnt
          *     (Schutz gegen Cross-Site-WebSocket-Hijacking); Anfragen ohne `Origin` sind erlaubt.
          *     Ist die Anfrage kein WebSocket-Handshake, antwortet der Server mit `426`.
+         *     Der Kanal `logs` stellt gespeicherte Log-Einträge (Form `LogEntry`) live zu, gefiltert
+         *     nach `services`, `instance`, `level`, `q`, `video_ids` und `correlation_ids`; ohne
+         *     Nachholen, bei Rückstand meldet `logs_dropped` die übersprungenen Einträge.
          */
         get: operations["openLiveStream"];
         put?: never;
