@@ -1109,7 +1109,7 @@ Logs unter `~/Library/Logs/VideoPipeline/`, Arbeitsverzeichnis des Encoders unte
 | **M5 Sorter** | Buchstabengruppen, Namensregeln, Künstlerliste mit Vorlauf, _Unsortiert, Nachsortieren, Kollisionen, Unicode, Papierkorb, Ersetzen-Ablauf |
 | **M6 Web-UI** | Dashboard, Services, Videos mit Zeitleiste, Duplikate, Rejects, _Unsortiert, Künstler, Papierkorb, Einstellungen, Anmeldung |
 | **M7 Betrieb** | Backups, Fehlertests (Abstürze, Netzunterbrechung, Ruhezustand des Mac), Dokumentation; Start des Erstbestands |
-| **Umbau v0.7** | Encoding optional am Ende (6.8, 7.5, 7.6, 10): Schemas zuerst, dann Analyzer, Sorter, Encoder, Catalog, Web-UI, Ende-zu-Ende-Test und Umstiegsanleitung (Pipeline leerfahren, Deploy, `vp-catalog rebuild`). Issues unter #53. |
+| **Umbau v0.7** | Encoding optional am Ende (6.8, 7.5, 7.6, 10): Schemas zuerst, dann Analyzer, Sorter, Encoder, Catalog, Web-UI, Ende-zu-Ende-Test und Umstiegsanleitung (Pipeline leerfahren, Deploy, `vp-catalog rebuild`). Issues unter #53. Umstiegsanleitung: [`deploy/upgrade-v0.7/README.md`](../deploy/upgrade-v0.7/README.md). |
 | **Phase 2** | Download-Service; xav mit Zielqualität, falls eine unterstützte GPU verfügbar wird |
 
 ## 15. Testplan

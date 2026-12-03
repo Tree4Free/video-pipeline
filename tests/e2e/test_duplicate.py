@@ -9,7 +9,6 @@ from scenarios import (
     DUP_DISCARD,
     DUP_NOT,
     DUP_REPLACE,
-    ENCODED,
     Batch,
     check_timeline,
 )
@@ -53,7 +52,9 @@ def test_replace_stores_new_and_trashes_old(api: Api, data_dir: Path, batch: Bat
     entry = _trash_entry(api, original["id"], "replaced")
     assert (data_dir / entry["path"]).exists()
     assert api.get(f"/duplicates/{case['id']}")["status"] == "REPLACED"
-    check_timeline(api, variant["id"], ["video.duplicate_detected", *ENCODED[4:], "sort.completed"])
+    check_timeline(
+        api, variant["id"], ["video.duplicate_detected", "sort.requested", "sort.completed"]
+    )
 
 
 def test_discard_moves_new_file_to_trash(api: Api, data_dir: Path, batch: Batch) -> None:
@@ -84,4 +85,6 @@ def test_not_duplicate_continues_to_stored(api: Api, data_dir: Path, batch: Batc
     assert (data_dir / stored["stored_path"]).is_file()
     assert api.get_video(original["id"])["status"] == "STORED"
     assert api.get(f"/duplicates/{case['id']}")["status"] == "NOT_DUPLICATE"
-    check_timeline(api, variant["id"], ["video.duplicate_detected", *ENCODED[4:], "sort.completed"])
+    check_timeline(
+        api, variant["id"], ["video.duplicate_detected", "sort.requested", "sort.completed"]
+    )

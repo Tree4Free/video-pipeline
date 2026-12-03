@@ -17,6 +17,9 @@ DEFAULT_PASSWORD = "dev-admin-ui"  # dev only, see deploy/dev/.env.example
 TERMINAL = {"REJECTED", "DISCARDED", "REPLACED", "UNORGANIZED", "STORED", "DUPLICATE"}
 
 
+# Final `encode_status` values (Design-Doc 10): the optional encoding of a library video is over.
+ENCODE_TERMINAL = {"DONE", "SKIPPED", "FAILED", "EXCLUDED"}
+
 T = TypeVar("T")
 
 
@@ -111,6 +114,39 @@ class Api:
             + (self.describe(video) if video else "video never appeared in the catalog")
         )
 
+    def wait_for_encode_status(
+        self,
+        video_id: int,
+        wanted: set[str],
+        timeout: float = 300.0,
+        *,
+        interval: float = 1.0,
+        tolerate: set[str] | None = None,
+    ) -> dict[str, Any]:
+        """Poll until the video's ``encode_status`` is one of ``wanted``.
+
+        Fails immediately when it ends in another final state (``DONE``, ``SKIPPED``,
+        ``FAILED``, ``EXCLUDED``) that is not in ``tolerate`` (e.g. ``EXCLUDED`` right
+        after ``include``); on timeout the last state and the timeline are part of the message.
+        """
+        deadline = time.monotonic() + timeout
+        video: dict[str, Any] | None = None
+        while time.monotonic() < deadline:
+            video = self.get_video(video_id)
+            status = video["encode_status"]
+            if status in wanted:
+                return video
+            if status in ENCODE_TERMINAL - (tolerate or set()):
+                raise AssertionError(
+                    f"video {video_id} ended in encode_status {status}, "
+                    f"expected {sorted(wanted)}\n" + self.describe(video)
+                )
+            time.sleep(interval)
+        raise AssertionError(
+            f"timeout after {timeout:.0f}s waiting for encode_status {sorted(wanted)} "
+            f"on video {video_id}\n" + (self.describe(video) if video else "no video")
+        )
+
     def describe(self, video: dict[str, Any]) -> str:
         events = [f"  {e['time']} {e['source']} {e['type']}" for e in self.timeline(video["id"])]
         return f"video: {json.dumps(video, ensure_ascii=False)}\nevents:\n" + "\n".join(events)
@@ -131,6 +167,27 @@ class Api:
                 return result  # type: ignore[return-value]
             time.sleep(interval)
         raise AssertionError(f"timeout after {timeout:.0f}s waiting for: {describe}")
+
+    # -- optional encoding (Design-Doc 6.8) -------------------------------------------------
+    def select_encode(
+        self,
+        video_ids: list[int],
+        action: str,
+        *,
+        profile: str | None = None,
+        confirm_reencode: bool = False,
+    ) -> dict[str, Any]:
+        """``POST /videos/encode``; ``action``: queue | exclude | include.
+
+        Returns the ``EncodeSelectionResult`` (``items`` = commands sent, ``skipped`` with
+        reason for videos the action does not fit).
+        """
+        body: dict[str, Any] = {"action": action, "video_ids": video_ids}
+        if profile is not None:
+            body["profile"] = profile
+        if confirm_reencode:
+            body["confirm_reencode"] = True
+        return self.post("/videos/encode", body)
 
     # -- duplicates -----------------------------------------------------------------------
     def duplicates_for(self, video_id: int, *, status: list[str] | None = None) -> list[dict]:
@@ -162,6 +219,14 @@ class Api:
 
     def trash(self) -> list[dict]:
         return self.get("/trash", limit=200)["items"]
+
+    def trash_for(self, video_id: int, kind: str | None = None) -> list[dict]:
+        """Trash entries of the video (optionally only one ``kind``)."""
+        return [
+            t
+            for t in self.trash()
+            if t["video_id"] == video_id and (kind is None or t["kind"] == kind)
+        ]
 
     def get_setting(self, key: str) -> tuple[dict[str, Any], str]:
         """Entry and its ETag (the revision to send as ``If-Match``)."""

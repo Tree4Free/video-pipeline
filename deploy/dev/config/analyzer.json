@@ -6,6 +6,15 @@
   "probe": {
     "min_duration_s": 2
   },
+  "encode_policy": {
+    "mode": "rules",
+    "min_size_mb": 0,
+    "min_bits_per_pixel": 0,
+    "skip_codecs": [
+      "av1",
+      "h264"
+    ]
+  },
   "profile_rules": [
     {
       "name": "e2e broken",

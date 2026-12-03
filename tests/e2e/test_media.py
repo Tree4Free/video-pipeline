@@ -16,6 +16,7 @@ from media import (
     probe_duration,
     reencode,
     trim,
+    video_codec,
     with_extension,
 )
 
@@ -57,3 +58,39 @@ def test_with_extension_copies(tmp_path: Path) -> None:
     src = make_video(tmp_path / "src.mp4", seconds=1, seed=4)
     txt = with_extension(src, ".txt")
     assert txt.suffix == ".txt" and txt.read_bytes() == src.read_bytes()
+
+
+def test_default_codec_is_h264(tmp_path: Path) -> None:
+    assert video_codec(make_video(tmp_path / "a.mp4", seconds=2, seed=5)) == "h264"
+
+
+def test_mpeg4_video(tmp_path: Path) -> None:
+    video = make_video(tmp_path / "m.mp4", seconds=2, seed=6, vcodec="mpeg4")
+    assert video_codec(video) == "mpeg4"
+    assert probe_duration(video) == pytest.approx(2, abs=0.5)
+
+
+def test_mkv_output_has_no_movflags_error(tmp_path: Path) -> None:
+    video = make_video(tmp_path / "a.mkv", seconds=2, seed=7)
+    assert video_codec(video) == "h264"
+    out = subprocess.run(
+        [
+            FFPROBE,
+            "-v",
+            "error",
+            "-show_entries",
+            "format=format_name",
+            "-of",
+            "csv=p=0",
+            str(video),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "matroska" in out
+
+
+def test_unknown_vcodec_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        make_video(tmp_path / "x.mp4", vcodec="nope")
