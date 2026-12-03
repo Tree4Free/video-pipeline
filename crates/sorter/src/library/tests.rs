@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use vp_common::generated::{
-    ArtistSource, LibraryMovedV1, LibraryMovedV1Reason, SortAssignV1, SortRule, TrashKind, Ulid,
-    VerifyCompletedV1,
+    ArtistSource, LibraryMovedV1, LibraryMovedV1Reason, SortAssignV1, SortRequestedV1, SortRule,
+    TrashKind, Ulid, VerifyCompletedV1,
 };
 use vp_common::paths::StorageRoot;
 
@@ -58,7 +58,7 @@ impl Fx {
     }
 
     /// Alle Dateien relativ zur Wurzel, ohne Marker und Papierkorb-Index, sortiert.
-    fn files(&self) -> Vec<String> {
+    pub(crate) fn files(&self) -> Vec<String> {
         fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
             for e in fs::read_dir(dir).unwrap() {
                 let p = e.unwrap().path();
@@ -122,8 +122,46 @@ pub(crate) fn input(v: VerifyCompletedV1, replaced_path: Option<&str>) -> PlaceI
     });
     PlaceInput {
         event_id: Ulid::try_from(EVENT).unwrap(),
-        verify: v,
+        source: PlaceSource::Verified(Box::new(v)),
         replaced,
+    }
+}
+
+/// A `sort.requested` payload for `work/<VID>/original.<ext>` (container as ffprobe reports it).
+pub(crate) fn request(
+    name: &str,
+    ext: &str,
+    container: &str,
+    sha256: bool,
+    replaces: bool,
+) -> SortRequestedV1 {
+    let example: Value = serde_json::from_str(include_str!(
+        "../../../../schemas/examples/sort.requested.v1.json"
+    ))
+    .unwrap();
+    let mut data = example["data"].clone();
+    data["original_name"] = name.into();
+    data["path"] = format!("work/{VID}/original.{ext}").into();
+    data["source_probe"]["container"] = container.into();
+    let o = data.as_object_mut().unwrap();
+    o.remove("inbox_relpath");
+    if !sha256 {
+        o.remove("sha256");
+    }
+    if !replaces {
+        o.remove("replaces_video_id");
+    }
+    serde_json::from_value(data).unwrap()
+}
+
+pub(crate) fn request_input(r: SortRequestedV1, replaced_path: Option<&str>) -> PlaceInput {
+    PlaceInput {
+        event_id: Ulid::try_from(EVENT).unwrap(),
+        source: PlaceSource::Request(Box::new(r)),
+        replaced: replaced_path.map(|p| ReplacedFile {
+            video_id: VideoId(Ulid::try_from(OLD).unwrap()),
+            path: p.to_owned(),
+        }),
     }
 }
 
@@ -535,7 +573,7 @@ async fn resume_after_crash_between_rename_and_marker_update() {
     // steht aber noch auf `Planned`.
     let dir = fx.root.join(format!("staging/{VID}"));
     let mut m = SortMarker::load(&dir).unwrap().unwrap();
-    assert!(fx.exists(&m.target) && !fx.exists(&m.staging_path));
+    assert!(fx.exists(&m.target) && !fx.exists(&m.source_path));
     m.stage = Stage::Planned;
     m.save(&dir).unwrap();
 
@@ -881,7 +919,7 @@ fn lib_file(fx: &Fx, id: &str, artist: &str, title: &str, content: &str) -> Stri
         video_id: id.into(),
         stage: Stage::Done,
         emitted: 2,
-        staging_path: format!("staging/{id}/out.mp4"),
+        source_path: format!("staging/{id}/out.mp4"),
         target: path.clone(),
         result: SortResult::Sorted {
             artist: artist.into(),
@@ -897,6 +935,9 @@ fn lib_file(fx: &Fx, id: &str, artist: &str, title: &str, content: &str) -> Stri
         original_name: None,
         inbox_relpath: None,
         verify: None,
+        request: None,
+        sha256: None,
+        placed: None,
         assign: None,
         moves: Vec::new(),
     };
@@ -1323,7 +1364,7 @@ async fn retry(fx: &Fx, cmd: &str, em: &MemoryEmitter) -> Option<PlaceOutcome> {
             place(
                 &PlaceInput {
                     event_id: cmd,
-                    verify: *v,
+                    source: *v,
                     replaced: None,
                 },
                 &fx.env,
@@ -1485,4 +1526,310 @@ async fn retry_with_reject_file_gone_changes_nothing() {
         retry::RetryPrepared::Ignored(retry::IgnoreReason::FileMissing)
     );
     assert!(fx.exists(&format!("staging/{VID}/sort.json")));
+}
+
+// ---- Ablage aus work/ (`sort.requested`, ab v0.7) ---------------------------------------
+
+use sha2::{Digest, Sha256};
+
+fn sha_of(content: &str) -> String {
+    Sha256::digest(content.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl Fx {
+    /// Original in `work/<VID>/original.<ext>`.
+    fn put_work(&self, ext: &str) {
+        self.put(&format!("work/{VID}/original.{ext}"), "original");
+    }
+}
+
+#[tokio::test]
+async fn request_places_mkv_from_work_with_original_extension() {
+    let fx = fixture();
+    fx.put_work("mkv");
+    let em = MemoryEmitter::new();
+    let r = request(
+        "Lena Muster - Lied.mkv",
+        "mkv",
+        "matroska,webm",
+        true,
+        false,
+    );
+    let path = placed(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+    assert_eq!(path, "library/jkl/Lena Muster/Lied.mkv");
+    assert_eq!(fx.read(&path), "original");
+    // No separate original: nothing in the trash, nothing left in work/.
+    assert_eq!(fx.files(), vec![path.clone()]);
+    assert_eq!(types(&em), ["sort.completed"]);
+    let SortEvent::Completed(c) = &em.sent()[0].event else {
+        panic!()
+    };
+    assert_eq!(c.remuxed, Some(false));
+    assert!(c.sha256.is_some() && c.result.is_some() && c.warnings.is_empty());
+    assert_valid(&em.sent());
+}
+
+#[tokio::test]
+async fn request_places_mp4_and_m4v_as_mp4() {
+    for ext in ["mp4", "m4v"] {
+        let fx = fixture();
+        fx.put_work(ext);
+        let em = MemoryEmitter::new();
+        let r = request(
+            "Lena Muster - Lied.m4v",
+            ext,
+            "mov,mp4,m4a,3gp,3g2,mj2",
+            true,
+            false,
+        );
+        let path = placed(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+        assert_eq!(path, "library/jkl/Lena Muster/Lied.mp4", "{ext}");
+        assert_eq!(fx.files(), [path]);
+    }
+    // A QuickTime file keeps its extension; only .mp4/.m4v are renamed.
+    let fx = fixture();
+    fx.put_work("mov");
+    let r = request(
+        "Lena Muster - Lied.mov",
+        "mov",
+        "mov,mp4,m4a,3gp,3g2,mj2",
+        true,
+        false,
+    );
+    let em = MemoryEmitter::new();
+    let path = placed(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+    assert_eq!(path, "library/jkl/Lena Muster/Lied.mov");
+}
+
+#[tokio::test]
+async fn request_without_sha256_computes_it() {
+    let fx = fixture();
+    fx.put_work("mkv");
+    let em = MemoryEmitter::new();
+    let r = request(
+        "Lena Muster - Lied.mkv",
+        "mkv",
+        "matroska,webm",
+        false,
+        false,
+    );
+    placed(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+    let SortEvent::Completed(c) = &em.sent()[0].event else {
+        panic!()
+    };
+    assert_eq!(c.sha256.as_ref().unwrap().as_str(), sha_of("original"));
+}
+
+#[tokio::test]
+async fn request_marker_records_sha256_size_mtime() {
+    let fx = fixture();
+    fx.put_work("mkv");
+    let work = fx.root.join(format!("work/{VID}/original.mkv"));
+    let mtime = fs::metadata(&work).unwrap().modified().unwrap();
+    let em = MemoryEmitter::new();
+    let r = request(
+        "Lena Muster - Lied.mkv",
+        "mkv",
+        "matroska,webm",
+        false,
+        false,
+    );
+    let path = placed(
+        place(&request_input(r.clone(), None), &fx.env, &em)
+            .await
+            .unwrap(),
+    );
+    let m = SortMarker::load(&fx.root.join(format!("staging/{VID}")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(m.request, Some(r));
+    assert_eq!(m.source_path, format!("work/{VID}/original.mkv"));
+    assert_eq!(m.sha256.as_deref(), Some(sha_of("original").as_str()));
+    let p = m.placed.unwrap();
+    assert_eq!(p.size_bytes, "original".len() as u64);
+    let expected = mtime
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as i64;
+    assert_eq!(p.mtime_unix_ns, expected);
+    assert_eq!(m.target, path);
+}
+
+#[tokio::test]
+async fn request_replaces_existing_video() {
+    let fx = fixture();
+    fx.put_work("mkv");
+    fx.put("library/jkl/Lena Muster/Alt.mp4", "old");
+    let em = MemoryEmitter::new();
+    let r = request("Lena Muster - Lied.mkv", "mkv", "matroska,webm", true, true);
+    let inp = request_input(r, Some("library/jkl/Lena Muster/Alt.mp4"));
+    placed(place(&inp, &fx.env, &em).await.unwrap());
+    assert_eq!(types(&em), ["sort.completed", "trash.added"]);
+    let sent = em.sent();
+    let SortEvent::Completed(c) = &sent[0].event else {
+        panic!()
+    };
+    assert_eq!(c.replaced_video_id.as_ref().unwrap().0.as_str(), OLD);
+    let SortEvent::TrashAdded(t) = &sent[1].event else {
+        panic!()
+    };
+    assert_eq!(t.kind, TrashKind::Replaced);
+    assert_eq!(t.path.as_str(), format!("trash/{OLD}/replaced/Alt.mp4"));
+    assert_eq!(fx.read(&t.path), "old");
+    assert!(!fx.exists("library/jkl/Lena Muster/Alt.mp4"));
+    assert_valid(&sent);
+}
+
+#[tokio::test]
+async fn request_unorganized_and_rejected_without_fallback() {
+    let fx = fixture();
+    fx.put_work("mkv");
+    let em = MemoryEmitter::new();
+    let r = request("irgendein video.mkv", "mkv", "matroska,webm", true, false);
+    let path = placed(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+    assert_eq!(path, "library/_Unsortiert/irgendein video.mkv");
+    assert_eq!(types(&em), ["sort.unorganized"]);
+    assert_valid(&em.sent());
+
+    let fx = no_fallback();
+    fx.put_work("mkv");
+    fx.put("library/jkl/Alt/Alt.mp4", "old");
+    let em = MemoryEmitter::new();
+    let r = request("irgendein video.mkv", "mkv", "matroska,webm", false, true);
+    let inp = request_input(r, Some("library/jkl/Alt/Alt.mp4"));
+    let path = rejected(place(&inp, &fx.env, &em).await.unwrap());
+    assert_eq!(path, format!("rejected/{VID}/original.mkv"));
+    assert_eq!(fx.read(&path), "original");
+    assert_eq!(fx.read("library/jkl/Alt/Alt.mp4"), "old");
+    assert_eq!(types(&em), ["video.rejected"]);
+    assert_valid(&em.sent());
+}
+
+#[tokio::test]
+async fn request_duplicate_delivery_same_ids() {
+    let fx = fixture();
+    fx.put_work("mkv");
+    let em = MemoryEmitter::new();
+    let inp = request_input(
+        request(
+            "Lena Muster - Lied.mkv",
+            "mkv",
+            "matroska,webm",
+            true,
+            false,
+        ),
+        None,
+    );
+    let first = placed(place(&inp, &fx.env, &em).await.unwrap());
+    let (files, sent) = (fx.files(), em.sent());
+    let second = placed(place(&inp, &fx.env, &em).await.unwrap());
+    assert_eq!(first, second);
+    assert_eq!(fx.files(), files);
+    assert_eq!(em.sent(), sent);
+}
+
+#[tokio::test]
+async fn request_emit_failure_resumes() {
+    let fx = fixture();
+    fx.put_work("mkv");
+    let em = MemoryEmitter::new();
+    em.fail_after(0);
+    let inp = request_input(
+        request(
+            "Lena Muster - Lied.mkv",
+            "mkv",
+            "matroska,webm",
+            true,
+            false,
+        ),
+        None,
+    );
+    assert!(place(&inp, &fx.env, &em).await.is_err());
+    assert!(fx.exists("library/jkl/Lena Muster/Lied.mkv"));
+    em.clear_failure();
+    placed(place(&inp, &fx.env, &em).await.unwrap());
+    assert_eq!(types(&em), ["sort.completed"]);
+    // A different event for the same video is a conflict, nothing moves.
+    let mut other = inp.clone();
+    other.event_id = Ulid::try_from("01JD7X0000000000000000003N").unwrap();
+    assert!(matches!(
+        place(&other, &fx.env, &em).await,
+        Err(LibraryError::Conflict { .. })
+    ));
+}
+
+#[tokio::test]
+async fn request_with_missing_file_fails_with_sort_failed() {
+    let fx = fixture();
+    let em = MemoryEmitter::new();
+    let inp = request_input(
+        request(
+            "Lena Muster - Lied.mkv",
+            "mkv",
+            "matroska,webm",
+            true,
+            false,
+        ),
+        None,
+    );
+    assert_eq!(
+        place(&inp, &fx.env, &em).await.unwrap(),
+        PlaceOutcome::Failed
+    );
+    assert_eq!(types(&em), ["sort.failed"]);
+}
+
+#[tokio::test]
+async fn retry_of_request_reject_places_again_from_work() {
+    let fx = no_fallback();
+    fx.put_work("mkv");
+    let em = MemoryEmitter::new();
+    let r = request("irgendein video.mkv", "mkv", "matroska,webm", false, false);
+    rejected(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+    assert!(!fx.exists(&format!("work/{VID}/original.mkv")));
+
+    let mut fx = fx;
+    fx.env.config = Arc::new(SorterConfig::default());
+    let cmd = cmd_id(RETRY1);
+    let source = match retry::prepare_retry(&cmd, &vid(VID), &fx.env.storage).unwrap() {
+        retry::RetryPrepared::Place(s) => s,
+        other => panic!("{other:?}"),
+    };
+    assert!(matches!(*source, PlaceSource::Request(_)));
+    assert!(fx.exists(&format!("work/{VID}/original.mkv")));
+    assert!(!fx.exists(&format!("rejected/{VID}/original.mkv")));
+    assert!(fx.exists(&format!("staging/{VID}/sort.{RETRY1}.rejected.json")));
+    let inp = PlaceInput {
+        event_id: cmd,
+        source: *source,
+        replaced: None,
+    };
+    let path = placed(place(&inp, &fx.env, &em).await.unwrap());
+    assert_eq!(path, "library/_Unsortiert/irgendein video.mkv");
+    assert_eq!(types(&em), ["video.rejected", "sort.unorganized"]);
+    assert_eq!(
+        fx.files(),
+        [path, format!("staging/{VID}/sort.{RETRY1}.rejected.json")]
+    );
+}
+
+#[tokio::test]
+async fn retry_after_crash_between_archiving_and_planning_for_request() {
+    let fx = no_fallback();
+    fx.put_work("mkv");
+    let em = MemoryEmitter::new();
+    let r = request("irgendein video.mkv", "mkv", "matroska,webm", false, false);
+    rejected(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+    let cmd = cmd_id(RETRY1);
+    // First delivery stops after `prepare_retry`; the redelivery continues with the archive.
+    retry::prepare_retry(&cmd, &vid(VID), &fx.env.storage).unwrap();
+    assert!(!fx.exists(&format!("staging/{VID}/sort.json")));
+    let again = retry::prepare_retry(&cmd, &vid(VID), &fx.env.storage).unwrap();
+    assert!(matches!(
+        again,
+        retry::RetryPrepared::Place(s) if matches!(*s, PlaceSource::Request(_))
+    ));
 }

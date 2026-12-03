@@ -1,12 +1,20 @@
-//! Ablage in die Bibliothek (Design-Doc 7.2 Schritte 6–7, 7.4, 5.8).
+//! Ablage in die Bibliothek (Design-Doc 7.2 Schritt 7, 7.3–7.4, 5.8).
 //!
-//! [`place`] legt ein verifiziertes Ergebnis aus `staging/<id>/` in der Bibliothek ab,
-//! löst Namenskollisionen ohne Überschreiben, bringt das Original aus `work/<id>/` und
-//! eine ersetzte Bestandsdatei nach `trash/` und meldet alles über einen [`SortEmitter`].
-//! Das Modul kennt kein NATS; Laufzeit und Consumer folgen in #125.
+//! [`place`] legt eine Datei in der Bibliothek ab und löst Namenskollisionen ohne
+//! Überschreiben. Quelle ist ein [`PlaceSource`]:
+//!
+//! - **ab v0.7** `vp.sort.requested`: die Datei liegt in `work/<id>/` und wird dort per
+//!   `rename` ohne Umpacken abgelegt (Originalcontainer; Remux folgt in #339). Es gibt kein
+//!   separates Original, also keinen Papierkorb-Eintrag dafür. Der Marker hält SHA-256, Größe
+//!   und Änderungszeit der abgelegten Datei fest (Grundlage für 7.6).
+//! - **bis v0.6** `vp.verify.completed`: das kodierte Ergebnis liegt in `staging/<id>/`, das
+//!   Original aus `work/<id>/` wandert nach `trash/`.
+//!
+//! Eine ersetzte Bestandsdatei (`replaces_video_id`) kommt in beiden Fällen nach `trash/`.
+//! Alles wird über einen [`SortEmitter`] gemeldet. Das Modul kennt kein NATS.
 //!
 //! **Idempotenz:** Jeder Schritt wird im Marker `staging/<id>/sort.json` festgehalten
-//! (siehe [`marker`]). Ein doppeltes `verify.completed` setzt an der gespeicherten Stufe
+//! (siehe [`marker`]). Eine doppelte Zustellung setzt an der gespeicherten Stufe
 //! fort; Events werden mit derselben ID erneut gesendet.
 //!
 //! **Nebenläufigkeit:** Der Sorter verarbeitet Ablagen nacheinander. Zwei gleichzeitige
@@ -34,16 +42,17 @@ use std::sync::Arc;
 
 use vp_common::generated::{
     ArtistAddedV1, ArtistPrerunCompletedV1, ArtistSource, LibraryMovedV1, RejectReason,
-    ServiceName, SortCompletedV1, SortFailedV1, SortRule, SortSuggestedV1, SortUnorganizedV1,
-    TrashAddedV1, TrashKind, TrashPurgedV1, TrashRestoredV1, Ulid, VerifyCompletedV1, VideoId,
-    VideoRejectedV1,
+    ServiceName, SortCompletedV1, SortFailedV1, SortRequestedV1, SortRule, SortSuggestedV1,
+    SortUnorganizedV1, TrashAddedV1, TrashKind, TrashPurgedV1, TrashRestoredV1, Ulid,
+    VerifyCompletedV1, VideoId, VideoRejectedV1,
 };
 use vp_common::paths::{PathError, StorageRoot};
 
 pub use assign::{AssignOutcome, assign};
 pub use collision::free_target;
 pub use marker::{
-    AssignPlan, AssignStage, MovePlan, MoveStage, SortMarker, SortResult, Stage, TrashPlan,
+    AssignPlan, AssignStage, MovePlan, MoveStage, PlacedFile, SortMarker, SortResult, Stage,
+    TrashPlan,
 };
 pub use relocate::{MoveOutcome, move_artist, move_video};
 pub use unorganized::{UnorganizedEntry, unorganized};
@@ -59,13 +68,69 @@ pub struct ReplacedFile {
     pub path: String,
 }
 
+/// Was abgelegt wird (siehe Moduldoku).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlaceSource {
+    /// Ab v0.7: Datei in `work/<id>/`, unverändert ablegen.
+    Request(Box<SortRequestedV1>),
+    /// Bis v0.6: kodiertes Ergebnis in `staging/<id>/`, Original in den Papierkorb.
+    Verified(Box<VerifyCompletedV1>),
+}
+
+impl PlaceSource {
+    pub fn video_id(&self) -> &VideoId {
+        match self {
+            Self::Request(r) => &r.video_id,
+            Self::Verified(v) => &v.video_id,
+        }
+    }
+
+    /// Logischer Pfad der abzulegenden Datei.
+    pub fn source_path(&self) -> &str {
+        match self {
+            Self::Request(r) => &r.path,
+            Self::Verified(v) => &v.path,
+        }
+    }
+
+    pub fn original_name(&self) -> &str {
+        match self {
+            Self::Request(r) => &r.original_name,
+            Self::Verified(v) => &v.original_name,
+        }
+    }
+
+    pub fn inbox_relpath(&self) -> Option<&str> {
+        match self {
+            Self::Request(r) => r.inbox_relpath.as_deref().map(String::as_str),
+            Self::Verified(v) => v.inbox_relpath.as_deref().map(String::as_str),
+        }
+    }
+
+    pub fn replaces_video_id(&self) -> Option<&VideoId> {
+        match self {
+            Self::Request(r) => r.replaces_video_id.as_ref(),
+            Self::Verified(v) => v.replaces_video_id.as_ref(),
+        }
+    }
+
+    /// Separates Original, das nach der Ablage in den Papierkorb kommt. Bei `Request` ist das
+    /// Original die Bibliotheksdatei selbst: `None`.
+    pub fn original_to_trash(&self) -> Option<&str> {
+        match self {
+            Self::Request(_) => None,
+            Self::Verified(v) => Some(&v.original_path),
+        }
+    }
+}
+
 /// Eingabe von [`place`].
 #[derive(Debug, Clone)]
 pub struct PlaceInput {
-    /// Event-ID des `verify.completed` (Idempotenzschlüssel).
+    /// Event-ID des `sort.requested` bzw. `verify.completed` (Idempotenzschlüssel).
     pub event_id: Ulid,
-    pub verify: VerifyCompletedV1,
-    /// Nur gesetzt, wenn `verify.replaces_video_id` gesetzt ist.
+    pub source: PlaceSource,
+    /// Nur gesetzt, wenn die Quelle `replaces_video_id` trägt.
     pub replaced: Option<ReplacedFile>,
 }
 
@@ -282,6 +347,19 @@ impl SortMarker {
         let path = conv(vp_common::generated::LogicalPath::try_from(
             self.target.as_str(),
         ))?;
+        // From v0.7 on (marker made from `sort.requested`) the completion events carry the
+        // metadata of the placed file; older markers keep the v0.6 shape.
+        let (remuxed, sha256, result) = match &self.request {
+            Some(r) => (
+                Some(false),
+                match &self.sha256 {
+                    Some(h) => Some(conv(vp_common::generated::Sha256::try_from(h.as_str()))?),
+                    None => None,
+                },
+                Some(r.source_probe.clone()),
+            ),
+            None => (None, None, None),
+        };
 
         let mut out = Vec::new();
         match &self.result {
@@ -312,11 +390,11 @@ impl SortMarker {
                         SortEvent::Completed(SortCompletedV1 {
                             artist: conv(artist.as_str().try_into())?,
                             path,
-                            remuxed: None,
+                            remuxed,
                             replaced_video_id,
-                            result: None,
+                            result,
                             rule: *rule,
-                            sha256: None,
+                            sha256,
                             title: conv(title.as_str().try_into())?,
                             video_id: video_id.clone(),
                             warnings: vec![],
@@ -330,10 +408,10 @@ impl SortMarker {
                     &self.sort_event_id,
                     SortEvent::Unorganized(SortUnorganizedV1 {
                         path,
-                        remuxed: None,
+                        remuxed,
                         replaced_video_id,
-                        result: None,
-                        sha256: None,
+                        result,
+                        sha256,
                         title: conv(title.as_str().try_into())?,
                         video_id: video_id.clone(),
                         warnings: vec![],
@@ -401,7 +479,7 @@ pub async fn place<E: SortEmitter>(
     env: &LibraryEnv,
     emitter: &E,
 ) -> Result<PlaceOutcome, LibraryError> {
-    let video_id = input.verify.video_id.clone();
+    let video_id = input.source.video_id().clone();
     let staging_dir = env
         .storage
         .to_physical(&format!("staging/{}", video_id.0.as_str()))?;
@@ -419,14 +497,23 @@ pub async fn place<E: SortEmitter>(
                 });
             }
             Some(m) => m,
-            None => match plan(input, env) {
-                Ok(m) => {
-                    m.save(&staging_dir)
-                        .map_err(|e| LibraryError::io("write sort marker", e))?;
-                    m
+            None => {
+                // Planning may hash a large file: keep it off the async executor.
+                let (plan_input, plan_env) = (input.clone(), env.clone());
+                let planned = tokio::task::spawn_blocking(move || plan(&plan_input, &plan_env))
+                    .await
+                    .map_err(|e| LibraryError::io("plan task", io::Error::other(e)))?;
+                match planned {
+                    Ok(m) => {
+                        std::fs::create_dir_all(&staging_dir)
+                            .map_err(|e| LibraryError::io("create staging directory", e))?;
+                        m.save(&staging_dir)
+                            .map_err(|e| LibraryError::io("write sort marker", e))?;
+                        m
+                    }
+                    Err(detail) => return fail(input, emitter, detail).await,
                 }
-                Err(detail) => return fail(input, emitter, detail).await,
-            },
+            }
         };
     // Ein unbrauchbarer Marker (nur durch Handarbeit möglich) wird nicht fortgesetzt.
     marker.events().map_err(LibraryError::Marker)?;
@@ -434,13 +521,14 @@ pub async fn place<E: SortEmitter>(
     for step in [Step::Artist, Step::Place, Step::Original, Step::Replaced] {
         match step {
             Step::Place if marker.stage < Stage::Placed => {
-                let (from, mut to) = (marker.staging_path.clone(), marker.target.clone());
+                let (from, mut to) = (marker.source_path.clone(), marker.target.clone());
                 move_no_overwrite(&env.storage, &from, &mut to)?.ok_or_else(|| {
                     LibraryError::io(
-                        format!("staging file {from}"),
+                        format!("source file {from}"),
                         io::Error::from(io::ErrorKind::NotFound),
                     )
                 })?;
+                marker.placed = Some(stat_placed(&env.storage, &to)?);
                 marker.target = to;
                 marker.stage = Stage::Placed;
                 save(&marker, &staging_dir)?;
@@ -481,6 +569,44 @@ pub async fn place<E: SortEmitter>(
     })
 }
 
+/// Size and mtime of the file just placed (`rename` keeps the mtime).
+fn stat_placed(storage: &StorageRoot, logical: &str) -> Result<PlacedFile, LibraryError> {
+    let meta = std::fs::metadata(storage.to_physical(logical)?)
+        .map_err(|e| LibraryError::io(format!("stat {logical}"), e))?;
+    let mtime_unix_ns = meta
+        .modified()
+        .map_err(|e| LibraryError::io(format!("mtime of {logical}"), e))
+        .map(|t| match t.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => i64::try_from(d.as_nanos()).unwrap_or(i64::MAX),
+            Err(e) => -i64::try_from(e.duration().as_nanos()).unwrap_or(i64::MAX),
+        })?;
+    Ok(PlacedFile {
+        size_bytes: meta.len(),
+        mtime_unix_ns,
+    })
+}
+
+/// SHA-256 (lowercase hex) of a file, streaming with a 1 MiB buffer.
+fn hash_file(path: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
 fn save(marker: &SortMarker, dir: &Path) -> Result<(), LibraryError> {
     marker
         .save(dir)
@@ -492,7 +618,7 @@ async fn fail<E: SortEmitter>(
     emitter: &E,
     detail: String,
 ) -> Result<PlaceOutcome, LibraryError> {
-    let video_id = input.verify.video_id.clone();
+    let video_id = input.source.video_id().clone();
     tracing::error!(video_id = %video_id.0.as_str(), %detail, "sort failed");
     let event = SortFailedV1 {
         detail: Some(detail),
@@ -515,37 +641,44 @@ async fn fail<E: SortEmitter>(
 /// Plant die Ablage: Analyse, freier Zielpfad, Papierkorb-Ziele, Event-IDs.
 /// `Err` = dauerhafter Fehler (Text für `vp.sort.failed`).
 fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
-    let v = &input.verify;
+    let src = &input.source;
     let cfg = env.config.as_ref();
-    let video_id = v.video_id.0.as_str().to_owned();
+    let video_id = src.video_id().0.as_str().to_owned();
 
-    let staging_path: &str = &v.path;
-    let staging_phys = conv(env.storage.to_physical(staging_path))?;
-    if !staging_phys.is_file() {
-        return Err(format!("staging file {staging_path} does not exist"));
+    let source_path: &str = src.source_path();
+    let source_phys = conv(env.storage.to_physical(source_path))?;
+    if !source_phys.is_file() {
+        return Err(format!("source file {source_path} does not exist"));
     }
 
-    let parent = v
-        .inbox_relpath
-        .as_ref()
+    let parent = src
+        .inbox_relpath()
         .and_then(|p| p.rsplit('/').nth(1).map(str::to_owned));
-    let mut name_input = NameInput::new(&v.original_name);
+    let mut name_input = NameInput::new(src.original_name());
     if let Some(p) = parent.as_deref() {
         name_input = name_input.with_parent(p);
     }
     let outcome = naming::analyze(name_input, cfg, &env.artists);
 
-    let ext = staging_path
+    let mut ext = source_path
         .rsplit('/')
         .next()
         .and_then(|f| f.rsplit_once('.'))
         .map(|(_, e)| e.to_ascii_lowercase())
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| LIBRARY_EXTENSION.to_owned());
+    if let PlaceSource::Request(r) = src {
+        // 7.5 "no remux needed": an MP4-family container with an `.mp4`/`.m4v` extension is
+        // already an MP4 and gets the library extension.
+        let is_mp4 = r.source_probe.container.split(',').any(|c| c == "mp4");
+        if is_mp4 && matches!(ext.as_str(), "mp4" | "m4v") {
+            ext = LIBRARY_EXTENSION.to_owned();
+        }
+    }
     let reject = matches!(outcome, Outcome::Unorganized { .. }) && !cfg.unorganized_fallback;
     let target = if reject {
         // Collisions are resolved by `move_no_overwrite` at placement time.
-        let file = staging_path.rsplit('/').next().unwrap_or(staging_path);
+        let file = source_path.rsplit('/').next().unwrap_or(source_path);
         let target = format!("rejected/{video_id}/{file}");
         conv(env.storage.to_physical(&target))?;
         target
@@ -583,18 +716,11 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
 
     // A sort reject keeps the original in place and leaves any replaced library file alone:
     // nothing is trashed, so a later retry still has everything.
-    let original = if reject {
-        None
-    } else {
-        trash_plan(
-            env,
-            &video_id,
-            &video_id,
-            TrashKind::Original,
-            v.original_path.as_str(),
-        )?
+    let original = match src.original_to_trash() {
+        Some(path) if !reject => trash_plan(env, &video_id, &video_id, TrashKind::Original, path)?,
+        _ => None,
     };
-    let replaced = match (&v.replaces_video_id, &input.replaced) {
+    let replaced = match (src.replaces_video_id(), &input.replaced) {
         _ if reject => None,
         (Some(_), Some(r)) => trash_plan(
             env,
@@ -611,22 +737,42 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
         _ => None,
     };
 
+    // SHA-256 of the file as it will sit in the library. A reject keeps the file in
+    // `rejected/` and a retry plans again, so nothing is hashed for it.
+    let sha256 = match src {
+        PlaceSource::Request(r) => match &r.sha256 {
+            Some(h) => Some(h.to_string()),
+            None if reject => None,
+            None => Some(hash_file(&source_phys).map_err(|e| format!("hash {source_path}: {e}"))?),
+        },
+        PlaceSource::Verified(v) => Some(v.sha256.to_string()),
+    };
+
     let marker = SortMarker {
         source_event_id: input.event_id.to_string(),
         video_id,
         stage: Stage::Planned,
         emitted: 0,
-        staging_path: staging_path.to_owned(),
+        source_path: source_path.to_owned(),
         target,
         result,
         artist_event_id: new_ulid(),
         sort_event_id: new_ulid(),
-        replaced_video_id: v.replaces_video_id.as_ref().map(|i| i.0.to_string()),
+        replaced_video_id: src.replaces_video_id().map(|i| i.0.to_string()),
         original,
         replaced,
-        original_name: Some(v.original_name.to_string()),
-        inbox_relpath: v.inbox_relpath.as_ref().map(|p| p.to_string()),
-        verify: Some(v.clone()),
+        original_name: Some(src.original_name().to_owned()),
+        inbox_relpath: src.inbox_relpath().map(str::to_owned),
+        verify: match src {
+            PlaceSource::Verified(v) => Some(v.as_ref().clone()),
+            PlaceSource::Request(_) => None,
+        },
+        request: match src {
+            PlaceSource::Request(r) => Some(r.as_ref().clone()),
+            PlaceSource::Verified(_) => None,
+        },
+        sha256,
+        placed: None,
         assign: None,
         moves: Vec::new(),
     };
