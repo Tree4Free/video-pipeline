@@ -37,3 +37,24 @@ export const recheckChangeLabel = {
   dropped: 'entfällt',
   added: 'neu'
 } as const;
+
+/** German labels for the optional encoding state of library videos (design doc 6.8). */
+export const encodeStatusLabel = {
+  NONE: 'nicht kodiert',
+  QUEUED: 'wartet',
+  ENCODING: 'kodiert gerade',
+  DONE: 'kodiert',
+  SKIPPED: 'übersprungen',
+  FAILED: 'fehlgeschlagen',
+  EXCLUDED: 'ausgeschlossen'
+} as const satisfies Record<Schemas['EncodeStatus'], string>;
+
+/** German labels for `POST /videos/encode` skip reasons. */
+export const encodeSkipReasonLabel = {
+  not_found: 'nicht gefunden',
+  not_in_library: 'nicht in der Bibliothek',
+  already_active: 'wartet bereits oder läuft',
+  reencode_not_confirmed: 'bereits kodiert',
+  already_excluded: 'bereits ausgeschlossen',
+  not_excluded: 'nicht ausgeschlossen'
+} as const satisfies Record<Schemas['EncodeSelectionResult']['skipped'][number]['reason'], string>;

@@ -1,5 +1,5 @@
 // Nachrichtenformat des Live-Streams, siehe docs/api/websocket.md.
-import type { EncodeProgress, EventEnvelope, ServiceInstance } from '../api/types';
+import type { EncodeProgress, EncodeStatus, EventEnvelope, ServiceInstance } from '../api/types';
 
 export type Channel = 'events' | 'heartbeats' | 'progress';
 
@@ -34,7 +34,13 @@ export type ServerMessage =
       subscription: string;
       replay?: boolean;
       event: EventEnvelope;
-      video?: { id: number; status: string; status_changed?: boolean };
+      video?: {
+        id: number;
+        status: string;
+        status_changed?: boolean;
+        encode_status?: EncodeStatus;
+        encode_status_changed?: boolean;
+      };
     }
   | { type: 'heartbeat'; subscription: string; instance: ServiceInstance }
   | { type: 'progress'; subscription: string; event_type: string; progress: EncodeProgress }

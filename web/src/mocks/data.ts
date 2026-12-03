@@ -130,7 +130,12 @@ const video = (
 export const videos: Schemas['VideoSummary'][] = [
   video(4711, 'Lena Muster - Sommerlied.mkv', 'ENCODING'),
   video(4712, 'Max Beispiel - Nachtfahrt.mp4', 'HASHED'),
-  video(4713, 'Unbekannt - Clip.avi', 'UNORGANIZED'),
+  {
+    ...video(4713, 'Unbekannt - Clip.avi', 'UNORGANIZED'),
+    video_codec: 'h264',
+    size_bytes: 800_000_000,
+    bits_per_pixel: 0.21
+  },
   {
     ...video(4714, 'Lena Muster - Winterlied.mkv', 'STORED'),
     artist: { id: 1, name: 'Lena Muster' },
@@ -138,16 +143,41 @@ export const videos: Schemas['VideoSummary'][] = [
     duration_s: 215,
     width: 1920,
     height: 1080,
+    encode_status: 'DONE',
     video_codec: 'av1',
     size_bytes: 310_000_000,
-    src_size_bytes: 1_200_000_000
+    src_size_bytes: 1_200_000_000,
+    bits_per_pixel: 0.12
   },
   { ...video(4715, 'Max Beispiel - Regen.mp4', 'ENCODE_QUEUED'), stalled: true },
   video(4716, 'Max Beispiel - Regen (besser).mp4', 'DUPLICATE'),
   video(4717, 'defekt.mkv', 'REJECTED'),
   video(4718, 'Lena Muster - Sommerlied (alt).mkv', 'REPLACED'),
   video(4719, 'Max Beispiel - Sonnenuntergang.mkv', 'HASH_QUEUED'),
-  video(4720, 'Unbekannt - Mitschnitt.ts', 'PROBED')
+  video(4720, 'Unbekannt - Mitschnitt.ts', 'PROBED'),
+  {
+    ...video(4721, 'Lena Muster - Frühling.mkv', 'STORED'),
+    encode_status: 'FAILED',
+    encode_detail: 'Encoder-Prozess beendet (Exit 1)',
+    video_codec: 'hevc',
+    size_bytes: 2_400_000_000,
+    bits_per_pixel: 0.35
+  },
+  {
+    ...video(4722, 'Max Beispiel - Herbst.mp4', 'STORED'),
+    encode_status: 'EXCLUDED',
+    video_codec: 'h264',
+    size_bytes: 150_000_000,
+    bits_per_pixel: 0.05
+  },
+  {
+    ...video(4723, 'Max Beispiel - Schnee.mkv', 'UNORGANIZED'),
+    encode_status: 'SKIPPED',
+    encode_detail: 'Quelle ist bereits effizient kodiert (av1)',
+    video_codec: 'av1',
+    size_bytes: 90_000_000,
+    bits_per_pixel: 0.04
+  }
 ];
 
 const page = { next_cursor: null };
@@ -304,7 +334,7 @@ const eventId = (video: number, n: number) =>
 export const videoDetail = (id: number): Schemas['VideoDetail'] | undefined => {
   const v = videos.find((x) => x.id === id);
   if (!v) return undefined;
-  const done = v.status === 'STORED';
+  const done = v.status === 'STORED' && v.encode_status === 'DONE';
   return {
     id: v.id,
     correlation_id: v.correlation_id,
@@ -312,6 +342,7 @@ export const videoDetail = (id: number): Schemas['VideoDetail'] | undefined => {
     origin: 'manual',
     status: v.status,
     encode_status: v.encode_status,
+    ...(v.encode_detail ? { encode_detail: v.encode_detail } : {}),
     ...(v.stalled ? { stalled: true } : {}),
     status_since: '2026-11-23T17:30:00Z',
     stored_path: v.stored_path ?? null,

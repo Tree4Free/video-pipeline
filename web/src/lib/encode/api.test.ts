@@ -1,0 +1,98 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { http, HttpResponse } from 'msw';
+import { server } from '../../mocks/node';
+import { resetMockSession } from '../../mocks/handlers';
+import * as d from '../../mocks/data';
+
+vi.mock('#lib/api/client', async (orig) => {
+  const m = await orig<typeof import('#lib/api/client')>();
+  return {
+    ...m,
+    api: m.createApi({
+      baseUrl: `${location.origin}/api/v1`,
+      fetch: (input, init) => globalThis.fetch(input, init)
+    })
+  };
+});
+
+import { loadProfileNames, reencodeCandidates, retryEncodes, summarizeSelection } from './api';
+
+const acc = d.commandAccepted('vp.encode.select');
+const problem = (status: number, detail: string) =>
+  HttpResponse.json(
+    { title: 'Error', status, detail },
+    { status, headers: { 'Content-Type': 'application/problem+json' } }
+  );
+
+describe('encode api helpers', () => {
+  beforeEach(() => {
+    server.listen({ onUnhandledRequest: 'error' });
+    resetMockSession(true);
+  });
+  afterEach(() => {
+    server.resetHandlers();
+    server.close();
+  });
+
+  it('summarize_groups_reasons_and_pluralizes', () => {
+    expect(summarizeSelection({ items: [acc], skipped: [] })).toBe('1 Video übernommen');
+    expect(
+      summarizeSelection({
+        items: [acc, acc, acc],
+        skipped: [
+          { video_id: 1, reason: 'reencode_not_confirmed' },
+          { video_id: 2, reason: 'not_in_library' },
+          { video_id: 3, reason: 'reencode_not_confirmed' }
+        ]
+      })
+    ).toBe('3 Videos übernommen; 3 übersprungen: 2× bereits kodiert, 1× nicht in der Bibliothek');
+  });
+
+  it('reencode_candidates_returns_unconfirmed_ids', () => {
+    expect(
+      reencodeCandidates({
+        items: [],
+        skipped: [
+          { video_id: 7, reason: 'reencode_not_confirmed' },
+          { video_id: 8, reason: 'already_active' }
+        ]
+      })
+    ).toEqual([7]);
+  });
+
+  it('profile_names_fall_back_to_defaults_and_empty_on_error', async () => {
+    expect(await loadProfileNames()).toContain('av1-svt-essential');
+    server.use(
+      http.get('/api/v1/settings/encoder', () => HttpResponse.json({ nope: 1 }, { status: 500 }))
+    );
+    expect(await loadProfileNames()).toEqual([]);
+  });
+
+  it('profile_names_use_stored_config', async () => {
+    server.use(
+      http.get('/api/v1/settings/encoder', () =>
+        HttpResponse.json({
+          key: 'encoder',
+          revision: 1,
+          value: { profiles: { zeta: {} } },
+          schema_ref: 'x',
+          updated_at: d.videos[0]!.updated_at,
+          updated_by: 'a',
+          comment: null
+        })
+      )
+    );
+    expect(await loadProfileNames()).toContain('zeta');
+  });
+
+  it('retry_collects_409_instead_of_throwing', async () => {
+    server.use(
+      http.post('/api/v1/videos/2/jobs/retry', () => problem(409, 'läuft')),
+      http.post('/api/v1/videos/1/jobs/retry', () => HttpResponse.json(acc, { status: 202 }))
+    );
+    expect(await retryEncodes([1, 2], 'p')).toEqual({
+      ok: [1],
+      failed: [{ id: 2, message: 'nicht wiederholbar' }]
+    });
+  });
+});

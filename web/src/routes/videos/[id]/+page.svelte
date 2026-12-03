@@ -1,11 +1,24 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { live } from '#lib/live';
-  import { VideoDetailState, isCancellable, REASON_MAX } from '#lib/videos/detail.svelte';
+  import {
+    VideoDetailState,
+    isCancellable,
+    isLibraryVideo,
+    REASON_MAX
+  } from '#lib/videos/detail.svelte';
   import { SEARCH_KEY } from '#lib/videos/filters';
-  import { formatBytes, formatDuration, formatNumber, formatRelative } from '#lib/format';
+  import {
+    formatBytes,
+    formatDuration,
+    formatNumber,
+    formatPercent100,
+    formatRelative
+  } from '#lib/format';
   import EventTimeline from '#lib/components/EventTimeline.svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import EncodeStatusBadge from '#lib/components/EncodeStatusBadge.svelte';
+  import { loadProfileNames } from '#lib/encode/api';
   import ProgressBar from '#lib/components/ProgressBar.svelte';
   import type { Schemas } from '#lib/api';
 
@@ -17,6 +30,14 @@
   let cancelOpen = $state(false);
   let cancelReason = $state('');
   let cancelBusy = $state(false);
+  let profiles: string[] = $state([]);
+  let profile = $state('');
+  let reencodeOpen = $state(false);
+
+  async function queue(confirmReencode = false) {
+    reencodeOpen = false;
+    await view.encodeAction('queue', { profile, confirmReencode });
+  }
 
   async function confirmCancel() {
     cancelBusy = true;
@@ -37,6 +58,7 @@
 
   onMount(() => {
     void view.load();
+    void loadProfileNames().then((p) => (profiles = p));
   });
 
   const correlationId = $derived(view.video?.correlation_id);
@@ -83,7 +105,10 @@
         ]
       : [];
   const showProgress = $derived(
-    view.video?.status === 'ENCODING' && view.progress !== null ? view.progress : null
+    (view.video?.status === 'ENCODING' || view.video?.encode_status === 'ENCODING') &&
+      view.progress !== null
+      ? view.progress
+      : null
   );
 </script>
 
@@ -148,6 +173,59 @@
     />
   {/if}
 
+  {#if isLibraryVideo(v)}
+    <section aria-labelledby="enc">
+      <h2 id="enc">Encoding</h2>
+      <p>
+        <EncodeStatusBadge status={v.encode_status} detail={v.encode_detail} />
+        {#if v.encode_status === 'DONE' && v.source?.size_bytes && v.result?.size_bytes}
+          Einsparung {formatPercent100((1 - v.result.size_bytes / v.source.size_bytes) * 100)}
+        {/if}
+      </p>
+      {#if (v.encode_status === 'SKIPPED' || v.encode_status === 'FAILED') && v.encode_detail}
+        <p>Grund: {v.encode_detail}</p>
+      {/if}
+      <dl>
+        <dt>Größe vorher → nachher</dt>
+        <dd>{formatBytes(v.source?.size_bytes)} → {formatBytes(v.result?.size_bytes)}</dd>
+        {#if v.encode?.profile}<dt>Profil</dt>
+          <dd>{v.encode.profile}</dd>{/if}
+      </dl>
+      <p class="actions">
+        {#if v.encode_status !== 'QUEUED' && v.encode_status !== 'ENCODING'}
+          <label class="inline">
+            Profil
+            <select bind:value={profile} disabled={view.encodeRequested}>
+              <option value="">automatisch (Regeln)</option>
+              {#each profiles as p (p)}<option value={p}>{p}</option>{/each}
+            </select>
+          </label>
+          <button
+            class="primary"
+            disabled={view.encodeRequested}
+            onclick={() => (v.encode_status === 'DONE' ? (reencodeOpen = true) : void queue())}
+          >
+            {view.encodeRequested ? 'angefordert …' : 'Kodieren'}
+          </button>
+        {/if}
+        {#if v.encode_status !== 'EXCLUDED'}
+          <button disabled={view.encodeRequested} onclick={() => void view.encodeAction('exclude')}>
+            Nicht kodieren
+          </button>
+        {:else}
+          <button onclick={() => void view.encodeAction('include')}>Wieder zulassen</button>
+        {/if}
+        {#if v.encode_status === 'FAILED' && !v.stalled}
+          <button disabled={view.retryRequested} onclick={() => view.retry()}>
+            Erneut versuchen
+          </button>
+        {/if}
+      </p>
+      {#if view.encodeMessage}<p role="status">{view.encodeMessage}</p>{/if}
+      {#if view.encodeError}<p class="error" role="alert">{view.encodeError}</p>{/if}
+    </section>
+  {/if}
+
   <div class="cols">
     <section aria-labelledby="src">
       <h2 id="src">Quelle</h2>
@@ -200,6 +278,17 @@
     <EventTimeline events={view.events} truncated={view.eventsTruncated} />
   </section>
 {/if}
+
+<ConfirmDialog
+  open={reencodeOpen}
+  title="Erneut kodieren?"
+  confirmLabel="Erneut kodieren"
+  danger
+  onconfirm={() => void queue(true)}
+  oncancel={() => (reencodeOpen = false)}
+>
+  <p>Dieses Video ist bereits kodiert. Erneut verlustbehaftet kodieren?</p>
+</ConfirmDialog>
 
 <ConfirmDialog
   open={cancelOpen}
