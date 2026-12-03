@@ -39,6 +39,8 @@ pub struct SorterConfig {
     pub suggest_on_new_artist: bool,
     /// Verhalten bei Namenskollision am Ziel.
     pub collision: CollisionPolicy,
+    /// Videos vor der Ablage verlustfrei nach MP4 umpacken (Design-Doc 7.5).
+    pub remux_to_mp4: bool,
 }
 
 impl Default for SorterConfig {
@@ -58,6 +60,7 @@ impl Default for SorterConfig {
             auto_add_artists_from_separator: true,
             suggest_on_new_artist: true,
             collision: CollisionPolicy::Suffix,
+            remux_to_mp4: true,
         }
     }
 }
@@ -121,6 +124,7 @@ impl From<&vp_common::generated::SorterConfig> for SorterConfig {
             collision: match cfg.collision {
                 vp_common::generated::SorterConfigCollision::Suffix => CollisionPolicy::Suffix,
             },
+            remux_to_mp4: cfg.remux_to_mp4,
         }
     }
 }

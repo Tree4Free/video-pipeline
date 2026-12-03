@@ -11,6 +11,7 @@ use vp_common::paths::StorageRoot;
 
 use super::*;
 use crate::naming::{Artist, MatchConfig};
+use crate::remux::testing::NoRemux;
 
 pub(crate) const VID: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
 pub(crate) const OLD: &str = "01J9QH2B4C6D8E0F1G3H5J7K9M";
@@ -22,7 +23,9 @@ pub(crate) struct Fx {
     pub(crate) env: LibraryEnv,
 }
 
-fn fixture_with(cfg: SorterConfig, artists: &[Artist]) -> Fx {
+fn fixture_with(mut cfg: SorterConfig, artists: &[Artist]) -> Fx {
+    // The remux has its own tests (`remux_*`); everything else places the original.
+    cfg.remux_to_mp4 = false;
     let dir = tempfile::tempdir().unwrap();
     let storage = StorageRoot::new(dir.path()).unwrap();
     let root = storage.root().to_path_buf();
@@ -218,7 +221,7 @@ pub(crate) fn assert_valid(events: &[SortEnvelope]) {
     }
 }
 
-fn placed(o: PlaceOutcome) -> String {
+pub(crate) fn placed(o: PlaceOutcome) -> String {
     match o {
         PlaceOutcome::Placed { path } => path,
         PlaceOutcome::Rejected { .. } | PlaceOutcome::Failed => panic!("Placed expected"),
@@ -233,7 +236,11 @@ async fn separator_with_new_artist_emits_artist_added_first() {
     fx.stage("mp4");
     let em = MemoryEmitter::new();
     let v = verify("Neue Band - Erstes Lied.mkv", None, "mp4", false);
-    let path = placed(place(&input(v, None), &fx.env, &em).await.unwrap());
+    let path = placed(
+        place(&input(v, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    );
 
     assert_eq!(path, "library/mno/Neue Band/Erstes Lied.mp4");
     assert_eq!(fx.read(&path), "encoded");
@@ -286,7 +293,11 @@ async fn separator_with_known_artist_adds_no_artist() {
     fx.stage("mp4");
     let em = MemoryEmitter::new();
     let v = verify("lena muster - Sommerlied.mkv", None, "mp4", false);
-    let path = placed(place(&input(v, None), &fx.env, &em).await.unwrap());
+    let path = placed(
+        place(&input(v, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    );
     assert_eq!(path, "library/jkl/Lena Muster/Sommerlied.mp4");
     assert_eq!(types(&em), ["sort.completed", "trash.added"]);
 }
@@ -301,7 +312,9 @@ async fn auto_add_disabled_skips_artist_added() {
     fx.stage("mp4");
     let em = MemoryEmitter::new();
     let v = verify("Neue Band - Lied.mkv", None, "mp4", false);
-    place(&input(v, None), &fx.env, &em).await.unwrap();
+    place(&input(v, None), &fx.env, &NoRemux, &em)
+        .await
+        .unwrap();
     assert_eq!(types(&em), ["sort.completed", "trash.added"]);
 }
 
@@ -311,7 +324,11 @@ async fn artist_list_rule() {
     fx.stage("mp4");
     let em = MemoryEmitter::new();
     let v = verify("Lena Muster Sommerlied.mkv", None, "mp4", false);
-    let path = placed(place(&input(v, None), &fx.env, &em).await.unwrap());
+    let path = placed(
+        place(&input(v, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    );
     assert_eq!(path, "library/jkl/Lena Muster/Sommerlied.mp4");
     assert_eq!(types(&em), ["sort.completed", "trash.added"]);
     let SortEvent::Completed(c) = &em.sent()[0].event else {
@@ -336,7 +353,11 @@ async fn parent_folder_hint() {
         "mp4",
         false,
     );
-    let path = placed(place(&input(v, None), &fx.env, &em).await.unwrap());
+    let path = placed(
+        place(&input(v, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    );
     assert_eq!(path, "library/jkl/Lena Muster/Sommerlied.mp4");
     let SortEvent::Completed(c) = &em.sent()[0].event else {
         panic!()
@@ -351,7 +372,11 @@ async fn unorganized() {
     fx.stage("mp4");
     let em = MemoryEmitter::new();
     let v = verify("irgendein video.mkv", None, "mp4", false);
-    let path = placed(place(&input(v, None), &fx.env, &em).await.unwrap());
+    let path = placed(
+        place(&input(v, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    );
     assert_eq!(path, "library/_Unsortiert/irgendein video.mp4");
     assert_eq!(fx.read(&path), "encoded");
     assert_eq!(types(&em), ["sort.unorganized", "trash.added"]);
@@ -368,7 +393,11 @@ async fn mkv_fallback_keeps_extension() {
     fx.stage("mkv");
     let em = MemoryEmitter::new();
     let v = verify("Lena Muster - Lied.mkv", None, "mkv", false);
-    let path = placed(place(&input(v, None), &fx.env, &em).await.unwrap());
+    let path = placed(
+        place(&input(v, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    );
     assert_eq!(path, "library/jkl/Lena Muster/Lied.mkv");
 }
 
@@ -382,7 +411,11 @@ async fn collision_takes_next_free_suffix_and_never_overwrites() {
     fx.put("library/jkl/Lena Muster/Lied (2).mp4", "second");
     let em = MemoryEmitter::new();
     let v = verify("Lena Muster - Lied.mkv", None, "mp4", false);
-    let path = placed(place(&input(v, None), &fx.env, &em).await.unwrap());
+    let path = placed(
+        place(&input(v, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    );
     assert_eq!(path, "library/jkl/Lena Muster/Lied (3).mp4");
     assert_eq!(fx.read(&path), "encoded");
     assert_eq!(fx.read("library/jkl/Lena Muster/Lied.mp4"), "first");
@@ -446,6 +479,7 @@ async fn replaced_file_goes_to_trash_after_new_file_is_placed() {
         place(
             &input(v, Some("library/jkl/Lena Muster/Lied.mp4")),
             &fx.env,
+            &NoRemux,
             &em,
         )
         .await
@@ -484,7 +518,7 @@ async fn failed_placement_leaves_replaced_file_alone() {
     fx.put("library/jkl", "in the way");
     let em = MemoryEmitter::new();
     let v = verify("Lena Muster - Lied.mkv", None, "mp4", true);
-    let out = place(&input(v, Some("library/x/Alt.mp4")), &fx.env, &em)
+    let out = place(&input(v, Some("library/x/Alt.mp4")), &fx.env, &NoRemux, &em)
         .await
         .unwrap();
     assert_eq!(out, PlaceOutcome::Failed);
@@ -503,10 +537,10 @@ async fn second_call_does_nothing_new() {
     fx.stage("mp4");
     let em = MemoryEmitter::new();
     let inp = input(verify("Neue Band - Lied.mkv", None, "mp4", false), None);
-    let first = placed(place(&inp, &fx.env, &em).await.unwrap());
+    let first = placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     let files = fx.files();
     let sent = em.sent();
-    let second = placed(place(&inp, &fx.env, &em).await.unwrap());
+    let second = placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(first, second);
     assert_eq!(fx.files(), files);
     assert_eq!(em.sent(), sent, "no event is sent twice");
@@ -529,7 +563,7 @@ async fn resume_after_emitter_failure_at_every_stage() {
             verify("Neue Band - Lied.mkv", None, "mp4", true),
             Some("library/x/Alt.mp4"),
         );
-        place(&inp, &fx.env, &em).await.unwrap();
+        place(&inp, &fx.env, &NoRemux, &em).await.unwrap();
         (fx.files(), em.sent().len())
     };
     assert_eq!(reference.1, 4);
@@ -544,13 +578,13 @@ async fn resume_after_emitter_failure_at_every_stage() {
             verify("Neue Band - Lied.mkv", None, "mp4", true),
             Some("library/x/Alt.mp4"),
         );
-        let err = place(&inp, &fx.env, &em).await.unwrap_err();
+        let err = place(&inp, &fx.env, &NoRemux, &em).await.unwrap_err();
         assert!(matches!(err, LibraryError::Emit(_)), "{err}");
         let before: Vec<Ulid> = em.sent().iter().map(|e| e.id.clone()).collect();
         assert_eq!(before.len(), ok_sends);
 
         em.clear_failure();
-        placed(place(&inp, &fx.env, &em).await.unwrap());
+        placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
 
         assert_eq!(fx.files(), reference.0, "state after failure at {ok_sends}");
         let ids: Vec<Ulid> = em.sent().iter().map(|e| e.id.clone()).collect();
@@ -568,7 +602,7 @@ async fn resume_after_crash_between_rename_and_marker_update() {
     let em = MemoryEmitter::new();
     let inp = input(verify("Lena Muster - Lied.mkv", None, "mp4", false), None);
     em.fail_after(0);
-    place(&inp, &fx.env, &em).await.unwrap_err();
+    place(&inp, &fx.env, &NoRemux, &em).await.unwrap_err();
     // Simuliert: Datei ist bereits abgelegt (der Emitter schlug erst danach fehl), der Marker
     // steht aber noch auf `Planned`.
     let dir = fx.root.join(format!("staging/{VID}"));
@@ -578,7 +612,7 @@ async fn resume_after_crash_between_rename_and_marker_update() {
     m.save(&dir).unwrap();
 
     em.clear_failure();
-    let path = placed(place(&inp, &fx.env, &em).await.unwrap());
+    let path = placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(path, "library/jkl/Lena Muster/Lied.mp4");
     assert_eq!(types(&em), ["sort.completed", "trash.added"]);
     assert!(!fx.exists("library/jkl/Lena Muster/Lied (2).mp4"));
@@ -590,10 +624,10 @@ async fn marker_of_other_event_is_a_conflict() {
     fx.stage("mp4");
     let em = MemoryEmitter::new();
     let inp = input(verify("Lena Muster - Lied.mkv", None, "mp4", false), None);
-    place(&inp, &fx.env, &em).await.unwrap();
+    place(&inp, &fx.env, &NoRemux, &em).await.unwrap();
     let mut other = inp.clone();
     other.event_id = Ulid::try_from("01JD7X0000000000000000009Z").unwrap();
-    let err = place(&other, &fx.env, &em).await.unwrap_err();
+    let err = place(&other, &fx.env, &NoRemux, &em).await.unwrap_err();
     assert!(matches!(err, LibraryError::Conflict { .. }), "{err}");
     assert_eq!(types(&em).len(), 2);
 }
@@ -607,7 +641,7 @@ async fn missing_staging_file_fails_without_moving_anything() {
     let em = MemoryEmitter::new();
     let inp = input(verify("Lena Muster - Lied.mkv", None, "mp4", false), None);
     assert_eq!(
-        place(&inp, &fx.env, &em).await.unwrap(),
+        place(&inp, &fx.env, &NoRemux, &em).await.unwrap(),
         PlaceOutcome::Failed
     );
     assert_eq!(types(&em), ["sort.failed"]);
@@ -626,7 +660,7 @@ async fn missing_original_is_skipped_without_trash_event() {
     fx.put(&format!("staging/{VID}/out.mp4"), "encoded");
     let em = MemoryEmitter::new();
     let inp = input(verify("Lena Muster - Lied.mkv", None, "mp4", false), None);
-    placed(place(&inp, &fx.env, &em).await.unwrap());
+    placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(types(&em), ["sort.completed"]);
 }
 
@@ -652,7 +686,9 @@ async fn unsorted(fx: &Fx, name: &str) -> MemoryEmitter {
     fx.stage("mp4");
     let em = MemoryEmitter::new();
     let v = verify(name, None, "mp4", false);
-    place(&input(v, None), &fx.env, &em).await.unwrap();
+    place(&input(v, None), &fx.env, &NoRemux, &em)
+        .await
+        .unwrap();
     em
 }
 
@@ -938,6 +974,7 @@ fn lib_file(fx: &Fx, id: &str, artist: &str, title: &str, content: &str) -> Stri
         request: None,
         sha256: None,
         placed: None,
+        remux: None,
         assign: None,
         moves: Vec::new(),
         reencodes: Vec::new(),
@@ -1234,7 +1271,7 @@ async fn file_assigned_from_unsorted_follows_later_rename() {
 
 // ---- Sort reject (`unorganized_fallback: false`, #196) --------------------------------
 
-fn no_fallback() -> Fx {
+pub(crate) fn no_fallback() -> Fx {
     fixture_with(
         SorterConfig {
             unorganized_fallback: false,
@@ -1244,7 +1281,7 @@ fn no_fallback() -> Fx {
     )
 }
 
-fn rejected(o: PlaceOutcome) -> String {
+pub(crate) fn rejected(o: PlaceOutcome) -> String {
     match o {
         PlaceOutcome::Rejected { path } => path,
         other => panic!("Rejected expected, got {other:?}"),
@@ -1257,7 +1294,7 @@ async fn unknown_artist_without_fallback_is_rejected() {
     fx.stage("mp4");
     let em = MemoryEmitter::new();
     let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
-    let path = rejected(place(&inp, &fx.env, &em).await.unwrap());
+    let path = rejected(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(path, format!("rejected/{VID}/out.mp4"));
     assert_eq!(fx.read(&path), "encoded");
     assert!(!fx.exists(&format!("staging/{VID}/out.mp4")));
@@ -1281,7 +1318,7 @@ async fn known_artist_without_fallback_is_still_sorted() {
     fx.stage("mp4");
     let em = MemoryEmitter::new();
     let inp = input(verify("Lena Muster - Lied.mkv", None, "mp4", false), None);
-    placed(place(&inp, &fx.env, &em).await.unwrap());
+    placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(types(&em), ["sort.completed", "trash.added"]);
 }
 
@@ -1295,7 +1332,7 @@ async fn sort_reject_leaves_replaced_file_alone() {
         verify("irgendein video.mkv", None, "mp4", true),
         Some("library/jkl/Alt/Alt - Lied.mp4"),
     );
-    rejected(place(&inp, &fx.env, &em).await.unwrap());
+    rejected(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(fx.read("library/jkl/Alt/Alt - Lied.mp4"), "old");
     assert_eq!(types(&em), ["video.rejected"]);
 }
@@ -1306,9 +1343,9 @@ async fn duplicate_delivery_of_sort_reject_sends_and_moves_nothing_twice() {
     fx.stage("mp4");
     let em = MemoryEmitter::new();
     let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
-    let first = rejected(place(&inp, &fx.env, &em).await.unwrap());
+    let first = rejected(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     let (files, sent) = (fx.files(), em.sent());
-    let second = rejected(place(&inp, &fx.env, &em).await.unwrap());
+    let second = rejected(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(first, second);
     assert_eq!(fx.files(), files);
     assert_eq!(em.sent(), sent);
@@ -1321,10 +1358,10 @@ async fn sort_reject_resumes_after_emit_failure_with_same_event_id() {
     let em = MemoryEmitter::new();
     em.fail_after(0);
     let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
-    assert!(place(&inp, &fx.env, &em).await.is_err());
+    assert!(place(&inp, &fx.env, &NoRemux, &em).await.is_err());
     assert!(fx.exists(&format!("rejected/{VID}/out.mp4")));
     em.clear_failure();
-    rejected(place(&inp, &fx.env, &em).await.unwrap());
+    rejected(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(types(&em), ["video.rejected"]);
 }
 
@@ -1335,10 +1372,10 @@ async fn marker_decision_survives_config_change() {
     let em = MemoryEmitter::new();
     em.fail_after(0);
     let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
-    assert!(place(&inp, &fx.env, &em).await.is_err());
+    assert!(place(&inp, &fx.env, &NoRemux, &em).await.is_err());
     em.clear_failure();
     fx.env.config = Arc::new(SorterConfig::default());
-    rejected(place(&inp, &fx.env, &em).await.unwrap());
+    rejected(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(types(&em), ["video.rejected"]);
 }
 
@@ -1348,7 +1385,7 @@ async fn fallback_enabled_still_goes_to_unorganized() {
     fx.stage("mp4");
     let em = MemoryEmitter::new();
     let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
-    let path = placed(place(&inp, &fx.env, &em).await.unwrap());
+    let path = placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(path, "library/_Unsortiert/irgendein video.mp4");
 }
 
@@ -1369,6 +1406,7 @@ async fn retry(fx: &Fx, cmd: &str, em: &MemoryEmitter) -> Option<PlaceOutcome> {
                     replaced: None,
                 },
                 &fx.env,
+                &NoRemux,
                 em,
             )
             .await
@@ -1382,7 +1420,7 @@ async fn rejected_fx(em: &MemoryEmitter) -> Fx {
     let fx = no_fallback();
     fx.stage("mp4");
     let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
-    rejected(place(&inp, &fx.env, em).await.unwrap());
+    rejected(place(&inp, &fx.env, &NoRemux, em).await.unwrap());
     fx
 }
 
@@ -1488,7 +1526,7 @@ async fn retry_without_matching_marker_changes_nothing() {
     fx.stage("mp4");
     let em = MemoryEmitter::new();
     let inp = input(verify("Lena Muster - Lied.mkv", None, "mp4", false), None);
-    placed(place(&inp, &fx.env, &em).await.unwrap());
+    placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     let files = fx.files();
     let r = retry::prepare_retry(&cmd, &vid(VID), &fx.env.storage).unwrap();
     assert_eq!(
@@ -1533,7 +1571,7 @@ async fn retry_with_reject_file_gone_changes_nothing() {
 
 use sha2::{Digest, Sha256};
 
-fn sha_of(content: &str) -> String {
+pub(crate) fn sha_of(content: &str) -> String {
     Sha256::digest(content.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -1559,7 +1597,11 @@ async fn request_places_mkv_from_work_with_original_extension() {
         true,
         false,
     );
-    let path = placed(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+    let path = placed(
+        place(&request_input(r, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    );
     assert_eq!(path, "library/jkl/Lena Muster/Lied.mkv");
     assert_eq!(fx.read(&path), "original");
     // No separate original: nothing in the trash, nothing left in work/.
@@ -1586,7 +1628,11 @@ async fn request_places_mp4_and_m4v_as_mp4() {
             true,
             false,
         );
-        let path = placed(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+        let path = placed(
+            place(&request_input(r, None), &fx.env, &NoRemux, &em)
+                .await
+                .unwrap(),
+        );
         assert_eq!(path, "library/jkl/Lena Muster/Lied.mp4", "{ext}");
         assert_eq!(fx.files(), [path]);
     }
@@ -1601,7 +1647,11 @@ async fn request_places_mp4_and_m4v_as_mp4() {
         false,
     );
     let em = MemoryEmitter::new();
-    let path = placed(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+    let path = placed(
+        place(&request_input(r, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    );
     assert_eq!(path, "library/jkl/Lena Muster/Lied.mov");
 }
 
@@ -1617,7 +1667,11 @@ async fn request_without_sha256_computes_it() {
         false,
         false,
     );
-    placed(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+    placed(
+        place(&request_input(r, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    );
     let SortEvent::Completed(c) = &em.sent()[0].event else {
         panic!()
     };
@@ -1639,7 +1693,7 @@ async fn request_marker_records_sha256_size_mtime() {
         false,
     );
     let path = placed(
-        place(&request_input(r.clone(), None), &fx.env, &em)
+        place(&request_input(r.clone(), None), &fx.env, &NoRemux, &em)
             .await
             .unwrap(),
     );
@@ -1667,7 +1721,7 @@ async fn request_replaces_existing_video() {
     let em = MemoryEmitter::new();
     let r = request("Lena Muster - Lied.mkv", "mkv", "matroska,webm", true, true);
     let inp = request_input(r, Some("library/jkl/Lena Muster/Alt.mp4"));
-    placed(place(&inp, &fx.env, &em).await.unwrap());
+    placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(types(&em), ["sort.completed", "trash.added"]);
     let sent = em.sent();
     let SortEvent::Completed(c) = &sent[0].event else {
@@ -1690,7 +1744,11 @@ async fn request_unorganized_and_rejected_without_fallback() {
     fx.put_work("mkv");
     let em = MemoryEmitter::new();
     let r = request("irgendein video.mkv", "mkv", "matroska,webm", true, false);
-    let path = placed(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+    let path = placed(
+        place(&request_input(r, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    );
     assert_eq!(path, "library/_Unsortiert/irgendein video.mkv");
     assert_eq!(types(&em), ["sort.unorganized"]);
     assert_valid(&em.sent());
@@ -1701,7 +1759,7 @@ async fn request_unorganized_and_rejected_without_fallback() {
     let em = MemoryEmitter::new();
     let r = request("irgendein video.mkv", "mkv", "matroska,webm", false, true);
     let inp = request_input(r, Some("library/jkl/Alt/Alt.mp4"));
-    let path = rejected(place(&inp, &fx.env, &em).await.unwrap());
+    let path = rejected(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(path, format!("rejected/{VID}/original.mkv"));
     assert_eq!(fx.read(&path), "original");
     assert_eq!(fx.read("library/jkl/Alt/Alt.mp4"), "old");
@@ -1724,9 +1782,9 @@ async fn request_duplicate_delivery_same_ids() {
         ),
         None,
     );
-    let first = placed(place(&inp, &fx.env, &em).await.unwrap());
+    let first = placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     let (files, sent) = (fx.files(), em.sent());
-    let second = placed(place(&inp, &fx.env, &em).await.unwrap());
+    let second = placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(first, second);
     assert_eq!(fx.files(), files);
     assert_eq!(em.sent(), sent);
@@ -1748,16 +1806,16 @@ async fn request_emit_failure_resumes() {
         ),
         None,
     );
-    assert!(place(&inp, &fx.env, &em).await.is_err());
+    assert!(place(&inp, &fx.env, &NoRemux, &em).await.is_err());
     assert!(fx.exists("library/jkl/Lena Muster/Lied.mkv"));
     em.clear_failure();
-    placed(place(&inp, &fx.env, &em).await.unwrap());
+    placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(types(&em), ["sort.completed"]);
     // A different event for the same video is a conflict, nothing moves.
     let mut other = inp.clone();
     other.event_id = Ulid::try_from("01JD7X0000000000000000003N").unwrap();
     assert!(matches!(
-        place(&other, &fx.env, &em).await,
+        place(&other, &fx.env, &NoRemux, &em).await,
         Err(LibraryError::Conflict { .. })
     ));
 }
@@ -1777,7 +1835,7 @@ async fn request_with_missing_file_fails_with_sort_failed() {
         None,
     );
     assert_eq!(
-        place(&inp, &fx.env, &em).await.unwrap(),
+        place(&inp, &fx.env, &NoRemux, &em).await.unwrap(),
         PlaceOutcome::Failed
     );
     assert_eq!(types(&em), ["sort.failed"]);
@@ -1789,7 +1847,11 @@ async fn retry_of_request_reject_places_again_from_work() {
     fx.put_work("mkv");
     let em = MemoryEmitter::new();
     let r = request("irgendein video.mkv", "mkv", "matroska,webm", false, false);
-    rejected(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+    rejected(
+        place(&request_input(r, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    );
     assert!(!fx.exists(&format!("work/{VID}/original.mkv")));
 
     let mut fx = fx;
@@ -1808,7 +1870,7 @@ async fn retry_of_request_reject_places_again_from_work() {
         source: *source,
         replaced: None,
     };
-    let path = placed(place(&inp, &fx.env, &em).await.unwrap());
+    let path = placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
     assert_eq!(path, "library/_Unsortiert/irgendein video.mkv");
     assert_eq!(types(&em), ["video.rejected", "sort.unorganized"]);
     assert_eq!(
@@ -1823,7 +1885,11 @@ async fn retry_after_crash_between_archiving_and_planning_for_request() {
     fx.put_work("mkv");
     let em = MemoryEmitter::new();
     let r = request("irgendein video.mkv", "mkv", "matroska,webm", false, false);
-    rejected(place(&request_input(r, None), &fx.env, &em).await.unwrap());
+    rejected(
+        place(&request_input(r, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    );
     let cmd = cmd_id(RETRY1);
     // First delivery stops after `prepare_retry`; the redelivery continues with the archive.
     retry::prepare_retry(&cmd, &vid(VID), &fx.env.storage).unwrap();
@@ -1845,7 +1911,11 @@ async fn placed_original(fx: &Fx, name: &str, ext: &str) -> String {
     fx.put_work(ext);
     let em = MemoryEmitter::new();
     let r = request(name, ext, "matroska,webm", false, false);
-    placed(place(&request_input(r, None), &fx.env, &em).await.unwrap())
+    placed(
+        place(&request_input(r, None), &fx.env, &NoRemux, &em)
+            .await
+            .unwrap(),
+    )
 }
 
 /// `verify.completed` of a re-encode: result `staging/<VID>/out.<ext>` with content `encoded`.
@@ -1867,7 +1937,7 @@ fn reencoded(em: &MemoryEmitter) -> Vec<vp_common::generated::LibraryReencodedV1
         .collect()
 }
 
-fn marker_of(fx: &Fx) -> SortMarker {
+pub(crate) fn marker_of(fx: &Fx) -> SortMarker {
     SortMarker::load(&fx.root.join(format!("staging/{VID}")))
         .unwrap()
         .unwrap()
@@ -2106,7 +2176,9 @@ async fn reencode_discarded_when_video_was_replaced() {
             path: path.clone(),
         }),
     };
-    place(&inp, &fx.env, &MemoryEmitter::new()).await.unwrap();
+    place(&inp, &fx.env, &NoRemux, &MemoryEmitter::new())
+        .await
+        .unwrap();
     let v = reenc_verify(&fx, "mp4", "original");
     let (_, reason) = discarded(&fx, &v).await;
     assert_eq!(reason, LibraryReencodedV1Reason::VideoReplaced);

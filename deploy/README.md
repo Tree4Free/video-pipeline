@@ -19,8 +19,8 @@ Ein Image pro Service, Multi-Arch (`linux/amd64`, `linux/arm64`), gebaut von
 |---|---|---|---|
 | `analyzer` | `docker/rust.Dockerfile` (`CRATE=analyzer`) | `runtime-ffmpeg` | Alpine, FFmpeg/ffprobe |
 | `encoder` | `docker/rust.Dockerfile` (`CRATE=encoder`) | `runtime-encoder` | wie analyzer, plus `SvtAv1EncApp` (SVT-AV1-Essential), auf amd64 Intel-Media-Treiber für QSV |
-| `sorter` | `docker/rust.Dockerfile` (`CRATE=sorter`) | `runtime-static` | distroless/static, nur die Binärdatei |
-| `catalog` | `docker/rust.Dockerfile` (`CRATE=catalog`) | `runtime-catalog` | wie sorter, plus gebaute Web-UI unter `/usr/share/vp/web` (`VP_CATALOG_WEB_DIR`) |
+| `sorter` | `docker/rust.Dockerfile` (`CRATE=sorter`) | `runtime-ffmpeg` | wie analyzer: Alpine, FFmpeg/ffprobe für den verlustfreien Remux nach MP4 (Design-Doc 7.5) |
+| `catalog` | `docker/rust.Dockerfile` (`CRATE=catalog`) | `runtime-catalog` | distroless/static, die Binärdatei plus gebaute Web-UI unter `/usr/share/vp/web` (`VP_CATALOG_WEB_DIR`) |
 | `hash-service` | `docker/hash-service.Dockerfile` | `runtime` | Python 3.13, FFmpeg (VAAPI/QSV), `vpdq`, `pdqhash`, `faiss-cpu` |
 
 Die Rust-Binärdateien sind statisch gegen musl gelinkt (der Build bricht sonst ab).
@@ -28,7 +28,7 @@ Lokal bauen und testen (Build-Kontext ist die Repo-Wurzel):
 
 ```bash
 docker buildx build -f deploy/docker/rust.Dockerfile --build-arg CRATE=sorter \
-  --target runtime-static -t vp-sorter:test .
+  --target runtime-ffmpeg -t vp-sorter:test .
 deploy/docker/test-image.sh sorter vp-sorter:test
 
 docker buildx build -f deploy/docker/hash-service.Dockerfile -t vp-hash-service:test .

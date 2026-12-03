@@ -5,12 +5,12 @@
 # Ein Dockerfile für alle vier Crates; Crate und Image-Variante werden beim Build gewählt:
 #
 #   docker buildx build -f deploy/docker/rust.Dockerfile \
-#     --build-arg CRATE=sorter --target runtime-static .
+#     --build-arg CRATE=sorter --target runtime-ffmpeg .
 #
 # Ziele (`--target`):
-#   runtime-static   statisch gelinkte Binärdatei auf distroless/static (sorter)
+#   runtime-static   statisch gelinkte Binärdatei auf distroless/static (Basis von runtime-catalog)
 #   runtime-catalog  wie runtime-static, zusätzlich die gebaute Web-UI unter /usr/share/vp/web (catalog)
-#   runtime-ffmpeg   zusätzlich FFmpeg/ffprobe (analyzer)
+#   runtime-ffmpeg   Alpine mit FFmpeg/ffprobe (analyzer, sorter)
 #   runtime-encoder  zusätzlich SvtAv1EncApp (SVT-AV1-Essential) und auf amd64 der
 #                    Intel-Media-Treiber für das optionale QSV-Profil (encoder)
 #
@@ -83,7 +83,7 @@ RUN cmake -S svt -B out -G Ninja \
     && /out/SvtAv1EncApp --version
 
 # ---------------------------------------------------------------------------
-# Laufzeit ohne FFmpeg: sorter, catalog
+# Laufzeit ohne FFmpeg: Basis des catalog
 # ---------------------------------------------------------------------------
 FROM ${STATIC_IMAGE} AS runtime-static
 ARG CRATE
@@ -104,7 +104,7 @@ COPY --from=web /src/web/dist /usr/share/vp/web
 ENV VP_CATALOG_WEB_DIR=/usr/share/vp/web
 
 # ---------------------------------------------------------------------------
-# Laufzeit mit FFmpeg/ffprobe: analyzer
+# Laufzeit mit FFmpeg/ffprobe: analyzer, sorter
 # ---------------------------------------------------------------------------
 FROM ${ALPINE_IMAGE} AS runtime-ffmpeg
 ARG CRATE

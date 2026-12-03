@@ -30,6 +30,7 @@ use crate::library::{
 };
 use crate::naming::{SorterConfig, fold};
 use crate::prerun::{self, ScannedFile};
+use crate::remux::{FfmpegTools, RemuxTools};
 use crate::resort;
 use crate::trash::{self, TrashError};
 
@@ -101,10 +102,12 @@ async fn replaced_file<Q: QueryClient>(
 
 /// Places `source` (shared by `sort.requested`, `verify.completed` and retries) and maps
 /// library errors to handler errors.
-async fn place_source<Q: QueryClient, E: SortEmitter>(
+#[allow(clippy::too_many_arguments)]
+async fn place_source<Q: QueryClient, T: RemuxTools, E: SortEmitter>(
     envelope: &Envelope,
     source: PlaceSource,
     queries: &Q,
+    tools: &T,
     emitter: &E,
     storage: &StorageRoot,
     config: &GeneratedConfig,
@@ -126,7 +129,7 @@ async fn place_source<Q: QueryClient, E: SortEmitter>(
         inner: emitter,
         cache,
     };
-    match place(&input, &env, &emitter).await {
+    match place(&input, &env, tools, &emitter).await {
         Ok(outcome) => {
             tracing::info!(%video_id, ?outcome, "sort finished");
             Ok(())
@@ -144,17 +147,22 @@ async fn place_source<Q: QueryClient, E: SortEmitter>(
 
 /// Handles a `vp.sort.requested` (from v0.7): places the file from `work/<id>/` as it is.
 /// Free function so it is testable without NATS.
-pub async fn handle_sort_request<Q: QueryClient, E: SortEmitter>(
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_sort_request<Q: QueryClient, T: RemuxTools, E: SortEmitter>(
     envelope: &Envelope,
     request: SortRequestedV1,
     queries: &Q,
+    tools: &T,
     emitter: &E,
     storage: &StorageRoot,
     config: &GeneratedConfig,
     cache: &ArtistCache,
 ) -> Result<(), HandlerError> {
     let source = PlaceSource::Request(Box::new(request));
-    place_source(envelope, source, queries, emitter, storage, config, cache).await
+    place_source(
+        envelope, source, queries, tools, emitter, storage, config, cache,
+    )
+    .await
 }
 
 /// Handles a `vp.verify.completed`. Free function so it is testable without NATS.
@@ -162,10 +170,12 @@ pub async fn handle_sort_request<Q: QueryClient, E: SortEmitter>(
 /// With `source_sha256` the event belongs to the v0.7 re-encode flow (7.6): the encoded file
 /// replaces the library file, or is discarded when the video changed meanwhile. Without it
 /// (until v0.6) the result is placed for the first time.
-pub async fn handle_verify<Q: QueryClient, E: SortEmitter>(
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_verify<Q: QueryClient, T: RemuxTools, E: SortEmitter>(
     envelope: &Envelope,
     verify: VerifyCompletedV1,
     queries: &Q,
+    tools: &T,
     emitter: &E,
     storage: &StorageRoot,
     config: &GeneratedConfig,
@@ -175,7 +185,10 @@ pub async fn handle_verify<Q: QueryClient, E: SortEmitter>(
         return handle_reencode(envelope, &verify, emitter, storage, config, cache).await;
     }
     let source = PlaceSource::Verified(Box::new(verify));
-    place_source(envelope, source, queries, emitter, storage, config, cache).await
+    place_source(
+        envelope, source, queries, tools, emitter, storage, config, cache,
+    )
+    .await
 }
 
 /// Puts the encoded file of a re-encode in place of the library file (7.6).
@@ -229,10 +242,12 @@ fn trash_failure(what: &str, e: TrashError) -> HandlerError {
 
 /// `vp.job.retry` with `stage: sort` (#212): puts a sort reject back into staging and sorts it
 /// again against the current config and artist list. Other stages belong to other services.
-pub async fn handle_retry<Q: QueryClient, E: SortEmitter>(
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_retry<Q: QueryClient, T: RemuxTools, E: SortEmitter>(
     envelope: &Envelope,
     cmd: JobRetryV1,
     queries: &Q,
+    tools: &T,
     emitter: &E,
     storage: &StorageRoot,
     config: &GeneratedConfig,
@@ -244,7 +259,10 @@ pub async fn handle_retry<Q: QueryClient, E: SortEmitter>(
     let video_id = cmd.video_id.0.to_string();
     match retry::prepare_retry(&envelope.id, &cmd.video_id, storage) {
         Ok(retry::RetryPrepared::Place(source)) => {
-            place_source(envelope, *source, queries, emitter, storage, config, cache).await
+            place_source(
+                envelope, *source, queries, tools, emitter, storage, config, cache,
+            )
+            .await
         }
         Ok(retry::RetryPrepared::Ignored(reason)) => {
             tracing::warn!(%video_id, ?reason, "sort retry ignored: nothing to retry");
@@ -639,7 +657,7 @@ async fn load_artists<Q: QueryClient>(
 }
 
 /// Startet Künstlerliste und Consumer und läuft bis zum Shutdown.
-pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
+pub async fn run(runtime: Runtime, tools: FfmpegTools) -> anyhow::Result<()> {
     let storage = runtime.require_storage_root()?.clone();
     let cfg_watch = runtime.config_watch::<GeneratedConfig>().await?;
     let queries = NatsQueryClient::new(runtime.client.clone(), DEFAULT_QUERY_TIMEOUT);
@@ -871,6 +889,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     let retry_sub = subscribe_broadcast::<JobRetryV1>(&runtime.client, "vp.job.retry").await?;
     {
         let (cache, storage, serial) = (cache.clone(), storage.clone(), serial.clone());
+        let tools = tools.clone();
         let emitter = NatsSortEmitter(runtime.publisher.clone());
         let queries = NatsQueryClient::new(runtime.client.clone(), DEFAULT_QUERY_TIMEOUT);
         let (cfg_rx, gate, shutdown) = (
@@ -882,8 +901,8 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
             let store = MemoryProcessedStore::default();
             let handler = |incoming: Incoming<JobRetryV1>| {
                 let cfg = cfg_rx.borrow().value.clone();
-                let (cache, storage, emitter, queries, serial) =
-                    (&cache, &storage, &emitter, &queries, &serial);
+                let (cache, storage, emitter, queries, serial, tools) =
+                    (&cache, &storage, &emitter, &queries, &serial, &tools);
                 async move {
                     if incoming.payload.stage != JobStage::Sort {
                         return Ok(());
@@ -893,6 +912,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
                         &incoming.envelope,
                         incoming.payload,
                         queries,
+                        tools,
                         emitter,
                         storage,
                         &cfg,
@@ -910,12 +930,14 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     let handler = |incoming: Incoming<VerifyCompletedV1>, _d| {
         let (cfg, cache) = (cfg_watch.current().value, cache.clone());
         let (queries, emitter, storage, serial) = (&queries, &emitter, &storage, &serial);
+        let tools = &tools;
         async move {
             let _guard = serial.lock().await;
             handle_verify(
                 &incoming.envelope,
                 incoming.payload,
                 queries,
+                tools,
                 emitter,
                 storage,
                 &cfg,
@@ -931,12 +953,14 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     let sort_request_handler = |incoming: Incoming<SortRequestedV1>, _d| {
         let (cfg, cache) = (cfg_watch.current().value, cache.clone());
         let (queries, emitter, storage, serial) = (&queries, &emitter, &storage, &serial);
+        let tools = &tools;
         async move {
             let _guard = serial.lock().await;
             handle_sort_request(
                 &incoming.envelope,
                 incoming.payload,
                 queries,
+                tools,
                 emitter,
                 storage,
                 &cfg,
@@ -1158,6 +1182,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::library::MemoryEmitter;
+    use crate::remux::testing::NoRemux;
     use serde_json::{Value, json};
     use std::fs;
     use std::path::PathBuf;
@@ -1217,6 +1242,7 @@ mod tests {
                 &ev.0,
                 ev.1.clone(),
                 q,
+                &NoRemux,
                 em,
                 &self.storage,
                 &self.cfg,
@@ -1291,7 +1317,7 @@ mod tests {
 
         let run = |(env, cmd): (Envelope, JobRetryV1), cfg: GeneratedConfig| {
             let (q, em, fx) = (&q, &em, &fx);
-            async move { handle_retry(&env, cmd, q, em, &fx.storage, &cfg, &fx.cache).await }
+            async move { handle_retry(&env, cmd, q, &NoRemux, em, &fx.storage, &cfg, &fx.cache).await }
         };
         // Another stage: nothing happens.
         run(retry_event("encode"), fx.cfg.clone()).await.unwrap();
@@ -1399,7 +1425,17 @@ mod tests {
         q: &Q,
         em: &MemoryEmitter,
     ) -> Result<(), HandlerError> {
-        handle_sort_request(&ev.0, ev.1.clone(), q, em, &fx.storage, &fx.cfg, &fx.cache).await
+        handle_sort_request(
+            &ev.0,
+            ev.1.clone(),
+            q,
+            &NoRemux,
+            em,
+            &fx.storage,
+            &fx.cfg,
+            &fx.cache,
+        )
+        .await
     }
 
     #[tokio::test]
@@ -1417,6 +1453,43 @@ mod tests {
         assert!(fx.exists("library/jkl/Lena Muster/Lied.mkv"));
         assert!(!fx.exists(&format!("work/{VID}/original.mkv")));
         assert_eq!(types(&em), ["sort.completed"]);
+    }
+
+    #[tokio::test]
+    async fn sort_request_with_unavailable_ffmpeg_retries_and_moves_nothing() {
+        use crate::remux::testing::{MockRemuxTools, Mode};
+        let fx = fixture();
+        let (em, q) = (MemoryEmitter::new(), MockQueryClient::new());
+        let ev = request_event("Lena Muster - Lied.mkv", false);
+        let mut request = ev.1.clone();
+        request.source_probe.audio_streams =
+            serde_json::from_value(json!([{ "codec": "aac" }])).unwrap();
+        request.source_probe.subtitle_streams = vec![];
+        let tools = MockRemuxTools::for_source(&request.source_probe);
+        tools.set_remux(Mode::Unavailable);
+        let mut cfg = fx.cfg.clone();
+        cfg.remux_to_mp4 = true;
+        let run = || {
+            handle_sort_request(
+                &ev.0,
+                request.clone(),
+                &q,
+                &tools,
+                &em,
+                &fx.storage,
+                &cfg,
+                &fx.cache,
+            )
+        };
+        let err = run().await.unwrap_err();
+        assert!(matches!(err, HandlerError::Retry(_)), "{err:?}");
+        assert!(fx.exists(&format!("work/{VID}/original.mkv")));
+        assert!(em.sent().is_empty());
+        // Redelivery with working tools places the remuxed file.
+        tools.set_remux(Mode::Ok);
+        run().await.unwrap();
+        assert!(fx.exists("library/jkl/Lena Muster/Lied.mp4"));
+        assert_eq!(types(&em), ["sort.completed", "trash.added"]);
     }
 
     #[tokio::test]
@@ -1662,6 +1735,7 @@ mod tests {
                 &ev.0,
                 ev.1.clone(),
                 &q,
+                &NoRemux,
                 &em,
                 &fx.storage,
                 &fx.cfg,

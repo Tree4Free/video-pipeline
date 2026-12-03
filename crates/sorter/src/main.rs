@@ -2,6 +2,8 @@
 //!
 //! Siehe docs/design-doc.md und crates/sorter/README.md.
 
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 use vp_common::generated::ServiceName;
 use vp_common::nats::StreamSetup;
@@ -12,6 +14,12 @@ use vp_common::runtime::{Runtime, RuntimeArgs, ServiceInfo};
 struct Cli {
     #[command(flatten)]
     runtime: RuntimeArgs,
+    /// Pfad zu `ffmpeg` (Remux nach MP4, Design-Doc 7.5); Standard: Suche über `PATH`.
+    #[arg(long = "ffmpeg", env = "VP_FFMPEG", default_value = "ffmpeg")]
+    ffmpeg: PathBuf,
+    /// Pfad zu `ffprobe`; Standard: Suche über `PATH`.
+    #[arg(long = "ffprobe", env = "VP_FFPROBE", default_value = "ffprobe")]
+    ffprobe: PathBuf,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -40,5 +48,6 @@ async fn main() -> anyhow::Result<()> {
         cli.runtime,
     )
     .await?;
-    vp_sorter::service::run(runtime).await
+    let tools = vp_sorter::remux::FfmpegTools::new(cli.ffmpeg, cli.ffprobe);
+    vp_sorter::service::run(runtime, tools).await
 }

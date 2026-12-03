@@ -1,3 +1,4 @@
+use crate::remux::testing::NoRemux;
 use std::fs;
 
 use serde_json::json;
@@ -58,7 +59,7 @@ async fn placed_with_trash(
         fx.put(old, "old version");
     }
     let v = verify("Lena Muster - Lied.mkv", None, "mp4", replace);
-    place(&input(v, replace.then_some(old)), &fx.env, em)
+    place(&input(v, replace.then_some(old)), &fx.env, &NoRemux, em)
         .await
         .unwrap();
     entries(fx)
@@ -647,7 +648,7 @@ async fn sort_reject_fx(em: &MemoryEmitter) -> crate::library::tests::Fx {
     });
     fx.stage("mp4");
     let inp = input(verify("irgendein video.mkv", None, "mp4", false), None);
-    place(&inp, &fx.env, em).await.unwrap();
+    place(&inp, &fx.env, &NoRemux, em).await.unwrap();
     assert!(fx.exists(&format!("rejected/{VID}/out.mp4")));
     fx
 }
@@ -742,7 +743,9 @@ async fn trash_of_v07_sort_reject_moves_only_the_reject_file() {
     });
     fx.put(&format!("work/{VID}/original.mkv"), "original");
     let r = request("irgendein video.mkv", "mkv", "matroska,webm", true, false);
-    place(&request_input(r, None), &fx.env, &em).await.unwrap();
+    place(&request_input(r, None), &fx.env, &NoRemux, &em)
+        .await
+        .unwrap();
     let path = format!("rejected/{VID}/original.mkv");
     assert!(fx.exists(&path));
 

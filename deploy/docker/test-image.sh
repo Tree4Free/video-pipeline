@@ -107,7 +107,7 @@ case "$service" in
 esac
 
 case "$service" in
-  sorter | catalog)
+  catalog)
     size="$(docker image inspect -f '{{.Size}}' "$image")"
     if ((size < max_static_bytes)); then
       pass "Image-Größe $((size / 1024 / 1024)) MB < 50 MB"
@@ -120,7 +120,7 @@ case "$service" in
       pass "enthält kein FFmpeg"
     fi
     ;;
-  analyzer | encoder | hash-service)
+  analyzer | encoder | sorter | hash-service)
     check_output "ffprobe vorhanden" "ffprobe version" run --entrypoint ffprobe "$image" -version
     check_output "ffmpeg vorhanden" "ffmpeg version" run --entrypoint ffmpeg "$image" -version
     ;;
