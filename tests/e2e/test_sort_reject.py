@@ -50,10 +50,11 @@ def test_sort_no_rule_reject(
     unsorted = [p.name for p in (data_dir / "library" / "_Unsortiert").glob("*")]
     assert not any(n.startswith("E2E Sort Reject") for n in unsorted), unsorted
 
-    events = check_timeline(api, video_id, ["verify.completed", "video.rejected"])
+    events = check_timeline(api, video_id, ["sort.requested", "video.rejected"])
     rejected = [e for e in events if e["type"] == "video.rejected"]
     assert rejected[-1]["source"].startswith("sorter@"), rejected[-1]
-    assert not any(e["type"].startswith("sort.") for e in events), [e["type"] for e in events]
+    types = [e["type"] for e in events]
+    assert "sort.completed" not in types and "sort.unorganized" not in types, types
 
     # Retry while no rule matches (#212): rejected again, the old reject is RETRIED.
     old_reject_id = reject["id"]
@@ -115,4 +116,4 @@ def test_sort_reject_retry_sorts_when_fallback_is_enabled(
     api.wait_for_status(SORT_REJECT_RETRY, {"UNORGANIZED"}, 120)
     assert not (data_dir / reject["file_path"]).exists(), "file must have left rejected/"
     assert api.rejects_for(SORT_REJECT_RETRY)[0]["resolved"] == "RETRIED"
-    check_timeline(api, video_id, ["verify.completed", "video.rejected", "sort.unorganized"])
+    check_timeline(api, video_id, ["sort.requested", "video.rejected", "sort.unorganized"])

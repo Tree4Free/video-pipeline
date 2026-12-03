@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from api import Api
-from scenarios import ENCODED, UNORG, UNORG_ARTIST, Batch, check_timeline
+from scenarios import STORED_PATH, UNORG, UNORG_ARTIST, Batch, check_timeline
 
 
 def test_unorganized_then_assigned(api: Api, data_dir: Path, batch: Batch) -> None:
@@ -21,4 +21,4 @@ def test_unorganized_then_assigned(api: Api, data_dir: Path, batch: Batch) -> No
     assert parts[:3] == ("library", "def", UNORG_ARTIST), parts
     assert (data_dir / stored["stored_path"]).is_file()
     assert not (data_dir / old_path).exists()
-    check_timeline(api, video["id"], [*ENCODED, "sort.unorganized", "sort.completed"])
+    check_timeline(api, video["id"], [*STORED_PATH, "sort.unorganized", "sort.completed"])

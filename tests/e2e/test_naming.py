@@ -6,12 +6,12 @@ from pathlib import Path
 
 from api import Api
 from scenarios import (
-    ENCODED,
     NAMING_DASH,
     NAMING_DASH_ARTIST,
     NAMING_SPACE,
     NAMING_SPACE_ARTIST,
     NAMING_TITLE_ONLY,
+    STORED_PATH,
     STORED_TAIL,
     Batch,
     check_timeline,
@@ -27,7 +27,7 @@ def _assert_stored(api: Api, data_dir: Path, name: str, artist: str, title: str)
     assert Path(parts[3]).stem == title, parts
     assert (data_dir / video["stored_path"]).is_file()
     assert video["title"] == title
-    check_timeline(api, video["id"], [*STORED_TAIL])
+    check_timeline(api, video["id"], STORED_TAIL)
 
 
 def test_separator_scheme_keeps_further_hyphens_in_title(
@@ -44,4 +44,4 @@ def test_title_only_goes_to_unsorted(api: Api, data_dir: Path, batch: Batch) -> 
     video = api.wait_for_status(NAMING_TITLE_ONLY, {"UNORGANIZED"}, 600)
     assert video["stored_path"].startswith("library/_Unsortiert/"), video["stored_path"]
     assert (data_dir / video["stored_path"]).is_file()
-    check_timeline(api, video["id"], [*ENCODED, "sort.unorganized"])
+    check_timeline(api, video["id"], [*STORED_PATH, "sort.unorganized"])

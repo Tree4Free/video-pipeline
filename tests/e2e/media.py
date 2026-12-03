@@ -15,8 +15,19 @@ def ffmpeg_usable() -> bool:
     return FFMPEG is not None and FFPROBE is not None
 
 
-def make_video(path: Path, *, seconds: int = 6, size: str = "320x240", seed: int = 1) -> Path:
-    """Create a small H.264 video whose content depends on ``seed``.
+def make_video(
+    path: Path,
+    *,
+    seconds: int = 6,
+    size: str = "320x240",
+    seed: int = 1,
+    vcodec: str = "libx264",
+) -> Path:
+    """Create a small video whose content depends on ``seed``.
+
+    ``vcodec`` is ``libx264`` (H.264, default) or ``mpeg4`` (MPEG-4 Part 2: the dev seed's
+    ``encode_policy`` encodes it automatically, H.264 it does not). The container follows
+    the extension of ``path`` (``.mp4`` or ``.mkv``).
 
     Two different seeds yield perceptually different videos (different pattern
     speed, colour and moving box), so the duplicate matcher treats them as unrelated.
@@ -34,6 +45,14 @@ def make_video(path: Path, *, seconds: int = 6, size: str = "320x240", seed: int
         f"drawbox=x='mod(t*{20 + seed * 13},{width - box})':y='mod(t*{15 + seed * 7},"
         f"{height - box})':w={box}:h={box}:color={color}@1:t=fill"
     )
+    if vcodec == "libx264":
+        video_args = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
+    elif vcodec == "mpeg4":
+        video_args = ["-c:v", "mpeg4", "-q:v", "5", "-pix_fmt", "yuv420p"]
+    else:
+        raise ValueError(f"unsupported vcodec {vcodec!r}")
+    # `+faststart` is an MP4/MOV muxer option; the Matroska muxer rejects it.
+    mux_args = ["-movflags", "+faststart"] if path.suffix.lower() in {".mp4", ".m4v"} else []
     path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         FFMPEG,
@@ -48,17 +67,11 @@ def make_video(path: Path, *, seconds: int = 6, size: str = "320x240", seed: int
         "lavfi",
         "-i",
         f"sine=frequency={200 + seed * 37}:duration={seconds}",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-pix_fmt",
-        "yuv420p",
+        *video_args,
         "-c:a",
         "aac",
         "-shortest",
-        "-movflags",
-        "+faststart",
+        *mux_args,
         str(path),
     ]
     subprocess.run(cmd, check=True, capture_output=True, text=True)
@@ -82,6 +95,28 @@ def probe_duration(path: Path) -> float:
         text=True,
     ).stdout
     return float(out.strip())
+
+
+def video_codec(path: Path) -> str:
+    """Codec name of the first video stream (``h264``, ``av1``, ``mpeg4``, ...)."""
+    out = subprocess.run(
+        [
+            FFPROBE or "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "default=nw=1:nk=1",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return out.strip()
 
 
 def _run(args: list[str]) -> None:

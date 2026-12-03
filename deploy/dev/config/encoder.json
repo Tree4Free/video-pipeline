@@ -12,6 +12,12 @@
       "tool": "ffmpeg",
       "vcodec": "libsvtav1",
       "preset": "bogus"
+    },
+    "test-bloat": {
+      "tool": "ffmpeg",
+      "vcodec": "libsvtav1",
+      "crf": 1,
+      "preset": 12
     }
   },
   "max_retries": 1
