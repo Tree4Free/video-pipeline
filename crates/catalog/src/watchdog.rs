@@ -1,13 +1,14 @@
 //! Orphaned-encode watchdog (Design-Doc 10, "Hängende Jobs").
 //!
-//! A video can sit in `ENCODING` although no encoder works on it any more (encoder crash
-//! between `encode.started` and the terminal event, lost lease, killed host). Nothing in
-//! the event stream ever resolves that, so the catalog looks for such videos itself and asks
-//! the analyzer to queue the encode again with `job.retry { stage: encode, orphaned: true }`.
+//! A video can sit in `encode_status` `ENCODING` although no encoder works on it any more
+//! (encoder crash between `encode.started` and the terminal event, lost lease, killed host).
+//! Nothing in the event stream ever resolves that, so the catalog looks for such videos itself
+//! and asks the analyzer to queue the encode again with `job.retry { stage: encode, orphaned: true }`.
 //!
-//! Only `ENCODING` is watched: `ENCODE_QUEUED` legitimately lasts long (full queues, paused
-//! or switched-off encoders). The analyzer owns the retry budget and gives up with a visible
-//! reject, so this module never decides how often a video is retried.
+//! Only `ENCODING` is watched: `QUEUED` legitimately lasts long (full queues, paused or
+//! switched-off encoders). The analyzer owns the retry budget and gives up with
+//! `vp.encode.failed` (`will_retry: false`, `encode_status` `FAILED`), so this module never
+//! decides how often a video is retried.
 
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -26,7 +27,7 @@ use crate::api::error::ApiError;
 use crate::db::stalled;
 use crate::live::Clock;
 
-/// Whether an `ENCODING` video has lost its encoder.
+/// Whether a video with `encode_status` `ENCODING` has lost its encoder.
 ///
 /// All four conditions must hold:
 /// - its last event is older than `liveness`,
@@ -58,7 +59,7 @@ pub fn is_orphaned(
 /// Outcome of one [`Watchdog::tick`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TickReport {
-    /// Candidates: `ENCODING` videos without a recent event.
+    /// Candidates: videos with `encode_status` `ENCODING` and without a recent event.
     pub checked: usize,
     /// `job.retry` commands sent.
     pub retried: usize,
@@ -73,7 +74,7 @@ pub struct Watchdog {
     clock: Clock,
     started: SystemTime,
     /// `videos.id` → when the watchdog last sent a retry (suppresses re-sends until the
-    /// projection has moved the video out of `ENCODING`).
+    /// projection has moved `encode_status` out of `ENCODING`).
     sent: Mutex<HashMap<i64, SystemTime>>,
 }
 
@@ -88,7 +89,7 @@ impl Watchdog {
         }
     }
 
-    /// One pass: retries every orphaned `ENCODING` video once per liveness window.
+    /// One pass: retries every orphaned video with `encode_status` `ENCODING` once per liveness window.
     pub async fn tick(&self) -> TickReport {
         let mut report = TickReport::default();
         let cfg = self.state.stuck_policy.get().watchdog.clone();

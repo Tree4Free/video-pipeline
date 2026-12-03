@@ -7,6 +7,7 @@
 mod artists;
 pub mod consumer;
 mod duplicates;
+pub mod encode_state;
 mod handlers;
 pub mod rebuild;
 mod sorting;
@@ -23,6 +24,7 @@ use crate::db::events::{self, EventRecord};
 use crate::db::videos::{self, VideoStatus};
 use crate::live::events::VideoShort;
 use crate::naming::Naming;
+use encode_state::{EncodeTransition, encode_transition};
 use state::{Transition, transition};
 
 #[derive(Debug, thiserror::Error)]
@@ -155,8 +157,48 @@ pub fn project(tx: &Connection, env: &Envelope, naming: &Naming) -> Result<(), P
     {
         videos::set_status(tx, v.id, status, &ctx.at, Some(&env.id))?;
     }
+    if applied {
+        project_encode_status(&ctx, video.as_ref())?;
+    }
     duplicates::project(&ctx)?;
     sorting::project(&ctx)?;
+    Ok(())
+}
+
+/// Runs the `encode_status` machine for the event (after the field projection, so that the
+/// decision uses the state *before* the event).
+fn project_encode_status(
+    ctx: &handlers::Ctx<'_>,
+    before: Option<&videos::Video>,
+) -> Result<(), ProjectionError> {
+    let Some(v) = before else {
+        return Ok(());
+    };
+    let ty = ctx.env.type_.as_str();
+    let tr = encode_transition(
+        ty,
+        ctx.data,
+        v.status,
+        v.encode_status,
+        v.encode.encode_profile.is_some(),
+    );
+    match tr {
+        EncodeTransition::Keep => {}
+        EncodeTransition::To(status, detail) => {
+            videos::set_encode_status(
+                ctx.tx,
+                v.id,
+                status,
+                detail.as_deref(),
+                &ctx.at,
+                Some(&ctx.env.id),
+            )?;
+        }
+        EncodeTransition::Invalid { from, to } => {
+            tracing::warn!(event = %*ctx.env.id, r#type = ty, %from, %to, "invalid encode_status transition");
+            ctx.invalid_encode_transition(from, to)?;
+        }
+    }
     Ok(())
 }
 

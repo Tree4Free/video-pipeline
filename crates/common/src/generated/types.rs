@@ -966,6 +966,8 @@ pub enum CatalogConfigIntermediateState {
     HashQueued,
     #[serde(rename = "HASHED")]
     Hashed,
+    #[serde(rename = "SORT_QUEUED")]
+    SortQueued,
     #[serde(rename = "ENCODE_QUEUED")]
     EncodeQueued,
     #[serde(rename = "ENCODING")]
@@ -981,6 +983,7 @@ impl ::std::fmt::Display for CatalogConfigIntermediateState {
             Self::Probed => f.write_str("PROBED"),
             Self::HashQueued => f.write_str("HASH_QUEUED"),
             Self::Hashed => f.write_str("HASHED"),
+            Self::SortQueued => f.write_str("SORT_QUEUED"),
             Self::EncodeQueued => f.write_str("ENCODE_QUEUED"),
             Self::Encoding => f.write_str("ENCODING"),
             Self::Verified => f.write_str("VERIFIED"),
@@ -996,6 +999,7 @@ impl ::std::str::FromStr for CatalogConfigIntermediateState {
             "PROBED" => Ok(Self::Probed),
             "HASH_QUEUED" => Ok(Self::HashQueued),
             "HASHED" => Ok(Self::Hashed),
+            "SORT_QUEUED" => Ok(Self::SortQueued),
             "ENCODE_QUEUED" => Ok(Self::EncodeQueued),
             "ENCODING" => Ok(Self::Encoding),
             "VERIFIED" => Ok(Self::Verified),
@@ -7350,14 +7354,14 @@ impl ::std::default::Default for StuckJobsConfig {
         }
     }
 }
-///Automatische Behandlung verwaister Encodes (#269): Ein Video in ENCODING/ENCODE_QUEUED ohne Event und ohne lebendigen vp.encode.progress seit encoding_liveness_s wird automatisch wiederholt (job.retry mit orphaned: true), höchstens max_auto_retries-mal; danach weist der Analyzer es ab.
+///Automatische Behandlung verwaister Encodes (#269): Ein Video mit encode_status ENCODING (bis v0.6: Status ENCODING) ohne Event und ohne lebendigen vp.encode.progress seit encoding_liveness_s wird automatisch wiederholt (job.retry mit orphaned: true), höchstens max_auto_retries-mal; danach meldet der Analyzer vp.encode.failed (will_retry: false) und encode_status wird FAILED.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct StuckJobsWatchdogConfig {
     ///Watchdog für verwaiste Encodes aktivieren.
     #[serde(default = "defaults::default_bool::<true>")]
     pub enabled: bool,
-    ///Zeit ohne Event und ohne lebendigen vp.encode.progress, nach der ein Video in ENCODING/ENCODE_QUEUED als verwaist gilt. Mindestens 300 s, weil ein Progress-Eintrag im Catalog nach 300 s ohne Fortschritt verfällt (der Encoder sendet alle 2 s); kleinere Werte könnten einen laufenden Job als verwaist erscheinen lassen.
+    ///Zeit ohne Event und ohne lebendigen vp.encode.progress, nach der ein Video mit encode_status ENCODING als verwaist gilt. Mindestens 300 s, weil ein Progress-Eintrag im Catalog nach 300 s ohne Fortschritt verfällt (der Encoder sendet alle 2 s); kleinere Werte könnten einen laufenden Job als verwaist erscheinen lassen.
     #[serde(default = "defaults::default_u64::<i64, 900>")]
     pub encoding_liveness_s: i64,
     ///Wie oft der Watchdog läuft.

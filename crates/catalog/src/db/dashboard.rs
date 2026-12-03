@@ -4,11 +4,13 @@
 use rusqlite::Connection;
 
 use super::Result;
-use super::videos::VideoStatus;
+use super::videos::{EncodeStatus, VideoStatus};
 
-/// Endzustände – alles andere zählt als Warteschlange.
-const TERMINAL: [VideoStatus; 4] = [
+/// Endzustände – alles andere zählt als Warteschlange. `UNORGANIZED` wartet auf den Nutzer,
+/// nicht auf eine Stufe (eigener Zähler in [`open_counts`]).
+const TERMINAL: [VideoStatus; 5] = [
     VideoStatus::Stored,
+    VideoStatus::Unorganized,
     VideoStatus::Discarded,
     VideoStatus::Rejected,
     VideoStatus::Replaced,
@@ -32,6 +34,26 @@ pub fn queues(conn: &Connection) -> Result<Vec<(VideoStatus, u64, Option<String>
         .into_iter()
         .filter(|(s, _, _)| !TERMINAL.contains(s))
         .collect())
+}
+
+/// Encode queue (`encode_status` `QUEUED`/`ENCODING`): count and oldest `updated_at`, separate
+/// from the sort queue ([`queues`]: `SORT_QUEUED`).
+pub fn encode_queues(conn: &Connection) -> Result<Vec<(EncodeStatus, u64, Option<String>)>> {
+    let mut stmt = conn.prepare(
+        "SELECT encode_status, COUNT(*), MIN(updated_at) FROM videos
+         WHERE encode_status IN ('QUEUED', 'ENCODING') GROUP BY encode_status
+         ORDER BY encode_status",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, EncodeStatus>(0)?,
+                r.get::<_, i64>(1)? as u64,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -64,12 +86,12 @@ pub fn throughput(conn: &Connection, from: &str) -> Result<Throughput> {
     })
 }
 
-/// Summe `src_size_bytes − size_bytes` über gespeicherte Videos mit beiden Werten
+/// Summe `src_size_bytes − size_bytes` über abgelegte Videos (`STORED`/`UNORGANIZED`) mit beiden Werten
 /// (negative Einzelwerte zählen mit).
 pub fn storage_saved_bytes(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT COALESCE(SUM(src_size_bytes - size_bytes), 0) FROM videos
-         WHERE status = 'STORED' AND src_size_bytes IS NOT NULL AND size_bytes IS NOT NULL",
+         WHERE status IN ('STORED', 'UNORGANIZED') AND src_size_bytes IS NOT NULL AND size_bytes IS NOT NULL",
         [],
         |r| r.get(0),
     )?)
@@ -181,6 +203,63 @@ mod tests {
     }
 
     #[test]
+    fn queues_list_sort_queue_and_skip_unorganized() {
+        let conn = testutil::conn();
+        let (a, b, c) = (add(&conn, "a"), add(&conn, "b"), add(&conn, "c"));
+        for (id, s) in [
+            (a, VideoStatus::SortQueued),
+            (b, VideoStatus::SortQueued),
+            (c, VideoStatus::Unorganized),
+        ] {
+            videos::set_status(&conn, id, s, "2026-01-01T00:00:00.000Z", None).unwrap();
+        }
+        let q = queues(&conn).unwrap();
+        assert_eq!(
+            q,
+            [(
+                VideoStatus::SortQueued,
+                2,
+                Some("2026-01-01T00:00:00.000Z".into())
+            )]
+        );
+    }
+
+    #[test]
+    fn encode_queues_count_queued_and_encoding_separately() {
+        let conn = testutil::conn();
+        assert!(encode_queues(&conn).unwrap().is_empty());
+        let ids: Vec<i64> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|c| add(&conn, c))
+            .collect();
+        let cases = [
+            (ids[0], EncodeStatus::Queued, "2026-01-02T00:00:00.000Z"),
+            (ids[1], EncodeStatus::Queued, "2026-01-01T00:00:00.000Z"),
+            (ids[2], EncodeStatus::Encoding, "2026-01-03T00:00:00.000Z"),
+            (ids[3], EncodeStatus::Done, "2026-01-01T00:00:00.000Z"),
+            (ids[4], EncodeStatus::Failed, "2026-01-01T00:00:00.000Z"),
+        ];
+        for (id, s, at) in cases {
+            videos::set_encode_status(&conn, id, s, None, at, None).unwrap();
+        }
+        assert_eq!(
+            encode_queues(&conn).unwrap(),
+            [
+                (
+                    EncodeStatus::Encoding,
+                    1,
+                    Some("2026-01-03T00:00:00.000Z".into())
+                ),
+                (
+                    EncodeStatus::Queued,
+                    2,
+                    Some("2026-01-01T00:00:00.000Z".into())
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn throughput_respects_window() {
         let conn = testutil::conn();
         let a = add(&conn, "a");
@@ -225,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn storage_saved_sums_stored_only() {
+    fn storage_saved_sums_stored_and_unorganized() {
         let conn = testutil::conn();
         let (a, b, c, d) = (
             add(&conn, "a"),
@@ -237,10 +316,14 @@ mod tests {
         sizes(&conn, b, 100, Some(150)); // negativ zählt mit
         sizes(&conn, c, 900, Some(100)); // nicht STORED
         sizes(&conn, d, 900, None); // ohne Ergebnisgröße
-        for id in [a, b, d] {
+        for id in [a, b] {
             videos::set_status(&conn, id, VideoStatus::Stored, "t", None).unwrap();
         }
+        videos::set_status(&conn, d, VideoStatus::Unorganized, "t", None).unwrap();
         assert_eq!(storage_saved_bytes(&conn).unwrap(), 600 - 50);
+        // UNORGANIZED counts as stored.
+        sizes(&conn, d, 900, Some(300));
+        assert_eq!(storage_saved_bytes(&conn).unwrap(), 600 - 50 + 600);
     }
 
     #[test]

@@ -311,8 +311,9 @@ fn projects_video_duplicate_detected() {
 fn projects_duplicate_resolve_all_actions() {
     for (action, expected) in [
         ("discard", S::Discarded),
-        ("replace", S::EncodeQueued),
-        ("not_duplicate", S::EncodeQueued),
+        // v0.7: the video stays DUPLICATE until `sort.requested`.
+        ("replace", S::Duplicate),
+        ("not_duplicate", S::Duplicate),
         ("defer", S::Duplicate),
     ] {
         let mut fx = Fx::new();
@@ -328,7 +329,8 @@ fn projects_encode_requested_started_completed() {
     let mut fx = Fx::new();
     fx.up_to_hashed();
     fx.put("video.unique");
-    assert_eq!(fx.status(VID), S::EncodeQueued);
+    // Flow up to v0.6 on rebuild: `video.unique` no longer queues the encode.
+    assert_eq!(fx.status(VID), S::Hashed);
     fx.put("encode.started");
     assert_eq!(fx.status(VID), S::Encoding);
     fx.put("encode.completed");
@@ -592,7 +594,7 @@ fn resolve_rejected_by_analyzer() {
     fx.up_to_hashed();
     fx.put("video.duplicate_detected");
     fx.send("duplicate.resolve", |d| d["action"] = json!("replace"));
-    assert_eq!(fx.status(VID), S::EncodeQueued);
+    assert_eq!(fx.status(VID), S::Duplicate);
     fx.send("video.rejected", |d| {
         d["service"] = json!("analyzer");
         d["reason"] = json!("ENCODE_FAILED");
@@ -644,11 +646,21 @@ fn job_retry_does_not_warn() {
 }
 
 #[test]
-fn encode_started_from_hashed_still_warns() {
+fn encode_started_from_hashed_is_the_old_flow_and_does_not_warn() {
     let mut fx = Fx::new();
     fx.up_to_hashed();
     fx.put("encode.started");
-    assert_eq!(fx.status(VID), S::Hashed);
+    assert_eq!(fx.status(VID), S::Encoding);
+    assert_no_transition_warning(&fx);
+}
+
+#[test]
+fn encode_started_from_probed_still_warns() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.put("video.probed");
+    fx.put("encode.started");
+    assert_eq!(fx.status(VID), S::Probed);
     assert!(transition_warnings(&fx) > 0);
 }
 
@@ -734,7 +746,7 @@ fn duplicate_replace_path() {
     fx.up_to_hashed();
     fx.put("video.duplicate_detected");
     fx.put("duplicate.resolve"); // replace
-    assert_eq!(fx.status(VID), S::EncodeQueued);
+    assert_eq!(fx.status(VID), S::Duplicate);
     fx.put("encode.started");
     fx.put("encode.completed");
     fx.put("verify.completed");
@@ -760,7 +772,7 @@ fn duplicate_not_duplicate_path() {
     fx.send("duplicate.resolve", |d| {
         d["action"] = json!("not_duplicate")
     });
-    assert_eq!(fx.status(VID), S::EncodeQueued);
+    assert_eq!(fx.status(VID), S::Duplicate);
     for t in ["encode.started", "encode.completed", "verify.completed"] {
         fx.put(t);
     }

@@ -1,4 +1,5 @@
-//! Orphaned-encode watchdog (#269): which `ENCODING` videos get a `job.retry`, and when.
+//! Orphaned-encode watchdog (#269): which videos with `encode_status` `ENCODING` get a
+//! `job.retry`, and when.
 
 mod support;
 
@@ -8,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use support::*;
-use vp_catalog::db::videos::{self, NewVideo, VideoStatus};
+use vp_catalog::db::videos::{self, EncodeStatus, NewVideo, VideoStatus};
 use vp_catalog::live::Clock;
 use vp_catalog::watchdog::{TickReport, Watchdog};
 use vp_common::generated::{CatalogConfig, EncodeProgressV1, Envelope};
@@ -72,6 +73,25 @@ impl Fx {
         self.video(corr, status, at).await;
     }
 
+    /// A stored video (v0.7) with the given `encode_status`, last event at `at`.
+    async fn encode_video(&self, corr: &str, encode_status: EncodeStatus, at: SystemTime) {
+        self.video(corr, VideoStatus::Stored, at).await;
+        let (corr, at) = (corr.to_owned(), iso(at));
+        self.app
+            .writer
+            .call(move |conn| {
+                let id = videos::get_by_correlation(conn, &corr)?.unwrap().id;
+                videos::set_encode_status(conn, id, encode_status, None, &at, None)
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn old_encoding(&self, corr: &str) {
+        let at = *self.now.lock().unwrap() - Duration::from_secs(5_000);
+        self.encode_video(corr, EncodeStatus::Encoding, at).await;
+    }
+
     fn retries(&self) -> Vec<Envelope> {
         self.app
             .publisher
@@ -97,7 +117,7 @@ impl Fx {
 #[tokio::test]
 async fn orphaned_video_is_retried_once_per_window() {
     let f = fx(LIVENESS * 3);
-    f.old_video(VID, VideoStatus::Encoding).await;
+    f.old_encoding(VID).await;
 
     let r = f.dog.tick().await;
     assert_eq!(
@@ -137,7 +157,7 @@ fn assert_retry_valid(env: &Envelope) {
 #[tokio::test]
 async fn video_with_live_progress_is_left_alone() {
     let f = fx(LIVENESS * 3);
-    f.old_video(VID, VideoStatus::Encoding).await;
+    f.old_encoding(VID).await;
     f.record_progress().await;
     let r = f.dog.tick().await;
     assert_eq!((r.checked, r.retried, r.skipped_live), (1, 0, 1));
@@ -149,20 +169,26 @@ async fn video_with_live_progress_is_left_alone() {
 }
 
 #[tokio::test]
-async fn recent_event_other_states_and_disabled_are_ignored() {
+async fn recent_event_other_states_and_queued_are_ignored() {
     let f = fx(LIVENESS * 3);
     let now = *f.now.lock().unwrap();
-    f.video(VID, VideoStatus::Encoding, now - Duration::from_secs(60))
+    f.encode_video(VID, EncodeStatus::Encoding, now - Duration::from_secs(60))
         .await;
     for (n, status) in [
         (1u8, VideoStatus::EncodeQueued),
         (2, VideoStatus::Hashed),
         (3, VideoStatus::Verified),
         (4, VideoStatus::Rejected),
+        // The old flow's `ENCODING` is not watched any more: only `encode_status` counts.
+        (5, VideoStatus::Encoding),
     ] {
         let corr = format!("01JD7W3K5Q8Z9X2M4N6P8R0T{n}A");
         f.old_video(&corr, status).await;
     }
+    // Waiting encodes legitimately last long.
+    let queued = *f.now.lock().unwrap() - Duration::from_secs(5_000);
+    f.encode_video("01JD7W3K5Q8Z9X2M4N6P8R0T6A", EncodeStatus::Queued, queued)
+        .await;
     let r = f.dog.tick().await;
     assert_eq!(r, TickReport::default());
     assert!(f.retries().is_empty());
@@ -171,7 +197,7 @@ async fn recent_event_other_states_and_disabled_are_ignored() {
 #[tokio::test]
 async fn disabled_watchdog_sends_nothing() {
     let f = fx(LIVENESS * 3);
-    f.old_video(VID, VideoStatus::Encoding).await;
+    f.old_encoding(VID).await;
     let cfg: CatalogConfig = serde_json::from_value(
         serde_json::json!({ "stuck_jobs": { "watchdog": { "enabled": false } } }),
     )
@@ -184,7 +210,7 @@ async fn disabled_watchdog_sends_nothing() {
 #[tokio::test]
 async fn nothing_is_retried_while_uptime_is_below_the_window() {
     let f = fx(Duration::from_secs(10));
-    f.old_video(VID, VideoStatus::Encoding).await;
+    f.old_encoding(VID).await;
     assert_eq!(f.dog.tick().await, TickReport::default());
     assert!(f.retries().is_empty());
     // After the catalog has been up long enough the video is picked up.
@@ -195,7 +221,7 @@ async fn nothing_is_retried_while_uptime_is_below_the_window() {
 #[tokio::test]
 async fn unavailable_publisher_is_not_fatal_and_is_retried_next_round() {
     let f = fx(LIVENESS * 3);
-    f.old_video(VID, VideoStatus::Encoding).await;
+    f.old_encoding(VID).await;
     f.app.publisher.fail.store(true, Ordering::SeqCst);
     let r = f.dog.tick().await;
     assert_eq!((r.checked, r.retried), (1, 0));

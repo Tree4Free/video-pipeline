@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use vp_catalog::db::artists::{self, NewArtist};
 use vp_catalog::db::frames::{self, PDQ_HASH_LEN, VpdqFrame};
-use vp_catalog::db::videos::{self, MediaInfo, NewVideo, VideoStatus};
+use vp_catalog::db::videos::{self, EncodeStatus, MediaInfo, NewVideo, VideoStatus};
 use vp_catalog::db::{self, Readers, Writer};
 use vp_catalog::queries::{self, MAX_REPLY_BYTES, QueryError};
 
@@ -247,6 +247,52 @@ fn video_get_status_event_id() {
     let v = get(&r);
     assert_schema("catalog.video.get.response.v1", &v);
     assert!(v.get("status_event_id").is_none());
+}
+
+#[test]
+fn video_get_encode_status() {
+    let (_d, w, r) = setup();
+    let vid = ulid(1);
+    let ev = ulid(78);
+    let get = |r: &Readers| {
+        let body = json!({ "video_id": vid }).to_string();
+        let bytes = r
+            .read_blocking(|c| {
+                Ok(queries::dispatch("vp.catalog.video.get", body.as_bytes(), c).unwrap())
+            })
+            .unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    w.call_blocking(move |conn| {
+        videos::insert(conn, &new_video(1, VideoStatus::Stored))?;
+        Ok(())
+    })
+    .unwrap();
+    let v = get(&r);
+    assert_schema("catalog.video.get.response.v1", &v);
+    assert_eq!(v["encode_status"], json!("NONE"));
+    assert!(v.get("encode_status_event_id").is_none());
+
+    let ev2 = ev.clone();
+    w.call_blocking(move |conn| {
+        let id = videos::get_by_correlation(conn, &ulid(1))?.unwrap().id;
+        videos::set_encode_status(conn, id, EncodeStatus::Queued, None, TS, Some(&ev2))?;
+        Ok(())
+    })
+    .unwrap();
+    let v = get(&r);
+    assert_schema("catalog.video.get.response.v1", &v);
+    assert_eq!(v["encode_status"], json!("QUEUED"));
+    assert_eq!(v["encode_status_event_id"], json!(ev));
+
+    // A corrupt value is omitted instead of failing the query.
+    w.call_blocking(|conn| {
+        conn.execute("UPDATE videos SET encode_status_event_id = 'nope'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    let v = get(&r);
+    assert!(v.get("encode_status_event_id").is_none());
 }
 
 #[test]
