@@ -177,6 +177,7 @@ pub async fn handle_verify<Q: QueryClient, E: SortEmitter>(
     place_source(envelope, source, queries, emitter, storage, config, cache).await
 }
 
+/// Auto-Leeren nach so vielen Tagen; `None` (Default) = aus.
 fn auto_purge_days(cfg: &GeneratedConfig) -> Option<u64> {
     cfg.trash
         .as_ref()
