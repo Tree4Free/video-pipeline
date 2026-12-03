@@ -365,7 +365,6 @@ mod tests {
         assert!(caps.svtav1_is_essential());
         assert!(caps.supports_profile(&essential()).is_ok());
         assert!(caps.supports_profile(&x265()).is_ok());
-        assert!(caps.supports_profile(&Backend::Remux).is_ok());
 
         let qsv = ffmpeg_profile("hevc_qsv");
         assert_eq!(

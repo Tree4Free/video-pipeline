@@ -133,14 +133,11 @@ pub enum BackendError {
 /// Das Schema deklariert `tool` je Profil als einwertigen Enum; der generierte
 /// `oneOf`-Typ [`Profile`] unterscheidet die Varianten daher am Wert von `tool`
 /// (auch bei Profilen mit wenigen Feldern, z. B. `{"tool": "xav", "parallel_jobs": 1}`).
-///
-/// `Remux` ist kein Konfigurationsprofil, sondern eine interne Entscheidung der Planung.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Backend {
     SvtAv1Essential(SvtAv1EssentialProfile),
     Xav(XavProfile),
     Ffmpeg(FfmpegProfile),
-    Remux,
 }
 
 const SVT_KEYS: &[&str] = &[
@@ -207,13 +204,12 @@ impl Backend {
         }
     }
 
-    /// Wert des `tool`-Feldes (bzw. `remux`), z. B. für Fehlermeldungen.
+    /// Wert des `tool`-Feldes z. B. für Fehlermeldungen.
     pub fn tool_name(&self) -> &'static str {
         match self {
             Self::SvtAv1Essential(_) => "svtav1-essential",
             Self::Xav(_) => "xav",
             Self::Ffmpeg(_) => "ffmpeg",
-            Self::Remux => "remux",
         }
     }
 }
@@ -315,7 +311,6 @@ mod tests {
             Some("medium")
         );
         assert_eq!(by_name("av1-svt-mainline").tool_name(), "ffmpeg");
-        assert_eq!(Backend::Remux.tool_name(), "remux");
     }
 
     #[test]

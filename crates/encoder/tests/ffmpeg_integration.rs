@@ -13,11 +13,11 @@ use vp_common::config::effective_config;
 use vp_common::probe::{FfprobeRunner, ProbeInfo, Prober};
 use vp_encoder::capabilities::{self, TokioToolInvoker};
 use vp_encoder::config::{Backend, EncoderConfig, ToolPaths};
+use vp_encoder::plan;
 use vp_encoder::plan::{PlanIo, ProcessSpec, ProgressChannel, ProgressSource, Step, Tool};
 use vp_encoder::runner::{
     CancelToken, PlanProgress, ProcessRunner, RunError, TokioProcessRunner, execute_plan,
 };
-use vp_encoder::{PlanMode, plan};
 
 fn required() -> bool {
     std::env::var_os("VP_REQUIRE_FFMPEG").is_some()
@@ -174,7 +174,6 @@ async fn encode_and_verify(profile: &Backend, tools: ToolPaths, expect_codec: &s
         },
     )
     .unwrap();
-    assert_eq!(p.mode, PlanMode::Encode);
 
     let runner = TokioProcessRunner::new(tools);
     let seen: Mutex<Vec<PlanProgress>> = Mutex::new(Vec::new());
@@ -518,7 +517,7 @@ async fn cancel_kills_running_process() {
 
 #[tokio::test]
 async fn failure_reports_stderr_excerpt() {
-    if !have_ffmpeg(&[]) {
+    if !have_ffmpeg(&["libx265"]) {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -527,7 +526,7 @@ async fn failure_reports_stderr_excerpt() {
     ))
     .unwrap();
     let p = plan(
-        &Backend::Remux,
+        &profiles()["hevc-x265"],
         &probe,
         &EncoderConfig::default(),
         &PlanIo {
@@ -582,7 +581,6 @@ async fn detects_real_ffmpeg() {
     assert!(caps.ffmpeg_encoders.contains("aac"));
     assert!(caps.ffmpeg_encoders.contains("mov_text"));
     assert_eq!(caps.svtav1_version, None);
-    assert!(caps.supports_profile(&Backend::Remux).is_ok());
     assert!(
         caps.supports_profile(&profiles()["av1-svt-essential"])
             .is_err()
@@ -660,8 +658,9 @@ async fn cover_art_not_used_as_video() {
     assert_eq!(probe.video_codec, "mpeg4");
 
     let mut profiles = profiles();
-    for name in ["hevc-x265", "remux"] {
-        let profile = profiles.remove(name).unwrap_or(Backend::Remux);
+    {
+        let name = "hevc-x265";
+        let profile = profiles.remove(name).unwrap();
         let workdir = dir.path().join(name);
         std::fs::create_dir(&workdir).unwrap();
         let p = plan(
@@ -686,8 +685,7 @@ async fn cover_art_not_used_as_video() {
         let out = probe_output(&p.output);
         let videos: Vec<_> = out.iter().filter(|s| s.0 == "video").collect();
         assert_eq!(videos.len(), 1, "{name}: {out:?}");
-        let expect = if name == "remux" { "mpeg4" } else { "hevc" };
-        assert_eq!(videos[0].1, expect, "{name}");
+        assert_eq!(videos[0].1, "hevc", "{name}");
         assert_eq!(out.iter().filter(|s| s.0 == "audio").count(), 1, "{name}");
     }
 }

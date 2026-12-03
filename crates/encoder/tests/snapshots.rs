@@ -12,7 +12,7 @@ use vp_common::config::effective_config;
 use vp_common::generated::{AudioConfig, SubtitleConfig};
 use vp_common::probe::{ProbeInfo, parse_probe_json};
 use vp_encoder::config::{Backend, EncoderConfig, ImageSubtitlePolicy};
-use vp_encoder::plan::{EncodePlan, PlanIo, PlanMode, ProgressChannel, ProgressSource};
+use vp_encoder::plan::{EncodePlan, PlanIo, ProgressChannel, ProgressSource};
 use vp_encoder::{PlanError, plan};
 
 fn fixture(name: &str) -> String {
@@ -86,7 +86,6 @@ fn render(name: &str, plan: &EncodePlan) -> String {
     let mut s = String::new();
     writeln!(s, "profile: {name}").unwrap();
     writeln!(s, "backend: {}", plan.backend).unwrap();
-    writeln!(s, "mode: {:?}", plan.mode).unwrap();
     writeln!(s, "container: {:?}", plan.container).unwrap();
     writeln!(s, "video_codec: {}", plan.video_codec).unwrap();
     writeln!(s, "output: {}", plan.output.display()).unwrap();
@@ -189,7 +188,7 @@ fn already_efficient_hevc_is_encoded_not_remuxed() {
     .unwrap();
     // The encoder no longer decides what is "already efficient" (v0.7, `analyzer.encode_policy`):
     // an efficient HEVC source is encoded like any other.
-    assert_eq!(p.mode, PlanMode::Encode);
+    assert_eq!(p.backend, "svtav1-essential");
 }
 
 #[test]
@@ -224,18 +223,6 @@ fn image_subtitle_sidecar() {
     )
     .unwrap();
     assert_snapshot("image-subtitle-sidecar", &render("hevc-x265", &p));
-}
-
-#[test]
-fn remux_profile() {
-    let p = plan(
-        &Backend::Remux,
-        &probe("probe-h264-mkv.ffprobe.json"),
-        &base_config(),
-        &io(),
-    )
-    .unwrap();
-    assert_snapshot("remux", &render("remux", &p));
 }
 
 #[test]
