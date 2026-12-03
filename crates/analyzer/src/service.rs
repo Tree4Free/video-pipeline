@@ -8,8 +8,9 @@ use anyhow::Context as _;
 use tokio_util::sync::CancellationToken;
 use vp_common::generated::{
     AnalyzerConfig, CatalogConfig, DuplicateResolveV1, EncoderConfig, FileAvailableV1, JobRetryV1,
-    MatchCompletedV1, StuckJobsWatchdogConfig,
+    MatchCompletedV1, SortCompletedV1, SortUnorganizedV1, StuckJobsWatchdogConfig,
 };
+use vp_common::message::Message;
 use vp_common::nats::{
     ConsumerSpec, DEFAULT_QUERY_TIMEOUT, HandlerError, MemoryProcessedStore, NatsQueryClient,
     get_or_create_consumer, run_consumer_gated, subscribe_broadcast,
@@ -18,12 +19,22 @@ use vp_common::probe::{FfprobeRunner, Prober};
 use vp_common::runtime::{HealthHandle, Runtime};
 
 use crate::decide::{DecideConfig, DecideError, Decider};
+use crate::encode::Sorted;
 use crate::ingest::{IngestError, IngestInput, IngestOutcome, Ingestor, NatsEmit};
 use crate::quality::QualityConfig;
 use crate::rejects::RejectRules;
 use crate::watcher::{self, WatcherConfig};
 
 type LiveIngestor = Ingestor<NatsEmit, FfprobeRunner>;
+type LiveDecider = Decider<NatsEmit, NatsQueryClient, FfprobeRunner>;
+
+/// Everything the sort consumers need to build a [`DecideConfig`].
+struct SortedCtx {
+    decider: Arc<LiveDecider>,
+    analyzer: Arc<vp_common::config::ConfigWatch<AnalyzerConfig>>,
+    encoder: Arc<vp_common::config::ConfigWatch<EncoderConfig>>,
+    catalog: Arc<vp_common::config::ConfigWatch<CatalogConfig>>,
+}
 
 /// Wartezeiten vor erneuten Probe-Versuchen; danach bleibt es bei der letzten.
 pub const DEFER_BACKOFF: [Duration; 3] = [
@@ -66,6 +77,7 @@ fn decide_config(
         default_profile: encoder.default_profile.to_string(),
         profiles: encoder.profiles.keys().map(|k| (**k).clone()).collect(),
         quality,
+        encode_policy: analyzer.encode_policy.clone().unwrap_or_default(),
         max_auto_retries: catalog
             .stuck_jobs
             .as_ref()
@@ -271,6 +283,12 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         catalog_watch.clone(),
         decider.clone(),
     );
+    let (sorted_cfg, sorted_encoder, sorted_catalog, sorted_decider) = (
+        cfg_watch.clone(),
+        encoder_watch.clone(),
+        catalog_watch.clone(),
+        decider.clone(),
+    );
     let (retry_cfg, retry_encoder, retry_catalog, retry_decider) = (
         cfg_watch.clone(),
         encoder_watch.clone(),
@@ -347,6 +365,17 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         }
     });
 
+    // 5b. vp.sort.completed / vp.sort.unorganized: encode decision after the sort (parallelism 1,
+    // design doc 5.6, 6.8).
+    let ctx = SortedCtx {
+        decider: sorted_decider,
+        analyzer: sorted_cfg,
+        encoder: sorted_encoder,
+        catalog: sorted_catalog,
+    };
+    spawn_sorted_consumer::<SortCompletedV1>(&runtime, "vp.sort.completed", &ctx).await?;
+    spawn_sorted_consumer::<SortUnorganizedV1>(&runtime, "vp.sort.unorganized", &ctx).await?;
+
     // 6. vp.job.retry (stage encode): re-request encoding of rejected videos (#127). Broadcast
     // like the other services (Core subscription, at most once; no per-instance consumer).
     let retry_sub = subscribe_broadcast::<JobRetryV1>(&runtime.client, "vp.job.retry").await?;
@@ -382,6 +411,58 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     });
 
     runtime.run_until_shutdown().await?;
+    Ok(())
+}
+
+/// Durable consumer `analyzer-<subject>` for a sort result; one video at a time.
+async fn spawn_sorted_consumer<M>(
+    runtime: &Runtime,
+    subject: &str,
+    ctx: &SortedCtx,
+) -> anyhow::Result<()>
+where
+    M: Message,
+    for<'a> Sorted: From<&'a M>,
+{
+    let consumer =
+        get_or_create_consumer(&runtime.js, &ConsumerSpec::durable("analyzer", subject)).await?;
+    let gate = runtime.pause_gate();
+    let store = MemoryProcessedStore::default();
+    let sd = runtime.shutdown.clone();
+    let (decider, analyzer, encoder, catalog) = (
+        ctx.decider.clone(),
+        ctx.analyzer.clone(),
+        ctx.encoder.clone(),
+        ctx.catalog.clone(),
+    );
+    let subject = subject.to_owned();
+    tokio::spawn(async move {
+        let handler = |incoming: vp_common::nats::Incoming<M>, _d| {
+            let cfg = decide_config(
+                &analyzer.current().value,
+                &encoder.current().value,
+                &catalog.current().value,
+            );
+            let decider = decider.clone();
+            async move {
+                let sorted = Sorted::from(&incoming.payload);
+                let id = sorted.video_id.0.to_string();
+                match decider.on_sorted(&incoming.envelope, &sorted, &cfg).await {
+                    Ok(outcome) => {
+                        tracing::info!(video_id = %id, ?outcome, "encode decision handled");
+                        Ok(())
+                    }
+                    Err(DecideError::Retry(e)) => Err(HandlerError::Retry(format!("{id}: {e}"))),
+                    Err(DecideError::Permanent(e)) => {
+                        Err(HandlerError::Permanent(format!("{id}: {e}")))
+                    }
+                }
+            }
+        };
+        if let Err(e) = run_consumer_gated(consumer, &store, handler, sd, 1, gate).await {
+            tracing::error!(error = %e, %subject, "sort consumer ended");
+        }
+    });
     Ok(())
 }
 

@@ -348,6 +348,15 @@ impl ProbeInfo {
         total.checked_sub(audio).filter(|b| *b > 0)
     }
 
+    /// Bits per pixel and frame of the main video: [`Self::video_bit_rate`] divided by
+    /// `width × height × fps`. `None` if the bit rate or frame rate is unknown or the
+    /// frame has no pixels.
+    pub fn bits_per_pixel(&self) -> Option<f64> {
+        let pixels = f64::from(self.width) * f64::from(self.height) * self.fps?;
+        let bit_rate = self.video_bit_rate()? as f64;
+        (pixels > 0.0).then(|| bit_rate / pixels)
+    }
+
     /// Codecs aller Audiospuren in Dateireihenfolge (`src_audio_codecs`).
     pub fn audio_codecs(&self) -> Vec<&str> {
         self.audio_streams
@@ -843,6 +852,28 @@ mod tests {
         assert_eq!(p.video_bit_rate(), None);
         p.audio_streams.clear();
         assert!(p.best_audio_stream().is_none());
+    }
+
+    #[test]
+    fn bits_per_pixel_needs_bit_rate_and_frame_rate() {
+        let mut p = parse(H264_MP4).unwrap();
+        p.width = 1920;
+        p.height = 1080;
+        p.fps = Some(25.0);
+        p.bitrate = Some(10_368_000);
+        p.audio_streams.clear();
+        // 10_368_000 / (1920 * 1080 * 25) = 0.2
+        assert_close(p.bits_per_pixel(), 0.2);
+        p.fps = Some(0.0);
+        assert_eq!(p.bits_per_pixel(), None);
+        p.fps = None;
+        assert_eq!(p.bits_per_pixel(), None);
+        p.fps = Some(25.0);
+        p.bitrate = None;
+        assert_eq!(p.bits_per_pixel(), None);
+        p.bitrate = Some(10_368_000);
+        p.width = 0;
+        assert_eq!(p.bits_per_pixel(), None);
     }
 
     /// Fixture als JSON-Wert laden, verändern und parsen.
