@@ -541,3 +541,64 @@ async fn status_pipe_mirrors_published_events() {
         .expect("run_until_shutdown returns")
         .unwrap();
 }
+
+/// After `run_until_shutdown` returns, the `stopping` heartbeat line is already in the FIFO and
+/// the write end is closed (EOF), without any waiting for new data (#319).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn status_pipe_has_stopping_line_after_shutdown() {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let server = server!();
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("status");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut reader = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(&fifo)
+        .unwrap();
+    let mut a = args();
+    a.status_pipe = Some(fifo.clone());
+    let rt = Runtime::start_with(
+        info(),
+        a,
+        NatsConfig::new(server.url(), "test"),
+        Source::new("encoder", "pipe-stop").unwrap(),
+    )
+    .await
+    .unwrap();
+    rt.shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(10), rt.run_until_shutdown())
+        .await
+        .expect("run_until_shutdown returns")
+        .unwrap();
+
+    // The writer has ended: read until EOF, no polling for new data.
+    let mut buf = Vec::new();
+    loop {
+        let mut chunk = [0u8; 4096];
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) => panic!("pipe not at EOF after shutdown: {e}"),
+        }
+    }
+    let lines: Vec<Value> = buf
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty())
+        .map(|l| serde_json::from_slice(l).unwrap())
+        .collect();
+    assert!(
+        lines.iter().any(|l| l["subject"] == "vp.service.heartbeat"
+            && l["event"]["data"]["status"] == "stopping"),
+        "lines: {lines:?}"
+    );
+}
