@@ -30,6 +30,7 @@ from hash_service.runtime.heartbeat import (
     send_heartbeat,
 )
 from hash_service.runtime.logging import init_logging
+from hash_service.runtime.logs import start_forwarder
 from hash_service.runtime.parent import exit_with_parent_from_env, watch_parent
 from hash_service.runtime.paths import StorageRoot
 from hash_service.runtime.pause import run_pause_listeners
@@ -41,6 +42,7 @@ from hash_service.runtime.streams import ensure_streams
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONNECT_TIMEOUT_S = 30.0
+LOG_FLUSH_GRACE_S = 3.0
 HashServiceName = Literal["hash-worker", "matcher"]
 
 
@@ -58,6 +60,9 @@ class ServiceRuntime:
     started_at: datetime
     interval_s: float
     status_mirror: StatusMirror | None = None
+    # Not part of `tasks`: its failure must not degrade the service, and it runs past the last
+    # heartbeat so that the shutdown messages are still sent.
+    log_forwarder: tuple[asyncio.Event, asyncio.Task[None]] | None = None
     tasks: list[asyncio.Task[None]] = field(default_factory=list)
     _reported: set[asyncio.Task[None]] = field(default_factory=set, repr=False)
     _bg: set[asyncio.Task[None]] = field(default_factory=set, repr=False)
@@ -139,6 +144,7 @@ class ServiceRuntime:
                     )
                 )
                 logger.info("watching parent process (VP_EXIT_WITH_PARENT)")
+            rt.log_forwarder = start_forwarder(nc, source, service)
         except BaseException:
             await nc.close()
             raise
@@ -189,6 +195,16 @@ class ServiceRuntime:
         if exc is not None:
             logger.warning("last heartbeat failed", extra={"error": repr(exc)})
 
+    async def _stop_log_forwarder(self) -> None:
+        """Final flush of the log buffer (bounded), before the connection is closed."""
+        if self.log_forwarder is None:
+            return
+        stop, task = self.log_forwarder
+        stop.set()
+        # `wait_for` cancels the task on timeout.
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(task, LOG_FLUSH_GRACE_S)
+
     async def run_until_stopped(self) -> None:
         """Wartet auf `stop`, sendet den letzten Heartbeat (`stopping`) und schließt sauber.
 
@@ -204,6 +220,7 @@ class ServiceRuntime:
         await send_heartbeat(
             self.publisher, self.service, self.version, self.started_at, self.interval_s, self.state
         )
+        await self._stop_log_forwarder()
         try:
             with contextlib.suppress(Exception):
                 # `drain()` hängt mit offenen Pull-Subscriptions; Heartbeat ist bereits geflusht.
