@@ -6,32 +6,44 @@
 # die NATS-Konfiguration und das Init-Skript sind eingebettet. Nur diese Datei in TrueNAS einfügen:
 #   Apps -> Discover Apps -> Custom App -> Install via YAML.
 #
-# ZU ÄNDERN (Suchen & Ersetzen im Editor), nichts sonst:
-#   1. /mnt/tank/videos    -> Dataset für die Videos       (Ordner 1, gemountet nach /data)
-#   2. /mnt/tank/apps/vp   -> Dataset für Datenbank/Config (Ordner 2: NATS, Catalog, Matcher)
-#   3. 192.168.1.10        -> LAN-IP des NAS (2 Stellen: NATS-Port und Web-UI)
-#   4. CHANGE-ME-...       -> Passwörter (Block `x-secrets`; je Eintrag ein eigenes), erzeugen mit:
-#                             echo "pw-$(openssl rand -hex 16)"
-#                             Das Präfix `pw-` ist nötig: NATS liest ein Passwort, das mit Ziffern und `e` beginnt
-#                             (z. B. `84e41…`), als Zahl und startet nicht. Nur Buchstaben, Ziffern und `-` verwenden.
-#   5. VP_CATALOG_PASSWORD_HASH beim Catalog -> Hash Ihres Web-UI-Passworts, siehe dort
-#   6. "107"               -> GID der Gruppe `render` (`stat -c %g /dev/dri/renderD128`), siehe hash-worker
+# NUR DEN BLOCK `x-settings` UNTEN ANPASSEN, nichts sonst. Alle Werte stehen dort einmal;
+# weiter unten wird nur noch per Alias (`*name`) darauf verwiesen. Hinweise zu jedem Eintrag
+# stehen als Kommentar direkt daran.
 #
 # Beide Ordner gehören den Containern (UID/GID 568); der Dienst `storage-init` legt alle Unterordner an
 # und setzt die Rechte, Sie legen nur die zwei Datasets an. Alles andere (Ports, Limits, Rollen) ist
 # vorbelegt. TLS und Feinheiten: README.md im selben Ordner.
 name: video-pipeline
 
-x-secrets:
+x-settings:
+  # Ordner 1: Dataset für die Videos (gemountet nach /data)
+  videos-dataset: &videos /mnt/tank/videos
+  # Ordner 2: Dataset für Datenbank/Config (NATS, Catalog, Matcher)
+  apps-dataset: &apps /mnt/tank/apps/vp
+  # Unterordner von Ordner 2: immer <apps-dataset>/nats, /catalog, /matcher (ein Alias kann keinen Pfad zusammensetzen)
+  apps-nats: &apps-nats /mnt/tank/apps/vp/nats
+  apps-catalog: &apps-catalog /mnt/tank/apps/vp/catalog
+  apps-matcher: &apps-matcher /mnt/tank/apps/vp/matcher
+  # LAN-IP des NAS (NATS-Port für den Mac-Encoder und Web-UI)
+  lan-ip: &lan-ip 192.168.1.10
+  # GID der Gruppe `render`: `stat -c %g /dev/dri/renderD128`
+  render-gid: &render-gid "107"
+  # Hash Ihres Web-UI-Passworts (einmalig erzeugen, `$` muss in Compose verdoppelt werden):
+  #   echo 'IhrPasswort' | docker run --rm -i ghcr.io/tree4free/video-pipeline/catalog:latest hash-password | sed 's/\$/$$/g'
+  web-password-hash: &web-password-hash CHANGE-ME-ARGON2-HASH
   # Ein Passwort je Dienst. Gilt für den NATS-Server und den jeweiligen Client (Klartext, nur im LAN).
-  sys: &pw-sys CHANGE-ME-sys
-  admin: &pw-admin CHANGE-ME-admin
-  analyzer: &pw-analyzer CHANGE-ME-analyzer
-  hash-worker: &pw-hash-worker CHANGE-ME-hash-worker
-  matcher: &pw-matcher CHANGE-ME-matcher
-  encoder: &pw-encoder CHANGE-ME-encoder
-  sorter: &pw-sorter CHANGE-ME-sorter
-  catalog: &pw-catalog CHANGE-ME-catalog
+  # Erzeugen mit: echo "pw-$(openssl rand -hex 16)"
+  # Das Präfix `pw-` ist nötig: NATS liest ein Passwort, das mit Ziffern und `e` beginnt
+  # (z. B. `84e41…`), als Zahl und startet nicht. Nur Buchstaben, Ziffern und `-` verwenden.
+  passwords:
+    sys: &pw-sys CHANGE-ME-sys
+    admin: &pw-admin CHANGE-ME-admin
+    analyzer: &pw-analyzer CHANGE-ME-analyzer
+    hash-worker: &pw-hash-worker CHANGE-ME-hash-worker
+    matcher: &pw-matcher CHANGE-ME-matcher
+    encoder: &pw-encoder CHANGE-ME-encoder
+    sorter: &pw-sorter CHANGE-ME-sorter
+    catalog: &pw-catalog CHANGE-ME-catalog
 
 x-vp-common: &vp-common
   user: "568:568"
@@ -75,8 +87,8 @@ services:
       - source: init-storage
         target: /init-storage.sh
     volumes:
-      - /mnt/tank/videos:/data
-      - /mnt/tank/apps/vp:/state
+      - {type: bind, source: *videos, target: /data, bind: {create_host_path: true}}
+      - {type: bind, source: *apps, target: /state, bind: {create_host_path: true}}
     deploy:
       resources:
         limits:
@@ -98,13 +110,13 @@ services:
       VP_NATS_CATALOG_PASSWORD: *pw-catalog
     ports:
       # Der Mac-Encoder verbindet sich hierher (nats://<LAN-IP>:4222); nie auf 0.0.0.0 binden.
-      - "192.168.1.10:4222:4222"
-      - "127.0.0.1:8222:8222"
+      - {target: 4222, published: "4222", host_ip: *lan-ip, protocol: tcp}
+      - {target: 8222, published: "8222", host_ip: 127.0.0.1, protocol: tcp}
     configs:
       - source: nats-conf
         target: /etc/nats/nats.conf
     volumes:
-      - /mnt/tank/apps/vp/nats:/var/lib/nats
+      - {type: bind, source: *apps-nats, target: /var/lib/nats, bind: {create_host_path: true}}
     depends_on:
       storage-init:
         condition: service_completed_successfully
@@ -134,14 +146,13 @@ services:
       VP_CATALOG_BACKUP_KEEP: "7"
       VP_CATALOG_BACKUP_INTERVAL_H: "24"
       VP_CATALOG_USER: admin
-      # Hash Ihres Web-UI-Passworts (einmalig erzeugen, `$` muss in Compose verdoppelt werden):
-      #   echo 'IhrPasswort' | docker run --rm -i ghcr.io/tree4free/video-pipeline/catalog:latest hash-password | sed 's/\$/$$/g'
-      VP_CATALOG_PASSWORD_HASH: CHANGE-ME-ARGON2-HASH
+      # Hash des Web-UI-Passworts: siehe `x-settings`
+      VP_CATALOG_PASSWORD_HASH: *web-password-hash
     ports:
-      - "192.168.1.10:8080:8080"
+      - {target: 8080, published: "8080", host_ip: *lan-ip, protocol: tcp}
     volumes:
-      - /mnt/tank/videos:/data
-      - /mnt/tank/apps/vp/catalog:/var/lib/vp
+      - {type: bind, source: *videos, target: /data, bind: {create_host_path: true}}
+      - {type: bind, source: *apps-catalog, target: /var/lib/vp, bind: {create_host_path: true}}
     deploy:
       resources:
         limits:
@@ -156,7 +167,7 @@ services:
       VP_NATS_USER: analyzer
       VP_NATS_PASSWORD: *pw-analyzer
     volumes:
-      - /mnt/tank/videos:/data
+      - {type: bind, source: *videos, target: /data, bind: {create_host_path: true}}
     deploy:
       resources:
         limits:
@@ -171,13 +182,13 @@ services:
       <<: *vp-env
       VP_NATS_USER: hash-worker
       VP_NATS_PASSWORD: *pw-hash-worker
-    # Quick Sync (Intel-iGPU). Ohne /dev/dri: die drei Zeilen devices/group_add löschen (Software-Dekodierung).
+    # Quick Sync (Intel-iGPU). Ohne /dev/dri: die vier Zeilen devices/group_add löschen (Software-Dekodierung).
     devices:
       - /dev/dri/renderD128:/dev/dri/renderD128
     group_add:
-      - "107"
+      - *render-gid
     volumes:
-      - /mnt/tank/videos:/data:ro
+      - {type: bind, source: *videos, target: /data, read_only: true, bind: {create_host_path: true}}
     deploy:
       resources:
         limits:
@@ -199,7 +210,7 @@ services:
       # Indextyp: multihash:16x16 (Standard) oder hash:20; Wechsel = Neuaufbau (docs/operations.md 6.5)
       # VP_MATCHER_INDEX: multihash:16x16
     volumes:
-      - /mnt/tank/apps/vp/matcher:/state
+      - {type: bind, source: *apps-matcher, target: /state, bind: {create_host_path: true}}
     deploy:
       replicas: 1 # genau ein Matcher (flock auf /state/matcher.lock als zweite Absicherung)
       resources:
@@ -215,7 +226,7 @@ services:
       VP_NATS_USER: sorter
       VP_NATS_PASSWORD: *pw-sorter
     volumes:
-      - /mnt/tank/videos:/data
+      - {type: bind, source: *videos, target: /data, bind: {create_host_path: true}}
     deploy:
       resources:
         limits:
@@ -234,9 +245,9 @@ services:
     devices:
       - /dev/dri/renderD128:/dev/dri/renderD128
     group_add:
-      - "107"
+      - *render-gid
     volumes:
-      - /mnt/tank/videos:/data
+      - {type: bind, source: *videos, target: /data, bind: {create_host_path: true}}
     deploy:
       resources:
         limits:

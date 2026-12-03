@@ -5,12 +5,22 @@
 [`custom-app.yml`](custom-app.yml) enthält alle Dienste samt Einstellungen und der NATS-Konfiguration. Sie brauchen weder `vp.env` noch weitere Dateien aus dem Repository.
 
 1. Zwei Datasets anlegen (**keine Unter-Datasets** darunter): `<pool>/videos` (die Videos, `recordsize` 1M) und `<pool>/apps/vp` (Datenbank, NATS-Daten, Index; `recordsize` 16K).
-2. Die Datei `custom-app.yml` öffnen und per Suchen & Ersetzen anpassen (die Liste steht am Anfang der Datei):
-   `/mnt/tank/videos`, `/mnt/tank/apps/vp`, die LAN-IP `192.168.1.10`, die `CHANGE-ME-…`-Passwörter, den Hash des Web-UI-Passworts und die GID der Gruppe `render`.
-3. *Apps → Discover Apps → Custom App → Install via YAML*, Inhalt einfügen, installieren. Der Dienst `storage-init` legt alle Unterordner an und setzt die Rechte (UID/GID 568).
-4. Prüfen: UI unter `http://<LAN-IP>:8080`, NATS für den Mac unter `nats://<LAN-IP>:4222` (Benutzer `encoder`, Passwort aus `x-secrets`).
+2. Die Datei `custom-app.yml` öffnen und **nur den Block `x-settings` am Dateianfang** anpassen; weiter unten wird per Alias darauf verwiesen, dort ist nichts zu ändern:
 
-Die Datei ist **generiert** (`python3 deploy/truenas/gen_custom_app.py` aus `custom-app.template.yml`, `deploy/nats/nats.conf` und `init-storage.sh`); ein Test prüft, dass sie aktuell ist. Ohne TLS: Passwörter gehen im LAN im Klartext über die Leitung, NATS ist nur an die LAN-IP gebunden (Zugriff von außen nur über VPN, Design-Doc 11.1). Für TLS und die übrigen Details der klassischen Variante weiter unten lesen.
+   | Eintrag | Bedeutung |
+   |---|---|
+   | `videos-dataset` | Dataset für die Videos (gemountet nach `/data`) |
+   | `apps-dataset` | Dataset für Datenbank/Config |
+   | `apps-nats`, `apps-catalog`, `apps-matcher` | Unterordner des App-Datasets, **immer** `<apps-dataset>/nats` usw. (ein Alias kann keinen Pfad zusammensetzen; ein Test prüft die Übereinstimmung) |
+   | `lan-ip` | LAN-IP des NAS (NATS-Port und Web-UI) |
+   | `render-gid` | GID der Gruppe `render` (`stat -c %g /dev/dri/renderD128`) |
+   | `web-password-hash` | Hash des Web-UI-Passworts (Befehl steht als Kommentar am Eintrag, `$` doppelt) |
+   | `passwords` | acht NATS-Passwörter, je Dienst eines (`pw-`-Präfix, siehe Kommentar) |
+
+3. *Apps → Discover Apps → Custom App → Install via YAML*, Inhalt einfügen, installieren. Der Dienst `storage-init` legt alle Unterordner an und setzt die Rechte (UID/GID 568).
+4. Prüfen: UI unter `http://<LAN-IP>:8080`, NATS für den Mac unter `nats://<LAN-IP>:4222` (Benutzer `encoder`, Passwort `passwords.encoder` aus `x-settings`).
+
+Die Datei ist **generiert** (`python3 deploy/truenas/gen_custom_app.py` aus `custom-app.template.yml`, `deploy/nats/nats.conf` und `init-storage.sh`); ein Test prüft, dass sie aktuell ist. **Update:** Aus einer neuen `custom-app.yml` nur den eigenen `x-settings`-Block in die neue Datei übernehmen. Der TrueNAS-Editor kann Aliase beim Speichern auflösen; die Werte bleiben dann trotzdem korrekt. Ohne TLS: Passwörter gehen im LAN im Klartext über die Leitung, NATS ist nur an die LAN-IP gebunden (Zugriff von außen nur über VPN, Design-Doc 11.1). Für TLS und die übrigen Details der klassischen Variante weiter unten lesen.
 
 ---
 

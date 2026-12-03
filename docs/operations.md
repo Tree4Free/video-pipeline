@@ -30,7 +30,7 @@ atomares `rename` ist (Design-Doc 3.2). Die Pipeline löscht nie Dateien; „Lö
 
 ## 2. Installation NAS (TrueNAS Scale)
 
-Kurzweg: [`deploy/truenas/custom-app.yml`](../deploy/truenas/custom-app.yml) als Custom App einfügen (Schnellstart in [`deploy/truenas/README.md`](../deploy/truenas/README.md)). Ausführliche Befehle der klassischen Variante: [`deploy/truenas/README.md`](../deploy/truenas/README.md). Reihenfolge:
+Kurzweg: [`deploy/truenas/custom-app.yml`](../deploy/truenas/custom-app.yml) als Custom App einfügen (Schnellstart in [`deploy/truenas/README.md`](../deploy/truenas/README.md); dort nur den Block `x-settings` am Dateianfang anpassen). Ausführliche Befehle der klassischen Variante: [`deploy/truenas/README.md`](../deploy/truenas/README.md). Reihenfolge:
 
 1. **[Nutzerschritt] Voraussetzungen:** TrueNAS Scale 24.10 oder neuer, iGPU aktiv (`ls /dev/dri` zeigt
    `renderD128`), Shell-Zugriff. Datasets `<pool>/videos` (ein Dataset, `recordsize` 1M) und `<pool>/apps/vp`
