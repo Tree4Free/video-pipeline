@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "vp.verify.failed",
-  "description": "Verifikation gescheitert (Design-Doc 6.6). Nach dem letzten Versuch folgt vp.video.rejected mit VERIFY_FAILED.",
+  "description": "Verifikation gescheitert (Design-Doc 6.6). Bis v0.6 folgte nach dem letzten Versuch vp.video.rejected mit VERIFY_FAILED; ab v0.7 gibt es keinen Reject mehr, will_retry: false setzt encode_status auf FAILED.",
   "type": "object",
   "additionalProperties": false,
   "required": [

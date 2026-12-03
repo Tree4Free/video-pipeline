@@ -141,6 +141,40 @@
       },
       "default": {}
     },
+    "encode_policy": {
+      "title": "EncodePolicyConfig",
+      "description": "Automatische Auswahl, welche Videos nach der Ablage kodiert werden (Design-Doc 6.8). Alle Regeln müssen erfüllt sein; die Zahlen sind Startwerte.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "description": "`off` = nur manuell (`vp.encode.select`); `rules` = Regeln plus manuell.",
+          "type": "string",
+          "enum": ["off", "rules"],
+          "default": "rules"
+        },
+        "min_size_mb": {
+          "description": "Kleinere Dateien werden nicht automatisch kodiert.",
+          "type": "integer",
+          "minimum": 0,
+          "default": 1024
+        },
+        "min_bits_per_pixel": {
+          "description": "Videobitrate / (Breite × Höhe × fps); darunter gilt die Datei als schon effizient und wird nicht automatisch kodiert.",
+          "type": "number",
+          "minimum": 0,
+          "default": 0.05
+        },
+        "skip_codecs": {
+          "description": "ffprobe-`codec_name`s, die nie automatisch kodiert werden (z. B. auch `hevc`).",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+          "uniqueItems": true,
+          "default": ["av1"]
+        }
+      },
+      "default": {}
+    },
     "profile_rules": {
       "description": "Regeln für die Wahl des Encoder-Profils (Design-Doc 4.4, z. B. „über 2160p → Profil X“). Die erste passende Regel gewinnt; passt keine, gilt `default_profile` aus der Encoder-Konfiguration.",
       "type": "array",

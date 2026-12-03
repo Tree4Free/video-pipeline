@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.encode.skipped",
+  "description": "Das Encoding-Ergebnis war nicht klein genug und wurde verworfen; die Bibliotheksdatei bleibt (Design-Doc 6.6 Schritt 4); encode_status wird SKIPPED.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "profile",
+    "reason",
+    "source_size_bytes",
+    "result_size_bytes",
+    "min_saving_percent"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "profile": {
+      "$ref": "../defs/encode-profile.schema.json"
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "NOT_SMALLER"
+      ]
+    },
+    "source_size_bytes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Größe der Bibliotheksdatei."
+    },
+    "result_size_bytes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Größe des kodierten Ergebnisses."
+    },
+    "min_saving_percent": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Verwendete Schwelle (encoder.min_saving_percent)."
+    },
+    "source_path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Bibliotheksdatei, aus der kodiert wurde."
+    },
+    "detail": {
+      "type": "string"
+    }
+  }
+}

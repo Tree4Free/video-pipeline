@@ -246,7 +246,7 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.trash.purge` / `vp.trash.restore` | Command | UI | Sorter |
 | `vp.reject.trash` | Command | UI → Catalog | Sorter |
 | `vp.duplicate.resolve` | Command | UI → Catalog | Catalog, Analyzer, Sorter, Matcher (Ausnahmeliste) |
-| `vp.job.retry` / `vp.job.cancel` | Command | UI | betroffener Service |
+| `vp.job.retry` / `vp.job.cancel` | Command | UI; `vp.job.cancel` zusätzlich Analyzer (bei `exclude`, 6.8) | betroffener Service |
 | `vp.service.pause` / `vp.service.resume` | Command | UI | betroffener Service |
 | `vp.config.changed` | Event | Catalog | alle |
 | `vp.service.heartbeat` | Event (nicht persistent) | alle | Catalog, UI |
@@ -501,8 +501,8 @@ encoder:
   container: mp4                  # Standard; mkv optional
   parallel_jobs: 3                # M6: Startwert, per Benchmark festlegen
   workdir: /var/lib/vp/encoder    # lokale SSD
-  skip_if_already_efficient: true # AV1/HEVC mit niedriger Bitrate → nur Remux
   keep_original_if_larger: true
+  min_saving_percent: 10          # kodierte Fassung nur einsetzen, wenn mindestens so viel kleiner (6.8)
 
 profiles:
   av1-svt-essential:              # Standard, Mac (Software)
@@ -679,6 +679,7 @@ sorter:
   ignore_leading_articles: false      # true = ["The", "Die", "Der", "Das"] oder eigene Liste
   separators: [" - ", " – ", " — "]
   unorganized_dir: _Unsortiert
+  remux_to_mp4: true                  # false = immer Originalcontainer (7.5)
   unorganized_fallback: true          # false = ohne erkannten Künstler mit SORT_NO_RULE abweisen (vp.video.rejected) statt nach unorganized_dir
   inbox_parent_folder_as_artist_hint: false
   match: { case_insensitive: true, ignore_accents: true, word_boundary: true }
@@ -705,7 +706,7 @@ Videos, die nie kodiert werden, sollen trotzdem möglichst als MP4 in der Biblio
 - **Originalcontainer behalten**, sobald etwas verloren ginge oder umgewandelt werden müsste: andere Codecs (z. B. VC-1/WMV, MPEG-2, DTS, TrueHD, PCM), ASS/SSA- oder Bild-Untertitel (PGS, VobSub), Cover, Anhänge, zusätzliche Videostreams. Das Video wird dann mit Originalendung abgelegt und bekommt eine Warnung (`REMUX_SKIPPED` mit Grund). Ein späteres Re-Encoding (6.8) erzeugt ohnehin MP4.
 - **Ablauf:** `ffmpeg -i <work> -map 0 -c copy [-c:s mov_text] [-tag:v hvc1] -movflags +faststart staging/<id>/out.mp4.part`, danach Strukturprüfung per `ffprobe` (gleiche Streams und Codecs, Dauer weicht ≤ 1 s ab) und ein Paket-Durchlauf ohne Dekodieren (`ffmpeg -v error -i out.mp4 -map 0 -c copy -f null -`). Erst dann `rename` nach `.mp4` und in die Bibliothek; das Original kommt in den Papierkorb (7.4). Schlägt Remux oder Prüfung fehl, wird das Original unverändert abgelegt (Warnung `REMUX_FAILED`), **kein** Reject.
 - Der Remux ist reine Ein-/Ausgabe und läuft auf dem NAS; `ffmpeg`/`ffprobe` werden als Prozess hinter einem Trait aufgerufen. `vp.sort.completed` meldet zusätzlich `remuxed` und den SHA-256 der abgelegten Datei (→ `videos.sha256_stored`).
-- Konfiguration (geplant, kommt mit dem Schema-Issue in den Block in 7.3): `sorter.remux_to_mp4: true` (bei `false` immer Originalcontainer).
+- Konfiguration: `sorter.remux_to_mp4: true` (Block in 7.3; bei `false` immer Originalcontainer).
 
 ### 7.6 Kodierte Fassung einsetzen (ab v0.7)
 

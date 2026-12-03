@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.encode.scheduled",
+  "description": "Analyzer hat ein Video zum Kodieren eingeplant (Design-Doc 6.8); setzt encode_status auf QUEUED. Gleichzeitig geht vp.encode.requested.<profil> an den Encoder.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "profile",
+    "reason",
+    "path"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "profile": {
+      "$ref": "../defs/encode-profile.schema.json"
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "rule",
+        "manual",
+        "retry"
+      ],
+      "description": "rule = Encode-Regeln erfüllt; manual = vp.encode.select (queue); retry = vp.job.retry."
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Bibliothekspfad, aus dem kodiert wird."
+    },
+    "requested_by": {
+      "$ref": "../defs/user-name.schema.json",
+      "description": "Bei manual aus vp.encode.select, bei retry aus vp.job.retry (z. B. 'watchdog')."
+    }
+  }
+}

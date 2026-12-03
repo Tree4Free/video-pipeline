@@ -12,7 +12,7 @@
     "code": {
       "type": "string",
       "pattern": "^[A-Z][A-Z0-9_]*$",
-      "description": "Maschinenlesbarer Code, z. B. SUBTITLE_DROPPED, SUBTITLE_SIDECAR, AUDIO_TRANSCODED, KEPT_ORIGINAL_LARGER, REMUX_ONLY."
+      "description": "Maschinenlesbarer Code, z. B. SUBTITLE_DROPPED, SUBTITLE_SIDECAR, AUDIO_TRANSCODED, KEPT_ORIGINAL_LARGER, REMUX_ONLY. Ab v0.7 außerdem REMUX_SKIPPED und REMUX_FAILED (Sorter, Design-Doc 7.5)."
     },
     "message": {
       "type": "string",

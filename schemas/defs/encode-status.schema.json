@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Encode-Status",
+  "description": "Stand der optionalen Neukodierung eines Videos (videos.encode_status, Design-Doc 6.8, 10): NONE = nicht ausgewählt, QUEUED = Auftrag wartet, ENCODING = läuft, DONE = kodierte Fassung eingesetzt, SKIPPED = Ergebnis nicht klein genug, FAILED = endgültig fehlgeschlagen, EXCLUDED = vom Nutzer ausgeschlossen.",
+  "type": "string",
+  "enum": [
+    "NONE",
+    "QUEUED",
+    "ENCODING",
+    "DONE",
+    "SKIPPED",
+    "FAILED",
+    "EXCLUDED"
+  ]
+}

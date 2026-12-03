@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "vp.encode.failed",
-  "description": "Ein Encoding-Versuch ist gescheitert. Nach dem letzten Versuch folgt vp.video.rejected mit ENCODE_FAILED.",
+  "description": "Ein Encoding-Versuch ist gescheitert. Bis v0.6 folgte nach dem letzten Versuch vp.video.rejected mit ENCODE_FAILED; ab v0.7 gibt es keinen Reject mehr, will_retry: false setzt encode_status auf FAILED. Erzeuger ab v0.7 auch der Analyzer (will_retry: false), wenn er eine Encode-Wiederholung dauerhaft ablehnt oder max_auto_retries erschöpft ist.",
   "type": "object",
   "additionalProperties": false,
   "required": [

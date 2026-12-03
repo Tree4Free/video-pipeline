@@ -198,6 +198,15 @@ INVALID = [
     ("catalog", {"stuck_jobs": {"watchdog": {"interval_s": 5}}}),
     ("catalog", {"stuck_jobs": {"watchdog": {"enabled": "yes"}}}),
     ("catalog", {"stuck_jobs": {"watchdog": {"unknown": 1}}}),
+    ("analyzer", {"encode_policy": {"mode": "auto"}}),
+    ("analyzer", {"encode_policy": {"mode": False}}),
+    ("analyzer", {"encode_policy": {"min_bits_per_pixel": -1}}),
+    ("analyzer", {"encode_policy": {"min_size_mb": -1}}),
+    ("analyzer", {"encode_policy": {"skip_codecs": ["AV1"]}}),
+    ("analyzer", {"encode_policy": {"unknown": 1}}),
+    ("encoder", {"min_saving_percent": 100}),
+    ("encoder", {"min_saving_percent": -1}),
+    ("sorter", {"remux_to_mp4": "ja"}),
 ]
 
 
@@ -213,3 +222,22 @@ def test_xav_target_quality_object_is_accepted():
         }
     }
     assert list(validator("encoder").iter_errors(config)) == []
+
+
+def test_encode_policy_from_design_doc_6_8_validates_1_to_1():
+    doc = design_doc_yaml("6.8")
+    assert list(validator("analyzer").iter_errors(doc["analyzer"])) == []
+    assert list(validator("encoder").iter_errors(doc["encoder"])) == []
+    assert load_example("analyzer")["encode_policy"] == doc["analyzer"]["encode_policy"]
+    assert load_example("encoder")["min_saving_percent"] == doc["encoder"]["min_saving_percent"]
+
+
+def test_deprecated_encoder_keys_still_accepted():
+    config = {
+        "skip_if_already_efficient": True,
+        "already_efficient": {"video_codecs": ["av1", "hevc"], "max_bits_per_pixel_frame": 0.05},
+    }
+    assert list(validator("encoder").iter_errors(config)) == []
+    props = load_schema("encoder")["properties"]
+    assert props["skip_if_already_efficient"]["deprecated"] is True
+    assert props["already_efficient"]["deprecated"] is True

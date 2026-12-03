@@ -238,6 +238,15 @@ fn simplify(rel: &Path, obj: &mut Map<String, Value>) {
     if rel.ends_with("commands/trash.purge.v1.schema.json") {
         obj.remove("oneOf");
     }
+    // `library.reencoded.v1` / `encode.select.v1`: `allOf`/`if` fordert nur Felder je nach
+    // `outcome` bzw. `action`; typify soll flache Structs mit `Option`-Feldern erzeugen.
+    if rel.ends_with("events/library.reencoded.v1.schema.json")
+        || rel.ends_with("commands/encode.select.v1.schema.json")
+    {
+        obj.remove("allOf");
+        obj.remove("if");
+        obj.remove("then");
+    }
 }
 
 #[cfg(test)]
@@ -287,6 +296,17 @@ mod tests {
         assert!(defs.contains_key("EncoderConfigProfile"));
         assert!(defs.contains_key("QualityComparisonCriterion"));
         assert!(!defs.contains_key("Profile"));
+    }
+
+    #[test]
+    fn simplify_flattens_conditional_payloads() {
+        let b = bundle(&schemas_dir()).unwrap();
+        for name in ["LibraryReencodedV1", "EncodeSelectV1"] {
+            let def = b["$defs"][name].as_object().unwrap();
+            for key in ["allOf", "if", "then"] {
+                assert!(!def.contains_key(key), "{name} hat noch `{key}`");
+            }
+        }
     }
 
     #[test]

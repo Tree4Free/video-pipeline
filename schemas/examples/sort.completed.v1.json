@@ -13,6 +13,37 @@
     "title": "Sommerlied",
     "rule": "separator",
     "path": "library/jkl/Lena Muster/Sommerlied.mp4",
-    "replaced_video_id": "01J9QH2B4C6D8E0F1G3H5J7K9M"
+    "replaced_video_id": "01J9QH2B4C6D8E0F1G3H5J7K9M",
+    "remuxed": true,
+    "sha256": "3b7e1c0f9a8d4e6b2c5a7f10d93e84b6a1c2d3e4f5a60718293a4b5c6d7e8f90",
+    "result": {
+      "container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "video_codec": "h264",
+      "width": 1920,
+      "height": 1080,
+      "fps": 25.0,
+      "bit_depth": 8,
+      "hdr": "sdr",
+      "duration_s": 912.48,
+      "size_bytes": 1843200000,
+      "bitrate": 16160000,
+      "audio_streams": [
+        {
+          "codec": "ac3",
+          "channels": 6,
+          "bitrate": 448000,
+          "sample_rate": 48000,
+          "language": "deu"
+        }
+      ],
+      "subtitle_streams": [
+        {
+          "codec": "mov_text",
+          "kind": "text",
+          "language": "deu"
+        }
+      ]
+    },
+    "warnings": []
   }
 }

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.sort.requested",
+  "description": "Analyzer beauftragt den Sorter, ein Video aus work/<video_id>/ in die Bibliothek abzulegen (ab v0.7, Design-Doc 7.2 Schritt 7). Ersetzt den Weg über vp.verify.completed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "path",
+    "original_name",
+    "source_probe"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Original, z. B. 'work/<video_id>/original.mkv'."
+    },
+    "original_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Ursprünglicher Dateiname inkl. Endung, ohne Ordner."
+    },
+    "inbox_relpath": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Relativer Pfad innerhalb der Inbox inkl. Unterordnern (Design-Doc 5.1), z. B. 'Konzerte/2024/Lena Muster - Sommerlied.mp4'."
+    },
+    "replaces_video_id": {
+      "$ref": "../defs/video-id.schema.json",
+      "description": "Nur bei 'Neue Datei übernehmen' (Design-Doc 5.8): Bestandsvideo, das nach erfolgreicher Ablage ersetzt wird."
+    },
+    "source_probe": {
+      "$ref": "../defs/probe-info.schema.json",
+      "description": "Probe des Originals; der Sorter entscheidet daran, ob ein verlustfreier Remux möglich ist (Design-Doc 7.5)."
+    },
+    "sha256": {
+      "$ref": "../defs/sha256.schema.json",
+      "description": "SHA-256 des Originals aus dem Ingest; spart dem Sorter das erneute Lesen, wenn nicht umgepackt wird. Fehlt er, berechnet der Sorter ihn selbst."
+    }
+  }
+}

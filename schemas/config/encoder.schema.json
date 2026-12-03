@@ -30,13 +30,15 @@
       "default": "/var/lib/vp/encoder"
     },
     "skip_if_already_efficient": {
-      "description": "AV1/HEVC mit niedriger Bitrate nicht neu kodieren, nur umpacken (Schwelle: `already_efficient`).",
+      "deprecated": true,
+      "description": "Veraltet: ab v0.7 ohne Wirkung, ersetzt durch `analyzer.encode_policy` (Design-Doc 6.8); wird nach #330 entfernt. Bleibt im Schema, damit ein gespeicherter alter Wert gültig bleibt. Vorher: AV1/HEVC mit niedriger Bitrate nicht neu kodieren, nur umpacken (Schwelle: `already_efficient`).",
       "type": "boolean",
       "default": true
     },
     "already_efficient": {
       "title": "AlreadyEfficientConfig",
-      "description": "Wann eine Quelle als bereits effizient gilt.",
+      "deprecated": true,
+      "description": "Veraltet: ab v0.7 ohne Wirkung, ersetzt durch `analyzer.encode_policy` (Design-Doc 6.8); wird nach #330 entfernt. Bleibt im Schema, damit ein gespeicherter alter Wert gültig bleibt. Vorher: Wann eine Quelle als bereits effizient gilt.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -60,6 +62,13 @@
       "description": "Ist das Ergebnis größer als das Original, wird das Original nur umgepackt (Design-Doc 6.6).",
       "type": "boolean",
       "default": true
+    },
+    "min_saving_percent": {
+      "description": "Die kodierte Fassung wird nur eingesetzt, wenn sie mindestens so viel Prozent kleiner ist als die Bibliotheksdatei, sonst `vp.encode.skipped` (Design-Doc 6.6, 6.8).",
+      "type": "number",
+      "minimum": 0,
+      "exclusiveMaximum": 100,
+      "default": 10
     },
     "audio": {
       "title": "AudioConfig",

@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.library.reencoded",
+  "description": "Der Sorter hat die kodierte Fassung eingesetzt oder das Ergebnis verworfen (Design-Doc 7.6). Selbsttragend für den Catalog: Pfad, Größe und Ergebnis-Metadaten stehen im Event.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "outcome",
+    "profile",
+    "previous_path"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "applied",
+        "discarded"
+      ],
+      "description": "applied = kodierte Fassung eingesetzt; discarded = Ergebnis verworfen, Bibliotheksdatei unverändert."
+    },
+    "profile": {
+      "$ref": "../defs/encode-profile.schema.json"
+    },
+    "previous_path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Bibliotheksdatei vor dem Einsetzen bzw. Pfad bei Auftrag."
+    },
+    "path": {
+      "$ref": "../defs/logical-path.schema.json",
+      "description": "Neuer Bibliothekspfad der eingesetzten Datei."
+    },
+    "size_before": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Größe der bisherigen Bibliotheksdatei."
+    },
+    "size_after": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Größe der eingesetzten Datei."
+    },
+    "sha256": {
+      "$ref": "../defs/sha256.schema.json",
+      "description": "SHA-256 der eingesetzten Datei (videos.sha256_stored)."
+    },
+    "source_sha256": {
+      "$ref": "../defs/sha256.schema.json",
+      "description": "SHA-256 der Bibliotheksdatei, aus der kodiert wurde."
+    },
+    "result": {
+      "$ref": "../defs/probe-info.schema.json",
+      "description": "Metadaten der eingesetzten Datei."
+    },
+    "settings": {
+      "$ref": "../defs/encode-settings.schema.json"
+    },
+    "encode_seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs/warning.schema.json"
+      }
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "VIDEO_REPLACED",
+        "VIDEO_TRASHED",
+        "SOURCE_MISSING",
+        "SOURCE_CHANGED"
+      ],
+      "description": "Nur bei discarded: warum das Ergebnis nicht eingesetzt wurde."
+    },
+    "detail": {
+      "type": "string"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "applied"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "path",
+          "size_before",
+          "size_after",
+          "sha256",
+          "result",
+          "settings",
+          "encode_seconds"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "discarded"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      }
+    }
+  ]
+}

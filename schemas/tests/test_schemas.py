@@ -562,3 +562,102 @@ def test_recheck_response_requires_full_thresholds() -> None:
     body = load(SCHEMAS / q["response_example"])
     del body["thresholds"]["candidate_min_hits"]
     assert errors(v, body)
+
+
+# --------------------------------------------------------------------------
+# v0.7: Sortierung vor Encoding, Encode-Auswahl, Einsetzen der kodierten Fassung
+# --------------------------------------------------------------------------
+
+V07_FIELDS = {
+    "encode.requested": ["source_sha256"],
+    "verify.completed": ["source_sha256"],
+    "sort.completed": ["remuxed", "sha256", "result", "warnings"],
+    "sort.unorganized": ["remuxed", "sha256", "result", "warnings"],
+}
+
+
+@pytest.mark.parametrize("type_", sorted(V07_FIELDS))
+def test_v06_payloads_stay_valid(type_: str) -> None:
+    entry = next(e for e in ENTRIES if e["type"] == type_)
+    data = copy.deepcopy(load(SCHEMAS / entry["example"])["data"])
+    for field in V07_FIELDS[type_]:
+        data.pop(field, None)
+    assert errors(validator_for(entry["schema"]), data) == []
+
+
+def test_video_get_response_v06_payload_stays_valid_and_encode_status_enum() -> None:
+    v = validator_for("queries/catalog.video.get.response.v1.schema.json")
+    base = load(SCHEMAS / "examples/queries/catalog.video.get.response.v1.json")
+    for field in ("encode_status", "encode_status_event_id"):
+        base.pop(field, None)
+    assert errors(v, base) == []
+    for status in ["NONE", "QUEUED", "ENCODING", "DONE", "SKIPPED", "FAILED", "EXCLUDED"]:
+        assert errors(v, {**base, "encode_status": status}) == [], status
+    assert errors(v, {**base, "encode_status": "QUEUD"})
+    assert errors(v, {**base, "encode_status_event_id": "x"})
+
+
+def _example_data(type_: str) -> dict:
+    return copy.deepcopy(load(SCHEMAS / "examples" / f"{type_}.v1.json")["data"])
+
+
+def test_library_reencoded_outcome_requirements() -> None:
+    v = validator_for("events/library.reencoded.v1.schema.json")
+    applied = _example_data("library.reencoded")
+    assert errors(v, applied) == []
+    for field in ("path", "sha256", "result", "settings", "size_before", "size_after", "encode_seconds"):
+        bad = {k: x for k, x in applied.items() if k != field}
+        assert errors(v, bad), field
+    discarded = {
+        "video_id": applied["video_id"],
+        "outcome": "discarded",
+        "profile": applied["profile"],
+        "previous_path": applied["previous_path"],
+        "reason": "SOURCE_CHANGED",
+    }
+    assert errors(v, discarded) == []
+    assert errors(v, {k: x for k, x in discarded.items() if k != "reason"})
+    assert errors(v, {**discarded, "reason": "UNKNOWN"})
+    assert errors(v, {**discarded, "outcome": "kept"})
+
+
+def test_encode_select_profile_only_with_queue() -> None:
+    v = validator_for("commands/encode.select.v1.schema.json")
+    base = {"video_id": "01JD7W3K5Q8Z9X2M4N6P8R0T1V", "requested_by": "admin"}
+    assert errors(v, {**base, "action": "queue"}) == []
+    assert errors(v, {**base, "action": "queue", "profile": "av1-xav"}) == []
+    for action in ("exclude", "include"):
+        assert errors(v, {**base, "action": action}) == []
+        assert errors(v, {**base, "action": action, "profile": "av1-xav"}), action
+    assert errors(v, {**base, "action": "reencode"})
+
+
+def test_encode_scheduled_reason_enum() -> None:
+    v = validator_for("events/encode.scheduled.v1.schema.json")
+    data = _example_data("encode.scheduled")
+    for reason in ("rule", "manual", "retry"):
+        assert errors(v, {**data, "reason": reason}) == [], reason
+    assert errors(v, {**data, "reason": "auto"})
+
+
+def test_encode_skipped_reason_enum_and_bounds() -> None:
+    v = validator_for("events/encode.skipped.v1.schema.json")
+    data = _example_data("encode.skipped")
+    assert errors(v, {**data, "reason": "TOO_BIG"})
+    assert errors(v, {**data, "source_size_bytes": -1})
+    assert errors(v, {**data, "min_saving_percent": 101})
+
+
+def test_encode_status_def_matches_design_doc() -> None:
+    v = validator_for("defs/encode-status.schema.json")
+    assert errors(v, "QUEUED") == []
+    assert errors(v, "queued")
+
+
+def test_sort_requested_requires_probe_and_path() -> None:
+    v = validator_for("commands/sort.requested.v1.schema.json")
+    data = _example_data("sort.requested")
+    for field in ("video_id", "path", "original_name", "source_probe"):
+        assert errors(v, {k: x for k, x in data.items() if k != field}), field
+    for field in ("inbox_relpath", "replaces_video_id", "sha256"):
+        assert errors(v, {k: x for k, x in data.items() if k != field}) == [], field
