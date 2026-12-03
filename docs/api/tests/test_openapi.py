@@ -180,5 +180,14 @@ def test_protected_by_default(spec: dict) -> None:
 
 def test_websocket_doc_covers_message_kinds() -> None:
     text = WS_PATH.read_text(encoding="utf-8")
-    for kind in ("subscribe", "unsubscribe", "event", "heartbeat", "progress", "ping"):
+    for kind in (
+        "subscribe",
+        "unsubscribe",
+        "event",
+        "heartbeat",
+        "progress",
+        "log",
+        "logs_dropped",
+        "ping",
+    ):
         assert f'"{kind}"' in text, f"websocket.md lacks message type {kind}"
