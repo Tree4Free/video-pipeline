@@ -96,6 +96,26 @@ pub fn last_of_type(conn: &Connection, ty: &str) -> Result<Option<EventRecord>> 
         .optional()?)
 }
 
+/// `source` of the newest event of `ty` for the correlation that is not newer than the event
+/// `(at_time, at_id)` (by time, then ID), so that a rebuild does not look into the future.
+pub fn last_source_of_type(
+    conn: &Connection,
+    correlation_id: &str,
+    ty: &str,
+    at_time: &str,
+    at_id: &str,
+) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT source FROM events WHERE correlation_id = ?1 AND type = ?2
+               AND (time < ?3 OR (time = ?3 AND id <= ?4))
+             ORDER BY time DESC, id DESC LIMIT 1",
+            params![correlation_id, ty, at_time, at_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// `inbox_relpath` aus `video.ingested` der Korrelation (nicht in `videos` gespeichert).
 pub fn ingested_inbox_relpath(conn: &Connection, correlation_id: &str) -> Result<Option<String>> {
     let data: Option<String> = conn

@@ -104,6 +104,13 @@ pub fn video_get(
     {
         o.insert("status_event_id".into(), json!(id));
     }
+    o.insert("encode_status".into(), json!(v.encode_status.as_str()));
+    if let Some(id) = v
+        .encode_status_event_id
+        .filter(|id| serde_json::from_value::<Ulid>(json!(id)).is_ok())
+    {
+        o.insert("encode_status_event_id".into(), json!(id));
+    }
     if let Some(p) = v
         .encode
         .encode_profile

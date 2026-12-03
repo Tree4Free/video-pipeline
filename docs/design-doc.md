@@ -775,12 +775,16 @@ CREATE TABLE videos (
     encode_settings   TEXT,                  -- JSON inkl. Encoder-Version und Host
     encoded_on        TEXT,                  -- z. B. encoder@macmini
     encode_seconds    REAL,
+    encode_status     TEXT NOT NULL DEFAULT 'NONE', -- NONE | QUEUED | ENCODING | DONE | SKIPPED | FAILED | EXCLUDED (Abschnitt 10)
+    encode_status_event_id TEXT,             -- ID des Events/Commands, das encode_status zuletzt geändert hat
+    encode_detail     TEXT,                  -- Grund bei SKIPPED/FAILED
     warnings          TEXT,                  -- JSON, z. B. verworfene Untertitel
     created_at        TEXT NOT NULL,
     updated_at        TEXT NOT NULL
 );
 CREATE INDEX idx_videos_sha256 ON videos(sha256_original);
 CREATE INDEX idx_videos_status ON videos(status);
+CREATE INDEX idx_videos_encode_status ON videos(encode_status);
 
 CREATE TABLE vpdq_frames (
     video_id      INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
@@ -875,9 +879,9 @@ CREATE TABLE config_revisions (
 
 Der Block beschreibt das Endschema nach allen Migrationen; die einzelnen Schritte liegen in `crates/catalog/src/db/migrations/`, und der Test `schema_matches_design_doc` gleicht beides ab.
 
-**Geplant für v0.7 (optionales Encoding, 6.8):** Die Spalten kommen mit der Migration im Catalog-Issue in den Block oben.
+**Optionales Encoding (v0.7, 6.8):** Die Migration 6 hat folgende Spalten ergänzt (im Block oben enthalten).
 
-- `videos.encode_status TEXT NOT NULL DEFAULT 'NONE'` – `NONE | QUEUED | ENCODING | DONE | SKIPPED | FAILED | EXCLUDED` (10); Index darauf für die Filter der UI.
+- `videos.encode_status TEXT NOT NULL DEFAULT 'NONE'` – `NONE | QUEUED | ENCODING | DONE | SKIPPED | FAILED | EXCLUDED` (10); der Index `idx_videos_encode_status` dient den Filtern der UI.
 - `videos.encode_status_event_id TEXT` – Event/Command, das `encode_status` zuletzt geändert hat (Gegenstück zu `status_event_id`, für Retry und Watchdog).
 - `videos.encode_detail TEXT` – Grund bei `SKIPPED`/`FAILED`.
 - Die Spalten `container` … `bit_depth` und `size_bytes` beschreiben ab v0.7 immer die **aktuelle Bibliotheksdatei** (nach Remux bzw. nach dem Einsetzen der kodierten Fassung); `encode_*` bleiben `NULL`, solange das Video nicht kodiert ist. Die eingesparte Größe ergibt sich aus `src_size_bytes − size_bytes`.

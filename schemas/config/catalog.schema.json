@@ -34,7 +34,7 @@
         },
         "watchdog": {
           "title": "StuckJobsWatchdogConfig",
-          "description": "Automatische Behandlung verwaister Encodes (#269): Ein Video in ENCODING/ENCODE_QUEUED ohne Event und ohne lebendigen vp.encode.progress seit encoding_liveness_s wird automatisch wiederholt (job.retry mit orphaned: true), höchstens max_auto_retries-mal; danach weist der Analyzer es ab.",
+          "description": "Automatische Behandlung verwaister Encodes (#269): Ein Video mit encode_status ENCODING (bis v0.6: Status ENCODING) ohne Event und ohne lebendigen vp.encode.progress seit encoding_liveness_s wird automatisch wiederholt (job.retry mit orphaned: true), höchstens max_auto_retries-mal; danach meldet der Analyzer vp.encode.failed (will_retry: false) und encode_status wird FAILED.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
@@ -44,7 +44,7 @@
               "default": true
             },
             "encoding_liveness_s": {
-              "description": "Zeit ohne Event und ohne lebendigen vp.encode.progress, nach der ein Video in ENCODING/ENCODE_QUEUED als verwaist gilt. Mindestens 300 s, weil ein Progress-Eintrag im Catalog nach 300 s ohne Fortschritt verfällt (der Encoder sendet alle 2 s); kleinere Werte könnten einen laufenden Job als verwaist erscheinen lassen.",
+              "description": "Zeit ohne Event und ohne lebendigen vp.encode.progress, nach der ein Video mit encode_status ENCODING als verwaist gilt. Mindestens 300 s, weil ein Progress-Eintrag im Catalog nach 300 s ohne Fortschritt verfällt (der Encoder sendet alle 2 s); kleinere Werte könnten einen laufenden Job als verwaist erscheinen lassen.",
               "type": "integer",
               "minimum": 300,
               "default": 900
@@ -74,7 +74,7 @@
     "IntermediateState": {
       "description": "Zwischenzustände der Zustandsmaschine (Design-Doc 10).",
       "type": "string",
-      "enum": ["DISCOVERED", "INGESTED", "PROBED", "HASH_QUEUED", "HASHED", "ENCODE_QUEUED", "ENCODING", "VERIFIED"]
+      "enum": ["DISCOVERED", "INGESTED", "PROBED", "HASH_QUEUED", "HASHED", "SORT_QUEUED", "ENCODE_QUEUED", "ENCODING", "VERIFIED"]
     }
   }
 }

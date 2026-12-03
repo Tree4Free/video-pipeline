@@ -16,6 +16,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0003_config_revisions.sql"),
     include_str!("migrations/0004_src_audio_video_bitrate.sql"),
     include_str!("migrations/0005_status_event_id.sql"),
+    include_str!("migrations/0006_encode_status.sql"),
 ];
 
 /// Schema-Version, die dieses Programm erzeugt.
@@ -198,6 +199,74 @@ mod tests {
         (tables, names("index").into_iter().collect())
     }
 
+    #[test]
+    fn migration_6_sets_encode_status_from_encode_profile() {
+        let mut conn = fresh();
+        // Bring the DB to version 5 (the state before #326) and insert rows with and
+        // without encode results.
+        for (idx, sql) in MIGRATIONS.iter().enumerate().take(5) {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", idx as u32 + 1)
+                .unwrap();
+        }
+        for (corr, status, profile) in [
+            ("c1", "STORED", Some("av1-svt-essential")),
+            ("c2", "STORED", None),
+            ("c3", "ENCODING", None),
+        ] {
+            conn.execute(
+                "INSERT INTO videos (correlation_id, original_name, origin, status, \
+                 sha256_original, encode_profile, created_at, updated_at) \
+                 VALUES (?1, 'a.mkv', 'manual', ?2, 'x', ?3, \
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+                rusqlite::params![corr, status, profile],
+            )
+            .unwrap();
+        }
+        assert_eq!(migrate(&mut conn).unwrap(), MIGRATIONS.len() - 5);
+        let rows: Vec<(String, String, Option<String>, Option<String>)> = conn
+            .prepare(
+                "SELECT correlation_id, encode_status, encode_status_event_id, encode_detail \
+                 FROM videos ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("c1".to_owned(), "DONE".to_owned(), None, None),
+                ("c2".to_owned(), "NONE".to_owned(), None, None),
+                ("c3".to_owned(), "NONE".to_owned(), None, None),
+            ]
+        );
+        // New rows default to NONE; the index exists.
+        conn.execute(
+            "INSERT INTO videos (correlation_id, original_name, origin, status, sha256_original, \
+             created_at, updated_at) VALUES ('c4', 'a.mkv', 'manual', 'INGESTED', 'y', 't', 't')",
+            [],
+        )
+        .unwrap();
+        let status: String = conn
+            .query_row(
+                "SELECT encode_status FROM videos WHERE correlation_id = 'c4'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "NONE");
+        let idx: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_videos_encode_status'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx, 1);
+    }
+
     /// Acceptance criterion: the end schema (all migrations) equals design doc 8.2.
     ///
     /// Compares tables with their columns (order irrelevant) and index names, not the SQL text,
@@ -246,6 +315,7 @@ mod tests {
             "events",
             "idx_events_corr",
             "idx_events_type",
+            "idx_videos_encode_status",
             "idx_videos_sha256",
             "idx_trash_ulid",
             "idx_videos_status",

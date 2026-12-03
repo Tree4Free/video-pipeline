@@ -17,16 +17,17 @@ use vp_common::generated::{
     CatalogConfig, CatalogConfigIntermediateState as Cfg, StuckJobsConfig, StuckJobsWatchdogConfig,
 };
 
-use super::videos::{COLUMNS, Video, VideoStatus, map_row};
+use super::videos::{COLUMNS, EncodeStatus, Video, VideoStatus, map_row};
 use super::{Page, PageRequest, Result};
 
 /// Zustände, die überhaupt als hängend gelten können (Schema `IntermediateState`).
-const INTERMEDIATE: [VideoStatus; 8] = [
+const INTERMEDIATE: [VideoStatus; 9] = [
     VideoStatus::Discovered,
     VideoStatus::Ingested,
     VideoStatus::Probed,
     VideoStatus::HashQueued,
     VideoStatus::Hashed,
+    VideoStatus::SortQueued,
     VideoStatus::EncodeQueued,
     VideoStatus::Encoding,
     VideoStatus::Verified,
@@ -39,6 +40,7 @@ fn status_of(s: Cfg) -> VideoStatus {
         Cfg::Probed => VideoStatus::Probed,
         Cfg::HashQueued => VideoStatus::HashQueued,
         Cfg::Hashed => VideoStatus::Hashed,
+        Cfg::SortQueued => VideoStatus::SortQueued,
         Cfg::EncodeQueued => VideoStatus::EncodeQueued,
         Cfg::Encoding => VideoStatus::Encoding,
         Cfg::Verified => VideoStatus::Verified,
@@ -196,7 +198,8 @@ pub(crate) fn condition(now: DateTime<Utc>, policy: &StuckPolicy) -> Option<(Str
     (!parts.is_empty()).then(|| (format!("({})", parts.join(" OR ")), params))
 }
 
-/// `ENCODING` videos whose last event is older than `liveness_s`, oldest first.
+/// Videos with `encode_status` `ENCODING` (whatever their video status) whose last event is
+/// older than `liveness_s`, oldest first.
 ///
 /// Candidates for the orphaned-encode watchdog; whether an encoder still reports progress
 /// is decided by the caller (live progress is in memory only).
@@ -208,12 +211,12 @@ pub fn encoding_candidates(
     let cutoff = now - Duration::seconds(i64::try_from(liveness_s).unwrap_or(i64::MAX / 4));
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS}, {LAST_EVENT} AS last_event_at FROM videos \
-         WHERE status = ? AND {LAST_EVENT} < ? ORDER BY last_event_at, id"
+         WHERE encode_status = ? AND {LAST_EVENT} < ? ORDER BY last_event_at, id"
     ))?;
     let items = stmt
         .query_map(
             rusqlite::params![
-                VideoStatus::Encoding.as_str(),
+                EncodeStatus::Encoding.as_str(),
                 cutoff.to_rfc3339_opts(SecondsFormat::Millis, true)
             ],
             |r| {
@@ -371,30 +374,66 @@ mod tests {
     }
 
     #[test]
-    fn encoding_candidates_only_old_encoding_videos() {
+    fn encoding_candidates_use_encode_status_not_video_status() {
         let now: DateTime<Utc> = "2026-06-01T12:00:00Z".parse().unwrap();
-        let (_w, r) = db_with(&[
+        let (w, r) = db_with(&[
+            // v0.7: stored video whose encode runs.
             (
                 "01JD7W3K5Q8Z9X2M4N6P8R0T1A",
-                VideoStatus::Encoding,
+                VideoStatus::Stored,
                 "2026-06-01T10:00:00.000Z",
             ),
             (
                 "01JD7W3K5Q8Z9X2M4N6P8R0T1B",
-                VideoStatus::Encoding,
+                VideoStatus::Unorganized,
                 "2026-06-01T11:59:00.000Z",
             ),
+            // Waiting encode: legitimately long, never a candidate.
             (
                 "01JD7W3K5Q8Z9X2M4N6P8R0T1C",
-                VideoStatus::EncodeQueued,
+                VideoStatus::Stored,
                 "2026-06-01T10:00:00.000Z",
             ),
             (
                 "01JD7W3K5Q8Z9X2M4N6P8R0T1D",
-                VideoStatus::Encoding,
+                VideoStatus::Stored,
                 "2026-06-01T09:00:00.000Z",
             ),
+            // Old flow: video status ENCODING without encode_status is not watched any more.
+            (
+                "01JD7W3K5Q8Z9X2M4N6P8R0T1E",
+                VideoStatus::Encoding,
+                "2026-06-01T08:00:00.000Z",
+            ),
         ]);
+        w.call_blocking(|c| {
+            for (id, status) in [
+                (1, EncodeStatus::Encoding),
+                (2, EncodeStatus::Encoding),
+                (3, EncodeStatus::Queued),
+                (4, EncodeStatus::Encoding),
+            ] {
+                crate::db::videos::set_encode_status(
+                    c,
+                    id,
+                    status,
+                    None,
+                    "2026-06-01T00:00:00.000Z",
+                    None,
+                )?;
+            }
+            // `set_encode_status` moved `updated_at`; restore the fixture times.
+            for (id, at) in [
+                (1, "2026-06-01T10:00:00.000Z"),
+                (2, "2026-06-01T11:59:00.000Z"),
+                (3, "2026-06-01T10:00:00.000Z"),
+                (4, "2026-06-01T09:00:00.000Z"),
+            ] {
+                c.execute("UPDATE videos SET updated_at = ?2 WHERE id = ?1", (id, at))?;
+            }
+            Ok(())
+        })
+        .unwrap();
         let got = r
             .read_blocking(|c| encoding_candidates(c, now, 900))
             .unwrap();
@@ -405,9 +444,45 @@ mod tests {
         assert_eq!(
             ids,
             ["01JD7W3K5Q8Z9X2M4N6P8R0T1D", "01JD7W3K5Q8Z9X2M4N6P8R0T1A"],
-            "oldest first, only ENCODING older than the window"
+            "oldest first, only encode_status ENCODING older than the window"
         );
         assert_eq!(got[0].last_event_at, "2026-06-01T09:00:00.000Z");
+    }
+
+    #[test]
+    fn sort_queued_is_stalled_after_timeout_unless_ignored() {
+        let now: DateTime<Utc> = "2026-06-01T12:00:00Z".parse().unwrap();
+        let (_w, r) = db_with(&[
+            (
+                "01JD7W3K5Q8Z9X2M4N6P8R0T1A",
+                VideoStatus::SortQueued,
+                "2026-06-01T10:00:00.000Z",
+            ),
+            (
+                "01JD7W3K5Q8Z9X2M4N6P8R0T1B",
+                VideoStatus::SortQueued,
+                "2026-06-01T11:59:00.000Z",
+            ),
+        ]);
+        let policy = StuckPolicy::from_config(&cfg(serde_json::json!({
+            "default_timeout_s": 3600,
+            "state_timeouts_s": {"SORT_QUEUED": 600}
+        })));
+        let n = r
+            .read_blocking(move |c| count_stalled(c, now, &policy))
+            .unwrap();
+        assert_eq!(
+            n, 1,
+            "only the video waiting longer than the SORT_QUEUED timeout"
+        );
+        let ignored = StuckPolicy::from_config(&cfg(serde_json::json!({
+            "default_timeout_s": 3600,
+            "ignored_states": ["SORT_QUEUED"]
+        })));
+        let n = r
+            .read_blocking(move |c| count_stalled(c, now, &ignored))
+            .unwrap();
+        assert_eq!(n, 0);
     }
 
     #[test]

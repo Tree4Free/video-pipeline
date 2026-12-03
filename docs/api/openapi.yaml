@@ -2032,7 +2032,7 @@ components:
     VideoStatus:
       description: Zustandsmaschine aus Design-Doc 10
       type: string
-      enum: [DISCOVERED, INGESTED, PROBED, HASH_QUEUED, HASHED, DUPLICATE, ENCODE_QUEUED, ENCODING, VERIFIED, STORED, UNORGANIZED, REJECTED, DISCARDED, REPLACED]
+      enum: [DISCOVERED, INGESTED, PROBED, HASH_QUEUED, HASHED, DUPLICATE, SORT_QUEUED, ENCODE_QUEUED, ENCODING, VERIFIED, STORED, UNORGANIZED, REJECTED, DISCARDED, REPLACED]
     RejectReason:
       description: Reason-Codes aus Design-Doc 5.2
       type: string
