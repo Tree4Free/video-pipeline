@@ -6,7 +6,10 @@ import json
 import logging
 import os
 import sys
+from collections.abc import Mapping
 from datetime import UTC, datetime
+
+from hash_service.runtime.logs import FORWARD_LEVEL_ENV, install_forwarding, parse_forward_level
 
 _STANDARD = set(logging.LogRecord("", 0, "", 0, "", (), None).__dict__) | {"message", "asctime"}
 
@@ -43,16 +46,27 @@ class PrettyFormatter(logging.Formatter):
         return line
 
 
-def init_logging(service: str) -> None:
-    """JSON-Zeilen auf stderr; `VP_LOG_LEVEL` (Default INFO), `VP_LOG_FORMAT=pretty` lokal."""
-    level = getattr(logging, os.environ.get("VP_LOG_LEVEL", "INFO").upper(), None)
+def init_logging(service: str, env: Mapping[str, str] | None = None) -> None:
+    """JSON-Zeilen auf stderr; `VP_LOG_LEVEL` (Default INFO), `VP_LOG_FORMAT=pretty` lokal.
+
+    Zusätzlich Weiterleitung über NATS ab `VP_LOG_FORWARD_LEVEL` (Default `info`, `off` schaltet
+    sie ab), unabhängig vom stderr-Level. Mehrfaches Aufrufen ist unkritisch (ein Puffer).
+    """
+    env = os.environ if env is None else env
+    level = getattr(logging, env.get("VP_LOG_LEVEL", "INFO").upper(), None)
     if not isinstance(level, int):
         level = logging.INFO
     handler = logging.StreamHandler(sys.stderr)
-    if os.environ.get("VP_LOG_FORMAT", "").lower() == "pretty":
+    handler.setLevel(level)
+    if env.get("VP_LOG_FORMAT", "").lower() == "pretty":
         handler.setFormatter(PrettyFormatter())
     else:
         handler.setFormatter(JsonFormatter(service))
+    forward_level, invalid = parse_forward_level(env.get(FORWARD_LEVEL_ENV))
+    forward = install_forwarding(forward_level)
     root = logging.getLogger()
-    root.handlers[:] = [handler]
-    root.setLevel(level)
+    root.handlers[:] = [handler] if forward is None else [handler, forward]
+    # The root level is the minimum of both: each handler filters by its own level.
+    root.setLevel(level if forward_level is None else min(level, forward_level))
+    if invalid:
+        logging.getLogger(__name__).warning(invalid)
