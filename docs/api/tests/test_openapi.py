@@ -22,7 +22,7 @@ DESIGN_DOC = REPO / "docs" / "design-doc.md"
 HTTP_METHODS = {"get", "put", "post", "delete", "patch"}
 MUTATING = {"put", "post", "delete", "patch"}
 # Areas that are not part of the design-doc 9 table but still valid.
-EXTRA_AREAS = {"Anmeldung", "System"}
+EXTRA_AREAS = {"Anmeldung", "Logs", "System"}
 # Operations that change state in the catalog only (no pipeline effect).
 LOCAL_MUTATIONS = {"login", "logout", "testSortRules"}
 

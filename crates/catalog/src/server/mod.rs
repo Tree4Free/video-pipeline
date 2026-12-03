@@ -98,6 +98,21 @@ pub async fn run(
             shutdown.clone(),
         );
     }
+    // Log retention: defaults, then `CatalogConfig.logs` (live updates).
+    let log_settings = crate::logs::SharedLogsSettings::default();
+    if let Some(js) = &js {
+        log_settings.follow(
+            ConfigWatch::<CatalogConfig>::start(js.clone()).await?,
+            shutdown.clone(),
+        );
+    }
+    let log_bus = crate::logs::LogBus::default();
+    let log_sink = crate::logs::Sink {
+        writer: writer.clone(),
+        readers: readers.clone(),
+        bus: log_bus.clone(),
+        inserted: Arc::default(),
+    };
     let js_for_backup = js.clone();
     let has_nats = js.is_some();
     let started_wall = SystemTime::now();
@@ -133,6 +148,7 @@ pub async fn run(
         },
         naming: naming.clone(),
         events: events.clone(),
+        logs: log_bus,
         ws: crate::api::ws::WsConfig::default(),
     };
     let watchdog_state = state.clone();
@@ -163,6 +179,24 @@ pub async fn run(
             }
         })
     });
+    // Forwarded application logs (`vp.log.batch.>`); without NATS the table stays empty.
+    let log_ingest = nats.clone().map(|client| {
+        let (sink, t) = (log_sink.clone(), shutdown.clone());
+        tokio::spawn(async move {
+            if let Err(e) = crate::logs::run(client, sink, t).await {
+                tracing::error!(error = %e, "log ingest stopped");
+            }
+        })
+    });
+    // Retention runs without NATS too (the table can hold old records).
+    let log_retention = crate::logs::spawn_retention(
+        writer.clone(),
+        log_settings,
+        log_sink.inserted,
+        crate::live::system_clock(),
+        crate::logs::RetentionTiming::default(),
+        shutdown.clone(),
+    );
     // NATS-Abfragen (Hash-Export, Video, Künstlerliste) für andere Services.
     let responder = nats.map(|client| {
         let (r, t) = (readers.clone(), shutdown.clone());
@@ -215,6 +249,10 @@ pub async fn run(
     if let Some(l) = live {
         let _ = l.await;
     }
+    if let Some(l) = log_ingest {
+        let _ = l.await;
+    }
+    let _ = log_retention.await;
     if let Some(r) = responder {
         let _ = r.await;
     }

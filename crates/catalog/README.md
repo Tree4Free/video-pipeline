@@ -48,6 +48,15 @@ Passwort-Hash erzeugen: `printf '%s\n' 'mein Passwort' | vp-catalog hash-passwor
 - Die UI wird ohne Anmeldung ausgeliefert (die Login-Seite ist Teil der SPA); unbekannte Nicht-`/api`-Pfade liefern `index.html` (SPA-Fallback). Fehlt `web/dist`, antwortet der Server für die UI mit `503`, die API läuft trotzdem.
 - Neue Bereiche: `fn routes() -> Router<AppState>` im eigenen Modul und in `api::router` einhängen. Contract-Tests nutzen `tests/support` (`OpenApi::validate_response`).
 
+## Logs (`src/logs/`, `src/db/logs.rs`, `src/api/logs.rs`)
+
+Der Catalog abonniert `vp.log.batch.>` (Core-NATS, #368) und speichert die weitergeleiteten Anwendungs-Logs aller Services in der Tabelle `logs` (Migration 7, keine Projektion).
+
+- **Ingest** (`logs::run`): Batches, deren Subject-Suffix nicht zu `batch.service` passt, werden verworfen; `dropped > 0` erzeugt einen synthetischen WARN-Eintrag. Geschrieben wird gebündelt (500 ms oder 2.000 Einträge, eine Transaktion über den Writer, Sammelpuffer höchstens 20.000). Danach geht jeder neue Eintrag (`StoredLog`, inkl. INTEGER-`video_id`) auf den `LogBus` (`AppState.logs`) für den Live-Kanal (#376).
+- **Keine Rückkopplung:** Die eigenen Logs des Catalog laufen über denselben Weg zurück. Der Pfad je Batch loggt deshalb nichts unterhalb von `warn`, Warnungen sind je Art auf eine pro Minute gedrosselt (Test `storing_batches_emits_no_log_records_itself`).
+- **Aufbewahrung** (`logs::spawn_retention`): nach `CatalogConfig.logs` (`retention_days`, `max_rows`; Änderungen wirken ohne Neustart), beim Start nach 30 s, dann alle 10 min und nach einem Schub von mehr als `max_rows / 10` Einträgen; gelöscht wird in Blöcken zu 5.000 Zeilen, jeder eine eigene kurze Transaktion.
+- **REST** `GET /api/v1/logs`: Filter und Keyset-Cursor (`ORDER BY ts DESC, id DESC`, kein `total`), siehe OpenAPI. `LogFilter::matches` bildet dieselbe Semantik im Speicher ab (für #376).
+
 ## NATS-Abfragen
 
 Der Catalog beantwortet drei Core-NATS-Requests (Request/Reply ohne Umschlag, Schemas in `schemas/queries/`) über Queue-Group `catalog`, jeweils auf einer eigenen Leseverbindung (der Writer wird nicht blockiert):

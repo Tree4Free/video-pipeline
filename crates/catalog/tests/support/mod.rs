@@ -124,6 +124,7 @@ pub struct TestApp {
     pub naming: vp_catalog::naming::SharedNaming,
     pub stuck_policy: vp_catalog::db::videos::SharedStuckPolicy,
     pub events: vp_catalog::live::events::EventBus,
+    pub logs: vp_catalog::logs::LogBus,
     /// Same state the router uses (for components that run outside HTTP, e.g. the watchdog).
     pub state: AppState,
     /// KV bucket `vp-config` (in memory) behind the settings API.
@@ -267,6 +268,7 @@ fn build_app_with_store(
     let naming = vp_catalog::naming::SharedNaming::default();
     let stuck_policy = SharedStuckPolicy::default();
     let events = vp_catalog::live::events::EventBus::new(bus_capacity);
+    let logs = vp_catalog::logs::LogBus::default();
     let state = AppState {
         readers,
         writer: writer.clone(),
@@ -289,6 +291,7 @@ fn build_app_with_store(
         idempotency: Arc::default(),
         naming: naming.clone(),
         events: events.clone(),
+        logs: logs.clone(),
         ws,
     };
     TestApp {
@@ -303,6 +306,7 @@ fn build_app_with_store(
         naming,
         stuck_policy,
         events,
+        logs,
         config_store: memory_store,
         _thumb_dir: thumb_dir,
     }

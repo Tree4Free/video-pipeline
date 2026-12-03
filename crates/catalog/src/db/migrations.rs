@@ -17,6 +17,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0004_src_audio_video_bitrate.sql"),
     include_str!("migrations/0005_status_event_id.sql"),
     include_str!("migrations/0006_encode_status.sql"),
+    include_str!("migrations/0007_logs.sql"),
 ];
 
 /// Schema-Version, die dieses Programm erzeugt.
@@ -315,10 +316,12 @@ mod tests {
             "events",
             "idx_events_corr",
             "idx_events_type",
+            "idx_logs_ts",
             "idx_videos_encode_status",
             "idx_videos_sha256",
             "idx_trash_ulid",
             "idx_videos_status",
+            "logs",
             "rejects",
             "sort_info",
             "trash",

@@ -62,6 +62,8 @@ tags:
     description: Optionales Encoding, Regelvorschau (Design-Doc 6.8)
   - name: events
     description: Event-Log
+  - name: logs
+    description: Weitergeleitete Anwendungs-Logs der Services
   - name: duplicates
     description: Duplikat-Workflow (Design-Doc 5.8)
   - name: rejects
@@ -819,6 +821,88 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  # ───────────────────────────── Logs ─────────────────────────────
+  /logs:
+    get:
+      tags: [logs]
+      operationId: searchLogs
+      summary: Anwendungs-Logs durchsuchen
+      description: |
+        Logs aller Services (Weiterleitung über `vp.log.batch.<service>`, Design-Doc 9),
+        neueste zuerst. Der Cursor ist ein Keyset über Zeit und ID: Seiten bleiben stabil,
+        auch wenn zwischen den Abrufen Einträge hinzukommen oder aufgeräumt werden. Daher
+        gibt es kein `total`. Die Aufbewahrung (`logs.retention_days`, `logs.max_rows`)
+        steht in der Catalog-Konfiguration.
+      x-ui-area: Logs
+      x-nats: none
+      parameters:
+        - name: service
+          in: query
+          description: Service-Name(n), z. B. `encoder`; mehrfach erlaubt (ODER)
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: instance
+          in: query
+          description: Exakte Instanz `<service>@<host>`
+          schema:
+            type: string
+        - name: level
+          in: query
+          description: Mindestschwere; `warn` liefert `ERROR` und `WARN`
+          schema:
+            type: string
+            enum: [error, warn, info, debug, trace]
+        - name: from
+          in: query
+          description: Frühester Zeitpunkt (inklusive)
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Spätester Zeitpunkt (exklusive)
+          schema:
+            type: string
+            format: date-time
+        - name: q
+          in: query
+          description: Freitext in Nachricht und Feldern (ohne Beachtung der Groß-/Kleinschreibung)
+          schema:
+            type: string
+        - name: video_id
+          in: query
+          description: INTEGER-ID des Videos; unbekannte IDs liefern eine leere Seite
+          schema:
+            type: integer
+        - name: correlation_id
+          in: query
+          description: Video-ULID
+          schema:
+            $ref: '#/components/schemas/Ulid'
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Logs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   # ───────────────────────────── Duplikate ─────────────────────────────
   /duplicates:
@@ -2564,6 +2648,58 @@ components:
               type: array
               items:
                 $ref: '#/components/schemas/EventEnvelope'
+
+    # ── Logs ──
+    LogLevel:
+      type: string
+      enum: [ERROR, WARN, INFO, DEBUG, TRACE]
+    LogEntry:
+      type: object
+      additionalProperties: false
+      required: [id, ts, service, instance, level, target, message, fields, correlation_id, video_id]
+      properties:
+        id:
+          type: integer
+          description: Laufende Nummer im Catalog (Tiebreaker der Sortierung)
+        ts:
+          type: string
+          format: date-time
+          description: Zeitpunkt beim Sender (UTC, Millisekunden)
+        service:
+          type: string
+        instance:
+          type: string
+          description: '`<service>@<host>`'
+        level:
+          $ref: '#/components/schemas/LogLevel'
+        target:
+          type: string
+          description: Modul bzw. Logger, z. B. `vp_analyzer::ingest`
+        message:
+          type: string
+        fields:
+          type: object
+          description: Strukturierte Felder (nur skalare Werte)
+          additionalProperties:
+            type: [string, number, boolean]
+        correlation_id:
+          description: Video-ULID, falls der Eintrag zu einem Video gehört
+          oneOf:
+            - $ref: '#/components/schemas/Ulid'
+            - type: 'null'
+        video_id:
+          description: INTEGER-ID des Videos (Link `/videos/{id}`); `null`, wenn das Video unbekannt ist
+          type: [integer, 'null']
+    LogPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LogEntry'
+        next_cursor:
+          type: [string, 'null']
 
     # ── Videos ──
     ProbeInfo:

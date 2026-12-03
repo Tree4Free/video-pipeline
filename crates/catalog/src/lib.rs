@@ -7,6 +7,7 @@ pub mod backup;
 pub mod db;
 pub mod encode_rules;
 pub mod live;
+pub mod logs;
 pub mod naming;
 pub mod progress;
 pub mod projection;
