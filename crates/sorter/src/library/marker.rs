@@ -9,8 +9,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use vp_common::generated::{
-    LibraryMovedV1Reason, LibraryReencodedV1Reason, SortRequestedV1, SortRule, VerifyCompletedV1,
+    LibraryMovedV1Reason, LibraryReencodedV1Reason, ProbeInfo, SortRequestedV1, SortRule,
+    VerifyCompletedV1,
 };
+
+use crate::remux::RemuxSpec;
 
 /// Dateiname des Markers im Staging-Ordner.
 pub const MARKER_FILE: &str = "sort.json";
@@ -21,6 +24,8 @@ pub const MARKER_FILE: &str = "sort.json";
 pub enum Stage {
     /// Geplant, noch nichts verschoben.
     Planned,
+    /// Remux erledigt (oder nicht nötig): die abzulegende Datei steht fest (ab v0.7).
+    Remuxed,
     /// Datei liegt in der Bibliothek.
     Placed,
     /// Original liegt im Papierkorb (oder fehlte schon bei der Planung).
@@ -29,6 +34,33 @@ pub enum Stage {
     ReplacedTrashed,
     /// Alle Dateien verschoben und alle Events gesendet.
     Done,
+}
+
+/// Stand des Remux nach MP4 (Design-Doc 7.5); `None` im Marker: kein Remux vorgesehen
+/// (ältere Marker, `verify.completed`, Sort-Reject).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RemuxState {
+    /// Schon MP4: Original wird direkt abgelegt.
+    NotNeeded,
+    /// `remux_to_mp4: false`.
+    Disabled,
+    /// Remux ist geplant, aber noch nicht abgeschlossen. `fallback_target` ist der Zielpfad
+    /// im Originalcontainer für den Fall, dass der Remux scheitert.
+    Planned {
+        spec: RemuxSpec,
+        fallback_target: String,
+    },
+    /// Originalcontainer behalten, Warnung `REMUX_SKIPPED`.
+    Skipped { reason: String },
+    /// Remux fertig und geprüft; die Datei liegt als `staging/<id>/remux.mp4.part`
+    /// (bzw. schon in der Bibliothek).
+    Done {
+        sha256: String,
+        result: Box<ProbeInfo>,
+    },
+    /// Remux oder Prüfung gescheitert: Original abgelegt, Warnung `REMUX_FAILED`.
+    Failed { detail: String },
 }
 
 /// Ergebnis der Namensanalyse.
@@ -262,6 +294,9 @@ pub struct SortMarker {
     /// prüft das Einsetzen einer kodierten Fassung, ob die Datei unverändert ist (7.6, #329).
     #[serde(default)]
     pub placed: Option<PlacedFile>,
+    /// Remux nach MP4 vor der Ablage (7.5, ab v0.7).
+    #[serde(default)]
+    pub remux: Option<RemuxState>,
     /// Manuelle Zuordnung, falls eine begonnen wurde.
     #[serde(default)]
     pub assign: Option<AssignPlan>,
@@ -328,6 +363,7 @@ mod tests {
             request: None,
             sha256: None,
             placed: None,
+            remux: None,
             assign: None,
             moves: Vec::new(),
             reencodes: Vec::new(),
@@ -355,6 +391,7 @@ mod tests {
             "request",
             "sha256",
             "placed",
+            "remux",
             "assign",
             "moves",
             "reencodes",
@@ -368,6 +405,7 @@ mod tests {
             (None, None, None)
         );
         assert!(m.reencodes.is_empty());
+        assert_eq!(m.remux, None);
     }
 
     #[test]
@@ -395,6 +433,38 @@ mod tests {
     }
 
     #[test]
+    fn remux_state_roundtrips() {
+        let spec = RemuxSpec {
+            hvc1: true,
+            subtitles_to_mov_text: false,
+        };
+        for state in [
+            RemuxState::NotNeeded,
+            RemuxState::Disabled,
+            RemuxState::Planned {
+                spec,
+                fallback_target: "library/a/b/c.mkv".into(),
+            },
+            RemuxState::Skipped {
+                reason: "Audio dts".into(),
+            },
+            RemuxState::Failed {
+                detail: "boom".into(),
+            },
+        ] {
+            let v = serde_json::to_value(&state).unwrap();
+            assert_eq!(serde_json::from_value::<RemuxState>(v).unwrap(), state);
+        }
+        let v = serde_json::to_value(RemuxState::Skipped { reason: "x".into() }).unwrap();
+        assert_eq!(v["kind"], "skipped");
+        let mut m = sample();
+        m.remux = Some(RemuxState::Disabled);
+        let dir = tempfile::tempdir().unwrap();
+        m.save(dir.path()).unwrap();
+        assert_eq!(SortMarker::load(dir.path()).unwrap(), Some(m));
+    }
+
+    #[test]
     fn corrupt_marker_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(MARKER_FILE), b"{").unwrap();
@@ -403,7 +473,8 @@ mod tests {
 
     #[test]
     fn stages_are_ordered() {
-        assert!(Stage::Planned < Stage::Placed);
+        assert!(Stage::Planned < Stage::Remuxed);
+        assert!(Stage::Remuxed < Stage::Placed);
         assert!(Stage::ReplacedTrashed < Stage::Done);
     }
 }

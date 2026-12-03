@@ -221,6 +221,14 @@ async fn sort_requested_places_file_from_work_and_reports_sha256() {
     stop(child);
     assert_eq!(done["path"], "library/jkl/Lena Muster/Sommerlied.mkv");
     assert_eq!(done["remuxed"], false);
+    // The example probe has PGS subtitles: the container stays and the video carries a warning.
+    assert_eq!(done["warnings"][0]["code"], "REMUX_SKIPPED");
+    assert!(
+        done["warnings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("hdmv_pgs_subtitle")
+    );
     // SHA-256 of "original"
     assert_eq!(
         done["sha256"],

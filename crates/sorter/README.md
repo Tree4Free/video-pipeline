@@ -19,3 +19,13 @@ Kollisionen (Schritt 6) und das Verschieben (Schritt 7) übernimmt der Service, 
 - `vp.artist.import` → je neuem Künstler `vp.artist.added` mit `source: import` (Event-ID je Eintrag aus der Command-ID abgeleitet). Bekannte Künstler werden übersprungen. Aliasse zu Bestandskünstlern veröffentlicht der Catalog selbst als `vp.artist.alias_added` (der Sorter ist dafür kein Producer).
 - Bibliothek: `vp_sorter::prerun::{scan, analyze_prerun, PrerunReport}`; die Prognose nutzt `naming::analyze` und stimmt deshalb mit der echten Sortierung überein.
 - CLI ohne NATS: `vp-sorter prerun (--dir <DIR> | --names <DATEI>) [--artists <txt|json>] [--config <sorter.json>] [--json]`.
+
+## Remux nach MP4 (Design-Doc 7.5)
+
+`vp_sorter::remux` packt Videos aus `work/<id>/` vor der Ablage verlustfrei nach MP4 um, wenn die Quell-Probe es erlaubt, und legt sonst das Original im Originalcontainer ab (Warnung `REMUX_SKIPPED`/`REMUX_FAILED`, nie ein Reject):
+
+- `decide(&ProbeInfo, ext, remux_to_mp4) -> RemuxDecision` – reine Entscheidung nach Tabelle 7.5 (`NotNeeded`, `Disabled`, `Remux(RemuxSpec)`, `Keep { reason }`); fehlende optionale Probe-Felder gelten als unbekannt.
+- `RemuxTools` – `ffmpeg`/`ffprobe` hinter einem Trait (`FfmpegTools` startet Prozesse, Tests nutzen eine Attrappe). `ToolError::Unavailable` (Werkzeug nicht startbar) führt zur Neuzustellung, `ToolError::Failed` zu `REMUX_FAILED`.
+- `remux_and_check` – Remux nach `staging/<id>/remux.mp4.part`, Strukturprüfung (`check_structure`), Paket-Durchlauf, SHA-256.
+- Binärpfade: `--ffmpeg`/`VP_FFMPEG` und `--ffprobe`/`VP_FFPROBE` (Standard: `PATH`). Das Image ist `runtime-ffmpeg`.
+- Der Sort-Marker (`remux`, `Stage::Remuxed`) macht jeden Schritt wiederholbar; ein Integrationstest mit echtem `ffmpeg` liegt in `tests/remux_ffmpeg.rs` (ohne `ffmpeg` übersprungen, mit `VP_REQUIRE_FFMPEG` Pflicht).

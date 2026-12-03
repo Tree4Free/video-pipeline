@@ -68,7 +68,7 @@ jobs:
             crate: encoder
           - service: sorter
             dockerfile: deploy/docker/rust.Dockerfile
-            target: runtime-static
+            target: runtime-ffmpeg
             crate: sorter
           - service: catalog
             dockerfile: deploy/docker/rust.Dockerfile

@@ -4,9 +4,12 @@
 //! Überschreiben. Quelle ist ein [`PlaceSource`]:
 //!
 //! - **ab v0.7** `vp.sort.requested`: die Datei liegt in `work/<id>/` und wird dort per
-//!   `rename` ohne Umpacken abgelegt (Originalcontainer; Remux folgt in #339). Es gibt kein
-//!   separates Original, also keinen Papierkorb-Eintrag dafür. Der Marker hält SHA-256, Größe
-//!   und Änderungszeit der abgelegten Datei fest (Grundlage für 7.6).
+//!   `rename` abgelegt. Erlaubt die Quell-Probe es, packt der Sorter sie vorher verlustfrei nach
+//!   MP4 um (Design-Doc 7.5, [`crate::remux`]); die umgepackte Datei `staging/<id>/remux.mp4.part`
+//!   wird direkt in die Bibliothek verschoben und das Original kommt nach `trash/` (7.4). Sonst
+//!   bleibt der Originalcontainer (Warnung `REMUX_SKIPPED`/`REMUX_FAILED`, nie ein Reject) und es
+//!   gibt keinen Papierkorb-Eintrag. Der Marker hält SHA-256, Größe und Änderungszeit der
+//!   abgelegten Datei fest (Grundlage für 7.6).
 //! - **bis v0.6** `vp.verify.completed`: das kodierte Ergebnis liegt in `staging/<id>/`, das
 //!   Original aus `work/<id>/` wandert nach `trash/`.
 //!
@@ -54,14 +57,15 @@ use vp_common::paths::{PathError, StorageRoot};
 pub use assign::{AssignOutcome, assign};
 pub use collision::free_target;
 pub use marker::{
-    AssignPlan, AssignStage, MovePlan, MoveStage, PlacedFile, SortMarker, SortResult, Stage,
-    TrashPlan,
+    AssignPlan, AssignStage, MovePlan, MoveStage, PlacedFile, RemuxState, SortMarker, SortResult,
+    Stage, TrashPlan,
 };
 pub use reencode::{ReencodeOutcome, apply_reencode};
 pub use relocate::{MoveOutcome, move_artist, move_video};
 pub use unorganized::{UnorganizedEntry, unorganized};
 
 use crate::naming::{self, ArtistIndex, LIBRARY_EXTENSION, NameInput, Outcome, SorterConfig};
+use crate::remux::{self, RemuxDecision, RemuxTools, ToolError};
 use crate::trash::{TrashEntry, TrashIndex, TrashState};
 
 /// Eine ersetzte Bestandsdatei (`replaces_video_id`, Design-Doc 5.8).
@@ -303,6 +307,9 @@ pub enum LibraryError {
     },
     #[error("invalid sort marker: {0}")]
     Marker(String),
+    /// ffmpeg/ffprobe cannot be started: transient, the sort is redelivered (design doc 7.5).
+    #[error("remux tool unavailable: {0}")]
+    Tool(String),
 }
 
 impl LibraryError {
@@ -317,6 +324,7 @@ impl LibraryError {
 /// Schritt der Ablage, zu dem ein Event gehört.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
+    Remux,
     Artist,
     Place,
     Original,
@@ -357,16 +365,40 @@ impl SortMarker {
         ))?;
         // From v0.7 on (marker made from `sort.requested`) the completion events carry the
         // metadata of the placed file; older markers keep the v0.6 shape.
-        let (remuxed, sha256, result) = match &self.request {
-            Some(r) => (
-                Some(false),
-                match &self.sha256 {
-                    Some(h) => Some(conv(vp_common::generated::Sha256::try_from(h.as_str()))?),
-                    None => None,
-                },
-                Some(r.source_probe.clone()),
-            ),
-            None => (None, None, None),
+        let (remuxed, sha256, result, warnings) = match &self.request {
+            Some(r) => {
+                let (remuxed, result, warning) = match &self.remux {
+                    Some(RemuxState::Done { result, .. }) => (true, (**result).clone(), None),
+                    Some(RemuxState::Skipped { reason }) => (
+                        false,
+                        r.source_probe.clone(),
+                        Some(("REMUX_SKIPPED", reason)),
+                    ),
+                    Some(RemuxState::Failed { detail }) => (
+                        false,
+                        r.source_probe.clone(),
+                        Some(("REMUX_FAILED", detail)),
+                    ),
+                    _ => (false, r.source_probe.clone(), None),
+                };
+                let warnings = match warning {
+                    Some((code, message)) => vec![vp_common::generated::Warning {
+                        code: conv(code.try_into())?,
+                        message: conv(message.as_str().try_into())?,
+                    }],
+                    None => vec![],
+                };
+                (
+                    Some(remuxed),
+                    match &self.sha256 {
+                        Some(h) => Some(conv(vp_common::generated::Sha256::try_from(h.as_str()))?),
+                        None => None,
+                    },
+                    Some(result),
+                    warnings,
+                )
+            }
+            None => (None, None, None, vec![]),
         };
 
         let mut out = Vec::new();
@@ -405,7 +437,7 @@ impl SortMarker {
                             sha256,
                             title: conv(title.as_str().try_into())?,
                             video_id: video_id.clone(),
-                            warnings: vec![],
+                            warnings,
                         }),
                     )?,
                 ));
@@ -422,7 +454,7 @@ impl SortMarker {
                         sha256,
                         title: conv(title.as_str().try_into())?,
                         video_id: video_id.clone(),
-                        warnings: vec![],
+                        warnings,
                     }),
                 )?,
             )),
@@ -481,10 +513,12 @@ impl SortMarker {
 ///
 /// Dauerhafte Fehler beim Planen (Staging-Datei fehlt, unbrauchbare Namen) ergeben
 /// `vp.sort.failed` und [`PlaceOutcome::Failed`]. Alles andere ist vorübergehend
-/// (`Err`): erneut aufrufen, der Marker setzt fort.
-pub async fn place<E: SortEmitter>(
+/// (`Err`): erneut aufrufen, der Marker setzt fort. Das gilt auch, wenn ffmpeg nicht startet
+/// ([`LibraryError::Tool`]); ein gescheiterter Remux dagegen legt das Original ab.
+pub async fn place<T: RemuxTools, E: SortEmitter>(
     input: &PlaceInput,
     env: &LibraryEnv,
+    tools: &T,
     emitter: &E,
 ) -> Result<PlaceOutcome, LibraryError> {
     let video_id = input.source.video_id().clone();
@@ -526,8 +560,19 @@ pub async fn place<E: SortEmitter>(
     // Ein unbrauchbarer Marker (nur durch Handarbeit möglich) wird nicht fortgesetzt.
     marker.events().map_err(LibraryError::Marker)?;
 
-    for step in [Step::Artist, Step::Place, Step::Original, Step::Replaced] {
+    for step in [
+        Step::Remux,
+        Step::Artist,
+        Step::Place,
+        Step::Original,
+        Step::Replaced,
+    ] {
         match step {
+            Step::Remux if marker.stage < Stage::Remuxed => {
+                remux_step(env, tools, &mut marker).await?;
+                marker.stage = Stage::Remuxed;
+                save(&marker, &staging_dir)?;
+            }
             Step::Place if marker.stage < Stage::Placed => {
                 let (from, mut to) = (marker.source_path.clone(), marker.target.clone());
                 move_no_overwrite(&env.storage, &from, &mut to)?.ok_or_else(|| {
@@ -577,6 +622,76 @@ pub async fn place<E: SortEmitter>(
     })
 }
 
+/// Runs a planned remux (7.5). Afterwards the marker names the file to place:
+///
+/// - success: `staging/<id>/remux.mp4.part`; the original in `work/` is queued for the trash;
+/// - failed remux or check: the original with its own extension (`REMUX_FAILED`), no reject;
+/// - tool not startable: `Err`, nothing changes (redelivery).
+///
+/// The caller saves the marker (with the new stage) in one write, so a crash before that point
+/// simply repeats the remux and replaces the own `.part` file.
+async fn remux_step<T: RemuxTools>(
+    env: &LibraryEnv,
+    tools: &T,
+    marker: &mut SortMarker,
+) -> Result<(), LibraryError> {
+    let Some(RemuxState::Planned {
+        spec,
+        fallback_target,
+    }) = marker.remux.clone()
+    else {
+        return Ok(());
+    };
+    let Some(request) = marker.request.clone() else {
+        return Err(LibraryError::Marker("remux planned without request".into()));
+    };
+    let video_id = marker.video_id.clone();
+    let src = env.storage.to_physical(&marker.source_path)?;
+    let part_path = format!("staging/{video_id}/remux.mp4.part");
+    let part = env.storage.to_physical(&part_path)?;
+    match remux::remux_and_check(tools, &src, &part, &spec, &request.source_probe).await {
+        Ok(done) => {
+            tracing::info!(%video_id, "remuxed to mp4");
+            marker.original = trash_plan(
+                env,
+                &video_id,
+                &video_id,
+                TrashKind::Original,
+                &marker.source_path,
+            )
+            .map_err(LibraryError::Marker)?;
+            marker.sha256 = Some(done.sha256.clone());
+            marker.remux = Some(RemuxState::Done {
+                sha256: done.sha256,
+                result: Box::new(done.result),
+            });
+            marker.source_path = part_path;
+        }
+        Err(ToolError::Failed(detail)) => {
+            tracing::warn!(%video_id, %detail, "remux failed; placing the original");
+            marker.sha256 =
+                match &request.sha256 {
+                    Some(h) => Some(h.to_string()),
+                    None => {
+                        let hashed = tokio::task::spawn_blocking(move || hash_file(&src))
+                            .await
+                            .map_err(|e| LibraryError::io("hash task", io::Error::other(e)))?;
+                        Some(hashed.map_err(|e| {
+                            LibraryError::io(format!("hash {}", marker.source_path), e)
+                        })?)
+                    }
+                };
+            marker.remux = Some(RemuxState::Failed { detail });
+            marker.target = fallback_target;
+        }
+        Err(ToolError::Unavailable(detail)) => {
+            tracing::warn!(%video_id, %detail, "remux tools unavailable; will retry");
+            return Err(LibraryError::Tool(detail));
+        }
+    }
+    Ok(())
+}
+
 /// Size and mtime of the file just placed (`rename` keeps the mtime).
 fn stat_placed(storage: &StorageRoot, logical: &str) -> Result<PlacedFile, LibraryError> {
     let meta = std::fs::metadata(storage.to_physical(logical)?)
@@ -595,7 +710,7 @@ fn stat_placed(storage: &StorageRoot, logical: &str) -> Result<PlacedFile, Libra
 }
 
 /// SHA-256 (lowercase hex) of a file, streaming with a 1 MiB buffer.
-fn hash_file(path: &Path) -> io::Result<String> {
+pub(crate) fn hash_file(path: &Path) -> io::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut f = std::fs::File::open(path)?;
@@ -668,22 +783,39 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
     }
     let outcome = naming::analyze(name_input, cfg, &env.artists);
 
-    let mut ext = source_path
+    let source_ext = source_path
         .rsplit('/')
         .next()
         .and_then(|f| f.rsplit_once('.'))
         .map(|(_, e)| e.to_ascii_lowercase())
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| LIBRARY_EXTENSION.to_owned());
-    if let PlaceSource::Request(r) = src {
-        // 7.5 "no remux needed": an MP4-family container with an `.mp4`/`.m4v` extension is
-        // already an MP4 and gets the library extension.
-        let is_mp4 = r.source_probe.container.split(',').any(|c| c == "mp4");
-        if is_mp4 && matches!(ext.as_str(), "mp4" | "m4v") {
-            ext = LIBRARY_EXTENSION.to_owned();
-        }
-    }
     let reject = matches!(outcome, Outcome::Unorganized { .. }) && !cfg.unorganized_fallback;
+
+    // 7.5: decide about the remux (v0.7 requests only; a sort reject keeps the file untouched).
+    let mut ext = source_ext.clone();
+    let mut remux = None;
+    let mut remux_planned = false;
+    if let (PlaceSource::Request(r), false) = (src, reject) {
+        let state = match remux::decide(&r.source_probe, &source_ext, cfg.remux_to_mp4) {
+            RemuxDecision::NotNeeded => {
+                ext = LIBRARY_EXTENSION.to_owned();
+                RemuxState::NotNeeded
+            }
+            RemuxDecision::Disabled => RemuxState::Disabled,
+            RemuxDecision::Keep { reason } => RemuxState::Skipped { reason },
+            RemuxDecision::Remux(spec) => {
+                ext = LIBRARY_EXTENSION.to_owned();
+                remux_planned = true;
+                // Filled below, once the outcome with the original extension is known.
+                RemuxState::Planned {
+                    spec,
+                    fallback_target: String::new(),
+                }
+            }
+        };
+        remux = Some(state);
+    }
     let target = if reject {
         // Collisions are resolved by `move_no_overwrite` at placement time.
         let file = source_path.rsplit('/').next().unwrap_or(source_path);
@@ -694,6 +826,17 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
         let wanted = outcome.target_path_with_ext(cfg, &ext);
         free_target(&env.storage, &wanted).map_err(|e| e.to_string())?
     };
+
+    if let (
+        true,
+        Some(RemuxState::Planned {
+            fallback_target, ..
+        }),
+    ) = (remux_planned, &mut remux)
+    {
+        let wanted = outcome.target_path_with_ext(cfg, &source_ext);
+        *fallback_target = free_target(&env.storage, &wanted).map_err(|e| e.to_string())?;
+    }
 
     let result = match &outcome {
         Outcome::Sorted {
@@ -749,6 +892,8 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
     // `rejected/` and a retry plans again, so nothing is hashed for it.
     let sha256 = match src {
         PlaceSource::Request(r) => match &r.sha256 {
+            // A remux hashes the remuxed file instead (set when the remux is done).
+            _ if remux_planned => None,
             Some(h) => Some(h.to_string()),
             None if reject => None,
             None => Some(hash_file(&source_phys).map_err(|e| format!("hash {source_path}: {e}"))?),
@@ -781,6 +926,7 @@ fn plan(input: &PlaceInput, env: &LibraryEnv) -> Result<SortMarker, String> {
         },
         sha256,
         placed: None,
+        remux,
         assign: None,
         moves: Vec::new(),
         reencodes: Vec::new(),
@@ -914,5 +1060,7 @@ fn exists(path: &Path, logical: &str) -> Result<bool, LibraryError> {
         .map_err(|e| LibraryError::io(format!("stat {logical}"), e))
 }
 
+#[cfg(test)]
+mod remux_tests;
 #[cfg(test)]
 pub(crate) mod tests;

@@ -8,6 +8,7 @@ pub mod naming;
 
 pub mod library;
 pub mod prerun;
+pub mod remux;
 pub mod resort;
 
 pub mod artists_cache;

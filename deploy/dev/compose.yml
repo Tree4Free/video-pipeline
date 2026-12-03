@@ -203,7 +203,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/rust.Dockerfile
-      target: runtime-static
+      target: runtime-ffmpeg
       args: { CRATE: sorter }
     environment:
       <<: *vp-service-env
