@@ -6,6 +6,7 @@ Einstieg für Installation, Erstbestand, Updates und Fehlerbehebung: [`docs/oper
 - `truenas/`  Compose-Datei für die TrueNAS-Scale Custom App (Design-Doc 11.1), Anleitung: [`truenas/README.md`](truenas/README.md)
 - `macos/`    Mac-App-Anleitung, Migration von launchd, Build-Skripte für SVT-AV1/xav; Anleitung: [`macos/README.md`](macos/README.md)
 - `nats/`     NATS-Server-Konfiguration (JetStream, Auth, TLS), Stream- und KV-Definitionen
+- `upgrade-v0.7/` Umstiegsanleitung auf v0.7 (optionales Encoding): Pipeline leerfahren, ausrollen, `vp-catalog rebuild`; Anleitung: [`upgrade-v0.7/README.md`](upgrade-v0.7/README.md)
 - `dev/`      lokaler Dev-Stack für Entwicklung und Integrationstests (`docker compose -f deploy/dev/compose.yml up`; mit `--profile pipeline` zusätzlich alle Services, siehe `tests/e2e/README.md`)
 
 ## Container-Images

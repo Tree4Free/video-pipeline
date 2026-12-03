@@ -32,4 +32,4 @@ def test_retry_after_lowering_min_duration(
 
     assert (data_dir / stored["stored_path"]).is_file()
     assert api.rejects_for(RETRY_SHORT)[0]["resolved"] == "RETRIED"
-    check_timeline(api, stored["id"], ["video.rejected", "verify.completed", "sort.completed"])
+    check_timeline(api, stored["id"], ["video.rejected", "sort.requested", "sort.completed"])

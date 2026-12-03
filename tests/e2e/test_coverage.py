@@ -12,7 +12,8 @@ import pytest
 from api import Api
 from scenarios import ALL_NAMES
 
-# Status set by an event, as in crates/catalog/src/projection/state.rs (TABLE).
+# Status set by an event, as in crates/catalog/src/projection/state.rs (TABLE). Since v0.7
+# `encode.*` and `verify.*` events no longer change the video status (see ENCODE below).
 EVENT_STATUS = {
     "file.available": "DISCOVERED",
     "video.ingested": "INGESTED",
@@ -20,9 +21,7 @@ EVENT_STATUS = {
     "hash.requested": "HASH_QUEUED",
     "video.hashed": "HASHED",
     "video.duplicate_detected": "DUPLICATE",
-    "encode.requested": "ENCODE_QUEUED",
-    "encode.started": "ENCODING",
-    "verify.completed": "VERIFIED",
+    "sort.requested": "SORT_QUEUED",
     "sort.unorganized": "UNORGANIZED",
     "sort.completed": "STORED",
     "video.rejected": "REJECTED",
@@ -34,35 +33,53 @@ TRANSITIONS: dict[str, tuple[set[str], set[str]]] = {
     "INGESTED -> PROBED": ({"INGESTED"}, {"PROBED"}),
     "PROBED -> HASH_QUEUED": ({"PROBED"}, {"HASH_QUEUED"}),
     "HASH_QUEUED -> HASHED": ({"HASH_QUEUED"}, {"HASHED"}),
-    "HASHED -> ENCODE_QUEUED (unique)": ({"HASHED"}, {"ENCODE_QUEUED"}),
+    "HASHED -> SORT_QUEUED (unique)": ({"HASHED"}, {"SORT_QUEUED"}),
     "HASHED -> DUPLICATE": ({"HASHED"}, {"DUPLICATE"}),
-    "DUPLICATE -> ENCODE_QUEUED (replace / not duplicate)": ({"DUPLICATE"}, {"ENCODE_QUEUED"}),
+    "DUPLICATE -> SORT_QUEUED (replace / not duplicate)": ({"DUPLICATE"}, {"SORT_QUEUED"}),
     "DUPLICATE -> DISCARDED": ({"DUPLICATE"}, {"DISCARDED"}),
-    "ENCODE_QUEUED -> ENCODING": ({"ENCODE_QUEUED"}, {"ENCODING"}),
-    "ENCODING -> VERIFIED": ({"ENCODING"}, {"VERIFIED"}),
-    "VERIFIED -> STORED": ({"VERIFIED"}, {"STORED"}),
-    "VERIFIED -> UNORGANIZED": ({"VERIFIED"}, {"UNORGANIZED"}),
+    "SORT_QUEUED -> STORED": ({"SORT_QUEUED"}, {"STORED"}),
+    "SORT_QUEUED -> UNORGANIZED": ({"SORT_QUEUED"}, {"UNORGANIZED"}),
     "UNORGANIZED -> STORED (assigned)": ({"UNORGANIZED"}, {"STORED"}),
     "STORED -> REPLACED": ({"STORED"}, {"REPLACED"}),
     "probe stage -> REJECTED": ({"INGESTED", "PROBED"}, {"REJECTED"}),
-    "REJECTED -> retry": ({"REJECTED"}, {"INGESTED", "PROBED", "HASH_QUEUED", "ENCODE_QUEUED"}),
+    "REJECTED -> retry": ({"REJECTED"}, {"INGESTED", "PROBED", "HASH_QUEUED", "SORT_QUEUED"}),
     "hash stage -> REJECTED": ({"HASH_QUEUED"}, {"REJECTED"}),
-    "encode stage -> REJECTED": ({"ENCODE_QUEUED", "ENCODING"}, {"REJECTED"}),
-    "verify stage -> REJECTED": ({"ENCODING"}, {"REJECTED"}),
-    "sort stage -> REJECTED": ({"VERIFIED"}, {"REJECTED"}),
+    "sort stage -> REJECTED": ({"SORT_QUEUED"}, {"REJECTED"}),
+}
+
+# Encode status of a library video (STORED / UNORGANIZED), Design-Doc 10. Starts with NONE
+# at the sort. `library.reencoded` and `encode.select` depend on their payload, see
+# `_encode_step`.
+ENCODE_EVENT_STATUS = {
+    "encode.scheduled": "QUEUED",
+    "encode.started": "ENCODING",
+    "encode.skipped": "SKIPPED",
+}
+ENCODE_TRANSITIONS: dict[str, tuple[set[str], set[str]]] = {
+    "NONE -> QUEUED (rule / manual)": ({"NONE"}, {"QUEUED"}),
+    "QUEUED -> ENCODING": ({"QUEUED"}, {"ENCODING"}),
+    "ENCODING -> DONE": ({"ENCODING"}, {"DONE"}),
+    "ENCODING -> SKIPPED": ({"ENCODING"}, {"SKIPPED"}),
+    "ENCODING -> FAILED": ({"ENCODING"}, {"FAILED"}),
+    "NONE -> EXCLUDED": ({"NONE"}, {"EXCLUDED"}),
+    "EXCLUDED -> NONE (include)": ({"EXCLUDED"}, {"NONE"}),
+    "SKIPPED -> QUEUED (queue again)": ({"SKIPPED"}, {"QUEUED"}),
+    "DONE -> QUEUED (confirmed re-encode)": ({"DONE"}, {"QUEUED"}),
+    "FAILED -> QUEUED (retry)": ({"FAILED"}, {"QUEUED"}),
 }
 
 # Transitions that the dev stack cannot provoke; each needs a reason and a follow-up issue.
-KNOWN_GAPS: dict[str, str] = {}
+KNOWN_GAPS: dict[str, str] = {
+    "DONE -> QUEUED (confirmed re-encode)": "not exercised by a scenario yet (#356)",
+    "FAILED -> QUEUED (retry)": "not exercised by a scenario yet (#356)",
+}
 
 
 def derive_path(events: list[dict], final_status: str) -> list[str]:
-    """Status sequence of a video from its events; the final status closes the path."""
+    """Video status sequence from its events; the final status closes the path."""
     path: list[str] = []
     for e in events:
-        status = EVENT_STATUS.get(e["type"]) or (
-            "ENCODE_QUEUED" if e["type"].startswith("encode.requested") else None
-        )
+        status = EVENT_STATUS.get(e["type"])
         if status and (not path or path[-1] != status):
             path.append(status)
     if not path or path[-1] != final_status:
@@ -70,29 +87,137 @@ def derive_path(events: list[dict], final_status: str) -> list[str]:
     return path
 
 
+def _encode_step(event: dict, current: str | None) -> str | None:
+    """Encode status after ``event``; ``None`` while the video is not in the library yet."""
+    kind, data = event["type"], event.get("data") or {}
+    if kind in ("sort.completed", "sort.unorganized"):
+        return current or "NONE"  # a manual assignment (sort.completed again) keeps it
+    if current is None:
+        return None
+    if kind in ENCODE_EVENT_STATUS:
+        return ENCODE_EVENT_STATUS[kind]
+    if kind == "library.reencoded" and data.get("outcome") == "applied":
+        return "DONE"
+    if kind in ("encode.failed", "verify.failed") and data.get("will_retry") is False:
+        return "FAILED"
+    if kind == "encode.select":
+        if data.get("action") == "exclude":
+            return "EXCLUDED"
+        if data.get("action") == "include" and current == "EXCLUDED":
+            return "NONE"
+    return current
+
+
+def derive_encode_path(events: list[dict], final_encode_status: str) -> list[str]:
+    """Encode status sequence of a library video from its events; ``[]`` if never stored."""
+    path: list[str] = []
+    current: str | None = None
+    for e in events:
+        current = _encode_step(e, current)
+        if current and (not path or path[-1] != current):
+            path.append(current)
+    if path and path[-1] != final_encode_status:
+        path.append(final_encode_status)
+    return path
+
+
+def _missing(
+    transitions: dict[str, tuple[set[str], set[str]]], observed: set[tuple[str, str]]
+) -> list[str]:
+    return [
+        label
+        for label, (froms, tos) in transitions.items()
+        if label not in KNOWN_GAPS and not any(f in froms and t in tos for f, t in observed)
+    ]
+
+
 def test_all_transitions_observed(api: Api) -> None:
     observed: set[tuple[str, str]] = set()
+    observed_encode: set[tuple[str, str]] = set()
     seen = 0
     for name in ALL_NAMES:
         video = api.find_video(name)
         if video is None:
             continue  # e.g. extension reject without video row
         seen += 1
-        path = derive_path(api.timeline(video["id"]), video["status"])
+        events = api.timeline(video["id"])
+        path = derive_path(events, video["status"])
         observed.update(zip(path, path[1:], strict=False))
+        encode_path = derive_encode_path(events, video["encode_status"])
+        observed_encode.update(zip(encode_path, encode_path[1:], strict=False))
     if seen == 0:
         pytest.skip("no scenario ran in this session")
 
-    missing = [
-        label
-        for label, (froms, tos) in TRANSITIONS.items()
-        if label not in KNOWN_GAPS and not any(f in froms and t in tos for f, t in observed)
-    ]
+    missing = _missing(TRANSITIONS, observed)
     assert not missing, "transitions not observed: " + ", ".join(missing)
+    missing = _missing(ENCODE_TRANSITIONS, observed_encode)
+    assert not missing, "encode transitions not observed: " + ", ".join(missing)
 
 
 def test_derive_path_without_stack() -> None:
     events = [{"type": t} for t in ("file.available", "video.ingested", "video.rejected")]
     assert derive_path(events, "REJECTED") == ["DISCOVERED", "INGESTED", "REJECTED"]
-    stored = [{"type": "sort.completed"}, {"type": "encode.requested.test-fast"}]
-    assert derive_path(stored, "REPLACED") == ["STORED", "ENCODE_QUEUED", "REPLACED"]
+    stored = [{"type": t} for t in ("video.hashed", "sort.requested", "sort.completed")]
+    assert derive_path(stored, "REPLACED") == ["HASHED", "SORT_QUEUED", "STORED", "REPLACED"]
+    # encode events do not change the video status
+    with_encode = [*stored, {"type": "encode.scheduled"}, {"type": "encode.started"}]
+    assert derive_path(with_encode, "STORED") == ["HASHED", "SORT_QUEUED", "STORED"]
+
+
+def _e(kind: str, **data: object) -> dict:
+    return {"type": kind, "data": data}
+
+
+def test_derive_encode_path_without_stack() -> None:
+    sorted_ = [_e("sort.requested"), _e("sort.completed")]
+    done = [
+        *sorted_,
+        _e("encode.scheduled"),
+        _e("encode.started"),
+        _e("library.reencoded", outcome="applied"),
+    ]
+    assert derive_encode_path(done, "DONE") == ["NONE", "QUEUED", "ENCODING", "DONE"]
+    # a never stored video has no encode path; a stored one starts with NONE
+    assert derive_encode_path([_e("video.rejected")], "NONE") == []
+    assert derive_encode_path(sorted_, "NONE") == ["NONE"]
+    # an encode.* event before the sort does not count
+    assert derive_encode_path([_e("encode.scheduled"), *sorted_], "NONE") == ["NONE"]
+    # manual assignment (sort.unorganized, then sort.completed) keeps the status
+    assigned = [_e("sort.unorganized"), _e("encode.scheduled"), _e("sort.completed")]
+    assert derive_encode_path(assigned, "QUEUED") == ["NONE", "QUEUED"]
+
+
+def test_derive_encode_path_skipped_failed_excluded() -> None:
+    sorted_ = [_e("sort.completed")]
+    skipped = [*sorted_, _e("encode.scheduled"), _e("encode.started"), _e("encode.skipped")]
+    assert derive_encode_path(skipped, "SKIPPED") == ["NONE", "QUEUED", "ENCODING", "SKIPPED"]
+    queued_again = [*skipped, _e("encode.scheduled"), _e("encode.started")]
+    assert derive_encode_path(queued_again, "DONE")[-4:] == [
+        "SKIPPED",
+        "QUEUED",
+        "ENCODING",
+        "DONE",
+    ]
+    failed = [
+        *sorted_,
+        _e("encode.scheduled"),
+        _e("encode.started"),
+        _e("encode.failed", will_retry=True),
+        _e("encode.started"),
+        _e("encode.failed", will_retry=False),
+    ]
+    assert derive_encode_path(failed, "FAILED") == ["NONE", "QUEUED", "ENCODING", "FAILED"]
+    verify_failed = [*sorted_, _e("encode.scheduled"), _e("verify.failed", will_retry=False)]
+    assert derive_encode_path(verify_failed, "FAILED") == ["NONE", "QUEUED", "FAILED"]
+    excluded = [
+        *sorted_,
+        _e("encode.select", action="exclude"),
+        _e("encode.select", action="include"),
+    ]
+    assert derive_encode_path(excluded, "NONE") == ["NONE", "EXCLUDED", "NONE"]
+    # `include` of a video that is not excluded changes nothing; `queue` neither
+    other = [*sorted_, _e("encode.select", action="include"), _e("encode.select", action="queue")]
+    assert derive_encode_path(other, "NONE") == ["NONE"]
+    # discarded results leave the status as it is (the catalog sets SKIPPED from the reason)
+    discarded = [*sorted_, _e("library.reencoded", outcome="discarded")]
+    assert derive_encode_path(discarded, "NONE") == ["NONE"]

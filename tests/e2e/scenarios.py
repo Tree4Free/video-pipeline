@@ -41,14 +41,34 @@ REJECT_PROBE = "E2E Reject Probe - Titel.mp4"
 REJECT_SHORT = "E2E Reject Short - Titel.mp4"
 RETRY_SHORT = "E2E Retry Short - Titel.mp4"
 
-# -- stage rejects via dev fault hooks (Issue #181) -------------------------------------
+# -- stage failures via dev fault hooks (Issue #181) --------------------------------------
 # Hash/verify: marker in the file name, honoured only with VP_DEV_FAULTS=1 (and, for the
 # encoder, the `dev-faults` feature). Encode: width 322 px matches a profile rule that
 # selects the always failing profile `test-broken` (deploy/dev/config).
+# Since v0.7 a hash failure rejects the video, an encode or verify failure only sets
+# `encode_status` FAILED (the video stays in the library). Both are MPEG-4 Part 2 so that
+# the seed's `encode_policy` (skip_codecs av1, h264) selects them for encoding.
 REJECT_HASH = "E2E hash-fail __vpfault-hash__ - Titel.mp4"
-REJECT_ENCODE = "E2E encode-fail - Titel.mp4"
-REJECT_VERIFY = "E2E verify-fail __vpfault-verify__ - Titel.mp4"
+ENCODE_FAIL = "E2E encode-fail - Titel.mp4"
+VERIFY_FAIL = "E2E verify-fail __vpfault-verify__ - Titel.mp4"
 BROKEN_PROFILE_WIDTH = 322
+
+# -- optional encoding after the sort (Design-Doc 6.8, 7.5, 7.6) ---------------------------
+ENC_RULE = "E2E Encode Rule - Titel.mp4"  # MPEG-4: the rule applies, replaced by AV1
+ENC_NO_RULE = "E2E Encode NoRule - Titel.mp4"  # H.264: the rule does not apply
+ENC_MANUAL = "E2E Encode Manual - Titel.mp4"  # H.264, encoded manually
+ENC_SKIP = "E2E Encode Skip - Titel.mp4"  # H.264, manual with `test-bloat` (NOT_SMALLER)
+ENC_EXCLUDE = "E2E Encode Exclude - Titel.mp4"  # H.264, exclude / include
+REMUX_MKV = "E2E Remux Mkv - Titel.mkv"  # H.264/AAC in Matroska: remuxed to MP4 on sorting
+ENC_ARTISTS = [
+    "E2E Encode Rule",
+    "E2E Encode NoRule",
+    "E2E Encode Manual",
+    "E2E Encode Skip",
+    "E2E Encode Exclude",
+    "E2E Remux Mkv",
+]
+BLOAT_PROFILE = "test-bloat"
 
 ORIGINALS = [DUP_REPLACE[0], DUP_DISCARD[0], DUP_NOT[0], PARTIAL[0]]
 ALL_NAMES = [
@@ -67,8 +87,14 @@ ALL_NAMES = [
     REJECT_SHORT,
     RETRY_SHORT,
     REJECT_HASH,
-    REJECT_ENCODE,
-    REJECT_VERIFY,
+    ENCODE_FAIL,
+    VERIFY_FAIL,
+    ENC_RULE,
+    ENC_NO_RULE,
+    ENC_MANUAL,
+    ENC_SKIP,
+    ENC_EXCLUDE,
+    REMUX_MKV,
 ]
 
 STORE_TIMEOUT = 600.0  # all videos run in parallel: the first wait pays for the batch
@@ -84,6 +110,8 @@ class Batch:
 def submit_batch(api: Api, data_dir: Path, work: Path) -> Batch:
     """Phase 1 and 2: drop all inputs, wait only for what phase 2 depends on."""
     api.create_artist(NAMING_SPACE_ARTIST)
+    for artist in ENC_ARTISTS:  # known artists: all encode scenarios end up STORED
+        api.create_artist(artist)
 
     # phase 1: everything independent, at once
     for seed, name in enumerate(
@@ -96,12 +124,25 @@ def submit_batch(api: Api, data_dir: Path, work: Path) -> Batch:
     drop(make_video(work / "hash-fail.mp4", seconds=8, seed=253), data_dir, REJECT_HASH)
     drop(
         make_video(
-            work / "encode-fail.mp4", seconds=8, seed=254, size=f"{BROKEN_PROFILE_WIDTH}x240"
+            work / "encode-fail.mp4",
+            seconds=8,
+            seed=254,
+            size=f"{BROKEN_PROFILE_WIDTH}x240",
+            vcodec="mpeg4",
         ),
         data_dir,
-        REJECT_ENCODE,
+        ENCODE_FAIL,
     )
-    drop(make_video(work / "verify-fail.mp4", seconds=8, seed=255), data_dir, REJECT_VERIFY)
+    drop(
+        make_video(work / "verify-fail.mp4", seconds=8, seed=255, vcodec="mpeg4"),
+        data_dir,
+        VERIFY_FAIL,
+    )
+    # optional encoding: the codec decides whether the seed's encode rules apply
+    drop(make_video(work / "enc-rule.mp4", seconds=8, seed=270, vcodec="mpeg4"), data_dir, ENC_RULE)
+    for seed, name in enumerate([ENC_NO_RULE, ENC_MANUAL, ENC_SKIP, ENC_EXCLUDE], start=271):
+        drop(make_video(work / f"enc-{seed}.mp4", seconds=8, seed=seed), data_dir, name)
+    drop(make_video(work / "remux.mkv", seconds=8, seed=275), data_dir, REMUX_MKV)
     ext_src = with_extension(make_video(work / "ext.mp4", seconds=8, seed=252), ".txt")
     drop(ext_src, data_dir, REJECT_EXT)
 
@@ -138,14 +179,23 @@ def check_timeline(api: Api, video_id: int, expected: list[str]) -> list[dict[st
     return events
 
 
-# Event types of a video that is encoded and sorted (see test_stored.py).
-ENCODED = [
+# Event types of a video that is sorted into the library (see test_stored.py). Since v0.7
+# the sort comes first; encoding is optional and follows later (`REENCODE_PATH`).
+STORED_PATH = [
     "file.available",
     "video.ingested",
     "video.probed",
     "video.hashed",
     "video.unique",
+    "sort.requested",
+]
+STORED_TAIL = [*STORED_PATH, "sort.completed"]
+
+# Event types of the optional re-encode of a library file (Design-Doc 6.8, 7.6).
+REENCODE_PATH = [
+    "encode.scheduled",
+    "encode.started",
     "encode.completed",
     "verify.completed",
+    "library.reencoded",
 ]
-STORED_TAIL = [*ENCODED, "sort.completed"]
