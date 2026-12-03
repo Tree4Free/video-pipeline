@@ -31,8 +31,12 @@ describe('areas', () => {
       }
     }
     for (const a of areas) expect(used, a.apiArea).toContain(a.apiArea);
-    // Alle Bereiche außer Anmeldung/System sind in der Navigation
+    // Alle Bereiche außer Anmeldung/System sind in der Navigation.
+    // `Logs`: API seit #370 vorhanden, die Seite und der Navigationseintrag kommen mit #371
+    // (dort diese Ausnahme entfernen).
     const nav = new Set(areas.map((a) => a.apiArea));
-    for (const a of used) if (!['Anmeldung', 'System'].includes(a)) expect(nav, a).toContain(a);
+    for (const a of used) {
+      if (!['Anmeldung', 'System', 'Logs'].includes(a)) expect(nav, a).toContain(a);
+    }
   });
 });

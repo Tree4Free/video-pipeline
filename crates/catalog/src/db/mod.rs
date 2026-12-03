@@ -15,6 +15,7 @@ pub mod dashboard;
 pub mod duplicates;
 pub mod events;
 pub mod frames;
+pub mod logs;
 pub mod migrations;
 pub mod rejects;
 pub mod sort_info;

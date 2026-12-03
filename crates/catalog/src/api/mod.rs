@@ -13,6 +13,7 @@ pub mod encode;
 pub mod error;
 pub mod events;
 pub mod health;
+pub mod logs;
 pub mod model;
 pub mod paging;
 pub mod query;
@@ -63,6 +64,8 @@ pub struct AppState {
     pub naming: crate::naming::SharedNaming,
     /// Newly stored events (projection → WebSocket).
     pub events: crate::live::events::EventBus,
+    /// Newly stored log records (log ingest → live channel, #376).
+    pub logs: crate::logs::LogBus,
     /// WebSocket timing and limits.
     pub ws: ws::WsConfig,
 }
@@ -73,6 +76,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
     let protected = Router::new()
         .merge(auth::protected_routes())
         .merge(events::routes())
+        .merge(logs::routes())
         .merge(actions::routes())
         .merge(videos::routes())
         .merge(encode::routes())

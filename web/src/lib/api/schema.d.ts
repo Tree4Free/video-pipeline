@@ -379,6 +379,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Anwendungs-Logs durchsuchen
+         * @description Logs aller Services (Weiterleitung über `vp.log.batch.<service>`, Design-Doc 9),
+         *     neueste zuerst. Der Cursor ist ein Keyset über Zeit und ID: Seiten bleiben stabil,
+         *     auch wenn zwischen den Abrufen Einträge hinzukommen oder aufgeräumt werden. Daher
+         *     gibt es kein `total`. Die Aufbewahrung (`logs.retention_days`, `logs.max_rows`)
+         *     steht in der Catalog-Konfiguration.
+         */
+        get: operations["searchLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/duplicates": {
         parameters: {
             query?: never;
@@ -1248,6 +1272,36 @@ export interface components {
         };
         EventPage: components["schemas"]["Page"] & {
             items?: components["schemas"]["EventEnvelope"][];
+        };
+        /** @enum {string} */
+        LogLevel: "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE";
+        LogEntry: {
+            /** @description Laufende Nummer im Catalog (Tiebreaker der Sortierung) */
+            id: number;
+            /**
+             * Format: date-time
+             * @description Zeitpunkt beim Sender (UTC, Millisekunden)
+             */
+            ts: string;
+            service: string;
+            /** @description `<service>@<host>` */
+            instance: string;
+            level: components["schemas"]["LogLevel"];
+            /** @description Modul bzw. Logger, z. B. `vp_analyzer::ingest` */
+            target: string;
+            message: string;
+            /** @description Strukturierte Felder (nur skalare Werte) */
+            fields: {
+                [key: string]: string | number | boolean;
+            };
+            /** @description Video-ULID, falls der Eintrag zu einem Video gehört */
+            correlation_id: components["schemas"]["Ulid"] | null;
+            /** @description INTEGER-ID des Videos (Link `/videos/{id}`); `null`, wenn das Video unbekannt ist */
+            video_id: number | null;
+        };
+        LogPage: {
+            items: components["schemas"]["LogEntry"][];
+            next_cursor: string | null;
         };
         /** @description Ergebnis von `ffprobe` (entspricht den `src_*`- bzw. Ergebnisfeldern aus 8.2; nach */
         ProbeInfo: {
@@ -2372,6 +2426,48 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    searchLogs: {
+        parameters: {
+            query?: {
+                /** @description Service-Name(n), z. B. `encoder`; mehrfach erlaubt (ODER) */
+                service?: string[];
+                /** @description Exakte Instanz `<service>@<host>` */
+                instance?: string;
+                /** @description Mindestschwere; `warn` liefert `ERROR` und `WARN` */
+                level?: "error" | "warn" | "info" | "debug" | "trace";
+                /** @description Frühester Zeitpunkt (inklusive) */
+                from?: string;
+                /** @description Spätester Zeitpunkt (exklusive) */
+                to?: string;
+                /** @description Freitext in Nachricht und Feldern (ohne Beachtung der Groß-/Kleinschreibung) */
+                q?: string;
+                /** @description INTEGER-ID des Videos; unbekannte IDs liefern eine leere Seite */
+                video_id?: number;
+                /** @description Video-ULID */
+                correlation_id?: components["schemas"]["Ulid"];
+                limit?: number;
+                /** @description Opaker Cursor aus `next_cursor` */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Logs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
         };
     };
     listDuplicates: {

@@ -50,6 +50,7 @@ Die Payload-Typen unter `components/schemas` sind vorläufig lokal definiert und
 | **Papierkorb** | `GET /trash` (mit Gesamtgröße), `GET /trash/summary`, `POST /trash/{trash_id}/restore`, `POST /trash/{trash_id}/purge`, `POST /trash/purge` | `vp.trash.restore`, `vp.trash.purge` |
 | **Einstellungen** | `GET /settings`, `GET /settings/{key}`, `PUT /settings/{key}`, `GET /settings/{key}/history`, `GET /settings/{key}/history/{revision}`, `POST /settings/{key}/history/{revision}/restore`, `POST /settings/sorter/test` (Live-Test), `GET /encode/preview` (Regelvorschau auf den Bestand); „Regeln auf Bestand anwenden“: `POST /videos/encode` | Event `vp.config.changed`, Command `vp.encode.select` |
 | **Event-Log** | `GET /events`, `GET /events/{event_id}`; live über `/ws` | – |
+| **Logs** | `GET /logs` (Filter: Service, Instanz, Level, Zeitraum, Text, Video; Keyset-Cursor); live über `/ws` (#376) | – |
 | **System** | `GET /health`, `GET /ws` | – |
 
 ## Commands und Ergebnisse
