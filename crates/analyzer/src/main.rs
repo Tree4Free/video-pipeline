@@ -31,6 +31,7 @@ async fn main() -> anyhow::Result<()> {
         ServiceInfo {
             service: ServiceName::Analyzer,
             version: env!("CARGO_PKG_VERSION"),
+            commit: env!("VP_GIT_COMMIT"),
             stream_setup: StreamSetup::CreateOnly,
         },
         cli.runtime,

@@ -29,6 +29,9 @@ mkdir -p "$prefix"
 prefix="$(cd "$prefix" && pwd)"
 py="$prefix/python/bin/python3"
 service="$repo/python/hash-service"
+# Build commit (#367): the embedded Python has no git, so hash_service.build_info reads this file.
+# It is written only for the final local-package install and removed again (also on failure).
+commit_file="$service/src/hash_service/BUILD_COMMIT"
 
 # Everything pip and the compiler see: system tools only, no Homebrew.
 clean_env() {
@@ -50,7 +53,7 @@ if [[ ! -f "$prefix/.stamp" || "$(cat "$prefix/.stamp")" != "$stamp" ]]; then
   fi
   rm -rf "${prefix:?}/python" "${prefix:?}/licenses" "${prefix:?}/SOURCES-python.txt" "${prefix:?}/.stamp"
   work="$(mktemp -d)"
-  trap 'rm -rf "$work"' EXIT
+  trap 'rm -rf "$work" "$commit_file"' EXIT
 
   curl -fsSL "$PBS_URL" -o "$work/python.tar.gz"
   echo "$PBS_SHA256  $work/python.tar.gz" | shasum -a 256 -c -
@@ -76,7 +79,12 @@ fi
 
 # Local package (always): no dependencies, no pip cache. Python must never write into the signed
 # bundle, so precompile .pyc now (the app starts Python with -B).
+trap 'rm -rf "${work:-}" "$commit_file"' EXIT
+if [[ -n "${VP_GIT_COMMIT:-}" ]]; then
+  printf '%s' "$VP_GIT_COMMIT" >"$commit_file"
+fi
 clean_env "$py" -m pip install --no-deps --no-cache-dir --force-reinstall --no-compile "$service"
+rm -f "$commit_file"
 clean_env "$py" -m compileall -q -j0 "$prefix/python/lib"
 
 # Licenses and sources.

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/common",
+    "crates/build-info",
     "crates/analyzer",
     "crates/encoder",
     "crates/sorter",
@@ -21,6 +22,7 @@ rust-version = "1.85"
 # widersprüchlichen Versionen einführen. Neue Abhängigkeiten hier ergänzen.
 [workspace.dependencies]
 vp-common = { path = "crates/common" }
+vp-build-info = { path = "crates/build-info" }
 vp-sorter = { path = "crates/sorter" }
 
 anyhow = "1"

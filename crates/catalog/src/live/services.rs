@@ -58,6 +58,9 @@ pub struct ServiceInstance {
     pub service: String,
     pub host: String,
     pub version: String,
+    /// Build commit of the instance (#367); absent for senders that do not report it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     pub status: InstanceStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_detail: Option<String>,
@@ -150,6 +153,7 @@ impl ServiceRegistry {
             service: hb.service.to_string(),
             host: hb.host.to_string(),
             version: hb.version.to_string(),
+            commit: hb.commit.as_ref().map(|c| c.to_string()),
             status,
             status_detail: hb.status_detail.clone(),
             paused: hb.status == ServiceHeartbeatV1Status::Paused,
@@ -235,7 +239,7 @@ mod tests {
                 parallel_jobs: std::num::NonZeroU64::new(2),
                 ..Default::default()
             }),
-            commit: None,
+            commit: Some("0123456789ab".try_into().unwrap()),
             host: "nas".try_into().unwrap(),
             instance: "encoder-nas".try_into().unwrap(),
             interval_s: Some(10.0),
@@ -274,6 +278,22 @@ mod tests {
         assert_eq!(load.mem_bytes, Some(1024));
         assert_eq!(s.service, "encoder");
         assert!(r.get("encoder@other").is_none());
+    }
+
+    #[test]
+    fn view_takes_commit_from_heartbeat() {
+        let (r, _) = setup();
+        rec(&r, ServiceHeartbeatV1Status::Running);
+        assert_eq!(
+            r.get("encoder@nas").unwrap().commit.as_deref(),
+            Some("0123456789ab")
+        );
+        let mut old = hb(ServiceHeartbeatV1Status::Running);
+        old.commit = None;
+        r.record("encoder@old", old, (r.clock)());
+        let v = r.get("encoder@old").unwrap();
+        assert_eq!(v.commit, None);
+        assert!(serde_json::to_value(&v).unwrap().get("commit").is_none());
     }
 
     #[test]

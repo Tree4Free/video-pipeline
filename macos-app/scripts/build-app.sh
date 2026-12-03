@@ -27,6 +27,16 @@ zip="$build/VideoPipeline-macos-arm64.zip"
 version="$(awk -F'"' '/^\[workspace.package\]/{f=1} f && /^version[[:space:]]*=/{print $2; exit}' "$repo/Cargo.toml")"
 build_no="${GITHUB_RUN_NUMBER:-$(git -C "$repo" rev-list --count HEAD)}"
 
+# Build commit for vp-encoder (build.rs, vp-build-info) and the embedded hash worker
+# (build-python.sh writes BUILD_COMMIT); both report it in their heartbeat (#367).
+if [[ -z "${VP_GIT_COMMIT:-}" ]]; then
+  VP_GIT_COMMIT="$(git -C "$repo" rev-parse --short=12 HEAD)"
+  if [[ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]]; then
+    VP_GIT_COMMIT="${VP_GIT_COMMIT}-dirty"
+  fi
+fi
+export VP_GIT_COMMIT
+
 # shellcheck source=macos-app/scripts/versions.env
 source "$here/versions.env"
 export MACOSX_DEPLOYMENT_TARGET

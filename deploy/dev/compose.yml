@@ -134,7 +134,8 @@ services:
       target: runtime-catalog
       args:
         CRATE: catalog
-        # Commit shown in the UI/`GET /health`: VP_GIT_COMMIT=$(git rev-parse HEAD) docker compose ...
+        # Build commit of all services (UI, `GET /health`, heartbeat, #367):
+        # VP_GIT_COMMIT=$(git rev-parse HEAD) docker compose ...
         VP_GIT_COMMIT: ${VP_GIT_COMMIT:-unknown}
     # Der Passwort-Hash (nur Dev) steht in .env.example
     env_file:
@@ -162,7 +163,7 @@ services:
       context: ../..
       dockerfile: deploy/docker/rust.Dockerfile
       target: runtime-ffmpeg
-      args: { CRATE: analyzer }
+      args: { CRATE: analyzer, VP_GIT_COMMIT: "${VP_GIT_COMMIT:-unknown}" }
     environment:
       <<: *vp-service-env
       VP_NATS_USER: analyzer
@@ -176,6 +177,8 @@ services:
       context: ../..
       dockerfile: deploy/docker/hash-service.Dockerfile
       target: runtime
+      args:
+        VP_GIT_COMMIT: ${VP_GIT_COMMIT:-unknown}
     command: ["worker"]
     environment:
       <<: *vp-service-env
@@ -192,6 +195,8 @@ services:
       context: ../..
       dockerfile: deploy/docker/hash-service.Dockerfile
       target: runtime
+      args:
+        VP_GIT_COMMIT: ${VP_GIT_COMMIT:-unknown}
     command: ["matcher"]
     environment:
       <<: *vp-service-env
@@ -208,7 +213,7 @@ services:
       context: ../..
       dockerfile: deploy/docker/rust.Dockerfile
       target: runtime-ffmpeg
-      args: { CRATE: sorter }
+      args: { CRATE: sorter, VP_GIT_COMMIT: "${VP_GIT_COMMIT:-unknown}" }
     environment:
       <<: *vp-service-env
       VP_NATS_USER: sorter
@@ -223,7 +228,10 @@ services:
       dockerfile: deploy/docker/rust.Dockerfile
       target: runtime-encoder
       # dev-faults: test hook for VERIFY_FAILED (Issue #181); only in the dev stack
-      args: { CRATE: encoder, CARGO_FEATURES: dev-faults }
+      args:
+        CRATE: encoder
+        CARGO_FEATURES: dev-faults
+        VP_GIT_COMMIT: ${VP_GIT_COMMIT:-unknown}
     environment:
       <<: *vp-service-env
       VP_DEV_FAULTS: "1"

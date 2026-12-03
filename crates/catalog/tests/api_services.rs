@@ -18,7 +18,7 @@ fn hb(status: ServiceHeartbeatV1Status) -> ServiceHeartbeatV1 {
             parallel_jobs: std::num::NonZeroU64::new(2),
             ..Default::default()
         }),
-        commit: None,
+        commit: Some("0123456789ab".try_into().unwrap()),
         host: "nas".try_into().unwrap(),
         instance: "encoder-nas".try_into().unwrap(),
         interval_s: Some(10.0),
@@ -60,6 +60,7 @@ async fn list_services_empty_and_filled() {
     );
     let mut cat = hb(ServiceHeartbeatV1Status::Running);
     cat.service = ServiceName::Catalog;
+    cat.commit = None;
     app.services.record("catalog@nas", cat, now(&app));
     let r = get(&app.router, "/api/v1/services", Some(&c)).await;
     let b = check(&api, "listServices", &r, StatusCode::OK);
@@ -68,6 +69,8 @@ async fn list_services_empty_and_filled() {
     assert_eq!(items[0]["pausable"], true);
     assert_eq!(items[1]["instance"], "catalog@nas");
     assert_eq!(items[1]["pausable"], false);
+    assert_eq!(items[0]["commit"], "0123456789ab");
+    assert!(items[1].get("commit").is_none(), "no commit in heartbeat");
     let items = &items[..1]
         .iter()
         .chain(items[2..].iter())

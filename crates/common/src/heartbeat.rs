@@ -163,7 +163,7 @@ pub fn build_heartbeat(
     };
     ServiceHeartbeatV1 {
         capabilities: state.capabilities(),
-        commit: None,
+        commit: info.heartbeat_commit(),
         host: ServiceHeartbeatV1Host::try_from(host).expect("host is non-empty"),
         instance: ServiceHeartbeatV1Instance::try_from(instance).expect("instance is non-empty"),
         interval_s: Some(interval.as_secs_f64()),
@@ -205,6 +205,7 @@ mod tests {
         ServiceInfo {
             service: ServiceName::Encoder,
             version: "0.1.0",
+            commit: "0123456789ab",
             stream_setup: StreamSetup::CreateOnly,
         }
     }
@@ -234,6 +235,16 @@ mod tests {
         assert_eq!(hb(&s).status, ServiceHeartbeatV1Status::Stopping);
         s.set_paused(false);
         assert_eq!(hb(&s).status, ServiceHeartbeatV1Status::Stopping);
+    }
+
+    #[test]
+    fn invalid_commit_is_omitted() {
+        let mut bad = info();
+        bad.commit = "not-a-sha";
+        let s = ServiceState::default();
+        let hb = build_heartbeat(&bad, "i", "h", Utc::now(), Duration::from_secs(10), &s);
+        assert!(hb.commit.is_none());
+        assert!(serde_json::to_value(hb).unwrap().get("commit").is_none());
     }
 
     #[test]
@@ -290,6 +301,7 @@ mod tests {
             ..Default::default()
         });
         let value = serde_json::to_value(hb(&s)).unwrap();
+        assert_eq!(value["commit"], "0123456789ab");
         let errors: Vec<String> = validator
             .iter_errors(&value)
             .map(|e| e.to_string())
