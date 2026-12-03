@@ -1,6 +1,7 @@
 //! Subscription filters (`docs/api/websocket.md`): fields are ANDed, values within a field
 //! are ORed. An empty field does not restrict.
 
+use crate::db::logs::{LogFilter, LogLevel, StoredLog};
 use crate::live::events::StoredEvent;
 use crate::live::services::ServiceInstance;
 use crate::progress::EncodeProgress;
@@ -44,12 +45,14 @@ impl TypePattern {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filter {
     event_types: Vec<TypePattern>,
     video_ids: Vec<i64>,
     correlation_ids: Vec<String>,
     services: Vec<String>,
+    /// Channel `logs`: `services`, `instance`, `level` and `text` are set.
+    log: LogFilter,
 }
 
 /// `<service>` of `<service>@<host>`.
@@ -71,8 +74,25 @@ impl Filter {
                 .collect::<Result<_, _>>()?,
             video_ids,
             correlation_ids,
+            log: LogFilter {
+                services: services.clone(),
+                ..LogFilter::default()
+            },
             services,
         })
+    }
+
+    /// Adds the filter fields that only apply to the channel `logs`.
+    pub fn with_log(
+        mut self,
+        instance: Option<String>,
+        level: Option<LogLevel>,
+        text: Option<String>,
+    ) -> Self {
+        self.log.instance = instance;
+        self.log.level = level;
+        self.log.text = text;
+        self
     }
 
     /// Whether progress messages need the video's correlation ID to be evaluated.
@@ -103,6 +123,20 @@ impl Filter {
                     .correlation_id
                     .as_ref()
                     .is_some_and(|c| self.correlation_ids.iter().any(|x| x == c.as_str())))
+    }
+
+    /// Channel `logs`: `services`, `instance`, `level` and `text` as in `GET /logs`
+    /// (see [`LogFilter::matches`]), plus `video_ids` (resolved video) and `correlation_ids`
+    /// (video ULID). `event_types` does not apply.
+    pub fn matches_log(&self, log: &StoredLog) -> bool {
+        self.log.matches(log)
+            && (self.video_ids.is_empty()
+                || log.video_id.is_some_and(|v| self.video_ids.contains(&v)))
+            && (self.correlation_ids.is_empty()
+                || log
+                    .video_ulid
+                    .as_ref()
+                    .is_some_and(|c| self.correlation_ids.contains(c)))
     }
 
     /// Channel `heartbeats`: only `services` applies.
@@ -230,5 +264,62 @@ mod tests {
 
     fn f_try(p: &str) -> Result<Filter, String> {
         Filter::new(vec![p.into()], vec![], vec![], vec![])
+    }
+
+    fn log(level: LogLevel, message: &str, video: Option<i64>, ulid: Option<&str>) -> StoredLog {
+        let mut fields = serde_json::Map::new();
+        fields.insert("path".into(), json!("/data/Inbox/Clip.mp4"));
+        StoredLog {
+            id: 1,
+            ts: "2026-11-23T19:44:12.381Z".into(),
+            service: "encoder".into(),
+            instance: "encoder@macmini".into(),
+            level,
+            target: "vp_encoder".into(),
+            message: message.into(),
+            fields,
+            video_ulid: ulid.map(str::to_owned),
+            video_id: video,
+        }
+    }
+
+    #[test]
+    fn log_matching() {
+        let l = log(LogLevel::Warn, "Probe Timeout", Some(7), Some(C1));
+        assert!(Filter::default().matches_log(&l));
+        // services
+        assert!(f(&[], &[], &[], &["encoder"]).matches_log(&l));
+        assert!(!f(&[], &[], &[], &["analyzer"]).matches_log(&l));
+        // instance is exact
+        let inst = |i: &str| Filter::default().with_log(Some(i.into()), None, None);
+        assert!(inst("encoder@macmini").matches_log(&l));
+        assert!(!inst("encoder").matches_log(&l));
+        // level is a minimum severity
+        let lvl = |v| Filter::default().with_log(None, Some(v), None);
+        assert!(lvl(LogLevel::Warn).matches_log(&l));
+        assert!(lvl(LogLevel::Info).matches_log(&l));
+        assert!(!lvl(LogLevel::Error).matches_log(&l));
+        assert!(lvl(LogLevel::Warn).matches_log(&log(LogLevel::Error, "x", None, None)));
+        assert!(!lvl(LogLevel::Warn).matches_log(&log(LogLevel::Info, "x", None, None)));
+        // text: message and fields, case-insensitive
+        let q = |t: &str| Filter::default().with_log(None, None, Some(t.into()));
+        assert!(q("timeout").matches_log(&l));
+        assert!(q("clip.MP4").matches_log(&l));
+        assert!(!q("nothing").matches_log(&l));
+        // video_ids against the resolved video; unknown video never matches
+        assert!(f(&[], &[1, 7], &[], &[]).matches_log(&l));
+        assert!(!f(&[], &[1], &[], &[]).matches_log(&l));
+        assert!(!f(&[], &[7], &[], &[]).matches_log(&log(LogLevel::Warn, "x", None, Some(C1))));
+        // correlation_ids against the video ULID
+        assert!(f(&[], &[], &[C2, C1], &[]).matches_log(&l));
+        assert!(!f(&[], &[], &[C2], &[]).matches_log(&l));
+        assert!(!f(&[], &[], &[C1], &[]).matches_log(&log(LogLevel::Warn, "x", Some(7), None)));
+        // event_types does not apply to logs
+        assert!(f(&["video.*"], &[], &[], &[]).matches_log(&l));
+        // AND across fields
+        let both = f(&[], &[7], &[C1], &["encoder"]).with_log(None, Some(LogLevel::Warn), None);
+        assert!(both.matches_log(&l));
+        assert!(!both.matches_log(&log(LogLevel::Info, "x", Some(7), Some(C1))));
+        assert!(!f(&[], &[7], &[C1], &["analyzer"]).matches_log(&l));
     }
 }

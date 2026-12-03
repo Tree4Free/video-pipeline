@@ -43,7 +43,7 @@ const SUBJECT_PREFIX: &str = "vp.log.batch.";
 /// Target of the synthetic record that reports lost records.
 pub const SELF_TARGET: &str = "vp_catalog::logs";
 
-/// Capacity of the [`LogBus`]; a live session that falls further behind is dropped.
+/// Capacity of the [`LogBus`]; a live session that falls further behind loses records and gets `logs_dropped`.
 pub const BUS_CAPACITY: usize = 4096;
 
 /// Internal broadcast of newly stored records (live channel).

@@ -25,6 +25,7 @@ use super::{CLOSE_SESSION_EXPIRED, CLOSE_SLOW_CONSUMER, Filter, WsConfig};
 use crate::api::AppState;
 use crate::api::auth::{Session, SessionToken};
 use crate::api::error::ApiError;
+use crate::db::logs::StoredLog;
 use crate::db::{DbError, events, videos};
 use crate::live::events::{StoredEvent, VideoShort};
 use crate::live::services::ServiceChange;
@@ -128,8 +129,10 @@ async fn run(socket: WebSocket, state: AppState, token: String) {
         subs: HashMap::new(),
         correlations: HashMap::new(),
     };
+    // Created on the first `logs` subscription, so idle dashboards are not woken per record.
+    let mut logs: Option<Recv<Arc<StoredLog>>> = None;
     let exit = conn
-        .serve(&token, &mut bus, &mut heartbeats, &mut progress)
+        .serve(&token, &mut bus, &mut heartbeats, &mut progress, &mut logs)
         .await;
     if let Err(Exit::Close(code, reason)) = exit {
         let _ = timeout(
@@ -174,6 +177,7 @@ impl Conn {
         bus: &mut Recv<Arc<StoredEvent>>,
         heartbeats: &mut Recv<ServiceChange>,
         progress: &mut Recv<EncodeProgress>,
+        logs: &mut Option<Recv<Arc<StoredLog>>>,
     ) -> Result<(), Exit> {
         let last = self
             .state
@@ -205,7 +209,7 @@ impl Conn {
                     let Some(Ok(frame)) = frame else { return Err(Exit::Gone) };
                     last_seen = Instant::now();
                     match frame {
-                        Message::Text(t) => self.on_text(t.as_str()).await?,
+                        Message::Text(t) => self.on_text(t.as_str(), logs).await?,
                         Message::Binary(_) => self.send_error("invalid_message", "binary frames are not supported", None).await?,
                         Message::Close(_) => return Err(Exit::Gone),
                         Message::Ping(_) | Message::Pong(_) => {}
@@ -224,6 +228,16 @@ impl Conn {
                     let p = lagged_any(r)?;
                     self.deliver_progress(p).await?;
                 }
+                r = async {
+                    match logs.as_mut() {
+                        Some(r) => r.recv().await,
+                        None => pending().await,
+                    }
+                } => match r {
+                    Ok(log) => self.deliver_log(&log).await?,
+                    Err(RecvError::Lagged(n)) => self.deliver_logs_dropped(n).await?,
+                    Err(RecvError::Closed) => *logs = None,
+                },
                 () = async {
                     match flush_at {
                         Some(t) => sleep_until(t).await,
@@ -280,19 +294,44 @@ impl Conn {
         .await
     }
 
-    async fn on_text(&mut self, text: &str) -> Result<(), Exit> {
+    async fn on_text(
+        &mut self,
+        text: &str,
+        logs: &mut Option<Recv<Arc<StoredLog>>>,
+    ) -> Result<(), Exit> {
         match parse_client_message(text) {
             Err(r) => self.send_error(r.code, &r.message, r.reference).await,
             Ok(ClientMessage::Ping { nonce }) => self.send(ServerMessage::Pong { nonce }).await,
             Ok(ClientMessage::Unsubscribe { id }) => {
                 self.subs.remove(&id);
+                self.release_logs(logs);
                 Ok(())
             }
-            Ok(ClientMessage::Subscribe(s)) => self.subscribe(s).await,
+            Ok(ClientMessage::Subscribe(s)) => {
+                let r = self.subscribe(*s, logs).await;
+                self.release_logs(logs);
+                r
+            }
         }
     }
 
-    async fn subscribe(&mut self, s: Subscribe) -> Result<(), Exit> {
+    /// Drops the log receiver once no subscription wants `logs` any more.
+    fn release_logs(&self, logs: &mut Option<Recv<Arc<StoredLog>>>) {
+        if logs.is_some()
+            && !self
+                .subs
+                .values()
+                .any(|s| s.channels.contains(&Channel::Logs))
+        {
+            *logs = None;
+        }
+    }
+
+    async fn subscribe(
+        &mut self,
+        s: Subscribe,
+        logs: &mut Option<Recv<Arc<StoredLog>>>,
+    ) -> Result<(), Exit> {
         if !self.subs.contains_key(&s.id) && self.subs.len() >= self.cfg.max_subscriptions {
             return self
                 .send_error(
@@ -301,6 +340,10 @@ impl Conn {
                     Some(s.id),
                 )
                 .await;
+        }
+        // Before `subscribed`, so that nothing published after the confirmation is missed.
+        if s.channels.contains(&Channel::Logs) {
+            logs.get_or_insert_with(|| self.state.logs.subscribe());
         }
         self.send(ServerMessage::Subscribed {
             id: s.id.clone(),
@@ -413,6 +456,46 @@ impl Conn {
             self.send(ServerMessage::Heartbeat {
                 subscription: sub,
                 instance: instance.clone(),
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Sends a stored log record to every `logs` subscription whose filter matches.
+    /// Nothing above `debug` is logged on this path: the catalog's own logs come back through
+    /// the log bus.
+    async fn deliver_log(&mut self, log: &Arc<StoredLog>) -> Result<(), Exit> {
+        let targets: Vec<String> = self
+            .subs
+            .iter()
+            .filter(|(_, s)| s.channels.contains(&Channel::Logs) && s.filter.matches_log(log))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for sub in targets {
+            self.send(ServerMessage::Log {
+                subscription: sub,
+                log: StoredLog::clone(log),
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// The session fell behind on the log bus by `skipped` records (an upper bound of what a
+    /// subscription lost, since the filters cannot be applied to records that are gone).
+    async fn deliver_logs_dropped(&mut self, skipped: u64) -> Result<(), Exit> {
+        tracing::debug!(skipped, "websocket logs lagged");
+        let targets: Vec<String> = self
+            .subs
+            .iter()
+            .filter(|(_, s)| s.channels.contains(&Channel::Logs))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for sub in targets {
+            self.send(ServerMessage::LogsDropped {
+                subscription: sub,
+                count: skipped,
             })
             .await?;
         }

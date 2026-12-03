@@ -141,6 +141,24 @@ pub fn test_app_with_ws(ws: api::ws::WsConfig, bus_capacity: usize) -> TestApp {
     build_app(None, None, None, None, Some((ws, bus_capacity)), None)
 }
 
+/// Like [`test_app_with_ws`], with a log bus of `log_capacity` records.
+pub fn test_app_with_ws_logs(
+    ws: api::ws::WsConfig,
+    bus_capacity: usize,
+    log_capacity: usize,
+) -> TestApp {
+    build_app_with_store(
+        None,
+        None,
+        None,
+        None,
+        Some((ws, bus_capacity)),
+        None,
+        None,
+        Some(log_capacity),
+    )
+}
+
 pub fn test_app_with_web(web_dir: Option<std::path::PathBuf>) -> TestApp {
     build_app(web_dir, None, None, None, None, None)
 }
@@ -192,6 +210,7 @@ pub fn test_app_without_config_store() -> TestApp {
         None,
         None,
         Some(Arc::new(vp_catalog::settings::UnavailableStore)),
+        None,
     )
 }
 
@@ -203,9 +222,19 @@ fn build_app(
     ws: Option<(api::ws::WsConfig, usize)>,
     recheck: Option<Arc<dyn api::recheck::RecheckClient>>,
 ) -> TestApp {
-    build_app_with_store(web_dir, storage_root, custom, commands, ws, recheck, None)
+    build_app_with_store(
+        web_dir,
+        storage_root,
+        custom,
+        commands,
+        ws,
+        recheck,
+        None,
+        None,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_app_with_store(
     web_dir: Option<std::path::PathBuf>,
     storage_root: Option<StorageRoot>,
@@ -214,6 +243,7 @@ fn build_app_with_store(
     ws: Option<(api::ws::WsConfig, usize)>,
     recheck: Option<Arc<dyn api::recheck::RecheckClient>>,
     store: Option<Arc<dyn vp_catalog::settings::ConfigStore>>,
+    log_capacity: Option<usize>,
 ) -> TestApp {
     let memory_store = Arc::new(vp_catalog::settings::MemoryConfigStore::default());
     let config_store: Arc<dyn vp_catalog::settings::ConfigStore> =
@@ -268,7 +298,10 @@ fn build_app_with_store(
     let naming = vp_catalog::naming::SharedNaming::default();
     let stuck_policy = SharedStuckPolicy::default();
     let events = vp_catalog::live::events::EventBus::new(bus_capacity);
-    let logs = vp_catalog::logs::LogBus::default();
+    let logs = log_capacity.map_or_else(
+        vp_catalog::logs::LogBus::default,
+        vp_catalog::logs::LogBus::new,
+    );
     let state = AppState {
         readers,
         writer: writer.clone(),

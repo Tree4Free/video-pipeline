@@ -17,6 +17,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use ulid::Ulid;
 use vp_catalog::api::ws::WsConfig;
 use vp_catalog::db::events;
+use vp_catalog::db::logs::{LogLevel, StoredLog};
 use vp_catalog::db::videos::{self, NewVideo, VideoStatus};
 use vp_catalog::live::events::{StoredEvent, VideoShort};
 use vp_catalog::projection::record_from;
@@ -893,4 +894,245 @@ async fn slow_client_gets_slow_consumer_and_4408() {
         Some(CloseCode::Library(4408)),
         "error message seen: {error}"
     );
+}
+
+// ───────────────────────────── logs ─────────────────────────────
+
+const LOG_VIDEO: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
+
+fn log_rec(id: i64, service: &str, level: LogLevel, message: &str) -> StoredLog {
+    let mut fields = serde_json::Map::new();
+    fields.insert("path".into(), json!("/data/Inbox/Clip.mp4"));
+    StoredLog {
+        id,
+        ts: format!("2026-11-23T19:44:{id:02}.000Z"),
+        service: service.into(),
+        instance: format!("{service}@macmini"),
+        level,
+        target: "vp_x::y".into(),
+        message: message.into(),
+        fields,
+        video_ulid: None,
+        video_id: None,
+    }
+}
+
+/// `(subscription, log id)` pairs of the `log` messages.
+fn log_ids(msgs: &[Value]) -> Vec<(String, i64)> {
+    let mut v: Vec<_> = msgs
+        .iter()
+        .filter(|m| m["type"] == "log")
+        .map(|m| {
+            (
+                m["subscription"].as_str().unwrap().to_owned(),
+                m["log"]["id"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+fn pairs(p: &[(&str, i64)]) -> Vec<(String, i64)> {
+    p.iter().map(|(s, i)| ((*s).to_owned(), *i)).collect()
+}
+
+#[tokio::test]
+async fn logs_channel_delivers_matching_records() {
+    let s = serve(test_app()).await;
+    let mut ws = s.connect_hello().await;
+    subscribe(&mut ws, "all", json!(["logs"]), json!({}), None).await;
+    subscribe(
+        &mut ws,
+        "enc",
+        json!(["logs"]),
+        json!({"services": ["encoder"]}),
+        None,
+    )
+    .await;
+    subscribe(
+        &mut ws,
+        "inst",
+        json!(["logs"]),
+        json!({"instance": "analyzer@macmini"}),
+        None,
+    )
+    .await;
+    subscribe(
+        &mut ws,
+        "warn",
+        json!(["logs"]),
+        json!({"level": "WARN"}),
+        None,
+    )
+    .await;
+    subscribe(
+        &mut ws,
+        "q",
+        json!(["logs"]),
+        json!({"q": "CLIP.mp4"}),
+        None,
+    )
+    .await;
+    subscribe(
+        &mut ws,
+        "vid",
+        json!(["logs"]),
+        json!({"video_ids": [7, 8]}),
+        None,
+    )
+    .await;
+    subscribe(
+        &mut ws,
+        "corr",
+        json!(["logs"]),
+        json!({"correlation_ids": [LOG_VIDEO]}),
+        None,
+    )
+    .await;
+    subscribe(
+        &mut ws,
+        "and",
+        json!(["logs"]),
+        json!({"services": ["encoder"], "level": "info", "q": "slow"}),
+        None,
+    )
+    .await;
+
+    let mut with_video = log_rec(4, "encoder", LogLevel::Info, "slow start");
+    with_video.video_id = Some(7);
+    with_video.video_ulid = Some(LOG_VIDEO.into());
+    let mut other_video = log_rec(5, "analyzer", LogLevel::Debug, "probe done");
+    other_video.video_id = Some(9);
+    for l in [
+        log_rec(1, "encoder", LogLevel::Error, "boom"),
+        log_rec(2, "analyzer", LogLevel::Warn, "slow probe"),
+        log_rec(3, "catalog", LogLevel::Info, "hello"),
+        with_video,
+        other_video,
+    ] {
+        s.app.logs.publish(l);
+    }
+    let msgs = settle(&mut ws).await;
+    assert_eq!(
+        log_ids(&msgs),
+        pairs(&[
+            ("all", 1),
+            ("all", 2),
+            ("all", 3),
+            ("all", 4),
+            ("all", 5),
+            ("and", 4),
+            ("corr", 4),
+            ("enc", 1),
+            ("enc", 4),
+            ("inst", 2),
+            ("inst", 5),
+            ("q", 1),
+            ("q", 2),
+            ("q", 3),
+            ("q", 4),
+            ("q", 5),
+            ("vid", 4),
+            ("warn", 1),
+            ("warn", 2),
+        ])
+    );
+    // The message has the shape of `LogEntry` (as in `GET /logs`).
+    let m = msgs
+        .iter()
+        .find(|m| m["type"] == "log" && m["log"]["id"] == 4)
+        .unwrap();
+    assert_eq!(m["log"]["correlation_id"], LOG_VIDEO);
+    assert_eq!(m["log"]["video_id"], 7);
+    OpenApi::load().validate_response(
+        "searchLogs",
+        200,
+        &json!({"items": [m["log"].clone()], "next_cursor": null}),
+    );
+}
+
+#[tokio::test]
+async fn logs_channel_not_delivered_without_subscription() {
+    let s = serve(test_app()).await;
+    let mut ws = s.connect_hello().await;
+    subscribe(&mut ws, "ev", json!(["events"]), json!({}), None).await;
+    s.app
+        .logs
+        .publish(log_rec(1, "encoder", LogLevel::Error, "boom"));
+    sync(&mut ws).await;
+
+    subscribe(&mut ws, "lg", json!(["logs"]), json!({}), None).await;
+    s.app
+        .logs
+        .publish(log_rec(2, "encoder", LogLevel::Error, "boom"));
+    assert_eq!(log_ids(&settle(&mut ws).await), pairs(&[("lg", 2)]));
+
+    send(&mut ws, json!({"type": "unsubscribe", "id": "lg"})).await;
+    sync(&mut ws).await;
+    s.app
+        .logs
+        .publish(log_rec(3, "encoder", LogLevel::Error, "boom"));
+    sync(&mut ws).await;
+
+    // A later logs subscription gets only records published after it.
+    subscribe(&mut ws, "lg2", json!(["logs"]), json!({}), None).await;
+    s.app
+        .logs
+        .publish(log_rec(4, "encoder", LogLevel::Error, "boom"));
+    assert_eq!(log_ids(&settle(&mut ws).await), pairs(&[("lg2", 4)]));
+}
+
+#[tokio::test]
+async fn logs_overflow_sends_logs_dropped_and_keeps_connection() {
+    let s = serve(test_app_with_ws_logs(WsConfig::default(), 64, 4)).await;
+    let mut ws = s.connect_hello().await;
+    subscribe(&mut ws, "lg", json!(["logs"]), json!({}), None).await;
+    subscribe(&mut ws, "other", json!(["events"]), json!({}), None).await;
+    // No `await` in between (current-thread runtime): the session cannot keep up.
+    for id in 1..=50 {
+        s.app
+            .logs
+            .publish(log_rec(id, "encoder", LogLevel::Info, "x"));
+    }
+    let msgs = settle(&mut ws).await;
+    let dropped: Vec<_> = msgs
+        .iter()
+        .filter(|m| m["type"] == "logs_dropped")
+        .collect();
+    assert_eq!(dropped.len(), 1, "{msgs:?}");
+    assert_eq!(
+        dropped[0],
+        &json!({"type": "logs_dropped", "subscription": "lg", "count": 46})
+    );
+    assert_eq!(
+        log_ids(&msgs),
+        pairs(&[("lg", 47), ("lg", 48), ("lg", 49), ("lg", 50)])
+    );
+    assert_eq!(msgs.len(), 5);
+    assert_eq!(msgs[0]["type"], "logs_dropped");
+    // Still open, and new records are delivered.
+    s.app
+        .logs
+        .publish(log_rec(51, "encoder", LogLevel::Info, "x"));
+    assert_eq!(log_ids(&settle(&mut ws).await), pairs(&[("lg", 51)]));
+}
+
+#[tokio::test]
+async fn invalid_logs_filter_is_rejected_with_ref() {
+    let s = serve(test_app()).await;
+    let mut ws = s.connect_hello().await;
+    send(
+        &mut ws,
+        json!({"type": "subscribe", "id": "bad", "channels": ["logs"],
+               "filter": {"level": "loud"}}),
+    )
+    .await;
+    let e = recv(&mut ws).await;
+    assert_eq!(
+        (e["type"].as_str(), e["code"].as_str()),
+        (Some("error"), Some("invalid_filter"))
+    );
+    assert_eq!(e["ref"], "bad");
+    sync(&mut ws).await;
 }

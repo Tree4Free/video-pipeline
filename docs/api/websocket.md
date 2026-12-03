@@ -13,7 +13,7 @@ Endpunkt: `GET /api/v1/ws` (WebSocket-Upgrade, gleicher Ursprung wie die UI). Si
 
 1. Client verbindet sich. Der Server sendet `hello`.
 2. Client sendet ein oder mehrere `subscribe` mit Filtern. Ohne Abo erhält der Client nichts außer `hello`, `pong` und `error`.
-3. Der Server bestätigt jedes Abo mit `subscribed` und sendet danach passende `event`-, `heartbeat`- und `progress`-Nachrichten.
+3. Der Server bestätigt jedes Abo mit `subscribed` und sendet danach passende `event`-, `heartbeat`-, `progress`- und `log`-Nachrichten.
 4. Nach einem Reconnect abonniert der Client neu und kann mit `since` verpasste persistente Events nachholen.
 
 ## Client → Server
@@ -38,14 +38,17 @@ Endpunkt: `GET /api/v1/ws` (WebSocket-Upgrade, gleicher Ursprung wie die UI). Si
 | Feld | Pflicht | Bedeutung |
 |---|---|---|
 | `id` | ja | Vom Client vergebene Abo-ID (1–64 Zeichen); erscheint in jeder zugestellten Nachricht unter `subscription`. Gleiche ID ersetzt ein bestehendes Abo. |
-| `channels` | ja | Teilmenge von `events`, `heartbeats`, `progress`. |
-| `filter.event_types` | nein | Event-Typen ohne `vp.`-Präfix; `*` am Ende als Präfix-Platzhalter (`encode.*`). Wirkt auf `events` und `progress`. |
-| `filter.video_ids` | nein | Nur Nachrichten zu diesen Videos. |
-| `filter.correlation_ids` | nein | Nur Nachrichten mit diesen Korrelations-IDs (z. B. Detailseite). |
-| `filter.services` | nein | Nur Nachrichten von diesen Services (Teil von `source` vor dem `@`). Wirkt auf alle Kanäle. |
-| `since` | nein | ULID des zuletzt gesehenen Events. Der Server sendet zuerst alle passenden persistenten Events danach aus der Tabelle `events` (höchstens 1000, danach `error` mit `code: "replay_truncated"` – die UI lädt dann per REST nach) und anschließend live weiter. Gilt nur für den Kanal `events`. |
+| `channels` | ja | Teilmenge von `events`, `heartbeats`, `progress`, `logs`. |
+| `filter.event_types` | nein | Event-Typen ohne `vp.`-Präfix; `*` am Ende als Präfix-Platzhalter (`encode.*`). Wirkt auf `events` und `progress`, nicht auf `logs`. |
+| `filter.video_ids` | nein | Nur Nachrichten zu diesen Videos. Wirkt auf `events`, `progress` und `logs` (dort gegen `log.video_id`; ist `null`, wenn das Video beim Speichern des Eintrags noch nicht bekannt war). |
+| `filter.correlation_ids` | nein | Nur Nachrichten mit diesen Korrelations-IDs (z. B. Detailseite). Wirkt auf `events`, `progress` und `logs` (dort gegen `log.correlation_id`, die Video-ULID). Die Video-Detailseite sollte für Logs `correlation_ids` statt `video_ids` verwenden. |
+| `filter.services` | nein | Nur Nachrichten von diesen Services (Teil von `source` vor dem `@`; bei `logs` der Service-Name des Eintrags). Wirkt auf alle Kanäle. |
+| `filter.instance` | nein | Nur Logs dieser Instanz, genau `<service>@<host>` (1–128 Zeichen). Wirkt nur auf `logs`. |
+| `filter.level` | nein | Mindestschwere eines Logs: `error`, `warn`, `info`, `debug` oder `trace`, Groß-/Kleinschreibung egal (`warn` lässt `ERROR` und `WARN` durch). Wirkt nur auf `logs`. |
+| `filter.q` | nein | Text in Nachricht und Feldern eines Logs, Groß-/Kleinschreibung egal (höchstens 256 Zeichen; leer = kein Filter). Wirkt nur auf `logs`. |
+| `since` | nein | ULID des zuletzt gesehenen Events. Der Server sendet zuerst alle passenden persistenten Events danach aus der Tabelle `events` (höchstens 1000, danach `error` mit `code: "replay_truncated"` – die UI lädt dann per REST nach) und anschließend live weiter. Gilt nur für den Kanal `events`; für `logs` gibt es kein Nachholen (per `GET /logs` nachladen). |
 
-Mehrere Filterfelder werden UND-verknüpft, Werte innerhalb eines Feldes ODER-verknüpft. Fehlt `filter`, gilt alles im Kanal.
+Mehrere Filterfelder werden UND-verknüpft, Werte innerhalb eines Feldes ODER-verknüpft. Fehlt `filter`, gilt alles im Kanal. Felder, die auf einen Kanal nicht wirken (z. B. `level` bei `events`), werden akzeptiert und dort ignoriert.
 
 ### `"unsubscribe"`
 
@@ -161,6 +164,39 @@ Nicht persistent (`vp.encode.progress`). Der Server drosselt auf höchstens eine
 }
 ```
 
+### `"log"` (Kanal `logs`)
+
+Jeder Anwendungs-Log-Eintrag (Design-Doc 4.3, Log-Weiterleitung), nachdem der Catalog ihn gespeichert hat. `log` hat dieselbe Form wie `LogEntry` in der OpenAPI-Datei (`GET /logs`). Die Zustellung ist nur live und verlustbehaftet; es gibt kein Nachholen. Die Reihenfolge entspricht der Speicherreihenfolge, nicht zwingend `ts`.
+
+```json
+{
+  "type": "log",
+  "subscription": "sub-logs",
+  "log": {
+    "id": 90211,
+    "ts": "2026-11-23T19:44:12.381Z",
+    "service": "encoder",
+    "instance": "encoder@macmini",
+    "level": "WARN",
+    "target": "vp_encoder::runner",
+    "message": "ffmpeg stalled, retrying",
+    "fields": { "attempt": 2 },
+    "correlation_id": "01JD7W0Q3Z5B8C2N4M6P9R1T3V",
+    "video_id": 4711
+  }
+}
+```
+
+### `"logs_dropped"` (Kanal `logs`)
+
+Der Client hat Log-Einträge nicht schnell genug abgeholt; der Server hat sie übersprungen, statt die Verbindung zu schließen. Je Abo mit Kanal `logs` kommt eine Nachricht, danach geht es mit `log` weiter.
+
+```json
+{ "type": "logs_dropped", "subscription": "sub-logs", "count": 123 }
+```
+
+`count` ist die Zahl der übersprungenen Einträge vor dem Anwenden der Filter, also eine Obergrenze dessen, was dem Abo fehlt. Die UI zeigt einen Hinweis und kann die Lücke per `GET /logs` nachladen.
+
 ### `"pong"`
 
 Antwort auf `ping`.
@@ -198,3 +234,4 @@ Antwort auf `ping`.
 | Video-Detail | `events`, `progress` | `correlation_ids: [<id>]` |
 | Duplikate | `events` | `event_types: ["video.duplicate_detected", "duplicate.*"]` |
 | Event-Log (live) | `events` | wie die Suchfilter |
+| Logs | `logs` | wie die Suchfilter (`services`, `instance`, `level`, `q`, `video_ids`, `correlation_ids`; ohne Zeitraum) |

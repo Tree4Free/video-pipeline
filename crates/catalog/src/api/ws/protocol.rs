@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::filter::Filter;
+use crate::db::logs::{LogLevel, StoredLog};
 use crate::live::events::VideoShort;
 use crate::live::services::ServiceInstance;
 use crate::progress::EncodeProgress;
@@ -14,12 +15,17 @@ pub const API_VERSION: &str = "0.1.0";
 pub const MAX_ID_LEN: usize = 64;
 /// Upper bounds that keep a single subscription cheap to evaluate.
 const MAX_FILTER_VALUES: usize = 100;
+/// `instance` is `<service>@<host>`.
+const MAX_INSTANCE_LEN: usize = 128;
+/// Longest accepted `q` (free text of the logs channel).
+const MAX_TEXT_LEN: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Channel {
     Events,
     Heartbeats,
     Progress,
+    Logs,
 }
 
 impl Channel {
@@ -28,6 +34,7 @@ impl Channel {
             Channel::Events => "events",
             Channel::Heartbeats => "heartbeats",
             Channel::Progress => "progress",
+            Channel::Logs => "logs",
         }
     }
 
@@ -36,6 +43,7 @@ impl Channel {
             "events" => Some(Channel::Events),
             "heartbeats" => Some(Channel::Heartbeats),
             "progress" => Some(Channel::Progress),
+            "logs" => Some(Channel::Logs),
             _ => None,
         }
     }
@@ -63,6 +71,15 @@ struct RawFilter {
     correlation_ids: Vec<String>,
     #[serde(default)]
     services: Vec<String>,
+    /// Channel `logs`: exactly `<service>@<host>`.
+    #[serde(default)]
+    instance: Option<String>,
+    /// Channel `logs`: minimum severity.
+    #[serde(default)]
+    level: Option<String>,
+    /// Channel `logs`: text in message and fields.
+    #[serde(default)]
+    q: Option<String>,
 }
 
 /// A validated subscription request.
@@ -77,7 +94,7 @@ pub struct Subscribe {
 /// A message from the client, already classified.
 #[derive(Debug)]
 pub enum ClientMessage {
-    Subscribe(Subscribe),
+    Subscribe(Box<Subscribe>),
     Unsubscribe { id: String },
     Ping { nonce: Option<Value> },
 }
@@ -126,7 +143,7 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, Rejected> {
         "subscribe" => {
             let raw: RawSubscribe = serde_json::from_value(value)
                 .map_err(|e| Rejected::invalid_filter(e.to_string(), reference.clone()))?;
-            Subscribe::validate(raw).map(ClientMessage::Subscribe)
+            Subscribe::validate(raw).map(|s| ClientMessage::Subscribe(Box::new(s)))
         }
         "unsubscribe" => match reference {
             Some(id) => Ok(ClientMessage::Unsubscribe { id }),
@@ -178,8 +195,37 @@ impl Subscribe {
                 )));
             }
         }
-        let filter =
-            Filter::new(f.event_types, f.video_ids, f.correlation_ids, f.services).map_err(bad)?;
+        let instance = match f.instance {
+            Some(i) if !(1..=MAX_INSTANCE_LEN).contains(&i.chars().count()) => {
+                return Err(bad(format!(
+                    "`instance` must be 1-{MAX_INSTANCE_LEN} characters"
+                )));
+            }
+            other => other,
+        };
+        let level = f
+            .level
+            .map(|l| {
+                LogLevel::parse(&l).ok_or_else(|| {
+                    bad(format!(
+                        "unknown level '{l}' (error, warn, info, debug, trace)"
+                    ))
+                })
+            })
+            .transpose()?;
+        if f.q
+            .as_ref()
+            .is_some_and(|q| q.chars().count() > MAX_TEXT_LEN)
+        {
+            return Err(bad(format!(
+                "`q` must be at most {MAX_TEXT_LEN} characters"
+            )));
+        }
+        // An empty text does not restrict.
+        let text = f.q.filter(|q| !q.is_empty());
+        let filter = Filter::new(f.event_types, f.video_ids, f.correlation_ids, f.services)
+            .map_err(bad)?
+            .with_log(instance, level, text);
         Ok(Self {
             id: raw.id,
             channels,
@@ -218,6 +264,13 @@ pub enum ServerMessage {
         event_type: &'static str,
         progress: EncodeProgress,
     },
+    /// A stored log record (channel `logs`); `log` has the shape of `LogEntry`.
+    Log {
+        subscription: String,
+        log: StoredLog,
+    },
+    /// The client fell behind on channel `logs`; `count` records were skipped.
+    LogsDropped { subscription: String, count: u64 },
     Pong {
         #[serde(skip_serializing_if = "Option::is_none")]
         nonce: Option<Value>,
@@ -305,6 +358,11 @@ mod tests {
             json!({"filter": {"colour": ["red"]}}),
             json!({"filter": {"video_ids": ["a"]}}),
             json!({"filter": {"event_types": [""]}}),
+            json!({"channels": ["logs"], "filter": {"level": "loud"}}),
+            json!({"channels": ["logs"], "filter": {"level": 3}}),
+            json!({"channels": ["logs"], "filter": {"instance": "x".repeat(129)}}),
+            json!({"channels": ["logs"], "filter": {"instance": ""}}),
+            json!({"channels": ["logs"], "filter": {"q": "x".repeat(257)}}),
         ] {
             let err = sub(bad.clone());
             assert_eq!(err.code, "invalid_filter", "{bad}");
@@ -312,6 +370,29 @@ mod tests {
         assert_eq!(
             sub(json!({"channels": ["foo"]})).reference.as_deref(),
             Some("s")
+        );
+    }
+
+    #[test]
+    fn logs_subscription_with_filters() {
+        let parse_sub = |level: &str| {
+            let ClientMessage::Subscribe(s) = parse(json!({
+                "type": "subscribe", "id": "l", "channels": ["logs"],
+                "filter": {"instance": "encoder@macmini", "level": level, "q": "timeout"}
+            }))
+            .unwrap() else {
+                panic!("not a subscribe")
+            };
+            s
+        };
+        let (a, b) = (parse_sub("WARN"), parse_sub("warn"));
+        assert_eq!(a.channels, [Channel::Logs]);
+        assert_eq!(a.filter, b.filter);
+        let max_q = "x".repeat(MAX_TEXT_LEN);
+        assert!(
+            parse(json!({"type": "subscribe", "id": "l", "channels": ["logs"],
+                "filter": {"q": max_q, "instance": "x".repeat(128)}}))
+            .is_ok()
         );
     }
 
@@ -342,6 +423,40 @@ mod tests {
         assert_eq!(
             v,
             json!({"type": "subscribed", "id": "a", "channels": ["events"]})
+        );
+    }
+
+    #[test]
+    fn log_messages_serialize_as_documented() {
+        let log = StoredLog {
+            id: 5,
+            ts: "2026-11-23T19:44:12.381Z".into(),
+            service: "encoder".into(),
+            instance: "encoder@macmini".into(),
+            level: LogLevel::Warn,
+            target: "vp_encoder".into(),
+            message: "slow".into(),
+            fields: serde_json::Map::new(),
+            video_ulid: None,
+            video_id: None,
+        };
+        let v = serde_json::to_value(ServerMessage::Log {
+            subscription: "s".into(),
+            log,
+        })
+        .unwrap();
+        assert_eq!(v["type"], "log");
+        assert_eq!(v["subscription"], "s");
+        assert_eq!(v["log"]["id"], 5);
+        assert_eq!(v["log"]["level"], "WARN");
+        let v = serde_json::to_value(ServerMessage::LogsDropped {
+            subscription: "s".into(),
+            count: 123,
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            json!({"type": "logs_dropped", "subscription": "s", "count": 123})
         );
     }
 }
