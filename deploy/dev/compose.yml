@@ -36,6 +36,7 @@ x-vp-service: &vp-service
 
 x-vp-service-env: &vp-service-env
   RUST_LOG: ${RUST_LOG:-info}
+  VP_LOG_FORWARD_LEVEL: ${VP_LOG_FORWARD_LEVEL:-info}
   VP_NATS_URL: nats://nats:4222
   VP_STORAGE_ROOT: /data
   VP_HEARTBEAT_INTERVAL_S: "5"

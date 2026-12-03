@@ -44,6 +44,7 @@ x-vp-common: &vp-common
 
 x-vp-env: &vp-env
   RUST_LOG: info
+  VP_LOG_FORWARD_LEVEL: info
   VP_NATS_URL: nats://nats:4222
   VP_STORAGE_ROOT: /data
 
@@ -318,6 +319,7 @@ configs:
                     "vp.encode.failed"
                     "vp.job.cancel"
                     "vp.service.heartbeat"
+                    "vp.log.batch.analyzer"
                     # Abfragen beim Catalog (Request/Reply)
                     "vp.catalog.video.get"
                     # JetStream: Streams idempotent anlegen
@@ -395,6 +397,7 @@ configs:
                     "vp.video.hashed"
                     "vp.video.rejected"
                     "vp.service.heartbeat"
+                    "vp.log.batch.hash-worker"
                     "$$JS.API.INFO"
                     "$$JS.API.STREAM.INFO.*"
                     "$$JS.API.STREAM.CREATE.VP_EVENTS"
@@ -450,6 +453,7 @@ configs:
                   allow: [
                     "vp.match.completed"
                     "vp.service.heartbeat"
+                    "vp.log.batch.matcher"
                     "vp.catalog.hashes.export"
                     "$$JS.API.INFO"
                     "$$JS.API.STREAM.INFO.*"
@@ -532,6 +536,7 @@ configs:
                     "vp.verify.completed"
                     "vp.verify.failed"
                     "vp.service.heartbeat"
+                    "vp.log.batch.encoder"
                     "vp.catalog.video.get"
                     "$$JS.API.INFO"
                     "$$JS.API.STREAM.INFO.*"
@@ -595,6 +600,7 @@ configs:
                     "vp.trash.restored"
                     "vp.trash.purged"
                     "vp.service.heartbeat"
+                    "vp.log.batch.sorter"
                     "vp.catalog.video.get"
                     "vp.catalog.artists.list"
                     "$$JS.API.INFO"
@@ -713,6 +719,7 @@ configs:
                     "vp.job.cancel"
                     "vp.config.changed"
                     "vp.service.heartbeat"
+                    "vp.log.batch.catalog"
                     "vp.service.pause"
                     "vp.service.resume"
                     # Abfrage beim Matcher (Request/Reply, „Erneut prüfen“)
@@ -756,6 +763,7 @@ configs:
                   allow: [
                     "_INBOX.>"
                     "vp.service.heartbeat"
+                    "vp.log.batch.>"
                     "vp.encode.progress"
                     # Request/Reply-Responder (queue group erlaubt)
                     "vp.catalog.>"

@@ -863,6 +863,8 @@ pub struct CatalogArtistsListResponseV1ArtistsItem {
 #[serde(deny_unknown_fields)]
 pub struct CatalogConfig {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub logs: ::std::option::Option<LogsConfig>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub stuck_jobs: ::std::option::Option<StuckJobsConfig>,
 }
 ///Zwischenzustände der Zustandsmaschine (Design-Doc 10).
@@ -4547,6 +4549,356 @@ impl ::std::convert::TryFrom<::std::string::String> for LibraryReencodedV1Reason
         value.parse()
     }
 }
+///Gebündelte Anwendungs-Logs einer Service-Instanz (#366); Subject `vp.log.batch.<service>`, nicht persistent (Core-NATS). Verlustbehaftet: Einträge, die nicht gesendet werden konnten, zählt `dropped`.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LogBatchV1 {
+    ///Anzahl der Einträge, die seit dem zuletzt gesendeten Batch verworfen wurden (voller Puffer, Sendefehler).
+    pub dropped: u64,
+    ///Instanz als '<service>@<host>'.
+    pub instance: LogBatchV1Instance,
+    pub records: ::std::vec::Vec<LogBatchV1RecordsItem>,
+    pub service: ServiceName,
+}
+///Instanz als '<service>@<host>'.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct LogBatchV1Instance(::std::string::String);
+impl ::std::ops::Deref for LogBatchV1Instance {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<LogBatchV1Instance> for ::std::string::String {
+    fn from(value: LogBatchV1Instance) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for LogBatchV1Instance {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for LogBatchV1Instance {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LogBatchV1Instance {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for LogBatchV1Instance {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`LogBatchV1RecordsItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LogBatchV1RecordsItem {
+    ///Strukturierte Felder des Eintrags (nur skalare Werte). Felder mit Zugangsdaten tragen den Wert '[redacted]'.
+    pub fields:
+        ::std::collections::HashMap<::std::string::String, LogBatchV1RecordsItemFieldsValue>,
+    pub level: LogBatchV1RecordsItemLevel,
+    ///Nachricht; längere Texte werden vom Sender mit '…' gekürzt. Zugangsdaten sind maskiert.
+    pub message: LogBatchV1RecordsItemMessage,
+    ///Modul bzw. Logger, z. B. 'vp_analyzer::ingest'.
+    pub target: LogBatchV1RecordsItemTarget,
+    ///Zeitpunkt des Log-Eintrags (UTC).
+    pub ts: ::chrono::DateTime<::chrono::offset::Utc>,
+    ///Nur gesetzt, wenn ein Feld `video_id` eine gültige ULID ist.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub video_id: ::std::option::Option<VideoId>,
+}
+///`LogBatchV1RecordsItemFieldsValue`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum LogBatchV1RecordsItemFieldsValue {
+    String(LogBatchV1RecordsItemFieldsValueString),
+    Number(f64),
+    Boolean(bool),
+}
+impl ::std::fmt::Display for LogBatchV1RecordsItemFieldsValue {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::String(x) => x.fmt(f),
+            Self::Number(x) => x.fmt(f),
+            Self::Boolean(x) => x.fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for LogBatchV1RecordsItemFieldsValue {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if let Ok(v) = value.parse() {
+            Ok(Self::String(v))
+        } else if let Ok(v) = value.parse() {
+            Ok(Self::Number(v))
+        } else if let Ok(v) = value.parse() {
+            Ok(Self::Boolean(v))
+        } else {
+            Err("string conversion failed for all variants".into())
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for LogBatchV1RecordsItemFieldsValue {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LogBatchV1RecordsItemFieldsValue {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::From<LogBatchV1RecordsItemFieldsValueString>
+    for LogBatchV1RecordsItemFieldsValue
+{
+    fn from(value: LogBatchV1RecordsItemFieldsValueString) -> Self {
+        Self::String(value)
+    }
+}
+impl ::std::convert::From<f64> for LogBatchV1RecordsItemFieldsValue {
+    fn from(value: f64) -> Self {
+        Self::Number(value)
+    }
+}
+impl ::std::convert::From<bool> for LogBatchV1RecordsItemFieldsValue {
+    fn from(value: bool) -> Self {
+        Self::Boolean(value)
+    }
+}
+///`LogBatchV1RecordsItemFieldsValueString`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct LogBatchV1RecordsItemFieldsValueString(::std::string::String);
+impl ::std::ops::Deref for LogBatchV1RecordsItemFieldsValueString {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<LogBatchV1RecordsItemFieldsValueString> for ::std::string::String {
+    fn from(value: LogBatchV1RecordsItemFieldsValueString) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for LogBatchV1RecordsItemFieldsValueString {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for LogBatchV1RecordsItemFieldsValueString {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 1024usize {
+            return Err("longer than 1024 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LogBatchV1RecordsItemFieldsValueString {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for LogBatchV1RecordsItemFieldsValueString {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`LogBatchV1RecordsItemLevel`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum LogBatchV1RecordsItemLevel {
+    #[serde(rename = "ERROR")]
+    Error,
+    #[serde(rename = "WARN")]
+    Warn,
+    #[serde(rename = "INFO")]
+    Info,
+    #[serde(rename = "DEBUG")]
+    Debug,
+    #[serde(rename = "TRACE")]
+    Trace,
+}
+impl ::std::fmt::Display for LogBatchV1RecordsItemLevel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Error => f.write_str("ERROR"),
+            Self::Warn => f.write_str("WARN"),
+            Self::Info => f.write_str("INFO"),
+            Self::Debug => f.write_str("DEBUG"),
+            Self::Trace => f.write_str("TRACE"),
+        }
+    }
+}
+impl ::std::str::FromStr for LogBatchV1RecordsItemLevel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "ERROR" => Ok(Self::Error),
+            "WARN" => Ok(Self::Warn),
+            "INFO" => Ok(Self::Info),
+            "DEBUG" => Ok(Self::Debug),
+            "TRACE" => Ok(Self::Trace),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for LogBatchV1RecordsItemLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LogBatchV1RecordsItemLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Nachricht; längere Texte werden vom Sender mit '…' gekürzt. Zugangsdaten sind maskiert.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct LogBatchV1RecordsItemMessage(::std::string::String);
+impl ::std::ops::Deref for LogBatchV1RecordsItemMessage {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<LogBatchV1RecordsItemMessage> for ::std::string::String {
+    fn from(value: LogBatchV1RecordsItemMessage) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for LogBatchV1RecordsItemMessage {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for LogBatchV1RecordsItemMessage {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 8192usize {
+            return Err("longer than 8192 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LogBatchV1RecordsItemMessage {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for LogBatchV1RecordsItemMessage {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Modul bzw. Logger, z. B. 'vp_analyzer::ingest'.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct LogBatchV1RecordsItemTarget(::std::string::String);
+impl ::std::ops::Deref for LogBatchV1RecordsItemTarget {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<LogBatchV1RecordsItemTarget> for ::std::string::String {
+    fn from(value: LogBatchV1RecordsItemTarget) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for LogBatchV1RecordsItemTarget {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for LogBatchV1RecordsItemTarget {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 256usize {
+            return Err("longer than 256 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LogBatchV1RecordsItemTarget {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for LogBatchV1RecordsItemTarget {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///Pfad relativ zu storage_root (Design-Doc 3.3), mit '/' als Trenner, z. B. 'work/01JD7W…/original.mkv'. Nie absolut, keine Laufwerksbuchstaben, keine '..'-Segmente, keine leeren Segmente.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
@@ -4611,6 +4963,25 @@ impl<'de> ::serde::Deserialize<'de> for LogicalPath {
             .map_err(|e: self::error::ConversionError| {
                 <D::Error as ::serde::de::Error>::custom(e.to_string())
             })
+    }
+}
+///Aufbewahrung der weitergeleiteten Anwendungs-Logs (#366): Der Catalog löscht Einträge, die älter als retention_days sind oder die max_rows überschreiten (älteste zuerst).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LogsConfig {
+    ///Obergrenze der gespeicherten Log-Einträge.
+    #[serde(default = "defaults::default_u64::<i64, 200000>")]
+    pub max_rows: i64,
+    ///Wie lange Log-Einträge aufbewahrt werden.
+    #[serde(default = "defaults::default_nzu64::<::std::num::NonZeroU64, 14>")]
+    pub retention_days: ::std::num::NonZeroU64,
+}
+impl ::std::default::Default for LogsConfig {
+    fn default() -> Self {
+        LogsConfig {
+            max_rows: 200000_i64,
+            retention_days: ::std::num::NonZeroU64::new(14).unwrap(),
+        }
     }
 }
 ///Ein Bestandsvideo, das zum neuen Video passt.

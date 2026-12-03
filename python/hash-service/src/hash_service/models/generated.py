@@ -249,6 +249,18 @@ class CatalogArtistsListRequestV1(SchemaModel):
     )
 
 
+class LogsConfig(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    max_rows: conint(ge=1000) | None = Field(
+        200000, description="Obergrenze der gespeicherten Log-Einträge."
+    )
+    retention_days: conint(ge=1) | None = Field(
+        14, description="Wie lange Log-Einträge aufbewahrt werden."
+    )
+
+
 class StuckJobsWatchdogConfig(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -651,6 +663,14 @@ class Reason3(StrEnum):
     VIDEO_TRASHED = "VIDEO_TRASHED"
     SOURCE_MISSING = "SOURCE_MISSING"
     SOURCE_CHANGED = "SOURCE_CHANGED"
+
+
+class Level(StrEnum):
+    ERROR = "ERROR"
+    WARN = "WARN"
+    INFO = "INFO"
+    DEBUG = "DEBUG"
+    TRACE = "TRACE"
 
 
 class LogicalPath(RootModel[str]):
@@ -1310,6 +1330,12 @@ class CatalogConfig(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    logs: LogsConfig | None = Field(
+        {},
+        description="Aufbewahrung der weitergeleiteten Anwendungs-Logs (#366): Der Catalog löscht Einträge, die älter als retention_days sind oder die max_rows überschreiten (älteste zuerst).",
+        title="LogsConfig",
+        validate_default=True,
+    )
     stuck_jobs: StuckJobsConfig | None = Field(
         {},
         description="Erkennung hängender Jobs (Design-Doc 10): Steht ein Video länger als die Zeit ohne Event in einem Zwischenzustand, markiert die UI es.",
@@ -1671,6 +1697,42 @@ class LibraryMovedV1(SchemaModel):
     )
     to: LogicalPath = Field(..., description="Neuer Pfad.")
     video_id: VideoId
+
+
+class Record(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    fields: dict[str, constr(max_length=1024) | float | bool] = Field(
+        ...,
+        description="Strukturierte Felder des Eintrags (nur skalare Werte). Felder mit Zugangsdaten tragen den Wert '[redacted]'.",
+        max_length=32,
+    )
+    level: Level
+    message: constr(max_length=8192) = Field(
+        ...,
+        description="Nachricht; längere Texte werden vom Sender mit '…' gekürzt. Zugangsdaten sind maskiert.",
+    )
+    target: constr(max_length=256) = Field(
+        ..., description="Modul bzw. Logger, z. B. 'vp_analyzer::ingest'."
+    )
+    ts: AwareDatetime = Field(..., description="Zeitpunkt des Log-Eintrags (UTC).")
+    video_id: VideoId | None = Field(
+        None, description="Nur gesetzt, wenn ein Feld `video_id` eine gültige ULID ist."
+    )
+
+
+class LogBatchV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    dropped: conint(ge=0) = Field(
+        ...,
+        description="Anzahl der Einträge, die seit dem zuletzt gesendeten Batch verworfen wurden (voller Puffer, Sendefehler).",
+    )
+    instance: constr(min_length=1) = Field(..., description="Instanz als '<service>@<host>'.")
+    records: list[Record] = Field(..., max_length=500, min_length=1)
+    service: ServiceName
 
 
 class MatchCandidate(SchemaModel):

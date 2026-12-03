@@ -20,10 +20,11 @@ schemas/
 ## Regeln
 
 - JSON Schema Draft 2020-12; jedes Objekt in Payloads und `defs/` hat `additionalProperties: false`.
-  Bewusste Ausnahmen (nur skalare Werte): `encode-settings.params` und `service.heartbeat.capabilities.tools`.
+  Bewusste Ausnahmen (nur skalare Werte): `encode-settings.params`, `service.heartbeat.capabilities.tools` und `log.batch.records[].fields`.
 - Breaking Changes nur über eine neue Versionsdatei (`.v2`); Services akzeptieren aktuelle und vorherige Version (Design-Doc 11.1).
 - `type` im Umschlag = NATS-Subject ohne `vp.` und ohne Routing-Suffix: `vp.video.hashed` → `video.hashed`,
-  `vp.encode.requested.av1-svt-essential` → `encode.requested` (das Profil steht zusätzlich in `data.profile`).
+  `vp.encode.requested.av1-svt-essential` → `encode.requested` (das Profil steht zusätzlich in `data.profile`),
+  `vp.log.batch.analyzer` → `log.batch` (der Service steht zusätzlich in `data.service`).
 - **Video-ID** = ULID, vom Analyzer beim Ingest vergeben; zugleich `correlation_id` aller Events des Videos,
   Ordnername in `work/`, `staging/`, `duplicates/`, `rejected/`, `trash/` und `subject` (`video/<id>`).
   Die INTEGER-ID der Catalog-DB taucht in Events nicht auf.
@@ -99,6 +100,7 @@ Der Catalog schreibt zusätzlich alle Subjects aus `VP_EVENTS` ins Event-Log; di
 | `vp.service.resume` | Command | [`commands/service.resume.v1.schema.json`](commands/service.resume.v1.schema.json) | catalog | analyzer, hash-worker, matcher, encoder, sorter | ja (VP_EVENTS) |
 | `vp.config.changed` | Event | [`events/config.changed.v1.schema.json`](events/config.changed.v1.schema.json) | catalog | analyzer, hash-worker, matcher, encoder, sorter, catalog | ja (VP_EVENTS) |
 | `vp.service.heartbeat` | Event | [`events/service.heartbeat.v1.schema.json`](events/service.heartbeat.v1.schema.json) | analyzer, hash-worker, matcher, encoder, sorter, catalog | catalog | nein |
+| `vp.log.batch.<service>` | Event | [`events/log.batch.v1.schema.json`](events/log.batch.v1.schema.json) | analyzer, hash-worker, matcher, encoder, sorter, catalog | catalog | nein |
 
 ## Abfragen (Request/Reply)
 

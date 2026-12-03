@@ -394,6 +394,14 @@ impl Message for ServiceHeartbeatV1 {
     const STREAM: Option<&'static str> = None;
 }
 
+impl Message for LogBatchV1 {
+    const TYPE: &'static str = "log.batch";
+    const VERSION: u32 = 1;
+    const SUBJECT: &'static str = "vp.log.batch";
+    const KIND: MessageKind = MessageKind::Event;
+    const STREAM: Option<&'static str> = None;
+}
+
 impl Query for CatalogHashesExportRequestV1 {
     const SUBJECT: &'static str = "vp.catalog.hashes.export";
     type Response = CatalogHashesExportResponseV1;
@@ -938,6 +946,16 @@ pub const CATALOG: &[CatalogEntry] = &[
         schema: "events/service.heartbeat.v1.schema.json",
         example: "examples/service.heartbeat.v1.json",
     },
+    CatalogEntry {
+        subject: "vp.log.batch",
+        r#type: "log.batch",
+        version: 1,
+        kind: MessageKind::Event,
+        stream: None,
+        persistent: false,
+        schema: "events/log.batch.v1.schema.json",
+        example: "examples/log.batch.v1.json",
+    },
 ];
 
 /// Sucht den Katalogeintrag zu `type` und `version`.
@@ -1079,6 +1097,7 @@ pub fn roundtrip_payload(
         ("service.heartbeat", 1) => {
             serde_json::to_value(serde_json::from_value::<ServiceHeartbeatV1>(data)?)
         }
+        ("log.batch", 1) => serde_json::to_value(serde_json::from_value::<LogBatchV1>(data)?),
         (t, v) => Err(serde::de::Error::custom(format!(
             "unbekannter Payload {t} v{v}"
         ))),

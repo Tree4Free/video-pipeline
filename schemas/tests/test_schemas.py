@@ -661,3 +661,27 @@ def test_sort_requested_requires_probe_and_path() -> None:
         assert errors(v, {k: x for k, x in data.items() if k != field}), field
     for field in ("inbox_relpath", "replaces_video_id", "sha256"):
         assert errors(v, {k: x for k, x in data.items() if k != field}) == [], field
+
+
+def test_log_batch_limits() -> None:
+    entry = next(e for e in ENTRIES if e["type"] == "log.batch")
+    validator = validator_for(entry["schema"])
+    example = load(SCHEMAS / entry["example"])["data"]
+    record = example["records"][0]
+
+    def with_records(records: list) -> dict:
+        return {**example, "records": records}
+
+    assert errors(validator, with_records([record] * 500)) == []
+    assert errors(validator, with_records([record] * 501)) != []
+    assert errors(validator, with_records([])) != []
+    assert errors(validator, {**example, "dropped": -1}) != []
+    assert errors(validator, with_records([{**record, "level": "FATAL"}])) != []
+    assert errors(validator, with_records([{**record, "video_id": "not-a-ulid"}])) != []
+    assert errors(validator, with_records([{**record, "message": "x" * 8193}])) != []
+    assert errors(validator, with_records([{**record, "target": "x" * 257}])) != []
+    assert errors(validator, with_records([{**record, "fields": {"a": ["list"]}}])) != []
+    assert errors(validator, with_records([{**record, "fields": {"a": "x" * 1025}}])) != []
+    too_many = {f"f{i}": i for i in range(33)}
+    assert errors(validator, with_records([{**record, "fields": too_many}])) != []
+    assert errors(validator, with_records([{**record, "unexpected": 1}])) != []

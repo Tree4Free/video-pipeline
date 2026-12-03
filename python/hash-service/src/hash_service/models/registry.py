@@ -495,6 +495,16 @@ CATALOG: tuple[CatalogEntry, ...] = (
         schema="events/service.heartbeat.v1.schema.json",
         example="examples/service.heartbeat.v1.json",
     ),
+    CatalogEntry(
+        subject="vp.log.batch",
+        type="log.batch",
+        version=1,
+        kind="event",
+        stream=None,
+        persistent=False,
+        schema="events/log.batch.v1.schema.json",
+        example="examples/log.batch.v1.json",
+    ),
 )
 
 PAYLOADS: dict[tuple[str, int], type[SchemaModel]] = {
@@ -547,6 +557,7 @@ PAYLOADS: dict[tuple[str, int], type[SchemaModel]] = {
     ("service.resume", 1): g.ServiceResumeV1,
     ("config.changed", 1): g.ConfigChangedV1,
     ("service.heartbeat", 1): g.ServiceHeartbeatV1,
+    ("log.batch", 1): g.LogBatchV1,
 }
 
 SUBJECTS: dict[str, CatalogEntry] = {e.subject: e for e in CATALOG}

@@ -51,17 +51,34 @@ class Subject:
     stream: str | None
 
 
+SERVICE_PLACEHOLDER = "<service>"
+
+
 def _load_catalog() -> tuple[Subject, ...]:
     entries = json.loads(CATALOG_JSON.read_text(encoding="utf-8"))["entries"]
     users = set(SERVICE_USERS)
     result = []
     for e in entries:
+        producers = frozenset(e["producers"]) & users
+        consumers = frozenset(e["consumers"]) & users
+        if SERVICE_PLACEHOLDER in e["subject"]:
+            # vp.log.batch.<service>: jeder Service darf nur sein eigenes Subject senden (#366)
+            for service in sorted(producers):
+                result.append(
+                    Subject(
+                        e["subject"].replace(SERVICE_PLACEHOLDER, service),
+                        frozenset({service}),
+                        consumers,
+                        e["stream"],
+                    )
+                )
+            continue
         result.append(
             Subject(
                 e["subject"].replace("<profil>", PROFILE),
                 # Benutzer, die es noch nicht gibt (download, Phase 2), fallen weg
-                frozenset(e["producers"]) & users,
-                frozenset(e["consumers"]) & users,
+                producers,
+                consumers,
                 e["stream"],
             )
         )
