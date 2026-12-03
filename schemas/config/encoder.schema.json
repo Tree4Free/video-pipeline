@@ -90,7 +90,7 @@
       "default": false
     },
     "max_retries": {
-      "description": "Wiederholungen nach fehlgeschlagenem Encoding oder Verifikation, danach `vp.video.rejected` mit `ENCODE_FAILED` bzw. `VERIFY_FAILED` (Design-Doc 6.6).",
+      "description": "Wiederholungen nach fehlgeschlagenem Encoding oder Verifikation, danach endet der Job mit `vp.encode.failed`/`vp.verify.failed` (`will_retry = false`); der Catalog setzt `encode_status` auf `FAILED` (Design-Doc 6.6, ab v0.7 kein `vp.video.rejected` mehr).",
       "type": "integer",
       "minimum": 0,
       "default": 2

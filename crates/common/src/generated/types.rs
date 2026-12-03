@@ -2597,7 +2597,7 @@ pub struct EncoderConfig {
     ///Ist das Ergebnis nicht um mindestens `min_saving_percent` kleiner als die Bibliotheksdatei, wird es verworfen und die Bibliotheksdatei bleibt unverändert (`vp.encode.skipped`, `NOT_SMALLER`; Design-Doc 6.6). Aus: Das Ergebnis ersetzt die Bibliotheksdatei auch dann.
     #[serde(default = "defaults::default_bool::<true>")]
     pub keep_original_if_larger: bool,
-    ///Wiederholungen nach fehlgeschlagenem Encoding oder Verifikation, danach `vp.video.rejected` mit `ENCODE_FAILED` bzw. `VERIFY_FAILED` (Design-Doc 6.6).
+    ///Wiederholungen nach fehlgeschlagenem Encoding oder Verifikation, danach endet der Job mit `vp.encode.failed`/`vp.verify.failed` (`will_retry = false`); der Catalog setzt `encode_status` auf `FAILED` (Design-Doc 6.6, ab v0.7 kein `vp.video.rejected` mehr).
     #[serde(default = "defaults::default_u64::<u64, 2>")]
     pub max_retries: u64,
     ///Die kodierte Fassung wird nur eingesetzt, wenn sie mindestens so viel Prozent kleiner ist als die Bibliotheksdatei, sonst `vp.encode.skipped`; gilt nur, wenn `keep_original_if_larger` gesetzt ist (Design-Doc 6.6, 6.8).
