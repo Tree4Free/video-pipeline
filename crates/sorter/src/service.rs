@@ -324,10 +324,28 @@ pub async fn handle_trash_purge<E: SortEmitter>(
     emitter: &E,
     storage: &StorageRoot,
 ) -> Result<(), HandlerError> {
-    let purged = trash::purge(&envelope.id, &cmd, storage, emitter)
+    let report = trash::purge(&envelope.id, &cmd, storage, emitter)
         .await
         .map_err(|e| trash_failure("trash.purge", e))?;
-    tracing::info!(requested_by = %*cmd.requested_by, purged, "trash purge handled");
+    let requested = cmd.trash_ids.as_ref().map(Vec::len);
+    tracing::info!(
+        command_id = %envelope.id.as_str(),
+        requested_by = %*cmd.requested_by,
+        all = cmd.all.is_some(),
+        requested,
+        purged = report.purged.len(),
+        reemitted = report.reemitted.len(),
+        skipped = report.skipped.len(),
+        already_purged = report.already_purged,
+        "trash purge handled"
+    );
+    if requested.is_some_and(|n| n > 0) && report.confirmed() == 0 {
+        tracing::warn!(
+            command_id = %envelope.id.as_str(),
+            skipped = ?report.skipped,
+            "trash purge did nothing: no requested entry could be purged"
+        );
+    }
     Ok(())
 }
 
@@ -1134,48 +1152,39 @@ pub async fn run(runtime: Runtime, tools: FfmpegTools) -> anyhow::Result<()> {
         Err(e) => tracing::warn!(error = %e, "trash index migration failed"),
     }
 
-    let (
-        res,
-        res_sort_request,
-        res_assign,
-        res_resolve,
-        res_reject_trash,
-        res_restore,
-        res_purge,
-        res_prerun,
-        res_import,
-        (),
-        shut,
-    ) = tokio::join!(
-        consume,
-        consume_sort_request,
-        consume_assign,
-        consume_resolve,
-        consume_reject_trash,
-        consume_restore,
-        consume_purge,
-        consume_prerun,
-        consume_import,
+    let on_consumer_end = {
+        let health = runtime.health();
+        move |reason: String| health.set_degraded(Some(reason))
+    };
+    let ((), (), (), (), (), (), (), (), (), (), shut) = tokio::join!(
+        watch_consumer("verify.completed", consume, &on_consumer_end),
+        watch_consumer("sort.requested", consume_sort_request, &on_consumer_end),
+        watch_consumer("sort.assign", consume_assign, &on_consumer_end),
+        watch_consumer("duplicate.resolve", consume_resolve, &on_consumer_end),
+        watch_consumer("reject.trash", consume_reject_trash, &on_consumer_end),
+        watch_consumer("trash.restore", consume_restore, &on_consumer_end),
+        watch_consumer("trash.purge", consume_purge, &on_consumer_end),
+        watch_consumer("artist.prerun", consume_prerun, &on_consumer_end),
+        watch_consumer("artist.import", consume_import, &on_consumer_end),
         auto_purge,
         runtime.run_until_shutdown()
     );
-    for (name, res) in [
-        ("verify.completed", res),
-        ("sort.requested", res_sort_request),
-        ("sort.assign", res_assign),
-        ("duplicate.resolve", res_resolve),
-        ("reject.trash", res_reject_trash),
-        ("trash.restore", res_restore),
-        ("trash.purge", res_purge),
-        ("artist.prerun", res_prerun),
-        ("artist.import", res_import),
-    ] {
-        if let Err(e) = res {
-            tracing::error!(consumer = name, error = %e, "consumer ended");
-        }
-    }
     shut?;
     Ok(())
+}
+
+/// Awaits a consumer future and, as soon as it ends with an error (e.g. the message stream could
+/// not be re-opened), logs it at error level and reports it via `on_end` (sets `degraded`).
+/// Without this a dead consumer would only show up in the log at shutdown while its commands
+/// pile up unprocessed in the stream.
+pub(crate) async fn watch_consumer<F>(name: &str, fut: F, on_end: &impl Fn(String))
+where
+    F: std::future::Future<Output = Result<(), vp_common::nats::NatsError>>,
+{
+    if let Err(e) = fut.await {
+        tracing::error!(consumer = name, error = %e, "consumer ended");
+        on_end(format!("Consumer {name} beendet: {e}"));
+    }
 }
 
 #[cfg(test)]
@@ -1188,6 +1197,24 @@ mod tests {
     use std::path::PathBuf;
     use vp_common::generated::CatalogVideoGetResponseV1;
     use vp_common::nats::{EventContext, MockQueryClient, QueryError, Source, build_envelope};
+
+    #[tokio::test]
+    async fn consumer_end_marks_degraded() {
+        use std::sync::Mutex;
+        let seen = Mutex::new(Vec::new());
+        let report = |reason: String| seen.lock().unwrap().push(reason);
+        watch_consumer("trash.purge", async { Ok(()) }, &report).await;
+        assert!(seen.lock().unwrap().is_empty());
+        let failing = async {
+            Err(vp_common::nats::NatsError::JetStream(
+                "stream closed".into(),
+            ))
+        };
+        watch_consumer("trash.purge", failing, &report).await;
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("trash.purge") && seen[0].contains("stream closed"));
+    }
 
     const VID: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
     const OLD: &str = "01J9QH2B4C6D8E0F1G3H5J7K9M";
