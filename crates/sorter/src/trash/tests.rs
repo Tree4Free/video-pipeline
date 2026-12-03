@@ -7,7 +7,9 @@ use vp_common::generated::{
 use vp_common::paths::StorageRoot;
 
 use super::*;
-use crate::library::tests::{OLD, VID, assert_valid, fixture, input, types, verify};
+use crate::library::tests::{
+    OLD, VID, assert_valid, fixture, input, request, request_input, types, verify,
+};
 use crate::library::{MemoryEmitter, SortEnvelope, place};
 
 const CMD: &str = "01JD7X0000000000000000004A";
@@ -727,4 +729,32 @@ async fn trash_of_other_reject_stays_a_single_entry() {
     .unwrap();
     assert_eq!(entries(&fx).len(), 1);
     assert_eq!(types(&em), ["trash.added"]);
+}
+
+#[tokio::test]
+async fn trash_of_v07_sort_reject_moves_only_the_reject_file() {
+    use crate::naming::SorterConfig;
+    let em = MemoryEmitter::new();
+    let mut fx = fixture();
+    fx.env.config = std::sync::Arc::new(SorterConfig {
+        unorganized_fallback: false,
+        ..SorterConfig::default()
+    });
+    fx.put(&format!("work/{VID}/original.mkv"), "original");
+    let r = request("irgendein video.mkv", "mkv", "matroska,webm", true, false);
+    place(&request_input(r, None), &fx.env, &em).await.unwrap();
+    let path = format!("rejected/{VID}/original.mkv");
+    assert!(fx.exists(&path));
+
+    let st = storage_of(&fx);
+    trash_reject(&cmd_id(CMD), &reject_cmd(&path), &st, &em)
+        .await
+        .unwrap();
+    assert_eq!(
+        fx.read(&format!("trash/{VID}/reject/original.mkv")),
+        "original"
+    );
+    assert_eq!(types(&em), ["video.rejected", "trash.added"]);
+    assert_eq!(entries(&fx).len(), 1);
+    assert!(!fx.files().iter().any(|f| f.starts_with("library/")));
 }
