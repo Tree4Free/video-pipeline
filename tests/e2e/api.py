@@ -63,7 +63,7 @@ class Api:
         return self.get(f"/videos/{video_id}")
 
     def find_video(self, original_name: str) -> dict[str, Any] | None:
-        page = self.get("/videos", q=original_name, limit=100)
+        page = self.get("/videos", q=original_name, limit=100, include_hidden="true")
         for item in page["items"]:
             if item["original_name"] == original_name:
                 return item

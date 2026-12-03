@@ -217,6 +217,9 @@
     qInput = '';
   }
 
+  /** Same rule as the API: hidden statuses are off unless switched on or asked for by status. */
+  const hidingStatuses = $derived(filters.include_hidden !== true && filters.status.length === 0);
+
   const artistName = (id: number | null) =>
     id === null ? '' : (artists.find((a) => a.id === id)?.name ?? `Künstler #${id}`);
 </script>
@@ -242,6 +245,14 @@
         onchange={(e) => (filters.stalled = e.currentTarget.checked ? true : null)}
       />
       Nur hängende
+    </label>
+    <label class="inline">
+      <input
+        type="checkbox"
+        checked={filters.include_hidden === true}
+        onchange={(e) => (filters.include_hidden = e.currentTarget.checked ? true : null)}
+      />
+      Verworfene, abgewiesene und ersetzte anzeigen
     </label>
   </div>
   <fieldset>
@@ -530,8 +541,17 @@
 {#if list.nextCursor && !list.loading}
   <p><button onclick={() => list.loadMore()}>Mehr laden</button></p>
 {/if}
+{#if hidingStatuses}
+  <p class="hint" data-testid="hidden-hint">
+    Verworfene, abgewiesene und ersetzte Videos sind ausgeblendet.
+  </p>
+{/if}
 
 <style>
+  .hint {
+    color: var(--muted, inherit);
+    font-size: 0.9em;
+  }
   .filters {
     display: grid;
     gap: 0.6rem;

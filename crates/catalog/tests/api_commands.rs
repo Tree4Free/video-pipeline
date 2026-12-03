@@ -1402,6 +1402,24 @@ async fn select_by_filter_uses_the_list_filters_on_library_videos() {
 }
 
 #[tokio::test]
+async fn select_filter_accepts_include_hidden() {
+    // `include_hidden` is part of `EncodeSelectionFilter` ("select all matches" with the Videos
+    // switch on); the selection stays library-only, so hidden videos are never encoded.
+    let f = fx().await;
+    f.plain(1, VideoStatus::Stored, EncodeStatus::NotEncoded)
+        .await;
+    f.plain(2, VideoStatus::Rejected, EncodeStatus::NotEncoded)
+        .await;
+    for hidden in [true, false] {
+        let r = f
+            .select(json!({"action": "queue", "filter": {"include_hidden": hidden}}))
+            .await;
+        let body = check(&f.api, "selectVideosForEncoding", &r, StatusCode::ACCEPTED);
+        assert_eq!(body["items"].as_array().unwrap().len(), 1, "{hidden}");
+    }
+}
+
+#[tokio::test]
 async fn select_without_matches_is_202_with_empty_lists() {
     let f = fx().await;
     let r = f

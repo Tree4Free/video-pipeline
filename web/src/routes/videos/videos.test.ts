@@ -52,10 +52,51 @@ describe('videos page', () => {
     render(Videos);
     const link = await screen.findByRole('link', { name: 'Lena Muster - Winterlied.mkv' });
     expect(link).toHaveAttribute('href', '/videos/4714');
-    expect(screen.getByTestId('total')).toHaveTextContent(
-      `${d.videos.length} von ${d.videos.length}`
-    );
+    const hidden = ['REJECTED', 'DISCARDED', 'REPLACED'];
+    const visible = d.videos.filter((v) => !hidden.includes(v.status)).length;
+    expect(visible).toBeLessThan(d.videos.length);
+    expect(screen.getByTestId('total')).toHaveTextContent(`${visible} von ${visible}`);
     expect(screen.getByText('▲ hängt')).toBeInTheDocument();
+  });
+
+  it('hides_rejected_discarded_replaced_unless_switched_on', async () => {
+    const user = userEvent.setup();
+    render(Videos);
+    await screen.findByRole('link', { name: 'Unbekannt - Clip.avi' });
+    expect(lastVideoRequest().searchParams.has('include_hidden')).toBe(false);
+    const hint = 'Verworfene, abgewiesene und ersetzte Videos sind ausgeblendet.';
+    expect(screen.getByText(hint)).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Verworfene, abgewiesene und ersetzte anzeigen' })
+    );
+    await waitFor(() =>
+      expect(h.goto).toHaveBeenCalledWith('/videos?include_hidden=true', {
+        replace: true,
+        reset: false
+      })
+    );
+    await waitFor(() => expect(lastVideoRequest().searchParams.get('include_hidden')).toBe('true'));
+    await waitFor(() => expect(screen.queryByText(hint)).toBeNull());
+  });
+
+  it('hint_is_gone_when_a_status_is_chosen_and_state_comes_from_the_url', async () => {
+    h.url = new URL('http://localhost/videos?include_hidden=true');
+    const { unmount } = render(Videos);
+    await screen.findByRole('link', { name: 'Unbekannt - Clip.avi' });
+    expect(lastVideoRequest().searchParams.get('include_hidden')).toBe('true');
+    expect(
+      screen.getByRole('checkbox', { name: 'Verworfene, abgewiesene und ersetzte anzeigen' })
+    ).toBeChecked();
+    unmount();
+
+    h.url = new URL('http://localhost/videos?status=REJECTED');
+    render(Videos);
+    await waitFor(() =>
+      expect(lastVideoRequest().searchParams.getAll('status')).toEqual(['REJECTED'])
+    );
+    expect(lastVideoRequest().searchParams.has('include_hidden')).toBe(false);
+    expect(screen.queryByTestId('hidden-hint')).toBeNull();
   });
 
   it('url_filters_are_applied_to_request_on_load', async () => {

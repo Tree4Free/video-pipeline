@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
 # Smoke-Tests für ein gebautes Service-Image (lokal und in .github/workflows/images.yml).
 #
-#   deploy/docker/test-image.sh <service> <image>
+#   deploy/docker/test-image.sh <service> <image> [<erwarteter-commit>]
+#
+# <erwarteter-commit>: optional, der per Build-Arg VP_GIT_COMMIT übergebene Commit (voll oder
+#   kurz). Ohne Angabe wird nur geprüft, dass ein Commit im Image steht (Label, Web-UI).
 #
 # <service>: analyzer | encoder | sorter | catalog | hash-service
 #
 # Geprüft wird: Start des Binaries (`--version`), feste UID/GID, Größe der Rust-Images ohne FFmpeg,
 # vorhandene Werkzeuge (ffmpeg/ffprobe/SvtAv1EncApp) samt kurzem Test-Encode,
-# importierbare Hash-Bibliotheken, VAAPI-Unterstützung von FFmpeg und die Web-UI im Catalog-Image.
+# importierbare Hash-Bibliotheken, VAAPI-Unterstützung von FFmpeg, die Web-UI im Catalog-Image samt
+# eingebettetem Commit und das Label org.opencontainers.image.revision der Rust-Images.
 # Der Hash-Service wird nur per `--version`/`--help` geprüft (kein NATS im Smoke-Test).
 set -euo pipefail
 
 service="${1:?Aufruf: test-image.sh <service> <image>}"
 image="${2:?Aufruf: test-image.sh <service> <image>}"
+expected_commit="${3:-}"
+if [[ -n "$expected_commit" && ! "$expected_commit" =~ ^[0-9a-f]{7,40}$ ]]; then
+  echo "Ungültiger Commit: ${expected_commit}" >&2
+  exit 2
+fi
 
 # Feste UID/GID (Design-Doc 11.1, Berechtigungen); per Build-Arg VP_UID/VP_GID änderbar.
 expected_user="${VP_UID:-568}:${VP_GID:-568}"
@@ -81,6 +90,11 @@ case "$service" in
     cid="$(docker create "$image")"
     check_output "Web-UI im Image (index.html)" "<html" \
       docker cp "${cid}:/usr/share/vp/web/index.html" -
+    # Der Commit steckt im Bundle (Vite `define`, 12 Zeichen).
+    ui_pattern='[0-9a-f]{12}'
+    [[ -n "$expected_commit" ]] && ui_pattern="${expected_commit:0:12}"
+    check_output "Web-UI enthält den Build-Commit" "$ui_pattern" \
+      bash -c "docker cp '${cid}:/usr/share/vp/web' - | tar -xO | grep -aoE -m1 '${ui_pattern}' || true"
     docker rm -f "$cid" >/dev/null
     check_output "VP_CATALOG_WEB_DIR zeigt auf die Web-UI" '^VP_CATALOG_WEB_DIR=/usr/share/vp/web$' \
       docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$image"
@@ -105,6 +119,14 @@ case "$service" in
     exit 2
     ;;
 esac
+
+# Label org.opencontainers.image.revision (Build-Arg VP_GIT_COMMIT) der Rust-Images.
+if [[ "$service" != "hash-service" ]]; then
+  label_pattern='^[0-9a-f]{7,40}$'
+  [[ -n "$expected_commit" ]] && label_pattern="^${expected_commit}"
+  check_output "Label org.opencontainers.image.revision" "$label_pattern" \
+    docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image"
+fi
 
 case "$service" in
   catalog)

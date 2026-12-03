@@ -1513,6 +1513,7 @@ export interface components {
             hdr?: boolean;
             has_warnings?: boolean;
             stalled?: boolean;
+            include_hidden?: boolean;
             encode_status?: components["schemas"]["EncodeStatus"][];
             min_size_bytes?: number;
             max_size_bytes?: number;
@@ -2080,6 +2081,8 @@ export interface operations {
                 max_duration_s?: number;
                 hdr?: boolean;
                 has_warnings?: boolean;
+                /** @description Blendet `REJECTED`, `DISCARDED` und `REPLACED` ein (Standard `false`, dann ausgeblendet; `total` und Paginierung folgen dem Filter). Ein expliziter `status` hat Vorrang; die Detailseite bleibt für jede ID erreichbar */
+                include_hidden?: boolean;
                 /** @description Nur Videos, die länger als die eingestellte Zeit ohne Event in einem Zwischenzustand stehen (Design-Doc 10) */
                 stalled?: boolean;
                 created_from?: string;
@@ -3378,6 +3381,10 @@ export interface operations {
                         /** @enum {string} */
                         status: "ok" | "degraded";
                         nats_connected?: boolean;
+                        /** @description Cargo-Version des Catalog. */
+                        version: string;
+                        /** @description Git-Commit, aus dem der Catalog gebaut wurde (12 Zeichen, optional `-dirty`), sonst `unknown`. Die UI vergleicht ihn mit ihrem eigenen. */
+                        commit: string;
                     };
                 };
             };

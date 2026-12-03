@@ -116,6 +116,9 @@ function filterVideos(p: URLSearchParams) {
     return (
       (!q || v.original_name.toLowerCase().includes(q)) &&
       (status.length === 0 || status.includes(v.status)) &&
+      (status.length > 0 ||
+        p.get('include_hidden') === 'true' ||
+        !['REJECTED', 'DISCARDED', 'REPLACED'].includes(v.status)) &&
       (encode.length === 0 || encode.includes(v.encode_status)) &&
       (minSize === null || (size !== null && size >= minSize)) &&
       (maxSize === null || (size !== null && size <= maxSize)) &&

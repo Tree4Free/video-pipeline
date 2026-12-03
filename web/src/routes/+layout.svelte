@@ -4,6 +4,7 @@
   import { areas } from '#lib/nav';
   import { session, logout } from '#lib/session.svelte';
   import { live } from '#lib/live';
+  import BuildInfo from '#lib/components/BuildInfo.svelte';
 
   let { children } = $props();
 
@@ -39,6 +40,7 @@
       {#each areas as area (area.path)}
         <a href={area.path} aria-current={isActive(area.path) ? 'page' : undefined}>{area.label}</a>
       {/each}
+      <BuildInfo />
     </nav>
     <main>{@render children()}</main>
   </div>
