@@ -12,7 +12,8 @@
 //!    pausierbare Dienste ([`is_pausable`])
 //!
 //! [`Runtime::run_until_shutdown`] wartet auf das Ende, sendet einen letzten Heartbeat mit
-//! `stopping` und leert die Verbindung. Jeder dieser NATS-Schritte ist zeitlich begrenzt
+//! `stopping`, leert die Verbindung und schreibt danach die Status-Pipe leer (höchstens
+//! [`STATUS_CLOSE_TIMEOUT`], 1 s). Jeder dieser NATS-Schritte ist zeitlich begrenzt
 //! (#299): ohne erreichbaren Server endet der Prozess trotzdem. Als letzte Instanz erzwingt
 //! eine Frist von [`SHUTDOWN_DEADLINE`] nach dem ersten Signal bzw. Wegfall des
 //! Elternprozesses den Exit (Code [`SHUTDOWN_FORCED_EXIT_CODE`]); ein zweites Signal beendet
@@ -27,7 +28,7 @@
 //! | `VP_INSTANCE` | Host-Teil des Instanznamens | `HOSTNAME`, `/etc/hostname` |
 //! | `VP_HEARTBEAT_INTERVAL_S` | Heartbeat-Abstand in Sekunden | `10` |
 //! | `VP_EXIT_WITH_PARENT` | `1`/`true`: geordneter Shutdown, sobald der Elternprozess endet (Mac-App); wird der Prozess direkt von `init`/`launchd` gestartet (PPID 1), endet er sofort | aus |
-//! | `VP_STATUS_PIPE` | absoluter Pfad einer FIFO; jedes erfolgreich veröffentlichte Event wird als JSON-Zeile `{"subject", "event"}` hineingespiegelt (nicht blockierend, verlustbehaftet, siehe [`crate::status_pipe`]); relativer Pfad = Konfigurationsfehler, fehlender Leser = Warnung ohne Spiegel | aus |
+//! | `VP_STATUS_PIPE` | absoluter Pfad einer FIFO; jedes erfolgreich veröffentlichte Event wird als JSON-Zeile `{"subject", "event"}` hineingespiegelt (nicht blockierend, verlustbehaftet; beim regulären Stop werden eingereihte Zeilen bis zu 1 s nachgeschrieben, siehe [`crate::status_pipe`]); relativer Pfad = Konfigurationsfehler, fehlender Leser = Warnung ohne Spiegel | aus |
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -50,7 +51,7 @@ use crate::nats::{
 use crate::parent::{PARENT_POLL_INTERVAL, spawn_parent_watch};
 use crate::paths::{PathError, StorageRoot};
 use crate::pause::{PauseGate, Target};
-use crate::status_pipe::{StatusMirror, StatusPipeError};
+use crate::status_pipe::{STATUS_CLOSE_TIMEOUT, StatusMirror, StatusPipeError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -188,6 +189,8 @@ pub struct Runtime {
     state: Arc<ServiceState>,
     heartbeat_task: JoinHandle<()>,
     tasks: Vec<JoinHandle<()>>,
+    /// Closed at the end of `run_until_shutdown` so the `stopping` line is not lost.
+    status_mirror: Option<StatusMirror>,
 }
 
 impl Runtime {
@@ -222,8 +225,8 @@ impl Runtime {
         ensure_streams(&js, info.stream_setup).await?;
         let exit_with_parent = args.exit_with_parent;
         let storage_root = args.storage_root.map(StorageRoot::new).transpose()?;
-        let publisher =
-            Publisher::new(client.clone(), source.clone()).with_status_mirror(status_mirror);
+        let publisher = Publisher::new(client.clone(), source.clone())
+            .with_status_mirror(status_mirror.clone());
 
         let shutdown = CancellationToken::new();
         let state = Arc::new(ServiceState::default());
@@ -283,6 +286,7 @@ impl Runtime {
             state,
             heartbeat_task,
             tasks,
+            status_mirror,
         })
     }
 
@@ -319,7 +323,8 @@ impl Runtime {
         ActiveJobGuard::new(self.state.clone())
     }
 
-    /// Waits for `shutdown`, sends the final heartbeat (`stopping`) and flushes the connection.
+    /// Waits for `shutdown`, sends the final heartbeat (`stopping`), flushes the connection and
+    /// drains the status pipe (at most [`STATUS_CLOSE_TIMEOUT`]).
     ///
     /// Every NATS-dependent step is time-bounded; with NATS unreachable the steps are skipped
     /// with a warning and `Ok(())` is returned (#299).
@@ -332,6 +337,14 @@ impl Runtime {
             join_or_abort("background", task).await;
         }
         flush_bounded(&self.client, FINAL_FLUSH_TIMEOUT).await;
+        if let Some(mirror) = self.status_mirror {
+            // After the heartbeat task has been joined, the `stopping` line is queued.
+            if let Err(e) =
+                tokio::task::spawn_blocking(move || mirror.close(STATUS_CLOSE_TIMEOUT)).await
+            {
+                tracing::warn!(error = %e, "status pipe close task failed");
+            }
+        }
         Ok(())
     }
 }

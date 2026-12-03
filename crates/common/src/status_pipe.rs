@@ -11,7 +11,10 @@
 //! * The mirror never stalls or breaks the service: publishing only does a non-blocking enqueue
 //!   into a bounded queue (a full queue drops the line); a dedicated thread does the blocking
 //!   writes. A write error (`EPIPE`, `EBADF`, ...) logs one warning and disables the mirror.
-//!   Lines still queued at exit may be lost.
+//! * On a regular stop [`StatusMirror::close`] writes the still queued lines for at most
+//!   [`STATUS_CLOSE_TIMEOUT`] and then stops the writer (the reader sees EOF). Lines queued
+//!   behind a reader that does not read, or at a hard exit (forced exit after
+//!   `SHUTDOWN_DEADLINE`, second signal), are lost.
 //! * A FIFO path instead of an inherited fd: the workspace forbids `unsafe`, and an inherited fd
 //!   would leak into `ffmpeg`/`SvtAv1EncApp`. A FIFO opened here is close-on-exec.
 //!
@@ -23,9 +26,12 @@ use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{
+    Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
+};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -35,6 +41,10 @@ use crate::generated::Envelope;
 pub const STATUS_LINE_MAX_BYTES: usize = 16 * 1024;
 /// Capacity of the queue between `mirror` and the writer thread.
 pub const STATUS_QUEUE_CAPACITY: usize = 256;
+/// Upper bound for [`StatusMirror::close`] at the end of a regular stop.
+pub const STATUS_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+/// Retry step while the queue is full during [`StatusMirror::close`].
+const CLOSE_RETRY_STEP: Duration = Duration::from_millis(5);
 /// A `debug` log is written for every this many dropped lines.
 const DROP_LOG_EVERY: u64 = 100;
 
@@ -44,12 +54,21 @@ pub enum StatusPipeError {
     NotAbsolute(PathBuf),
 }
 
+/// Queue element: a line to write, or the stop sentinel of [`StatusMirror::close`].
+enum Msg {
+    Line(Vec<u8>),
+    Stop,
+}
+
 /// Handle to the status pipe; cheap to clone.
 #[derive(Clone)]
 pub struct StatusMirror {
-    tx: SyncSender<Vec<u8>>,
+    tx: SyncSender<Msg>,
     disabled: Arc<AtomicBool>,
     dropped: Arc<AtomicU64>,
+    closed: Arc<AtomicBool>,
+    /// Disconnects when the writer thread ends (its `Sender` is dropped); taken by `close`.
+    done: Arc<Mutex<Option<Receiver<()>>>>,
 }
 
 impl std::fmt::Debug for StatusMirror {
@@ -57,6 +76,7 @@ impl std::fmt::Debug for StatusMirror {
         f.debug_struct("StatusMirror")
             .field("disabled", &self.disabled.load(Ordering::Relaxed))
             .field("dropped", &self.dropped.load(Ordering::Relaxed))
+            .field("closed", &self.closed.load(Ordering::Relaxed))
             .finish()
     }
 }
@@ -92,9 +112,10 @@ impl StatusMirror {
         let (tx, rx) = sync_channel(STATUS_QUEUE_CAPACITY);
         let disabled = Arc::new(AtomicBool::new(false));
         let flag = disabled.clone();
+        let (done_tx, done_rx) = channel();
         let spawned = std::thread::Builder::new()
             .name("status-pipe".into())
-            .spawn(move || writer_loop(file, rx, &flag));
+            .spawn(move || writer_loop(file, rx, &flag, done_tx));
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "cannot start status pipe writer, continuing without mirror");
             return Ok(None);
@@ -103,12 +124,14 @@ impl StatusMirror {
             tx,
             disabled,
             dropped: Arc::new(AtomicU64::new(0)),
+            closed: Arc::new(AtomicBool::new(false)),
+            done: Arc::new(Mutex::new(Some(done_rx))),
         }))
     }
 
     /// Mirrors a successfully published envelope; never blocks and never fails.
     pub fn mirror(&self, subject: &str, envelope: &Envelope) {
-        if self.is_disabled() {
+        if self.is_disabled() || self.closed.load(Ordering::Relaxed) {
             return;
         }
         let Ok(event) = serde_json::to_value(envelope) else {
@@ -118,12 +141,52 @@ impl StatusMirror {
             self.count_drop("line too large");
             return;
         };
-        match self.tx.try_send(line) {
+        match self.tx.try_send(Msg::Line(line)) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => self.count_drop("queue full"),
             Err(TrySendError::Disconnected(_)) => {
                 self.disabled.store(true, Ordering::Relaxed);
             }
+        }
+    }
+
+    /// Writes the queued lines for at most `timeout`, then stops the writer (the reader sees
+    /// EOF). Afterwards [`StatusMirror::mirror`] is a no-op. Idempotent, never blocks longer
+    /// than `timeout` (plus scheduling jitter), never panics. Lines still queued when the
+    /// timeout expires (reader not reading) are lost.
+    pub fn close(&self, timeout: Duration) {
+        if self.closed.swap(true, Ordering::AcqRel) || self.is_disabled() {
+            return;
+        }
+        let deadline = Instant::now() + timeout;
+        // Enqueue the stop sentinel without blocking; retry while the queue is full.
+        loop {
+            match self.tx.try_send(Msg::Stop) {
+                Ok(()) => break,
+                Err(TrySendError::Disconnected(_)) => return,
+                Err(TrySendError::Full(_)) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        tracing::debug!("status pipe close: reader stalled, queued lines lost");
+                        return;
+                    }
+                    std::thread::sleep(CLOSE_RETRY_STEP.min(deadline - now));
+                }
+            }
+        }
+        let done = self
+            .done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some(done) = done else {
+            return;
+        };
+        // Nothing is ever sent: `Disconnected` means the writer thread has ended.
+        if let Err(RecvTimeoutError::Timeout) =
+            done.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            tracing::debug!("status pipe close: timed out, queued lines lost");
         }
     }
 
@@ -164,14 +227,17 @@ fn nonblock_flag() -> i32 {
     i32::try_from(rustix::fs::OFlags::NONBLOCK.bits()).unwrap_or(0)
 }
 
-fn writer_loop(mut file: File, rx: Receiver<Vec<u8>>, disabled: &AtomicBool) {
-    while let Ok(line) = rx.recv() {
+/// Ends on `Msg::Stop`, on a write error or when all senders are gone; `_done` is dropped on
+/// return, which signals `StatusMirror::close`.
+fn writer_loop(mut file: File, rx: Receiver<Msg>, disabled: &AtomicBool, _done: Sender<()>) {
+    while let Ok(Msg::Line(line)) = rx.recv() {
         if let Err(e) = file.write_all(&line) {
             tracing::warn!(error = %e, "status pipe write failed, mirror disabled");
             break;
         }
     }
     disabled.store(true, Ordering::Relaxed);
+    drop(file);
 }
 
 /// Builds the line for `subject` and the envelope as JSON (see the module docs for the 16 KiB
@@ -383,6 +449,121 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         mirror.mirror("vp.service.heartbeat", &env); // no-op, no panic
+    }
+
+    fn read_to_eof(mut reader: File) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(Instant::now() < deadline, "no EOF");
+            let mut chunk = [0u8; 8192];
+            match reader.read(&mut chunk) {
+                Ok(0) => return buf,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn close_writes_all_queued_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = mkfifo(dir.path(), "close");
+        let reader = open_reader(&fifo); // not read yet: the writer hangs in `write_all`
+        let mirror = StatusMirror::open(&fifo).unwrap().expect("mirror");
+        let count = 40;
+        for n in 0..count {
+            let data = json!({"n": n, "filler": "z".repeat(2000)});
+            mirror.mirror(
+                "vp.service.heartbeat",
+                &envelope(data.as_object().unwrap().clone()),
+            );
+        }
+        assert_eq!(mirror.dropped(), 0);
+        let reader = std::thread::spawn(move || read_to_eof(reader));
+        mirror.close(Duration::from_secs(20));
+        let buf = reader.join().unwrap();
+        let lines: Vec<Value> = buf
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .map(|l| serde_json::from_slice(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), count);
+        for (i, l) in lines.iter().enumerate() {
+            assert_eq!(l["event"]["data"]["n"], i);
+        }
+        assert_eq!(mirror.dropped(), 0);
+    }
+
+    #[test]
+    fn close_returns_within_timeout_when_reader_stalls() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = mkfifo(dir.path(), "stall");
+        let _reader = open_reader(&fifo); // never read
+        let mirror = StatusMirror::open(&fifo).unwrap().expect("mirror");
+        let env = envelope(
+            json!({"filler": "y".repeat(2000)})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        // Fill queue and pipe. On teardown the reader closes while the writer thread is stuck
+        // in `write_all`; it ends with EPIPE and logs a harmless "Broken pipe" warning.
+        for _ in 0..STATUS_QUEUE_CAPACITY * 2 {
+            mirror.mirror("vp.service.heartbeat", &env);
+        }
+        let closer = mirror.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            closer.close(Duration::from_millis(200));
+            let _ = done_tx.send(start.elapsed());
+        });
+        let elapsed = done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("close hung");
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    #[test]
+    fn mirror_after_close_is_noop() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = mkfifo(dir.path(), "noop");
+        let reader = open_reader(&fifo);
+        let mirror = StatusMirror::open(&fifo).unwrap().expect("mirror");
+        let env = envelope(json!({"service": "encoder"}).as_object().unwrap().clone());
+        mirror.mirror("vp.service.heartbeat", &env);
+        mirror.close(Duration::from_secs(5));
+        let before = mirror.dropped();
+        mirror.mirror("vp.service.heartbeat", &env);
+        assert_eq!(mirror.dropped(), before);
+        let buf = read_to_eof(reader);
+        assert_eq!(buf.iter().filter(|b| **b == b'\n').count(), 1);
+        let start = Instant::now();
+        mirror.close(Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn close_on_disabled_mirror_returns_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = mkfifo(dir.path(), "disabled");
+        let reader = open_reader(&fifo);
+        let mirror = StatusMirror::open(&fifo).unwrap().expect("mirror");
+        drop(reader);
+        let env = envelope(json!({"service": "encoder"}).as_object().unwrap().clone());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !mirror.is_disabled() {
+            assert!(Instant::now() < deadline, "mirror not disabled");
+            mirror.mirror("vp.service.heartbeat", &env);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let start = Instant::now();
+        mirror.close(Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_millis(500));
     }
 
     #[test]
