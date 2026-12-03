@@ -33,6 +33,11 @@ use crate::resort;
 use crate::trash::{self, TrashError};
 
 /// Serialisiert Ablage und Zuordnung, damit die Kollisionsprüfung ohne Wettlauf bleibt.
+///
+/// Invariant: every handler that writes or reads sort markers (placing, assigning, retrying,
+/// suggesting on a new artist) holds this lock. Otherwise a `vp.artist.added` broadcast could scan
+/// `_Unsortiert` while a video is still being placed (marker below `Done`) and the suggestion
+/// would be lost for good.
 pub type SerialLock = Arc<tokio::sync::Mutex<()>>;
 
 /// How often the connection state is checked for a reconnect.
@@ -382,6 +387,21 @@ pub async fn handle_artist_added<E: SortEmitter>(
     Ok(())
 }
 
+/// `vp.artist.added` under the shared serial lock: either the video is placed completely before
+/// the suggestion scan, or the cache already knows the artist when the video is sorted.
+pub async fn on_artist_added<E: SortEmitter>(
+    serial: &SerialLock,
+    envelope: &Envelope,
+    added: ArtistAddedV1,
+    emitter: &E,
+    storage: &StorageRoot,
+    config: &GeneratedConfig,
+    cache: &ArtistCache,
+) -> Result<(), HandlerError> {
+    let _guard = serial.lock().await;
+    handle_artist_added(envelope, added, emitter, storage, config, cache).await
+}
+
 /// Event ID derived from the command ID, so a redelivered command republishes under the same ID
 /// (JetStream drops the duplicate). `n` must differ per event of one command.
 fn derived_id(command: &Ulid, n: u128) -> Result<Ulid, HandlerError> {
@@ -623,17 +643,19 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         runtime.run_until_shutdown().await?;
         return Ok(());
     }
+    let serial: SerialLock = SerialLock::default();
     let added = {
-        let (cache, storage) = (cache.clone(), storage.clone());
+        let (cache, storage, serial) = (cache.clone(), storage.clone(), serial.clone());
         let (emitter, shutdown) = (NatsSortEmitter(runtime.publisher.clone()), shutdown.clone());
         let (cfg_rx, gate) = (cfg_watch.subscribe(), runtime.pause_gate());
         async move {
             let store = MemoryProcessedStore::default();
             let handler = |incoming: Incoming<ArtistAddedV1>| {
                 let cfg = cfg_rx.borrow().value.clone();
-                let (cache, storage, emitter) = (&cache, &storage, &emitter);
+                let (cache, storage, emitter, serial) = (&cache, &storage, &emitter, &serial);
                 async move {
-                    handle_artist_added(
+                    on_artist_added(
+                        serial,
                         &incoming.envelope,
                         incoming.payload,
                         emitter,
@@ -648,7 +670,6 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         }
     };
     tokio::spawn(added);
-    let serial: SerialLock = SerialLock::default();
     let renamed = {
         let (cache, storage, serial) = (cache.clone(), storage.clone(), serial.clone());
         let (emitter, shutdown) = (NatsSortEmitter(runtime.publisher.clone()), shutdown.clone());
@@ -1360,6 +1381,80 @@ mod tests {
         assert_eq!(new[0].causation_id, env.id);
         assert!(fx.exists("library/_Unsortiert/Neue Band Lied.mp4"));
         assert_eq!(fx.cache.snapshot().resolve("neue band"), Some("Neue Band"));
+    }
+
+    /// Emitter that blocks on `sort.unorganized` until released, to hold a placement mid-flight.
+    struct GateEmitter {
+        inner: MemoryEmitter,
+        reached: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    impl SortEmitter for GateEmitter {
+        async fn emit(&self, event: &SortEnvelope) -> Result<(), crate::library::EmitError> {
+            if event.event.event_type() == "sort.unorganized" {
+                self.reached.notify_one();
+                self.release.notified().await;
+            }
+            self.inner.emit(event).await
+        }
+    }
+
+    #[tokio::test]
+    async fn artist_added_during_placement_still_suggests_the_video() {
+        let fx = fixture();
+        let em = GateEmitter {
+            inner: MemoryEmitter::new(),
+            reached: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        };
+        let q = MockQueryClient::new();
+        let serial = SerialLock::default();
+        let ev = verify_event("Neue Band Lied.mkv", false);
+        let (env, added) = added_event("Neue Band", "neue band");
+
+        // Placement holds the lock (like `run()`) and stalls while emitting `sort.unorganized`.
+        let placing = async {
+            let _guard = serial.lock().await;
+            handle_verify(
+                &ev.0,
+                ev.1.clone(),
+                &q,
+                &em,
+                &fx.storage,
+                &fx.cfg,
+                &fx.cache,
+            )
+            .await
+        };
+        let adding = on_artist_added(&serial, &env, added, &em, &fx.storage, &fx.cfg, &fx.cache);
+        let releasing = async {
+            em.reached.notified().await;
+            // Let the artist handler run into the lock before the placement may finish.
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            em.release.notify_one();
+        };
+        let (placed, added, ()) = tokio::join!(placing, adding, releasing);
+        placed.unwrap();
+        added.unwrap();
+
+        let suggested: Vec<_> = em
+            .inner
+            .sent()
+            .into_iter()
+            .filter(|e| e.event.event_type() == "sort.suggested")
+            .collect();
+        assert_eq!(suggested.len(), 1, "{:?}", types(&em.inner));
+        assert_eq!(
+            suggested[0]
+                .video_id
+                .as_ref()
+                .map(|v| v.to_string())
+                .as_deref(),
+            Some(VID)
+        );
     }
 
     #[tokio::test]
