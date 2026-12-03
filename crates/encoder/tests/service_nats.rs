@@ -20,8 +20,20 @@ const ID: &str = "01HZX3K4M5N6P7Q8R9S0T1V2W3";
 // Im Default-Profilsatz enthalten und nur von ffmpeg/libsvtav1 abhängig.
 const PROFILE: &str = "av1-svt-mainline";
 
-fn spawn(url: &str, storage: &std::path::Path, workdir: &std::path::Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_vp-encoder"))
+/// Owns a spawned encoder; a panicking test must not leave a `vp-encoder` behind.
+struct ChildGuard(Option<Child>);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn spawn(url: &str, storage: &std::path::Path, workdir: &std::path::Path) -> ChildGuard {
+    let child = Command::new(env!("CARGO_BIN_EXE_vp-encoder"))
         .env("VP_NATS_URL", url)
         .env("VP_INSTANCE", "e2e")
         .env("VP_STORAGE_ROOT", storage)
@@ -30,10 +42,15 @@ fn spawn(url: &str, storage: &std::path::Path, workdir: &std::path::Path) -> Chi
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
-        .unwrap()
+        .unwrap();
+    ChildGuard(Some(child))
 }
 
-fn stop(mut child: Child) {
+/// Graceful stop (SIGTERM) and wait; the guard's `Drop` only kills when this was not reached.
+fn stop(mut guard: ChildGuard) {
+    let Some(mut child) = guard.0.take() else {
+        return;
+    };
     let _ = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
         .status();
@@ -152,7 +169,13 @@ async fn unreachable_storage_reports_degraded() {
                 removed = true;
                 continue;
             }
-            if env["payload"]["status"] == "degraded" {
+            if env["type"] == "service.heartbeat"
+                && env["data"]["service"] == "encoder"
+                && env["data"]["status"] == "degraded"
+                && env["data"]["status_detail"]
+                    .as_str()
+                    .is_some_and(|d| d.contains("Freigabe nicht erreichbar"))
+            {
                 break;
             }
         }
@@ -290,7 +313,7 @@ async fn shutdown_during_encode_redelivers_and_completes() {
         while let Some(msg) = sub.next().await {
             let env: Value = serde_json::from_slice(&msg.payload).unwrap_or_default();
             match env["type"].as_str().unwrap_or_default() {
-                "encode.started" if env["payload"]["attempt"].as_u64() >= Some(2) => {
+                "encode.started" if env["data"]["attempt"].as_u64() >= Some(2) => {
                     redelivered = true;
                 }
                 "encode.completed" => encode_done.store(true, Ordering::SeqCst),
