@@ -247,8 +247,12 @@ pub struct IngestMarker {
     pub origin_ref: Option<String>,
     /// Event-ID des auslösenden `file.available` (nur Download).
     pub source_event_id: Option<String>,
-    /// Logischer Pfad der Quelldatei (vor dem Verschieben).
+    /// Logischer Pfad der Quelldatei (vor dem Verschieben), NFC-normalisiert.
     pub source_path: String,
+    /// Quellpfad relativ zu `storage_root` in der Schreibweise auf der Platte (ggf. NFD, z. B.
+    /// von macOS über SMB). Dient nur dem `rename`; alte Marker ohne das Feld nutzen `source_path`.
+    #[serde(default)]
+    pub source_fs_relpath: Option<String>,
     pub stage: Stage,
     pub pending: Option<Pending>,
     pub reject: Option<RejectInfo>,
@@ -330,6 +334,7 @@ mod tests {
             origin_ref: None,
             source_event_id: None,
             source_path: "inbox/a.mkv".into(),
+            source_fs_relpath: None,
             stage: Stage::Created,
             pending: None,
             reject: None,
