@@ -204,6 +204,8 @@ Tags und Reihenfolge laut [`deploy/README.md`](../deploy/README.md) und Abschnit
 3. Danach Web-UI und Heartbeats aller Dienste prüfen (Abschnitt 2, Punkt 5). Dienste akzeptieren mindestens die
    aktuelle und die vorherige Schema-Version (Design-Doc 11.1).
 
+**Umstieg von v0.6 auf v0.7** (Ablage vor dem Encoding, optionales Encoding): nicht einfach die Images tauschen, sondern der Anleitung [`deploy/upgrade-v0.7/README.md`](../deploy/upgrade-v0.7/README.md) folgen (Pipeline leerfahren, NATS-Rechte, Mac-App, `vp-catalog rebuild`).
+
 ### 6.2 Mac-App aktualisieren
 
 Neues CI-Artefakt `VideoPipeline-macos-arm64` laden, die App beenden, die neue `VideoPipeline.app` nach
