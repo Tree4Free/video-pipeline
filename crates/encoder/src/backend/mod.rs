@@ -7,14 +7,12 @@
 //! dasselbe Trait.
 
 mod ffmpeg;
-mod remux;
 mod svtav1_essential;
 mod xav;
 
 use std::path::Path;
 
 pub use ffmpeg::FfmpegBackend;
-pub use remux::RemuxBackend;
 pub use svtav1_essential::SvtAv1EssentialBackend;
 pub use xav::XavBackend;
 
@@ -49,7 +47,7 @@ pub struct BackendBuild {
     pub warnings: Vec<PlanWarning>,
 }
 
-/// Ein Encoder-Backend (`svtav1-essential`, `ffmpeg`, `remux`, `xav`).
+/// Ein Encoder-Backend (`svtav1-essential`, `ffmpeg`, `xav`).
 pub trait EncoderBackend: Send + Sync {
     /// Wert von `tool` im Profil.
     fn id(&self) -> &'static str;
@@ -67,7 +65,6 @@ pub fn backend_for(profile: &Backend) -> Result<&'static dyn EncoderBackend, Pla
     match profile {
         Backend::SvtAv1Essential(_) => Ok(&SvtAv1EssentialBackend),
         Backend::Ffmpeg(_) => Ok(&FfmpegBackend),
-        Backend::Remux => Ok(&RemuxBackend),
         Backend::Xav(_) => Ok(&XavBackend),
     }
 }

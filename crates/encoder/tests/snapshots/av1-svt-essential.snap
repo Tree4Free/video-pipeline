@@ -1,6 +1,5 @@
 profile: av1-svt-essential
 backend: svtav1-essential
-mode: Encode
 container: Mp4
 video_codec: av1
 output: /var/lib/vp/encoder/01JABCDEF/out.mp4

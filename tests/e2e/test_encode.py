@@ -16,12 +16,15 @@ from api import Api
 from media import video_codec
 from scenarios import (
     BLOAT_PROFILE,
+    DEFAULT_PROFILE,
     ENC_EXCLUDE,
     ENC_MANUAL,
     ENC_NO_RULE,
+    ENC_REENCODE,
     ENC_RULE,
     ENC_SKIP,
     ENCODE_FAIL,
+    ENCODE_RETRY,
     REENCODE_PATH,
     STORED_TAIL,
     VERIFY_FAIL,
@@ -175,3 +178,66 @@ def test_encode_failed(api: Api, data_dir: Path, batch: Batch) -> None:
 def test_verify_failed(api: Api, data_dir: Path, batch: Batch) -> None:
     # the dev fault hook truncates the encoded file, so the verification fails
     _failed(api, data_dir, VERIFY_FAIL, "verify.failed")
+
+
+def test_confirmed_reencode(api: Api, data_dir: Path, batch: Batch) -> None:
+    stored = _stored(api, ENC_REENCODE)
+    done = api.wait_for_encode_status(stored["id"], {"DONE"}, ENCODE_TIMEOUT)
+    library_file = data_dir / done["stored_path"]
+    assert video_codec(library_file) == "av1"
+    size_before = library_file.stat().st_size
+
+    # DONE -> QUEUED needs the confirmation; `test-bloat` makes the outcome deterministic
+    result = api.select_encode(
+        [stored["id"]], "queue", profile=BLOAT_PROFILE, confirm_reencode=True
+    )
+    assert len(result["items"]) == 1 and result["skipped"] == [], result
+    skipped = api.wait_for_encode_status(
+        stored["id"], {"SKIPPED"}, ENCODE_TIMEOUT, tolerate={"DONE"}
+    )
+
+    assert skipped["stored_path"] == done["stored_path"]
+    assert library_file.stat().st_size == size_before
+    assert video_codec(library_file) == "av1"
+    events = check_timeline(
+        api,
+        skipped["id"],
+        [*REENCODE_PATH, "encode.select", "encode.scheduled", "encode.started", "encode.skipped"],
+    )
+    scheduled = [e for e in events if e["type"] == "encode.scheduled"]
+    assert scheduled[-1]["data"]["reason"] == "manual", scheduled
+    assert len(api.trash_for(skipped["id"], "original")) == 1  # only from the first round
+
+
+def test_failed_encode_retry(api: Api, data_dir: Path, batch: Batch) -> None:
+    stored = _stored(api, ENCODE_RETRY, library=True)
+    failed = api.wait_for_encode_status(stored["id"], {"FAILED"}, ENCODE_TIMEOUT)
+    video_id = failed["id"]
+
+    api.retry_job(video_id, profile=DEFAULT_PROFILE)
+
+    def retry_scheduled() -> bool:
+        return any(
+            e["type"] == "encode.scheduled" and e["data"].get("reason") == "retry"
+            for e in api.timeline(video_id)
+        )
+
+    # the status may still read FAILED for a moment: wait for the event first
+    api.wait_for(retry_scheduled, 120, "encode.scheduled with reason retry")
+    done = api.wait_for_encode_status(video_id, {"DONE"}, ENCODE_TIMEOUT)  # FAILED again fails
+
+    assert done["stored_path"] == failed["stored_path"]
+    assert video_codec(data_dir / done["stored_path"]) == "av1"
+    events = check_timeline(
+        api,
+        video_id,
+        ["encode.scheduled", "encode.failed", "encode.scheduled", *REENCODE_PATH[1:]],
+    )
+    applied = [
+        e
+        for e in events
+        if e["type"] == "library.reencoded" and e["data"].get("outcome") == "applied"
+    ]
+    assert applied and applied[-1]["data"]["profile"] == DEFAULT_PROFILE, applied
+    assert len(api.trash_for(video_id, "original")) == 1
+    assert api.rejects_for(ENCODE_RETRY) == []

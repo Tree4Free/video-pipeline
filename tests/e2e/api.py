@@ -189,6 +189,17 @@ class Api:
             body["confirm_reencode"] = True
         return self.post("/videos/encode", body)
 
+    def retry_job(
+        self, video_id: int, *, profile: str | None = None, reason: str | None = None
+    ) -> Any:
+        """``POST /videos/{id}/jobs/retry``: retry a ``FAILED`` encode (other profile optional)."""
+        body: dict[str, Any] = {}
+        if profile is not None:
+            body["profile"] = profile
+        if reason is not None:
+            body["reason"] = reason
+        return self.post(f"/videos/{video_id}/jobs/retry", body)
+
     # -- duplicates -----------------------------------------------------------------------
     def duplicates_for(self, video_id: int, *, status: list[str] | None = None) -> list[dict]:
         """Duplicate cases whose new video is ``video_id`` (default: all statuses)."""

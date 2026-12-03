@@ -69,10 +69,7 @@ ENCODE_TRANSITIONS: dict[str, tuple[set[str], set[str]]] = {
 }
 
 # Transitions that the dev stack cannot provoke; each needs a reason and a follow-up issue.
-KNOWN_GAPS: dict[str, str] = {
-    "DONE -> QUEUED (confirmed re-encode)": "not exercised by a scenario yet (#356)",
-    "FAILED -> QUEUED (retry)": "not exercised by a scenario yet (#356)",
-}
+KNOWN_GAPS: dict[str, str] = {}
 
 
 def derive_path(events: list[dict], final_status: str) -> list[str]:
@@ -209,6 +206,12 @@ def test_derive_encode_path_skipped_failed_excluded() -> None:
     assert derive_encode_path(failed, "FAILED") == ["NONE", "QUEUED", "ENCODING", "FAILED"]
     verify_failed = [*sorted_, _e("encode.scheduled"), _e("verify.failed", will_retry=False)]
     assert derive_encode_path(verify_failed, "FAILED") == ["NONE", "QUEUED", "FAILED"]
+    # confirmed re-encode (DONE -> QUEUED) and retry of a failed encode (FAILED -> QUEUED)
+    done = [*sorted_, _e("encode.scheduled"), _e("library.reencoded", outcome="applied")]
+    again = [*done, _e("encode.select", action="queue"), _e("encode.scheduled")]
+    assert derive_encode_path(again, "DONE")[-3:] == ["DONE", "QUEUED", "DONE"]
+    retried = [*failed, _e("job.retry"), _e("encode.scheduled", reason="retry")]
+    assert derive_encode_path(retried, "DONE")[3:6] == ["FAILED", "QUEUED", "DONE"]
     excluded = [
         *sorted_,
         _e("encode.select", action="exclude"),

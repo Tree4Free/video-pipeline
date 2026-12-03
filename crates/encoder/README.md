@@ -6,11 +6,11 @@ Design-Doc Abschnitt 6: holt Jobs aus `vp.encode.requested.<profil>`, kodiert im
 
 | Modul | Inhalt |
 |---|---|
-| `profile` | Profile (`tool`: `svtav1-essential`, `ffmpeg`, `remux`, `xav`) und Encoder-Einstellungen (6.4/6.5) – vorläufig, wird auf die Typen aus #2 umgestellt |
+| `profile` | Profile (`tool`: `svtav1-essential`, `ffmpeg`, `xav`) und Encoder-Einstellungen (6.4/6.5) – vorläufig, wird auf die Typen aus #2 umgestellt |
 | `probe` | Probe-Daten der Quelle – vorläufig, wird auf `ProbeInfo` aus #6 umgestellt |
 | `plan` | reine Funktion `plan(profile, probe, config, io) -> EncodePlan` (Prozessliste, Stream-Mapping, Warnungen) |
 | `mapping` | MP4-Regeln: `faststart`, `hvc1`, Audio (AAC/Opus kopieren, sonst umwandeln), Untertitel (`mov_text`, Bild-Untertitel verwerfen/Begleitdatei), MKV-Ausweichregel |
-| `backend` | Trait `EncoderBackend` mit `svtav1-essential` (ffmpeg \| SvtAv1EncApp → IVF → Remux), `ffmpeg`, `remux` |
+| `backend` | Trait `EncoderBackend` mit `svtav1-essential` (ffmpeg \| SvtAv1EncApp → IVF → Remux), `ffmpeg`, `xav` |
 | `runner` | Ausführung: Pipes, Fortschritt (`-progress pipe:1`, SvtAv1EncApp-stderr), Abbruch, stderr-Auszug |
 | `capabilities` | Erkennung über `ffmpeg -encoders` und `SvtAv1EncApp --version` |
 

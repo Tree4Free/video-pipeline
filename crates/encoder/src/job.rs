@@ -40,7 +40,7 @@ use vp_common::probe::{ProbeInfo, ProbeRunner, Prober};
 use crate::capabilities::Capabilities;
 use crate::config::{Backend, EncoderConfig, EncoderConfigExt};
 use crate::durable::{OsSync, SyncKind, SyncOps, sync_tolerant};
-use crate::plan::{EncodePlan, PlanIo, PlanMode, plan};
+use crate::plan::{EncodePlan, PlanIo, plan};
 use crate::runner::{CancelToken, PlanProgress, ProcessRunner, RunError, execute_plan};
 use crate::source::{SourceError, resolve_source};
 use crate::verify::{
@@ -477,19 +477,15 @@ fn settings_json(plan: &EncodePlan, backend: &Backend, versions: &ToolVersions) 
         _ => ("ffmpeg", &versions.ffmpeg),
     };
     let mut params = Map::new();
-    if plan.mode == PlanMode::Encode {
-        let raw = match backend {
-            Backend::SvtAv1Essential(p) => serde_json::to_value(p),
-            Backend::Xav(p) => serde_json::to_value(p),
-            Backend::Ffmpeg(p) => serde_json::to_value(p),
-            Backend::Remux => Ok(Value::Null),
-        };
-        if let Ok(Value::Object(map)) = raw {
-            for (k, v) in map {
-                if k != "tool" && matches!(v, Value::Bool(_) | Value::Number(_) | Value::String(_))
-                {
-                    params.insert(k, v);
-                }
+    let raw = match backend {
+        Backend::SvtAv1Essential(p) => serde_json::to_value(p),
+        Backend::Xav(p) => serde_json::to_value(p),
+        Backend::Ffmpeg(p) => serde_json::to_value(p),
+    };
+    if let Ok(Value::Object(map)) = raw {
+        for (k, v) in map {
+            if k != "tool" && matches!(v, Value::Bool(_) | Value::Number(_) | Value::String(_)) {
+                params.insert(k, v);
             }
         }
     }
@@ -688,7 +684,8 @@ where
         "attempt": job.attempt(),
         "encode_seconds": encode_seconds,
         "size_bytes": size_bytes,
-        "remux_only": encode_plan.mode == PlanMode::Remux,
+        // Always false since v0.7; the field stays until a v2 of the schema.
+        "remux_only": false,
         "settings": settings_json(&encode_plan, &backend, &env.tool_versions),
     }))?))
     .await?;
@@ -708,7 +705,6 @@ where
         original: &original,
         original_bytes,
         result: &encode_plan.output,
-        mode: encode_plan.mode,
         expect: &expect,
     }));
     let report = tokio::select! {
@@ -780,7 +776,8 @@ where
         "result": result_probe,
         "settings": settings_json(&encode_plan, &backend, &env.tool_versions),
         "encode_seconds": encode_seconds,
-        "remux_only": encode_plan.mode == PlanMode::Remux,
+        // Always false since v0.7; the field stays until a v2 of the schema.
+        "remux_only": false,
         "warnings": warnings_json(&encode_plan),
         "original_name": req.original_name,
         "inbox_relpath": req.inbox_relpath,

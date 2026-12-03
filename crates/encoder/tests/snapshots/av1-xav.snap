@@ -1,6 +1,5 @@
 profile: av1-xav
 backend: xav
-mode: Encode
 container: Mp4
 video_codec: av1
 output: /var/lib/vp/encoder/01JABCDEF/out.mp4
