@@ -11,11 +11,8 @@ use serde::Serialize;
 use vp_common::probe::ProbeInfo;
 
 use crate::backend::{self, BackendContext};
-use crate::config::{
-    AudioCodecExt, Backend, BackendError, Container, ContainerExt, EncoderConfig, EncoderConfigExt,
-};
+use crate::config::{AudioCodecExt, Backend, BackendError, Container, ContainerExt, EncoderConfig};
 use crate::mapping::{self, StreamMap};
-use crate::probe_ext;
 
 /// Externes Werkzeug. Der Pfad wird erst beim Ausführen über
 /// [`crate::config::ToolPaths`] aufgelöst.
@@ -158,11 +155,6 @@ impl Requirements {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PlanWarning {
-    /// Quelle ist bereits AV1/HEVC mit niedriger Bitrate → nur Remux.
-    AlreadyEfficient {
-        codec: String,
-        bits_per_pixel: f64,
-    },
     AudioTranscoded {
         index: u32,
         from: String,
@@ -205,13 +197,6 @@ pub enum PlanWarning {
 impl fmt::Display for PlanWarning {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::AlreadyEfficient {
-                codec,
-                bits_per_pixel,
-            } => write!(
-                f,
-                "Quelle ist bereits {codec} mit niedriger Bitrate ({bits_per_pixel:.3} bit/Pixel), nur umgepackt"
-            ),
             Self::AudioTranscoded { index, from, to } => {
                 write!(f, "Audiospur {index} von {from} nach {to} umgewandelt")
             }
@@ -311,19 +296,6 @@ impl EncodePlan {
     }
 }
 
-/// Prüft `skip_if_already_efficient`: Codec aus `already_efficient.video_codecs`
-/// mit niedriger Bitrate.
-fn already_efficient(probe: &ProbeInfo, config: &EncoderConfig) -> Option<PlanWarning> {
-    if !config.efficient_video_codecs().contains(&probe.video_codec) {
-        return None;
-    }
-    let bpp = probe_ext::bits_per_pixel(probe)?;
-    (bpp <= config.max_bits_per_pixel()).then(|| PlanWarning::AlreadyEfficient {
-        codec: probe.video_codec.clone(),
-        bits_per_pixel: bpp,
-    })
-}
-
 /// Plant das Encoding von `io.input` mit `profile` (aus [`Backend::from_profile`]).
 pub fn plan(
     profile: &Backend,
@@ -333,14 +305,6 @@ pub fn plan(
 ) -> Result<EncodePlan, PlanError> {
     let mut warnings = Vec::new();
 
-    let mut profile = profile;
-    let remux = Backend::Remux;
-    if config.skip_if_already_efficient && *profile != Backend::Remux {
-        if let Some(w) = already_efficient(probe, config) {
-            warnings.push(w);
-            profile = &remux;
-        }
-    }
     let backend = backend::backend_for(profile)?;
 
     let stem = io.workdir.join("out");
@@ -450,52 +414,17 @@ mod tests {
     }
 
     #[test]
-    fn efficient_hevc_is_only_remuxed() {
-        // 1920*1080*30 ≈ 62,2 Mpx/s; 3 Mbit/s ≈ 0,048 bit/Pixel
-        let p = plan(
-            &essential(),
-            &probe_with("hevc", 3_000_000),
-            &Default::default(),
-            &io(),
-        )
-        .unwrap();
-        assert_eq!(p.mode, PlanMode::Remux);
-        assert_eq!(p.backend, "remux");
-        assert!(matches!(
-            p.warnings[0],
-            PlanWarning::AlreadyEfficient { .. }
-        ));
-        assert!(p.command_lines()[0].contains("-tag:v hvc1"));
-    }
-
-    #[test]
-    fn high_bitrate_hevc_or_h264_is_encoded() {
-        let p = plan(
-            &essential(),
-            &probe_with("hevc", 20_000_000),
-            &Default::default(),
-            &io(),
-        )
-        .unwrap();
-        assert_eq!(p.mode, PlanMode::Encode);
-        let p = plan(
-            &essential(),
-            &probe_with("h264", 1_000_000),
-            &Default::default(),
-            &io(),
-        )
-        .unwrap();
-        assert_eq!(p.mode, PlanMode::Encode);
-    }
-
-    #[test]
-    fn skip_can_be_disabled() {
-        let cfg = EncoderConfig {
-            skip_if_already_efficient: false,
-            ..Default::default()
-        };
-        let p = plan(&essential(), &probe_with("av1", 1_000_000), &cfg, &io()).unwrap();
-        assert_eq!(p.mode, PlanMode::Encode);
+    fn skip_if_already_efficient_is_ignored() {
+        // Deprecated key (v0.7): an efficient source is still encoded, never silently remuxed.
+        for skip in [true, false] {
+            let cfg = EncoderConfig {
+                skip_if_already_efficient: skip,
+                ..Default::default()
+            };
+            let p = plan(&essential(), &probe_with("av1", 1_000_000), &cfg, &io()).unwrap();
+            assert_eq!(p.mode, PlanMode::Encode);
+            assert_eq!(p.backend, "svtav1-essential");
+        }
     }
 
     #[test]

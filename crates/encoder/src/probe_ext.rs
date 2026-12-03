@@ -9,13 +9,6 @@ pub fn estimated_frames(probe: &ProbeInfo) -> Option<u64> {
     (fps > 0.0 && probe.duration_s > 0.0).then(|| (fps * probe.duration_s).round() as u64)
 }
 
-/// Bits pro Pixel und Frame des Hauptvideos, falls berechenbar.
-pub fn bits_per_pixel(probe: &ProbeInfo) -> Option<f64> {
-    let pixels = f64::from(probe.width) * f64::from(probe.height) * probe.fps?;
-    let br = probe.video_bit_rate()? as f64;
-    (pixels > 0.0).then(|| br / pixels)
-}
-
 #[cfg(test)]
 pub(crate) mod testing {
     use vp_common::probe::{AudioStream, HdrFormat, ProbeInfo, SubtitleKind, SubtitleStream};
@@ -78,15 +71,5 @@ mod tests {
         p.fps = Some(25.0);
         p.duration_s = 0.0;
         assert_eq!(estimated_frames(&p), None);
-    }
-
-    #[test]
-    fn bits_per_pixel_of_primary_video() {
-        let mut p = probe();
-        p.bitrate = Some(2_073_600 * 25 / 10); // 0,1 bit/Pixel
-        let bpp = bits_per_pixel(&p).unwrap();
-        assert!((bpp - 0.1).abs() < 1e-9, "{bpp}");
-        p.width = 0;
-        assert_eq!(bits_per_pixel(&p), None);
     }
 }

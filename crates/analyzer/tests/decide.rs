@@ -11,8 +11,8 @@ use vp_analyzer::decide::{
 use vp_analyzer::ingest::MemoryEmit;
 use vp_analyzer::ingest::marker::{Decision, IngestMarker, Stage};
 use vp_common::generated::{
-    CatalogVideoGetRequestV1, CatalogVideoGetResponseV1, DuplicateResolveV1, Envelope, JobRetryV1,
-    MatchCompletedV1,
+    CatalogVideoGetRequestV1, CatalogVideoGetResponseV1, DuplicateResolveV1, EncodeRequestedV1,
+    Envelope, JobRetryV1, MatchCompletedV1, VideoUniqueV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{EventContext, MockQueryClient, QueryError, Source, build_envelope};
@@ -204,7 +204,7 @@ fn data_of(f: &Fixture, subject: &str) -> Value {
 }
 
 #[tokio::test]
-async fn no_match_emits_unique_and_encode_request() {
+async fn no_match_emits_unique_and_sort_request() {
     let f = fixture(MockQueryClient::new());
     let (env, ev) = no_match();
     let out = f
@@ -216,19 +216,21 @@ async fn no_match_emits_unique_and_encode_request() {
         out,
         DecideOutcome::Unique {
             video_id: NEW_ID.into(),
-            profile: "standard".into()
         }
     );
-    assert_eq!(
-        subjects(&f),
-        ["vp.video.unique", "vp.encode.requested.standard"]
-    );
-    assert_valid("events", "video.unique", &data_of(&f, "vp.video.unique"));
-    let enc = data_of(&f, "vp.encode.requested.standard");
-    assert_valid("commands", "encode.requested", &enc);
-    assert_eq!(enc["path"], format!("work/{NEW_ID}/original.mkv"));
-    assert_eq!(enc["inbox_relpath"], "Konzerte/new.mkv");
-    assert_eq!(enc["source_probe"]["width"], 1920);
+    // Sorting comes first; no encode request before the file is in the library (v0.7).
+    assert_eq!(subjects(&f), ["vp.video.unique", "vp.sort.requested"]);
+    let unique = data_of(&f, "vp.video.unique");
+    assert_valid("events", "video.unique", &unique);
+    assert!(unique.get("encode_profile").is_none());
+    let sort = data_of(&f, "vp.sort.requested");
+    assert_valid("commands", "sort.requested", &sort);
+    assert_eq!(sort["path"], format!("work/{NEW_ID}/original.mkv"));
+    assert_eq!(sort["original_name"], "new.mkv");
+    assert_eq!(sort["inbox_relpath"], "Konzerte/new.mkv");
+    assert_eq!(sort["source_probe"]["width"], 1920);
+    assert_eq!(sort["sha256"], SHA);
+    assert!(sort.get("replaces_video_id").is_none());
     // Datei bleibt, Catalog wurde nicht gefragt.
     assert!(
         f.dir
@@ -237,31 +239,78 @@ async fn no_match_emits_unique_and_encode_request() {
             .exists()
     );
     assert_eq!(f.queries.calls("vp.catalog.video.get"), 0);
-    assert_eq!(marker_in(&f, "work").stage, Stage::EncodeRequested);
-    // Verursacher ist das match.completed.
-    let (_, unique) = f.emit.sent().remove(0);
-    assert_eq!(unique.causation_id.as_ref(), Some(&env.id));
+    let m = marker_in(&f, "work");
+    assert_eq!(m.stage, Stage::SortRequested);
+    let sent = f.emit.sent();
+    assert_eq!(
+        m.last_event_id.as_deref(),
+        Some(sent[1].1.id.to_string().as_str())
+    );
+    // Verursacher ist das match.completed, danach unique -> sort.requested.
+    assert_eq!(sent[0].1.causation_id.as_ref(), Some(&env.id));
+    assert_eq!(sent[1].1.causation_id.as_ref(), Some(&sent[0].1.id));
 }
 
 #[tokio::test]
-async fn profile_rule_above_2160p_selects_profile() {
+async fn unique_does_not_pick_a_profile_any_more() {
     let f = fixture_with(Some(probe_json(7680, 4320)), true, MockQueryClient::new());
     let (env, ev) = no_match();
-    let out = f
-        .decider
+    f.decider
         .on_match_completed(&env, &ev, &cfg())
         .await
         .unwrap();
-    assert_eq!(
-        out,
-        DecideOutcome::Unique {
-            video_id: NEW_ID.into(),
-            profile: "uhd".into()
-        }
+    assert_eq!(subjects(&f), ["vp.video.unique", "vp.sort.requested"]);
+    assert!(
+        data_of(&f, "vp.video.unique")
+            .get("encode_profile")
+            .is_none()
     );
-    assert_eq!(subjects(&f), ["vp.video.unique", "vp.encode.requested.uhd"]);
-    assert_eq!(data_of(&f, "vp.video.unique")["encode_profile"], "uhd");
-    assert_eq!(data_of(&f, "vp.encode.requested.uhd")["profile"], "uhd");
+}
+
+#[tokio::test]
+async fn marker_from_before_v07_still_sends_encode_request() {
+    let f = fixture(MockQueryClient::new());
+    let (env, ev) = no_match();
+    let work = f.dir.path().join("work").join(NEW_ID);
+    let unique_payload: VideoUniqueV1 =
+        serde_json::from_value(json!({ "video_id": NEW_ID, "encode_profile": "standard" }))
+            .unwrap();
+    let unique = build_envelope(
+        &unique_payload,
+        &source(),
+        &EventContext::for_video(&unique_payload.video_id),
+    )
+    .unwrap();
+    let encode_payload: EncodeRequestedV1 = serde_json::from_value(json!({
+        "video_id": NEW_ID, "profile": "standard", "original_name": "new.mkv",
+        "path": format!("work/{NEW_ID}/original.mkv")
+    }))
+    .unwrap();
+    let encode = build_envelope(
+        &encode_payload,
+        &source(),
+        &EventContext::for_video(&encode_payload.video_id),
+    )
+    .unwrap();
+    let mut m = IngestMarker::load(&work).unwrap();
+    m.stage = Stage::Deciding;
+    m.decision = Some(Decision::Unique {
+        profile: "standard".into(),
+        unique: Box::new(unique.clone()),
+        encode: Box::new(encode.clone()),
+    });
+    m.save(&work).unwrap();
+    f.decider
+        .on_match_completed(&env, &ev, &cfg())
+        .await
+        .unwrap();
+    let sent = f.emit.sent();
+    assert_eq!(
+        sent.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(),
+        ["vp.video.unique", "vp.encode.requested.standard"]
+    );
+    assert_eq!(sent[1].1.id, encode.id);
+    assert_eq!(marker_in(&f, "work").stage, Stage::EncodeRequested);
 }
 
 #[tokio::test]
@@ -317,10 +366,7 @@ async fn existing_video_not_found_is_treated_as_no_match() {
         .await
         .unwrap();
     assert!(matches!(out, DecideOutcome::Unique { .. }));
-    assert_eq!(
-        subjects(&f),
-        ["vp.video.unique", "vp.encode.requested.standard"]
-    );
+    assert_eq!(subjects(&f), ["vp.video.unique", "vp.sort.requested"]);
     assert!(
         f.dir
             .path()
@@ -430,7 +476,9 @@ async fn crash_after_move_before_send_resends_once_with_stored_id() {
     assert!(subjects(&f).is_empty());
     let stored = match marker_in(&f, "duplicates").decision.unwrap() {
         Decision::Duplicate { detected } => detected.id.clone(),
-        Decision::Unique { .. } => panic!("falsche Entscheidung"),
+        Decision::Unique { .. } | Decision::UniqueSort { .. } => {
+            panic!("falsche Entscheidung")
+        }
     };
     // Wiederholung (neue Event-ID, Katalog antwortet nicht mehr nötig).
     let (env2, ev2) = hit();
@@ -456,7 +504,7 @@ async fn crash_before_unique_send_resends_stored_envelopes() {
             .is_err()
     );
     assert_eq!(marker_in(&f, "work").stage, Stage::Deciding);
-    let Some(Decision::Unique { unique, encode, .. }) = marker_in(&f, "work").decision else {
+    let Some(Decision::UniqueSort { unique, sort }) = marker_in(&f, "work").decision else {
         panic!("keine Unique-Entscheidung gespeichert");
     };
     f.decider
@@ -466,7 +514,7 @@ async fn crash_before_unique_send_resends_stored_envelopes() {
     let sent = f.emit.sent();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0].1.id, unique.id);
-    assert_eq!(sent[1].1.id, encode.id);
+    assert_eq!(sent[1].1.id, sort.id);
 }
 
 #[tokio::test]
@@ -504,7 +552,7 @@ async fn marker_without_probe_probes_again() {
         .await
         .unwrap();
     assert_eq!(
-        data_of(&f, "vp.encode.requested.standard")["source_probe"]["height"],
+        data_of(&f, "vp.sort.requested")["source_probe"]["height"],
         1080
     );
     assert!(marker_in(&f, "work").probe.is_some());
@@ -569,14 +617,13 @@ fn in_duplicates(f: &Fixture) -> bool {
 }
 
 #[tokio::test]
-async fn replace_moves_back_and_requests_encode_with_replaces() {
+async fn replace_moves_back_and_requests_sort_with_replaces() {
     let f = detected_fixture(probe_json(1920, 1080)).await;
     let (cmd_env, out) = resolve(&f, "replace").await;
     assert_eq!(
         out.unwrap(),
         ResolveOutcome::Requeued {
             video_id: NEW_ID.into(),
-            profile: "standard".into(),
             replaces: Some(OLD_ID.into())
         }
     );
@@ -587,17 +634,16 @@ async fn replace_moves_back_and_requests_encode_with_replaces() {
     );
     assert_eq!(
         subjects(&f),
-        [
-            "vp.video.duplicate_detected",
-            "vp.encode.requested.standard"
-        ]
+        ["vp.video.duplicate_detected", "vp.sort.requested"]
     );
-    let enc = data_of(&f, "vp.encode.requested.standard");
-    assert_valid("commands", "encode.requested", &enc);
-    assert_eq!(enc["replaces_video_id"], OLD_ID);
-    assert_eq!(enc["path"], format!("work/{NEW_ID}/original.mkv"));
-    assert_eq!(enc["inbox_relpath"], "Konzerte/new.mkv");
-    assert_eq!(enc["original_name"], "new.mkv");
+    let sort = data_of(&f, "vp.sort.requested");
+    assert_valid("commands", "sort.requested", &sort);
+    assert_eq!(sort["replaces_video_id"], OLD_ID);
+    assert_eq!(sort["path"], format!("work/{NEW_ID}/original.mkv"));
+    assert_eq!(sort["inbox_relpath"], "Konzerte/new.mkv");
+    assert_eq!(sort["original_name"], "new.mkv");
+    assert_eq!(sort["sha256"], SHA);
+    assert_eq!(sort["source_probe"]["width"], 1920);
     let (_, sent) = f.emit.sent().remove(1);
     assert_eq!(sent.causation_id.as_ref(), Some(&cmd_env.id));
     assert_eq!(marker_in(&f, "work").stage, Stage::Resolved);
@@ -611,14 +657,13 @@ async fn not_duplicate_moves_back_without_replaces() {
         out.unwrap(),
         ResolveOutcome::Requeued {
             video_id: NEW_ID.into(),
-            profile: "standard".into(),
             replaces: None
         }
     );
     assert!(in_work(&f) && !in_duplicates(&f));
-    let enc = data_of(&f, "vp.encode.requested.standard");
-    assert_valid("commands", "encode.requested", &enc);
-    assert!(enc.get("replaces_video_id").is_none());
+    let sort = data_of(&f, "vp.sort.requested");
+    assert_valid("commands", "sort.requested", &sort);
+    assert!(sort.get("replaces_video_id").is_none());
 }
 
 #[tokio::test]
@@ -654,7 +699,7 @@ async fn duplicate_command_does_not_move_or_send_twice() {
     assert!(
         sent[1..]
             .iter()
-            .all(|(s, e)| s == "vp.encode.requested.standard" && e.id == first)
+            .all(|(s, e)| s == "vp.sort.requested" && e.id == first)
     );
     // Ein zweites Command mit anderer ID wird ignoriert, nichts Neues gesendet.
     let before = f.emit.sent().len();
@@ -676,7 +721,13 @@ async fn crash_after_move_before_send_resends_stored_envelope() {
     assert!(matches!(err, DecideError::Retry(_)), "{err:?}");
     assert!(in_work(&f));
     assert_eq!(marker_in(&f, "work").stage, Stage::Resolving);
-    let stored = marker_in(&f, "work").resolution.unwrap().encode.id.clone();
+    let stored = marker_in(&f, "work")
+        .resolution
+        .unwrap()
+        .sort
+        .unwrap()
+        .id
+        .clone();
     f.decider
         .on_duplicate_resolve(&env, &cmd, &cfg())
         .await
@@ -733,21 +784,6 @@ async fn wrong_existing_video_is_permanent() {
     assert!(matches!(out, Err(DecideError::Permanent(_))), "{out:?}");
     assert!(in_duplicates(&f) && !in_work(&f));
     assert_eq!(f.emit.sent().len(), 1);
-}
-
-#[tokio::test]
-async fn profile_rule_applies_on_resolve() {
-    let f = detected_fixture(probe_json(7680, 4320)).await;
-    let (_, out) = resolve(&f, "replace").await;
-    assert_eq!(
-        out.unwrap(),
-        ResolveOutcome::Requeued {
-            video_id: NEW_ID.into(),
-            profile: "uhd".into(),
-            replaces: Some(OLD_ID.into())
-        }
-    );
-    assert_eq!(data_of(&f, "vp.encode.requested.uhd")["profile"], "uhd");
 }
 
 #[tokio::test]
@@ -1111,7 +1147,7 @@ async fn detected_with_status(status: &str) -> Fixture {
 
 #[tokio::test]
 async fn resolve_with_mismatched_existing_sends_video_rejected() {
-    for status in ["DUPLICATE", "ENCODE_QUEUED"] {
+    for status in ["DUPLICATE", "SORT_QUEUED", "ENCODE_QUEUED"] {
         let f = detected_with_status(status).await;
         let (env, cmd) = resolve_cmd("replace", "01JD7W3K5Q8Z9X2M4N6P8R0T3X");
         let out = f

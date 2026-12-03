@@ -287,6 +287,7 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
             probe: None,
             decision: None,
             resolution: None,
+            encode_decision: None,
             retries: Vec::new(),
             retry_rejections: Vec::new(),
             resolve_rejection: None,
@@ -399,6 +400,7 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
                 Stage::Done
                 | Stage::Deciding
                 | Stage::EncodeRequested
+                | Stage::SortRequested
                 | Stage::DuplicateMoving
                 | Stage::DuplicateDetected
                 | Stage::Resolving

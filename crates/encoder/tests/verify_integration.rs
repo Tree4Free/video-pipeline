@@ -96,13 +96,15 @@ async fn intact_file_passes() {
     }
     let dir = tempfile::tempdir().unwrap();
     let clip = make_clip(dir.path());
-    // Original = dieselbe Datei: gleich groß → Ergebnis wird behalten.
+    // Original = dieselbe Datei: gleich groß, also nicht kleiner → Skip (v0.7).
     match verify(&clip, &clip, &expectation()).await {
-        VerifyReport::Passed { result, size, vmaf } => {
+        VerifyReport::Passed {
+            result, size, vmaf, ..
+        } => {
             assert_eq!(result.video_codec, "mpeg4");
             assert!((result.duration_s - CLIP_SECONDS).abs() < 0.5);
             assert_eq!(result.audio_streams.len(), 1);
-            assert_eq!(size, SizeDecision::KeepResult);
+            assert_eq!(size, SizeDecision::Skip);
             assert_eq!(vmaf, None);
         }
         VerifyReport::Failed {
