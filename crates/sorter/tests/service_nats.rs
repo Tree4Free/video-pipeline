@@ -528,6 +528,197 @@ async fn trash_discard_restore_and_purge_over_nats() {
     assert!(!dir.path().join(format!("trash/{id}")).exists());
 }
 
+/// Running sorter with an artist-list responder; events are observed on `vp.>`.
+struct Stack {
+    _server: nats_server::NatsServer,
+    dir: tempfile::TempDir,
+    sub: async_nats::Subscriber,
+    publisher: Publisher,
+    child: ChildGuard,
+}
+
+async fn start_stack(server: nats_server::NatsServer, dir: tempfile::TempDir) -> Stack {
+    let client = async_nats::connect(server.url()).await.unwrap();
+    let js = async_nats::jetstream::new(client.clone());
+    ensure_streams(&js, StreamSetup::CreateOrUpdate)
+        .await
+        .unwrap();
+    let mut list = client.subscribe("vp.catalog.artists.list").await.unwrap();
+    let responder = client.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = list.next().await {
+            let resp: CatalogArtistsListResponseV1 = serde_json::from_value(json!({
+                "artists": [], "generated_at": "2026-12-01T10:00:00Z"
+            }))
+            .unwrap();
+            if let Some(reply) = msg.reply {
+                responder
+                    .publish(reply, serde_json::to_vec(&resp).unwrap().into())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    let sub = client.subscribe("vp.>").await.unwrap();
+    client.flush().await.unwrap();
+    let child = spawn(&server.url(), dir.path());
+    let publisher = Publisher::new(client.clone(), Source::new("catalog", "e2e").unwrap());
+    Stack {
+        _server: server,
+        dir,
+        sub,
+        publisher,
+        child,
+    }
+}
+
+fn purge_cmd(value: Value) -> TrashPurgeV1 {
+    let mut v = json!({ "requested_by": "tester" });
+    v.as_object_mut()
+        .unwrap()
+        .extend(value.as_object().unwrap().clone());
+    serde_json::from_value(v).unwrap()
+}
+
+/// Single purge of a reject entry (#363): `trash.purge { trash_ids }` removes the file and is
+/// confirmed with `trash.purged`; purging the same ID again re-sends the confirmation.
+#[tokio::test]
+async fn trash_purge_single_file_entry_over_nats() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let id = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
+    let dir = tempfile::tempdir().unwrap();
+    let rel = format!("rejected/{id}/original.mkv");
+    let file = dir.path().join(&rel);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "bad").unwrap();
+    let mut st = start_stack(server, dir).await;
+    let ctx = EventContext::default();
+    let trash: RejectTrashV1 = serde_json::from_value(json!({
+        "path": rel, "requested_by": "tester", "video_id": id
+    }))
+    .unwrap();
+    st.publisher.publish(&trash, &ctx).await.unwrap();
+    let added = next_event(&mut st.sub, "trash.added").await;
+    let trash_id = added["data"]["trash_id"].as_str().unwrap().to_owned();
+    let in_trash = st
+        .dir
+        .path()
+        .join(format!("trash/{id}/reject/original.mkv"));
+    assert!(in_trash.is_file());
+
+    st.publisher
+        .publish(&purge_cmd(json!({ "trash_ids": [trash_id] })), &ctx)
+        .await
+        .unwrap();
+    let purged = next_event(&mut st.sub, "trash.purged").await;
+    assert_eq!(purged["data"]["trash_id"], trash_id.as_str());
+    assert_eq!(
+        purged["data"]["path"],
+        format!("trash/{id}/reject/original.mkv").as_str()
+    );
+    assert!(!in_trash.exists());
+    assert!(!st.dir.path().join(format!("trash/{id}")).exists());
+    stop(st.child);
+}
+
+/// "Delete all" with a reject entry and a discarded duplicate: both are confirmed, `trash/`
+/// is empty apart from `.index`.
+#[tokio::test]
+async fn trash_purge_all_mixed_over_nats() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let (rid, did) = ("01JD7W3K5Q8Z9X2M4N6P8R0T1V", "01JD7W3K5Q8Z9X2M4N6P8R0T2W");
+    let dir = tempfile::tempdir().unwrap();
+    let rel = format!("rejected/{rid}/original.mkv");
+    let dup = dir.path().join(format!("duplicates/{did}/original.mkv"));
+    for (path, body) in [(dir.path().join(&rel), "bad"), (dup, "dup")] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, body).unwrap();
+    }
+    let mut st = start_stack(server, dir).await;
+    let ctx = EventContext::default();
+    let trash: RejectTrashV1 = serde_json::from_value(json!({
+        "path": rel, "requested_by": "tester", "video_id": rid
+    }))
+    .unwrap();
+    st.publisher.publish(&trash, &ctx).await.unwrap();
+    let a = next_event(&mut st.sub, "trash.added").await;
+    let discard: DuplicateResolveV1 = serde_json::from_value(json!({
+        "action": "discard", "existing_video_id": "01J9QH2B4C6D8E0F1G3H5J7K9M",
+        "requested_by": "tester", "video_id": did
+    }))
+    .unwrap();
+    st.publisher.publish(&discard, &ctx).await.unwrap();
+    let b = next_event(&mut st.sub, "trash.added").await;
+    let mut want = vec![
+        a["data"]["trash_id"].as_str().unwrap().to_owned(),
+        b["data"]["trash_id"].as_str().unwrap().to_owned(),
+    ];
+    want.sort();
+
+    st.publisher
+        .publish(&purge_cmd(json!({ "all": true })), &ctx)
+        .await
+        .unwrap();
+    let mut got = vec![
+        next_event(&mut st.sub, "trash.purged").await["data"]["trash_id"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+        next_event(&mut st.sub, "trash.purged").await["data"]["trash_id"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    ];
+    got.sort();
+    assert_eq!(got, want);
+    stop(st.child);
+    let left: Vec<_> = std::fs::read_dir(st.dir.path().join("trash"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, [".index"]);
+}
+
+/// A second purge of the same ID sends `trash.purged` again with the original event ID, so a
+/// catalog that missed the first confirmation catches up. Sent after the 120 s dedupe window
+/// of the stream it would not be dropped; here the core subscription sees it either way.
+#[tokio::test]
+async fn trash_purge_already_purged_reemits_over_nats() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let id = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
+    let dir = tempfile::tempdir().unwrap();
+    let rel = format!("rejected/{id}/original.mkv");
+    let file = dir.path().join(&rel);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "bad").unwrap();
+    let mut st = start_stack(server, dir).await;
+    let ctx = EventContext::default();
+    let trash: RejectTrashV1 = serde_json::from_value(json!({
+        "path": rel, "requested_by": "tester", "video_id": id
+    }))
+    .unwrap();
+    st.publisher.publish(&trash, &ctx).await.unwrap();
+    let added = next_event(&mut st.sub, "trash.added").await;
+    let trash_id = added["data"]["trash_id"].as_str().unwrap().to_owned();
+    let cmd = purge_cmd(json!({ "trash_ids": [trash_id] }));
+    st.publisher.publish(&cmd, &ctx).await.unwrap();
+    let first = next_event(&mut st.sub, "trash.purged").await;
+    st.publisher
+        .publish(&cmd, &EventContext::default())
+        .await
+        .unwrap();
+    let second = next_event(&mut st.sub, "trash.purged").await;
+    assert_eq!(second["id"], first["id"]);
+    assert_eq!(second["data"]["trash_id"], trash_id.as_str());
+    stop(st.child);
+}
+
 /// Reject in den Papierkorb (#149) und zurück. Verifizierbar erst mit `nats-server` (am 1.12.).
 #[tokio::test]
 async fn reject_trash_and_restore_over_nats() {

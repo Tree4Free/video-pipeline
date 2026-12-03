@@ -350,19 +350,22 @@ async fn purge_single_and_all_delete_files_and_report_each() {
     let n = purge(&cmd_id(CMD2), &purge_ids(&[&first.trash_id]), &st, &em)
         .await
         .unwrap();
-    assert_eq!(n, 1);
+    assert_eq!(n.purged, std::slice::from_ref(&first.trash_id));
     assert!(!fx.exists(&first.path));
-    // Repeat: nothing more.
+    // Repeat: nothing is deleted, the confirmation is sent again.
     let sent = em.sent().len();
-    assert_eq!(
-        purge(&cmd_id(CMD2), &purge_ids(&[&first.trash_id]), &st, &em)
-            .await
-            .unwrap(),
-        0
-    );
-    assert_eq!(em.sent().len(), sent);
+    let again = purge(&cmd_id(CMD2), &purge_ids(&[&first.trash_id]), &st, &em)
+        .await
+        .unwrap();
+    assert!(again.purged.is_empty());
+    assert_eq!(again.reemitted, std::slice::from_ref(&first.trash_id));
+    assert_eq!(em.sent().len(), sent + 1);
     let n = purge(&cmd_id(CMD2), &purge_all(), &st, &em).await.unwrap();
-    assert_eq!(n, 2);
+    assert_eq!(n.purged.len(), 2);
+    assert_eq!(
+        n.already_purged, 1,
+        "all does not re-send for purged entries"
+    );
     for e in &all {
         assert!(!fx.exists(&e.path), "{}", e.path);
     }
@@ -375,7 +378,7 @@ async fn purge_single_and_all_delete_files_and_report_each() {
         .into_iter()
         .filter(|e| matches!(e.event, SortEvent::Purged(_)))
         .collect();
-    assert_eq!(purged.len(), 3);
+    assert_eq!(purged.len(), 4, "3 purged + 1 re-sent");
     assert_valid(&purged);
     for e in &purged {
         let SortEvent::Purged(p) = &e.event else {
@@ -415,7 +418,9 @@ async fn purge_resumes_after_crash_with_same_event_id_and_missing_file() {
     assert_eq!(
         purge(&cmd_id(CMD), &purge_ids(&[&e.trash_id]), &st, &em)
             .await
-            .unwrap(),
+            .unwrap()
+            .purged
+            .len(),
         1
     );
     let last = em.sent().pop().unwrap();
@@ -513,6 +518,122 @@ async fn migrate_legacy_rebuilds_index_from_sort_markers() {
     purge(&cmd_id(CMD), &purge_all(), &st, &em).await.unwrap();
     fs::remove_dir_all(fx.root.join("trash/.index")).unwrap();
     assert_eq!(migrate_legacy(&st).unwrap(), 0);
+}
+
+fn purged_events(em: &MemoryEmitter) -> Vec<SortEnvelope> {
+    em.sent()
+        .into_iter()
+        .filter(|e| matches!(e.event, SortEvent::Purged(_)))
+        .collect()
+}
+
+#[tokio::test]
+async fn purge_unknown_id_reports_unknown() {
+    let fx = fixture();
+    let (st, em) = (storage_of(&fx), MemoryEmitter::new());
+    let id = "01JD7X0000000000000000009Z";
+    let report = purge(&cmd_id(CMD), &purge_ids(&[id]), &st, &em)
+        .await
+        .unwrap();
+    assert_eq!(report.skipped, [(id.to_owned(), PurgeSkip::Unknown)]);
+    assert_eq!(report.confirmed(), 0);
+    assert!(em.sent().is_empty());
+}
+
+#[tokio::test]
+async fn purge_already_purged_reemits_with_same_event_id() {
+    let fx = fixture();
+    let (st, em) = (storage_of(&fx), MemoryEmitter::new());
+    let list = placed_with_trash(&fx, &em, false).await;
+    let e = &list[0];
+    purge(&cmd_id(CMD), &purge_ids(&[&e.trash_id]), &st, &em)
+        .await
+        .unwrap();
+    let first = purged_events(&em);
+    assert_eq!(first.len(), 1);
+    // A file that appeared again at the old path must not be touched by the re-send.
+    fx.put(&e.path, "bystander");
+    let report = purge(&cmd_id(CMD2), &purge_ids(&[&e.trash_id]), &st, &em)
+        .await
+        .unwrap();
+    assert_eq!(report.reemitted, std::slice::from_ref(&e.trash_id));
+    let all = purged_events(&em);
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1].id, first[0].id, "same event id");
+    assert_eq!(all[1].event, first[0].event);
+    assert_valid(&all);
+    assert_eq!(fx.read(&e.path), "bystander", "no file operation");
+}
+
+#[tokio::test]
+async fn purge_restored_entry_is_skipped() {
+    let fx = fixture();
+    let (st, em) = (storage_of(&fx), MemoryEmitter::new());
+    let list = placed_with_trash(&fx, &em, false).await;
+    let e = &list[0];
+    restore(&cmd_id(CMD), &restore_cmd(&e.trash_id), &st, &em)
+        .await
+        .unwrap();
+    let restored_to = fx.root.join(&e.path);
+    assert!(!restored_to.exists());
+    let report = purge(&cmd_id(CMD2), &purge_ids(&[&e.trash_id]), &st, &em)
+        .await
+        .unwrap();
+    assert_eq!(report.skipped, [(e.trash_id.clone(), PurgeSkip::Restored)]);
+    assert!(purged_events(&em).is_empty());
+    let all = purge(&cmd_id(CMD2), &purge_all(), &st, &em).await.unwrap();
+    assert_eq!(all.confirmed(), 0);
+    assert_eq!(all.skipped, [(e.trash_id.clone(), PurgeSkip::Restored)]);
+}
+
+#[tokio::test]
+async fn purge_file_entry_original_and_reject() {
+    let em = MemoryEmitter::new();
+    let fx = sort_reject_fx(&em).await;
+    let st = storage_of(&fx);
+    let path = format!("rejected/{VID}/out.mp4");
+    trash_reject(&cmd_id(CMD), &reject_cmd(&path), &st, &em)
+        .await
+        .unwrap();
+    let list = entries(&fx);
+    assert_eq!(list.len(), 2);
+    fx.put("library/jkl/Keep.mp4", "keep");
+    let ids: Vec<&str> = list.iter().map(|e| e.trash_id.as_str()).collect();
+    let report = purge(&cmd_id(CMD2), &purge_ids(&ids), &st, &em)
+        .await
+        .unwrap();
+    assert_eq!(report.purged.len(), 2);
+    for e in &list {
+        assert!(!fx.exists(&e.path), "{}", e.path);
+    }
+    assert!(!fx.exists(&format!("trash/{VID}")), "empty folders tidied");
+    assert_eq!(fx.read("library/jkl/Keep.mp4"), "keep");
+    let events = purged_events(&em);
+    assert_eq!(events.len(), 2);
+    assert_valid(&events);
+    for ev in &events {
+        let SortEvent::Purged(p) = &ev.event else {
+            unreachable!()
+        };
+        let src = list
+            .iter()
+            .find(|a| a.trash_id == p.trash_id.as_str())
+            .unwrap();
+        assert_eq!(p.path.as_str(), src.path);
+        assert_eq!(p.size_bytes, src.size_bytes);
+        assert_eq!(p.video_id.as_ref().unwrap().0.as_str(), VID);
+    }
+}
+
+#[tokio::test]
+async fn auto_purge_does_not_reemit_purged() {
+    let fx = fixture();
+    let (st, em) = (storage_of(&fx), MemoryEmitter::new());
+    placed_with_trash(&fx, &em, false).await;
+    purge(&cmd_id(CMD), &purge_all(), &st, &em).await.unwrap();
+    let sent = em.sent().len();
+    assert_eq!(auto_purge(&st, &em, 0, u64::MAX / 2).await.unwrap(), 0);
+    assert_eq!(em.sent().len(), sent);
 }
 
 fn reject_cmd(path: &str) -> RejectTrashV1 {

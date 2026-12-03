@@ -699,7 +699,7 @@ sorter:
 - Wurde das Video vor der Ablage umgepackt (7.5), verschiebt der Sorter nach `vp.sort.completed` das Original aus `work/<id>/` nach `trash/<id>/` und meldet `vp.trash.added` (Art `original`). Ohne Remux **ist** das Original die Bibliotheksdatei; dann kommt nichts in den Papierkorb.
 - Nach dem Einsetzen einer kodierten Fassung (7.6) kommt die vorherige Bibliotheksdatei in den Papierkorb (Art `original`).
 - Ebenfalls in den Papierkorb kommen: ersetzte Bestandsdateien und verworfene Duplikate (5.8) sowie Rejects, die in der UI zum Löschen markiert werden.
-- **Endgültig gelöscht wird nur über die Web-UI** (Command `vp.trash.purge` für einzelne Einträge oder alle). Wiederherstellen ist möglich, solange die Datei im Papierkorb liegt.
+- **Endgültig gelöscht wird nur über die Web-UI** (Command `vp.trash.purge` für einzelne Einträge oder alle). Wiederherstellen ist möglich, solange die Datei im Papierkorb liegt. Ein `vp.trash.purge` für einen schon gelöschten Eintrag löscht nichts, sendet aber `vp.trash.purged` mit der ursprünglichen Event-ID erneut (holt eine verpasste Bestätigung im Catalog nach; bei `all` nur für noch nicht gelöschte Einträge). Ein wiederhergestellter oder unbekannter Eintrag wird mit `warn` übersprungen; schlägt der Sorter-Consumer fehl, meldet sich der Sorter sofort als `degraded`. Die UI zeigt „Löschen angefordert“, bis `vp.trash.purged` eintrifft, und nach 30 s ohne Bestätigung einen Hinweis auf Dienste und Logs.
 - Ein automatisches Leeren nach N Tagen ist vorgesehen, aber standardmäßig **aus**.
 - Bei „Neue Datei übernehmen“ (5.8) verschiebt der Sorter nach erfolgreichem Ablegen der neuen Datei die alte nach `trash/`.
 

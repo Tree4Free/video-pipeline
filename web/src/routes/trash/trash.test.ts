@@ -4,8 +4,22 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { server } from '../../mocks/node';
 import { resetMockRejectsTrash, resetMockSession } from '../../mocks/handlers';
+import { commandAccepted, services } from '../../mocks/data';
+
+const h = vi.hoisted(() => ({ handler: null as null | ((m: unknown) => void) }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('#lib/live', () => ({
+  live: {
+    status: 'open',
+    subscribe: (_s: unknown, handler: (m: unknown) => void) => {
+      h.handler = handler;
+      return () => {
+        h.handler = null;
+      };
+    }
+  }
+}));
 vi.mock('#lib/api/client', async (orig) => {
   const m = await orig<typeof import('#lib/api/client')>();
   return {
@@ -34,11 +48,32 @@ const conflict = () =>
     { status: 409, headers: { 'Content-Type': 'application/problem+json' } }
   );
 
+/** The mock sorter is paused; purge tests start from a running one. */
+const sorter = (over: Partial<(typeof services)[number]> = {}) => ({
+  ...services.find((s) => s.service === 'sorter')!,
+  status: 'online' as const,
+  paused: false,
+  ...over
+});
+
+/** 202 without removing the entry: the sorter has not confirmed yet. */
+const acceptedButKept = () => HttpResponse.json(commandAccepted('vp.trash.purge'), { status: 202 });
+
+async function purgeRow(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(
+    within(screen.getByRole('row', { name })).getByRole('button', { name: 'Endgültig löschen' })
+  );
+  await user.click(
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'Endgültig löschen' })
+  );
+}
+
 describe('trash page', () => {
   beforeEach(() => {
     server.listen({ onUnhandledRequest: 'error' });
     resetMockSession(true);
     resetMockRejectsTrash();
+    server.use(http.get('/api/v1/services', () => HttpResponse.json({ items: [sorter()] })));
     seen.length = 0;
     server.events.on('request:start', async ({ request }) => {
       const body =
@@ -233,5 +268,102 @@ describe('trash page', () => {
     render(Trash);
     expect(await screen.findByText('Der Papierkorb ist leer.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Alle endgültig löschen' })).toBeDisabled();
+  });
+
+  it('single_purge_request_carries_trash_id_in_path', async () => {
+    const user = userEvent.setup();
+    render(Trash);
+    await screen.findAllByTestId('trash-row');
+    await purgeRow(user, 'Eintrag 3');
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]).toMatchObject({ path: '/api/v1/trash/3/purge', body: { confirm: true } });
+    expect(posts()[0]!.key).toBeTruthy();
+  });
+
+  it('purge_all_request_body', async () => {
+    const user = userEvent.setup();
+    render(Trash);
+    await screen.findAllByTestId('trash-row');
+    const count = (await screen.findByTestId('trash-summary')).querySelector('strong')!.textContent;
+    await user.click(screen.getByRole('button', { name: 'Alle endgültig löschen' }));
+    await user.type(screen.getByLabelText(/Zum Bestätigen/), 'LÖSCHEN');
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Endgültig löschen' })
+    );
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]!.body).toEqual({ confirm: true, expected_count: Number(count) });
+  });
+
+  it('purge_pending_then_confirmed_clears', async () => {
+    server.use(http.post('/api/v1/trash/2/purge', acceptedButKept));
+    const user = userEvent.setup();
+    render(Trash);
+    await screen.findAllByTestId('trash-row');
+    await purgeRow(user, 'Eintrag 2');
+    const row = screen.getByRole('row', { name: 'Eintrag 2' });
+    expect(await within(row).findByText('Löschen angefordert …')).toBeInTheDocument();
+    expect(within(row).getByRole('button', { name: 'Endgültig löschen' })).toBeDisabled();
+    expect(screen.getByTestId('purge-pending')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    // The sorter confirms: the entry is gone on the next (live-triggered) reload.
+    server.use(
+      http.get('/api/v1/trash', () =>
+        HttpResponse.json({ items: [], total: 0, total_size_bytes: 0, next_cursor: null })
+      ),
+      http.get('/api/v1/trash/summary', () =>
+        HttpResponse.json({ count: 0, total_size_bytes: 0, oldest_added_at: null, by_kind: [] })
+      )
+    );
+    h.handler?.({});
+    expect(await screen.findByText('Der Papierkorb ist leer.')).toBeInTheDocument();
+    expect(screen.queryByTestId('purge-pending')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('purge_not_confirmed_shows_error_after_timeout', async () => {
+    server.use(http.post('/api/v1/trash/2/purge', acceptedButKept));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const user = userEvent.setup({ delay: null });
+      render(Trash);
+      await screen.findAllByTestId('trash-row');
+      await purgeRow(user, 'Eintrag 2');
+      expect(await screen.findByTestId('purge-pending')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).toBeNull();
+      await vi.advanceTimersByTimeAsync(30_000);
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('nicht bestätigt');
+      expect(within(alert).getByRole('link', { name: 'Dienste' })).toHaveAttribute(
+        'href',
+        '/services'
+      );
+      expect(within(alert).getByRole('link', { name: 'Logs' })).toHaveAttribute('href', '/logs');
+      expect(screen.queryByTestId('purge-pending')).toBeNull();
+      const row = screen.getByRole('row', { name: 'Eintrag 2' });
+      expect(within(row).getByRole('button', { name: 'Endgültig löschen' })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['offline', { status: 'offline' as const }, 'Sorter ist offline'],
+    ['paused', { paused: true }, 'Sorter ist pausiert'],
+    [
+      'degraded',
+      { status: 'degraded' as const, status_detail: 'Consumer trash.purge beendet' },
+      'Sorter ist eingeschränkt: Consumer trash.purge beendet'
+    ]
+  ])('purge_with_sorter_%s_shows_error', async (_n, over, text) => {
+    server.use(
+      http.post('/api/v1/trash/2/purge', acceptedButKept),
+      http.get('/api/v1/services', () => HttpResponse.json({ items: [sorter(over)] }))
+    );
+    const user = userEvent.setup();
+    render(Trash);
+    await screen.findAllByTestId('trash-row');
+    await purgeRow(user, 'Eintrag 2');
+    expect(await screen.findByRole('alert')).toHaveTextContent(text);
+    expect(screen.getByTestId('purge-pending')).toBeInTheDocument();
   });
 });

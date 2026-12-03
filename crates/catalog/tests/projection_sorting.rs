@@ -464,6 +464,20 @@ fn trash_purged() {
 }
 
 #[test]
+fn trash_purged_twice_is_idempotent() {
+    let mut fx = Fx::new();
+    fx.put("trash.added");
+    fx.put("trash.purged");
+    let first = trash::get_by_ulid(&fx.conn, TRASH).unwrap().unwrap();
+    assert!(first.purged_at.is_some());
+    let before = fx.dump();
+    fx.put("trash.purged"); // re-sent confirmation: new envelope ID, same trash_id
+    assert_eq!(fx.dump(), before);
+    let again = trash::get_by_ulid(&fx.conn, TRASH).unwrap().unwrap();
+    assert_eq!(again.purged_at, first.purged_at);
+}
+
+#[test]
 fn duplicate_delivery_changes_nothing() {
     let mut fx = Fx::new();
     fx.up_to_verified();

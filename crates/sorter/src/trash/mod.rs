@@ -616,20 +616,88 @@ fn trash_physical(storage: &StorageRoot, logical: &str) -> Result<std::path::Pat
     Ok(phys)
 }
 
+/// Why a requested entry was not purged by `vp.trash.purge`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PurgeSkip {
+    /// No index entry with this ID.
+    Unknown,
+    /// The entry was (or is being) restored; its file is not in the trash any more.
+    Restored,
+}
+
+/// Outcome of [`purge_entry`] for one entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PurgeEntryOutcome {
+    /// File removed, `vp.trash.purged` sent.
+    Purged,
+    /// Entry was already purged; only `vp.trash.purged` was sent again (same event ID).
+    Reemitted,
+    Skipped(PurgeSkip),
+}
+
+/// Result of a `vp.trash.purge` command, per entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PurgeReport {
+    pub purged: Vec<String>,
+    /// Already purged entries for which `vp.trash.purged` was sent again.
+    pub reemitted: Vec<String>,
+    pub skipped: Vec<(String, PurgeSkip)>,
+    /// `all: true` only: already purged entries that were left alone (no event re-sent, the
+    /// index keeps them forever).
+    pub already_purged: usize,
+}
+
+impl PurgeReport {
+    /// Number of entries that ended up confirmed with `vp.trash.purged`.
+    pub fn confirmed(&self) -> usize {
+        self.purged.len() + self.reemitted.len()
+    }
+}
+
+fn purged_event(
+    entry: &TrashEntry,
+    event_id: &str,
+    causation: &Ulid,
+) -> Result<SortEnvelope, TrashError> {
+    envelope(
+        entry,
+        event_id,
+        causation,
+        SortEvent::Purged(TrashPurgedV1 {
+            path: logical(&entry.path)?,
+            size_bytes: entry.size_bytes,
+            trash_id: ulid(&entry.trash_id)?,
+            video_id: Some(video_id(entry)?),
+        }),
+    )
+}
+
 /// Löscht einen Eintrag endgültig und sendet `vp.trash.purged` (idempotent, feste Event-ID).
-/// `Ok(false)`: Eintrag war nicht (mehr) löschbar.
+/// Ein schon gelöschter Eintrag löscht nichts, sendet aber `vp.trash.purged` mit der
+/// gespeicherten Event-ID erneut (holt eine verpasste Bestätigung nach). Wiederhergestellte
+/// Einträge werden übergangen.
 pub async fn purge_entry<E: SortEmitter>(
     entry: &TrashEntry,
     causation: &Ulid,
     storage: &StorageRoot,
     emitter: &E,
-) -> Result<bool, TrashError> {
+) -> Result<PurgeEntryOutcome, TrashError> {
     let index = TrashIndex::new(storage);
     let mut entry = entry.clone();
     let event_id = match &entry.state {
         TrashState::InTrash => new_ulid(),
         TrashState::Purging { event_id } => event_id.clone(),
-        _ => return Ok(false),
+        TrashState::Purged { event_id } => {
+            // No file access: the file is gone, only the confirmation is repeated.
+            let ev = purged_event(&entry, event_id, causation)?;
+            tracing::warn!(trash_id = %entry.trash_id, "purge of already purged entry; trash.purged re-sent");
+            emitter.emit(&ev).await?;
+            return Ok(PurgeEntryOutcome::Reemitted);
+        }
+        TrashState::Restoring { .. } | TrashState::Restored { .. } => {
+            tracing::warn!(trash_id = %entry.trash_id, state = ?entry.state, "purge skipped: entry was restored");
+            return Ok(PurgeEntryOutcome::Skipped(PurgeSkip::Restored));
+        }
     };
     // Pfad prüfen, bevor irgendetwas gespeichert oder gelöscht wird.
     let target = if entry.is_dir_entry() {
@@ -656,32 +724,23 @@ pub async fn purge_entry<E: SortEmitter>(
         Err(e) => return Err(TrashError::io(format!("delete {target}"), e)),
     }
     cleanup_empty_dirs(storage, &cleanup_start(&entry));
-    let ev = envelope(
-        &entry,
-        &event_id,
-        causation,
-        SortEvent::Purged(TrashPurgedV1 {
-            path: logical(&entry.path)?,
-            size_bytes: entry.size_bytes,
-            trash_id: ulid(&entry.trash_id)?,
-            video_id: Some(video_id(&entry)?),
-        }),
-    )?;
+    let ev = purged_event(&entry, &event_id, causation)?;
     emitter.emit(&ev).await?;
     entry.state = TrashState::Purged { event_id };
     save(&index, &entry)?;
-    Ok(true)
+    Ok(PurgeEntryOutcome::Purged)
 }
 
-/// `vp.trash.purge`: einzelne Einträge oder alle. Gibt die Zahl der gelöschten Einträge zurück.
-/// Unbekannte oder schon gelöschte Einträge werden übergangen.
+/// `vp.trash.purge`: einzelne Einträge oder alle. Der Report nennt je Eintrag, was geschah;
+/// unbekannte und wiederhergestellte Einträge werden mit `warn` übersprungen.
 pub async fn purge<E: SortEmitter>(
     cmd_id: &Ulid,
     cmd: &TrashPurgeV1,
     storage: &StorageRoot,
     emitter: &E,
-) -> Result<usize, TrashError> {
+) -> Result<PurgeReport, TrashError> {
     let index = TrashIndex::new(storage);
+    let mut report = PurgeReport::default();
     let entries = match (&cmd.trash_ids, &cmd.all) {
         (Some(ids), None) => {
             let mut out = Vec::new();
@@ -692,26 +751,47 @@ pub async fn purge<E: SortEmitter>(
                 match loaded {
                     Some(e) => out.push(e),
                     None => {
-                        tracing::warn!(trash_id = %id.as_str(), "purge of unknown trash entry; ignored");
+                        tracing::warn!(
+                            trash_id = %id.as_str(),
+                            index_dir = %index.dir().display(),
+                            "purge of unknown trash entry; ignored"
+                        );
+                        report
+                            .skipped
+                            .push((id.as_str().to_owned(), PurgeSkip::Unknown));
                     }
                 }
             }
             out
         }
-        (None, Some(_)) => load_all(&index)?,
+        (None, Some(_)) => {
+            let all = load_all(&index)?;
+            if all.is_empty() {
+                tracing::warn!(index_dir = %index.dir().display(), "purge all: trash index is empty");
+            }
+            // Re-sending trash.purged for every historic entry would flood the stream; only an
+            // explicit trash_ids request re-confirms an already purged entry.
+            let (done, open): (Vec<_>, Vec<_>) = all
+                .into_iter()
+                .partition(|e| matches!(e.state, TrashState::Purged { .. }));
+            report.already_purged = done.len();
+            open
+        }
         _ => {
             return Err(TrashError::Permanent(
                 "trash.purge needs exactly one of trash_ids or all".into(),
             ));
         }
     };
-    let mut purged = 0;
     for entry in &entries {
-        if purge_entry(entry, cmd_id, storage, emitter).await? {
-            purged += 1;
+        let id = entry.trash_id.clone();
+        match purge_entry(entry, cmd_id, storage, emitter).await? {
+            PurgeEntryOutcome::Purged => report.purged.push(id),
+            PurgeEntryOutcome::Reemitted => report.reemitted.push(id),
+            PurgeEntryOutcome::Skipped(why) => report.skipped.push((id, why)),
         }
     }
-    Ok(purged)
+    Ok(report)
 }
 
 /// Auto-Leeren: Einträge, die vor mindestens `days` Tagen in den Papierkorb kamen.
@@ -731,7 +811,8 @@ pub async fn auto_purge<E: SortEmitter>(
         };
         if due {
             let causation = ulid(&entry.added_event_id)?;
-            if purge_entry(&entry, &causation, storage, emitter).await? {
+            if purge_entry(&entry, &causation, storage, emitter).await? == PurgeEntryOutcome::Purged
+            {
                 purged += 1;
             }
         }

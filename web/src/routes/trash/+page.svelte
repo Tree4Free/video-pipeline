@@ -12,6 +12,8 @@
 
   const RELOAD_DELAY_MS = 500;
   const CONFIRM_WORD = 'LÖSCHEN';
+  /** The sorter confirms a purge with `trash.purged`; without it the entry stays listed. */
+  const PURGE_CONFIRM_TIMEOUT_MS = 30_000;
 
   let summary: Summary | null = $state(null);
   let items: Entry[] = $state([]);
@@ -24,6 +26,12 @@
   let purgeTarget: Entry | 'all' | null = $state(null);
   let busy = $state(false);
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+  /** IDs of entries whose purge was accepted (202) but not yet confirmed (entry still listed). */
+  let pending: number[] = $state([]);
+  /** Why a requested purge does not complete (sorter not running / no confirmation). */
+  let purgeProblem: { kind: 'sorter'; text: string } | { kind: 'timeout'; count: number } | null =
+    $state(null);
+  let confirmTimer: ReturnType<typeof setTimeout> | undefined;
 
   async function load(more = false): Promise<void> {
     loading = true;
@@ -36,12 +44,56 @@
       items = more ? [...items, ...(list.items ?? [])] : (list.items ?? []);
       cursor = list.next_cursor ?? null;
       error = null;
+      prunePending();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
       loaded = true;
       loading = false;
     }
+  }
+
+  /** Drops entries that are gone from the list (purge confirmed) from `pending`. */
+  function prunePending(): void {
+    if (pending.length === 0) return;
+    pending = pending.filter((id) => items.some((e) => e.id === id));
+    if (pending.length === 0) {
+      clearTimeout(confirmTimer);
+      purgeProblem = null;
+    }
+  }
+
+  /** Reason text when no sorter instance is online and running, else `null`. */
+  async function sorterProblem(): Promise<string | null> {
+    try {
+      const res = unwrap(await api.GET('/services'));
+      const sorters = (res.items ?? []).filter((s) => s.service === 'sorter');
+      if (sorters.some((s) => s.status === 'online' && !s.paused)) return null;
+      const s = sorters[0];
+      let state = 'offline';
+      if (s?.paused) state = 'pausiert';
+      else if (s?.status === 'degraded') state = `eingeschränkt: ${s.status_detail ?? 'unbekannt'}`;
+      return `Sorter ist ${state} – das Löschen wird erst ausgeführt, wenn er wieder läuft.`;
+    } catch {
+      return null; // The status check is best effort; the timeout still reports.
+    }
+  }
+
+  /** Marks accepted purges as pending, checks the sorter and arms the confirmation timeout. */
+  async function trackPurge(ids: number[]): Promise<void> {
+    pending = ids.filter((id) => items.some((e) => e.id === id));
+    if (pending.length === 0) return;
+    clearTimeout(confirmTimer);
+    confirmTimer = setTimeout(() => void confirmTimeout(), PURGE_CONFIRM_TIMEOUT_MS);
+    const problem = await sorterProblem();
+    if (problem && pending.length > 0) purgeProblem = { kind: 'sorter', text: problem };
+  }
+
+  async function confirmTimeout(): Promise<void> {
+    await load();
+    if (pending.length === 0) return;
+    purgeProblem = { kind: 'timeout', count: pending.length };
+    pending = [];
   }
 
   function scheduleReload(): void {
@@ -53,6 +105,7 @@
   async function run(send: () => Promise<unknown>, conflict: string): Promise<boolean> {
     notice = null;
     error = null;
+    purgeProblem = null;
     try {
       await send();
       await load();
@@ -84,9 +137,11 @@
     const target = purgeTarget;
     if (!target) return;
     busy = true;
+    const ids = target === 'all' ? items.map((e) => e.id) : [target.id];
+    let accepted: boolean;
     if (target === 'all') {
       const expected = summary?.count ?? 0;
-      await run(
+      accepted = await run(
         async () =>
           unwrap(
             await api.POST('/trash/purge', {
@@ -97,7 +152,7 @@
         'Papierkorb hat sich geändert – bitte erneut prüfen.'
       );
     } else {
-      await run(
+      accepted = await run(
         async () =>
           unwrap(
             await api.POST('/trash/{trash_id}/purge', {
@@ -111,6 +166,7 @@
     }
     busy = false;
     purgeTarget = null;
+    if (accepted) await trackPurge(ids);
   }
 
   onMount(() => {
@@ -122,6 +178,7 @@
     return () => {
       unsub();
       clearTimeout(reloadTimer);
+      clearTimeout(confirmTimer);
     };
   });
 </script>
@@ -133,6 +190,22 @@
 {/if}
 {#if notice}
   <p class="notice" role="status">{notice}</p>
+{/if}
+{#if purgeProblem?.kind === 'sorter'}
+  <p class="error" role="alert">
+    {purgeProblem.text} Status unter <a href="/services">Dienste</a> und <a href="/logs">Logs</a> prüfen.
+  </p>
+{:else if purgeProblem?.kind === 'timeout'}
+  <p class="error" role="alert">
+    Der Sorter hat das Löschen von {purgeProblem.count}
+    {purgeProblem.count === 1 ? 'Eintrag' : 'Einträgen'} noch nicht bestätigt. Status unter
+    <a href="/services">Dienste</a> und Sorter-Logs unter <a href="/logs">Logs</a> prüfen.
+  </p>
+{/if}
+{#if pending.length > 0}
+  <p class="notice" role="status" data-testid="purge-pending">
+    Löschen angefordert – wartet auf Bestätigung des Sorters.
+  </p>
 {/if}
 
 {#if summary}
@@ -178,8 +251,22 @@
             <td>{formatBytes(e.size_bytes)}</td>
             <td>{formatRelative(e.added_at)}</td>
             <td class="actions">
-              <button type="button" onclick={() => void restore(e)}>Wiederherstellen</button>
-              <button type="button" class="danger" onclick={() => (purgeTarget = e)}>
+              {#if pending.includes(e.id)}
+                <span>Löschen angefordert …</span>
+              {/if}
+              <button
+                type="button"
+                disabled={pending.includes(e.id)}
+                onclick={() => void restore(e)}
+              >
+                Wiederherstellen
+              </button>
+              <button
+                type="button"
+                class="danger"
+                disabled={pending.includes(e.id)}
+                onclick={() => (purgeTarget = e)}
+              >
                 Endgültig löschen
               </button>
             </td>

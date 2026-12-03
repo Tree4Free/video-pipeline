@@ -82,6 +82,10 @@ impl TrashIndex {
         }
     }
 
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
     fn file(&self, trash_id: &str) -> PathBuf {
         self.dir.join(format!("{trash_id}.json"))
     }

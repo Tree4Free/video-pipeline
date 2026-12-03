@@ -19,6 +19,7 @@ Die Fixture `batch` (`scenarios.py`) legt alle unabhängigen Eingaben gleichzeit
 | `test_stage_rejects.py` | `HASH_FAILED` (siehe „Fehlerhaken“) |
 | `test_encode.py` | Encode-Regel greift (erst `STORED`, dann Ersetzen der Bibliotheksdatei, Original im Papierkorb); Regel greift nicht (`NONE`); manuell kodieren (`POST /videos/encode`, `reencode_not_confirmed`); `NOT_SMALLER` → `SKIPPED` und erneut einreihen; `exclude`/`include`; bestätigtes Neu-Kodieren (`confirm_reencode`) → `DONE → QUEUED`; Retry eines `FAILED`-Encodes mit anderem Profil (`POST /videos/{id}/jobs/retry`) → `FAILED → QUEUED`; Encode- und Verify-Fehler → `encode_status` `FAILED`, Video bleibt `STORED` |
 | `test_remux.py` | MKV (H.264/AAC) → verlustfreier Remux nach `.mp4` beim Ablegen, Original im Papierkorb |
+| `test_trash.py` | endgültiges Löschen (#363): einzelner Eintrag (Datei weg, Eintrag aus `GET /trash` verschwunden, `trash.purged` in der Zeitleiste) und „Alle“ (`POST /trash/purge`, `trash/` leer bis auf `.index`) |
 | `test_coverage.py` | läuft zuletzt; leitet aus den Zeitleisten die Übergänge des Video-Status (`TRANSITIONS`) und des Encode-Status (`ENCODE_TRANSITIONS`) ab und vergleicht sie mit Design-Doc 10 |
 
 ### Fehlerhaken (nur Dev-Stack, Issue #181)
