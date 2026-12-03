@@ -313,6 +313,10 @@ configs:
                     "vp.video.unique"
                     "vp.video.duplicate_detected"
                     "vp.encode.requested.*"
+                    "vp.sort.requested"
+                    "vp.encode.scheduled"
+                    "vp.encode.failed"
+                    "vp.job.cancel"
                     "vp.service.heartbeat"
                     # Abfragen beim Catalog (Request/Reply)
                     "vp.catalog.video.get"
@@ -332,6 +336,10 @@ configs:
                     "$$JS.API.CONSUMER.INFO.VP_EVENTS.analyzer-duplicate-resolve"
                     "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.analyzer-duplicate-resolve"
                     "$$JS.ACK.VP_EVENTS.analyzer-duplicate-resolve.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.analyzer-encode-select.vp.encode.select"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.analyzer-encode-select"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.analyzer-encode-select"
+                    "$$JS.ACK.VP_EVENTS.analyzer-encode-select.>"
                     "$$JS.API.CONSUMER.CREATE.VP_EVENTS.analyzer-file-available.vp.file.available"
                     "$$JS.API.CONSUMER.INFO.VP_EVENTS.analyzer-file-available"
                     "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.analyzer-file-available"
@@ -344,6 +352,14 @@ configs:
                     "$$JS.API.CONSUMER.INFO.VP_EVENTS.analyzer-match-completed"
                     "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.analyzer-match-completed"
                     "$$JS.ACK.VP_EVENTS.analyzer-match-completed.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.analyzer-sort-completed.vp.sort.completed"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.analyzer-sort-completed"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.analyzer-sort-completed"
+                    "$$JS.ACK.VP_EVENTS.analyzer-sort-completed.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.analyzer-sort-unorganized.vp.sort.unorganized"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.analyzer-sort-unorganized"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.analyzer-sort-unorganized"
+                    "$$JS.ACK.VP_EVENTS.analyzer-sort-unorganized.>"
                     # END generated consumers analyzer
                     # KV vp-config: lesen und beobachten
                     "$$JS.API.DIRECT.GET.KV_vp-config.>"
@@ -508,11 +524,11 @@ configs:
               permissions: {
                 publish: {
                   allow: [
-                    "vp.video.rejected"
                     "vp.encode.started"
                     "vp.encode.progress"
                     "vp.encode.completed"
                     "vp.encode.failed"
+                    "vp.encode.skipped"
                     "vp.verify.completed"
                     "vp.verify.failed"
                     "vp.service.heartbeat"
@@ -570,6 +586,7 @@ configs:
                     "vp.sort.suggested"
                     "vp.video.rejected"
                     "vp.library.moved"
+                    "vp.library.reencoded"
                     "vp.artist.added"
                     "vp.artist.renamed"
                     "vp.artist.merged"
@@ -615,6 +632,10 @@ configs:
                     "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-sort-assign"
                     "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-sort-assign"
                     "$$JS.ACK.VP_EVENTS.sorter-sort-assign.>"
+                    "$$JS.API.CONSUMER.CREATE.VP_EVENTS.sorter-sort-requested.vp.sort.requested"
+                    "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-sort-requested"
+                    "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-sort-requested"
+                    "$$JS.ACK.VP_EVENTS.sorter-sort-requested.>"
                     "$$JS.API.CONSUMER.CREATE.VP_EVENTS.sorter-trash-purge.vp.trash.purge"
                     "$$JS.API.CONSUMER.INFO.VP_EVENTS.sorter-trash-purge"
                     "$$JS.API.CONSUMER.MSG.NEXT.VP_EVENTS.sorter-trash-purge"
@@ -671,6 +692,7 @@ configs:
                 publish: {
                   allow: [
                     "vp.encode.requested.*"
+                    "vp.encode.select"
                     "vp.artist.added"
                     "vp.artist.renamed"
                     "vp.artist.merged"

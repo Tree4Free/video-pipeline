@@ -63,7 +63,6 @@
       "producers": [
         "analyzer",
         "hash-worker",
-        "encoder",
         "sorter"
       ],
       "consumers": [

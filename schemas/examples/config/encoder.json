@@ -3,14 +3,6 @@
   "container": "mp4",
   "parallel_jobs": 3,
   "workdir": "/var/lib/vp/encoder",
-  "skip_if_already_efficient": true,
-  "already_efficient": {
-    "video_codecs": [
-      "av1",
-      "hevc"
-    ],
-    "max_bits_per_pixel_frame": 0.05
-  },
   "keep_original_if_larger": true,
   "min_saving_percent": 10,
   "audio": {

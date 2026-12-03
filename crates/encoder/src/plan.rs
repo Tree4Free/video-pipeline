@@ -373,7 +373,7 @@ pub fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{FfmpegProfile, SvtAv1EssentialProfile};
+    use crate::config::FfmpegProfile;
     use crate::probe_ext::testing::{audio, probe, sub};
     use vp_common::probe::SubtitleKind;
 
@@ -395,15 +395,6 @@ mod tests {
         }
     }
 
-    fn essential() -> Backend {
-        Backend::SvtAv1Essential(
-            serde_json::from_value::<SvtAv1EssentialProfile>(
-                serde_json::json!({"tool": "svtav1-essential"}),
-            )
-            .unwrap(),
-        )
-    }
-
     fn x265() -> Backend {
         Backend::Ffmpeg(
             serde_json::from_value::<FfmpegProfile>(
@@ -411,20 +402,6 @@ mod tests {
             )
             .unwrap(),
         )
-    }
-
-    #[test]
-    fn skip_if_already_efficient_is_ignored() {
-        // Deprecated key (v0.7): an efficient source is still encoded, never silently remuxed.
-        for skip in [true, false] {
-            let cfg = EncoderConfig {
-                skip_if_already_efficient: skip,
-                ..Default::default()
-            };
-            let p = plan(&essential(), &probe_with("av1", 1_000_000), &cfg, &io()).unwrap();
-            assert_eq!(p.mode, PlanMode::Encode);
-            assert_eq!(p.backend, "svtav1-essential");
-        }
     }
 
     #[test]

@@ -391,21 +391,6 @@ class EncodeStatus(StrEnum):
     EXCLUDED = "EXCLUDED"
 
 
-class AlreadyEfficientConfig(SchemaModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    max_bits_per_pixel_frame: PositiveFloat | None = Field(
-        0.05,
-        description="Höchstens diese Video-Bitrate pro Pixel und Frame (Startwert, Kalibrierung in M4).",
-    )
-    video_codecs: list[VideoCodec] | None = Field(
-        ["av1", "hevc"],
-        description="ffprobe-`codec_name` der Quelle.",
-        validate_default=True,
-    )
-
-
 class CopyCodec(RootModel[constr(pattern=r"^[a-z0-9_]+$")]):
     root: constr(pattern=r"^[a-z0-9_]+$")
 
@@ -1446,7 +1431,7 @@ class EncodeCompletedV1(SchemaModel):
     profile: EncodeProfile
     remux_only: bool = Field(
         ...,
-        description="Nur umgepackt (skip_if_already_efficient oder keep_original_if_larger).",
+        description="Ab v0.7 immer false (der Encoder packt nicht mehr nur um; das Umpacken übernimmt der Sorter, 7.5).",
     )
     settings: EncodeSettings
     size_bytes: conint(ge=0) = Field(..., description="Größe des Ergebnisses.")
@@ -2245,13 +2230,6 @@ class EncoderConfig(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    already_efficient: AlreadyEfficientConfig | None = Field(
-        {},
-        deprecated=True,
-        description="Veraltet: ab v0.7 ohne Wirkung, ersetzt durch `analyzer.encode_policy` (Design-Doc 6.8); wird nach #330 entfernt. Bleibt im Schema, damit ein gespeicherter alter Wert gültig bleibt. Vorher: Wann eine Quelle als bereits effizient gilt.",
-        title="AlreadyEfficientConfig",
-        validate_default=True,
-    )
     audio: AudioConfig | None = Field(
         {},
         description="Audio-Regeln (Design-Doc 6.5).",
@@ -2266,15 +2244,15 @@ class EncoderConfig(SchemaModel):
     )
     keep_original_if_larger: bool | None = Field(
         True,
-        description="Ist das Ergebnis größer als das Original, wird das Original nur umgepackt (Design-Doc 6.6).",
+        description="Ist das Ergebnis nicht um mindestens `min_saving_percent` kleiner als die Bibliotheksdatei, wird es verworfen und die Bibliotheksdatei bleibt unverändert (`vp.encode.skipped`, `NOT_SMALLER`; Design-Doc 6.6). Aus: Das Ergebnis ersetzt die Bibliotheksdatei auch dann.",
     )
     max_retries: conint(ge=0) | None = Field(
         2,
-        description="Wiederholungen nach fehlgeschlagenem Encoding oder Verifikation, danach `vp.video.rejected` mit `ENCODE_FAILED` bzw. `VERIFY_FAILED` (Design-Doc 6.6).",
+        description="Wiederholungen nach fehlgeschlagenem Encoding oder Verifikation, danach endet der Job mit `vp.encode.failed`/`vp.verify.failed` (`will_retry = false`); der Catalog setzt `encode_status` auf `FAILED` (Design-Doc 6.6, ab v0.7 kein `vp.video.rejected` mehr).",
     )
     min_saving_percent: confloat(ge=0.0, lt=100.0) | None = Field(
         10,
-        description="Die kodierte Fassung wird nur eingesetzt, wenn sie mindestens so viel Prozent kleiner ist als die Bibliotheksdatei, sonst `vp.encode.skipped` (Design-Doc 6.6, 6.8).",
+        description="Die kodierte Fassung wird nur eingesetzt, wenn sie mindestens so viel Prozent kleiner ist als die Bibliotheksdatei, sonst `vp.encode.skipped`; gilt nur, wenn `keep_original_if_larger` gesetzt ist (Design-Doc 6.6, 6.8).",
     )
     mkv_fallback: bool | None = Field(
         False,
@@ -2334,11 +2312,6 @@ class EncoderConfig(SchemaModel):
         description="Encoder-Profile (Design-Doc 6.4); der Name ist Teil des Work-Queue-Subjects `vp.encode.requested.<profil>`.",
         min_length=1,
         validate_default=True,
-    )
-    skip_if_already_efficient: bool | None = Field(
-        True,
-        deprecated=True,
-        description="Veraltet: ab v0.7 ohne Wirkung, ersetzt durch `analyzer.encode_policy` (Design-Doc 6.8); wird nach #330 entfernt. Bleibt im Schema, damit ein gespeicherter alter Wert gültig bleibt. Vorher: AV1/HEVC mit niedriger Bitrate nicht neu kodieren, nur umpacken (Schwelle: `already_efficient`).",
     )
     subtitles: SubtitleConfig | None = Field(
         {},
