@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vp.library.rename",
+  "description": "Einsortiertes Video umbenennen (Design-Doc 7.3). Nur Videos in der Bibliothek, nicht in _Unsortiert; Ordner, Künstler und Endung bleiben. Ergebnis ist vp.library.moved (reason rename), Ablehnung vp.sort.failed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_id",
+    "title",
+    "requested_by"
+  ],
+  "properties": {
+    "video_id": {
+      "$ref": "../defs/video-id.schema.json"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Neuer Dateiname ohne Endung (NFC). Ordner, Künstler und Endung bleiben; Regeln Design-Doc 7.2 Schritt 5, werden nicht still bereinigt."
+    },
+    "requested_by": {
+      "$ref": "../defs/user-name.schema.json",
+      "description": "Benutzer, der den Command in der UI ausgelöst hat."
+    }
+  }
+}

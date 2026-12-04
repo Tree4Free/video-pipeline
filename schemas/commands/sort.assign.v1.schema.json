@@ -25,6 +25,11 @@
     "requested_by": {
       "$ref": "../defs/user-name.schema.json",
       "description": "Benutzer, der den Command in der UI ausgelöst hat."
+    },
+    "strict_name": {
+      "type": "boolean",
+      "default": false,
+      "description": "true: title wird exakt als Dateiname verwendet. Unzulässiger Name → vp.sort.failed invalid_name, Ziel durch eine andere Datei belegt → target_exists (statt Bereinigung bzw. Suffix ' (2)'). Fehlt = false."
     }
   }
 }

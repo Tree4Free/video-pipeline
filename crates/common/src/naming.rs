@@ -10,6 +10,13 @@ use unicode_normalization::char::is_combining_mark;
 
 use crate::generated::SorterConfig;
 
+mod sanitize;
+
+pub use sanitize::{
+    EMPTY_PLACEHOLDER, FORBIDDEN_CHARS, FileNameError, MAX_COMPONENT_BYTES, REPLACEMENT,
+    check_file_stem, sanitize_component, sanitize_file_name,
+};
+
 /// `match`: comparison rules for the artist list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

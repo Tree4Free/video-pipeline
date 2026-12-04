@@ -574,6 +574,7 @@ async fn assign_unsorted(
             video_id: vid.clone(),
             artist: artist_name(&name)?,
             title: Some(new_title),
+            strict_name: false,
             requested_by: user(&ctx)?,
         };
         Ok(send(&state, cmd, video_ctx(&vid)).await?.into())
@@ -648,6 +649,7 @@ async fn confirm_suggestions(
                 video_id: vid.clone(),
                 artist: artist_name(&name)?,
                 title: SortAssignV1Title::try_from(derived_title.as_str()).ok(),
+                strict_name: false,
                 requested_by: who.clone(),
             };
             items.push(send(&state, cmd, video_ctx(&vid)).await?);

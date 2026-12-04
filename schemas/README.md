@@ -84,6 +84,7 @@ Der Catalog schreibt zusätzlich alle Subjects aus `VP_EVENTS` ins Event-Log; di
 | `vp.artist.alias_added` | Event | [`events/artist.alias_added.v1.schema.json`](events/artist.alias_added.v1.schema.json) | catalog | catalog, sorter | ja (VP_EVENTS) |
 | `vp.artist.alias_removed` | Event | [`events/artist.alias_removed.v1.schema.json`](events/artist.alias_removed.v1.schema.json) | catalog | catalog, sorter | ja (VP_EVENTS) |
 | `vp.library.moved` | Event | [`events/library.moved.v1.schema.json`](events/library.moved.v1.schema.json) | sorter | catalog | ja (VP_EVENTS) |
+| `vp.library.rename` | Command | [`commands/library.rename.v1.schema.json`](commands/library.rename.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |
 | `vp.library.reencoded` | Event | [`events/library.reencoded.v1.schema.json`](events/library.reencoded.v1.schema.json) | sorter | catalog | ja (VP_EVENTS) |
 | `vp.artist.prerun` | Command | [`commands/artist.prerun.v1.schema.json`](commands/artist.prerun.v1.schema.json) | catalog | sorter | ja (VP_EVENTS) |
 | `vp.artist.prerun_completed` | Event | [`events/artist.prerun_completed.v1.schema.json`](events/artist.prerun_completed.v1.schema.json) | sorter | catalog | ja (VP_EVENTS) |
@@ -101,6 +102,8 @@ Der Catalog schreibt zusätzlich alle Subjects aus `VP_EVENTS` ins Event-Log; di
 | `vp.config.changed` | Event | [`events/config.changed.v1.schema.json`](events/config.changed.v1.schema.json) | catalog | analyzer, hash-worker, matcher, encoder, sorter, catalog | ja (VP_EVENTS) |
 | `vp.service.heartbeat` | Event | [`events/service.heartbeat.v1.schema.json`](events/service.heartbeat.v1.schema.json) | analyzer, hash-worker, matcher, encoder, sorter, catalog | catalog | nein |
 | `vp.log.batch.<service>` | Event | [`events/log.batch.v1.schema.json`](events/log.batch.v1.schema.json) | analyzer, hash-worker, matcher, encoder, sorter, catalog | catalog | nein |
+
+Hinweise zum Umbenennen: `vp.sort.assign` kennt das optionale Feld `strict_name` (`true` = `title` wird exakt als Dateiname verwendet, keine Bereinigung, kein Kollisions-Suffix). `vp.library.rename` benennt ein einsortiertes Video im gleichen Ordner um und meldet `vp.library.moved` mit `reason: rename`. Ablehnungen kommen als `vp.sort.failed` mit den Fehlercodes `not_unorganized`, `already_assigned`, `assign_failed`, `not_in_library`, `invalid_name` und `target_exists`. Die Namensprüfung steckt in `vp_common::naming::check_file_stem`.
 
 ## Abfragen (Request/Reply)
 

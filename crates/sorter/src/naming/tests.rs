@@ -499,34 +499,6 @@ fn long_names_are_truncated_in_bytes() {
 }
 
 #[test]
-fn sanitize_component_rules() {
-    let cases = [
-        ("a/b\\c:d*e?f\"g<h>i|j", "a_b_c_d_e_f_g_h_i_j"),
-        ("  . Name .  ", "Name"),
-        ("...", EMPTY_PLACEHOLDER),
-        ("", EMPTY_PLACEHOLDER),
-        (" ", EMPTY_PLACEHOLDER),
-        ("..", EMPTY_PLACEHOLDER),
-        ("Zeile\nUmbruch\u{7}", "Zeile_Umbruch_"),
-        ("aux", "_aux"),
-        ("COM1.txt", "_COM1.txt"),
-        ("Console", "Console"),
-    ];
-    for (raw, expected) in cases {
-        assert_eq!(
-            sanitize_component(raw, MAX_COMPONENT_BYTES),
-            expected,
-            "{raw:?}"
-        );
-    }
-    // Abschließende Punkte nach dem Kürzen werden erneut entfernt.
-    assert_eq!(sanitize_component("abc.def", 4), "abc");
-    // Reservierte Namen werden auch nach dem Kürzen erkannt.
-    assert_eq!(sanitize_component("CONTEXT", 3), "_CO");
-    assert_eq!(sanitize_file_name("...", "mp4"), "_.mp4");
-}
-
-#[test]
 fn normalize_rules() {
     let cases = [
         ("Lena_Muster - Lied.mp4", "Lena Muster - Lied"),
