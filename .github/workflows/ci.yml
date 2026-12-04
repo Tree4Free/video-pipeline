@@ -224,6 +224,18 @@ jobs:
               bash macos-app/scripts/tests/test-check-linkage.sh
               bash macos-app/scripts/tests/test-check-bash32.sh'
       - run: shellcheck -x deploy/macos/*.sh deploy/macos/legacy/*.sh deploy/macos/tests/*.sh
+      - run: shellcheck .github/scripts/*.sh .github/scripts/tests/*.sh
+      - run: .github/scripts/tests/test-select-runner.sh
+      # Only images.yml: other workflows still have findings (follow-up issue).
+      - name: actionlint images.yml
+        run: |
+          v=1.7.7
+          curl -fsSLO "https://github.com/rhysd/actionlint/releases/download/v${v}/actionlint_${v}_linux_amd64.tar.gz"
+          curl -fsSLO "https://github.com/rhysd/actionlint/releases/download/v${v}/actionlint_${v}_checksums.txt"
+          sha256sum --check --ignore-missing "actionlint_${v}_checksums.txt"
+          tar xzf "actionlint_${v}_linux_amd64.tar.gz" actionlint
+          ./actionlint -color .github/workflows/images.yml
+          rm -f actionlint "actionlint_${v}_"*
       - run: deploy/macos/tests/test-uninstall-launchd.sh
       - run: deploy/macos/tests/test-build-svtav1-essential.sh
       - run: docker compose -f deploy/truenas/compose.yml --env-file deploy/truenas/vp.env.example --profile qsv config -q

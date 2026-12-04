@@ -7,6 +7,11 @@ name: Images
 # Jede Architektur baut nativ auf einem eigenen Runner (kein QEMU für Rust/C++-Builds).
 # Steht kein arm64-Runner zur Verfügung, kann über die Repository-Variable `ARM64_RUNNER`
 # ein anderer Runner gesetzt werden (z. B. `ubuntu-24.04`); dann wird per QEMU emuliert.
+#
+# Runner-Auswahl (#413): Der Job `select-runner` bevorzugt den self-hosted Runner (amd64), sofern er online ist,
+# und weicht sonst auf GitHub-gehostete Runner aus. Variablen: `IMAGES_RUNNER_MODE` (auto|github|self-hosted),
+# `SELF_HOSTED_LABELS_AMD64`, `SELF_HOSTED_LABELS_ARM64`, `ARM64_RUNNER`; optionales Secret `RUNNER_STATUS_TOKEN`
+# (nur im Job `select-runner`). Details: deploy/README.md, Abschnitt „Runner-Auswahl“.
 
 on:
   push:
@@ -26,8 +31,36 @@ env:
   PUSH: ${{ github.event_name != 'pull_request' }}
 
 jobs:
-  lint:
+  select-runner:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      amd64: ${{ steps.select.outputs.amd64 }}
+      arm64: ${{ steps.select.outputs.arm64 }}
+      amd64_kind: ${{ steps.select.outputs.amd64_kind }}
+      arm64_kind: ${{ steps.select.outputs.arm64_kind }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - name: Runner wählen
+        id: select
+        run: .github/scripts/select-runner.sh
+        env:
+          # The only place the optional token is used.
+          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          MODE: ${{ vars.IMAGES_RUNNER_MODE || 'auto' }}
+          LABELS_AMD64: ${{ vars.SELF_HOSTED_LABELS_AMD64 || 'self-hosted,Linux,X64' }}
+          LABELS_ARM64: ${{ vars.SELF_HOSTED_LABELS_ARM64 }}
+          ARM64_FALLBACK: ${{ vars.ARM64_RUNNER || 'ubuntu-24.04-arm' }}
+          EVENT_NAME: ${{ github.event_name }}
+
+  lint:
+    needs: select-runner
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.amd64) }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: hadolint
@@ -45,9 +78,9 @@ jobs:
         run: docker run --rm -i koalaman/shellcheck:v0.10.0 - < deploy/docker/test-image.sh
 
   build:
-    needs: lint
+    needs: [select-runner, lint]
     name: build (${{ matrix.service }}, ${{ matrix.platform }})
-    runs-on: ${{ matrix.platform == 'linux/arm64' && (vars.ARM64_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(matrix.platform == 'linux/arm64' && needs.select-runner.outputs.arm64 || needs.select-runner.outputs.amd64) }}
     timeout-minutes: 120
     permissions:
       contents: read
@@ -152,10 +185,19 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # Persistent runners keep images; remove only our own test tag (the Docker daemon may be shared with the
+      # host, so no prune, no -a, no volumes). Buildx instance and registry login are removed by their post steps.
+      - name: Aufräumen (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: docker image rm -f "vp-${SERVICE}:test" || true
+        env:
+          SERVICE: ${{ matrix.service }}
+
   merge:
     if: github.event_name != 'pull_request'
-    needs: build
-    runs-on: ubuntu-24.04
+    needs: [select-runner, build]
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.amd64) }}
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
