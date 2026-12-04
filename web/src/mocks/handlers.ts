@@ -4,6 +4,7 @@ import { artistHandlers, bindMockSession } from './artists';
 import type { Schemas } from '../lib/api/types';
 import { validateConfig } from '../lib/settings/validate';
 import { CONFIG_KEYS } from '../lib/settings/schemas';
+import { checkFileStem, nfc, splitFileName } from '../lib/naming';
 
 const BASE = '/api/v1';
 export const MOCK_PASSWORD = 'mock';
@@ -184,6 +185,55 @@ export const videoHandlers: RequestHandler[] = [
       req.video_ids ??
       filterVideos(new URLSearchParams(filterToQuery(req.filter ?? {}))).map((v) => v.id);
     return HttpResponse.json(selectVideos(req, ids), { status: 202 });
+  }),
+  http.post(`${BASE}/videos/:id/rename`, async ({ request, params }) => {
+    if (!loggedIn) return unauthorized();
+    const v = videoStore.find((x) => x.id === Number(params.id));
+    if (!v) return notFound();
+    const parts = v.status === 'STORED' && v.stored_path ? splitFileName(v.stored_path) : null;
+    if (!parts) return problem(409, 'Conflict', 'Not in library', 'not_in_library');
+    const body = (await request.json()) as { title?: string };
+    const stem = nfc(body.title ?? '');
+    if (checkFileStem(stem, parts.ext) !== null) {
+      return problem(400, 'Bad Request', 'Invalid file name', 'invalid_name');
+    }
+    if (stem === parts.stem) return problem(409, 'Conflict', 'Unchanged', 'unchanged');
+    const path = `${parts.dir}/${stem}.${parts.ext}`;
+    const clash = videoStore.some(
+      (x) => x.id !== v.id && x.stored_path?.toLowerCase() === path.toLowerCase()
+    );
+    if (clash) return problem(409, 'Conflict', 'Target exists', 'target_exists');
+    const from = v.stored_path!;
+    v.stored_path = path;
+    v.title = stem;
+    const accepted = d.commandAccepted('vp.library.rename');
+    // Dev mock: report the result like the sorter would.
+    setTimeout(() => {
+      for (const [client, subs] of liveClients) {
+        for (const [id, channels] of subs) {
+          if (!channels.includes('events')) continue;
+          client.send(
+            JSON.stringify({
+              type: 'event',
+              subscription: id,
+              event: {
+                id: `01JD7X3K9V5T2M8Q4R6WRN${String(v.id).padStart(4, '0')}`,
+                type: 'library.moved',
+                version: 1,
+                source: 'sorter@mock',
+                time: new Date().toISOString(),
+                subject: `video/${v.id}`,
+                correlation_id: v.correlation_id,
+                causation_id: accepted.command_id,
+                data: { video_id: v.correlation_id, from, to: path, reason: 'rename', title: stem }
+              },
+              video: { id: v.id, status: 'STORED' }
+            })
+          );
+        }
+      }
+    }, 300);
+    return HttpResponse.json(accepted, { status: 202 });
   }),
   http.post(`${BASE}/videos/:id/jobs/retry`, ({ params }) => {
     if (!loggedIn) return unauthorized();
@@ -438,9 +488,9 @@ const RESOLVED = {
   not_duplicate: 'NOT_DUPLICATE'
 } as const;
 
-const problem = (status: number, title: string, detail: string) =>
+const problem = (status: number, title: string, detail: string, code?: string) =>
   HttpResponse.json(
-    { title, status, detail },
+    { title, status, detail, ...(code ? { code } : {}) },
     { status, headers: { 'Content-Type': 'application/problem+json' } }
   );
 
@@ -665,6 +715,8 @@ export const rejectTrashHandlers: RequestHandler[] = [
 ];
 
 export const liveLink = ws.link('*/api/v1/ws');
+/** Connected mock clients with their subscriptions (dev mock pushes rename results to them). */
+const liveClients = new Map<{ send: (data: string) => void }, Map<string, string[]>>();
 
 export const liveHandlers: WebSocketHandler[] = [
   liveLink.addEventListener('connection', ({ client }) => {
@@ -677,6 +729,7 @@ export const liveHandlers: WebSocketHandler[] = [
       })
     );
     const subs = new Map<string, string[]>();
+    liveClients.set(client, subs);
     let n = 0;
     const timer = setInterval(() => {
       n += 1;
@@ -736,7 +789,10 @@ export const liveHandlers: WebSocketHandler[] = [
       } else if (msg.type === 'unsubscribe' && msg.id) subs.delete(msg.id);
       else if (msg.type === 'ping') client.send(JSON.stringify({ type: 'pong', nonce: msg.nonce }));
     });
-    client.addEventListener('close', () => clearInterval(timer));
+    client.addEventListener('close', () => {
+      clearInterval(timer);
+      liveClients.delete(client);
+    });
   })
 ];
 

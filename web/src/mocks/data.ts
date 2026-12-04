@@ -167,6 +167,8 @@ export const videos: Schemas['VideoSummary'][] = [
   video(4720, 'Unbekannt - Mitschnitt.ts', 'PROBED'),
   {
     ...video(4721, 'Lena Muster - Frühling.mkv', 'STORED'),
+    artist: { id: 1, name: 'Lena Muster' },
+    stored_path: 'library/jkl/Lena Muster/Frühling.mkv',
     encode_status: 'FAILED',
     encode_detail: 'Encoder-Prozess beendet (Exit 1)',
     video_codec: 'hevc',

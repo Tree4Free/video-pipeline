@@ -1,39 +1,46 @@
 <script lang="ts">
   import ArtistPicker, { type PickerResult } from '#lib/components/ArtistPicker.svelte';
   import type { UnsortedItem } from '#lib/artists/api';
+  import { checkFileStem, nfc, splitFileName } from '#lib/naming';
+  import { errorMessage } from '#lib/videos/rename';
 
   interface Props {
     item: UnsortedItem;
     requested: boolean;
+    /** Message of a failed assignment (`sort.failed`). */
+    failure?: string | null;
     onassign: (item: UnsortedItem, picked: PickerResult, title: string) => Promise<void>;
   }
 
-  let { item, requested, onassign }: Props = $props();
+  let { item, requested, failure = null, onassign }: Props = $props();
 
+  const stored = $derived(item.video.stored_path ? splitFileName(item.video.stored_path) : null);
   // svelte-ignore state_referenced_locally
-  let title = $state(item.title);
+  let title = $state(stored?.stem ?? item.title);
   let picked: PickerResult | null = $state(null);
   let busy = $state(false);
   let error: string | null = $state(null);
 
-  const ext = $derived(item.video.original_name.match(/\.[^./]+$/)?.[0] ?? '');
+  const ext = $derived(stored?.ext ?? item.video.original_name.match(/\.([^./]+)$/)?.[1] ?? '');
+  const problem = $derived(checkFileStem(title, ext));
+  const errorId = $derived(`name-error-${item.video.id}`);
   const target = $derived.by(() => {
     if (!picked) return null;
-    const file = `${title.trim() || '…'}${ext}`;
+    const file = `${title || '…'}${ext ? `.${ext}` : ''}`;
     return picked.kind === 'existing'
       ? `library/${picked.artist.group}/${picked.artist.name}/${file}`
       : `library/<Gruppe wird beim Anlegen bestimmt>/${picked.name}/${file}`;
   });
-  const canSubmit = $derived(!busy && !requested && picked !== null && title.trim() !== '');
+  const canSubmit = $derived(!busy && !requested && picked !== null && problem === null);
 
   async function submit(): Promise<void> {
     if (!picked) return;
     busy = true;
     error = null;
     try {
-      await onassign(item, picked, title.trim());
+      await onassign(item, picked, nfc(title));
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      error = errorMessage(e);
     } finally {
       busy = false;
     }
@@ -53,8 +60,16 @@
   {:else}
     <div class="form">
       <label>
-        Titel
-        <input type="text" bind:value={title} />
+        Dateiname
+        <span class="field">
+          <input
+            type="text"
+            bind:value={title}
+            aria-invalid={problem !== null}
+            aria-describedby={problem ? errorId : undefined}
+          />
+          {#if ext}<span class="meta">.{ext}</span>{/if}
+        </span>
       </label>
       <ArtistPicker onselect={(r) => (picked = r)} />
       <button class="primary" onclick={() => void submit()} disabled={!canSubmit}>Zuordnen</button>
@@ -62,7 +77,8 @@
     <p class="meta target">
       {#if target}Zielpfad: <code>{target}</code>{:else}Künstler wählen, um den Zielpfad zu sehen.{/if}
     </p>
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if problem}<p id={errorId} class="error">{problem}</p>{/if}
+    {#if error ?? failure}<p class="error" role="alert">{error ?? failure}</p>{/if}
   {/if}
 </li>
 
@@ -90,6 +106,11 @@
   }
   .form label {
     display: block;
+  }
+  .field {
+    display: flex;
+    gap: 0.3rem;
+    align-items: center;
   }
   .form input {
     display: block;

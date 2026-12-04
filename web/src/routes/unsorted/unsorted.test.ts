@@ -50,6 +50,7 @@ function capture(path: string): unknown[] {
   return bodies;
 }
 
+const ULID = '01JD7X3K9V5T2M8Q4R6WC04806';
 const rowOf = (name: string) => screen.getByRole('listitem', { name });
 
 describe('unsorted page', () => {
@@ -108,7 +109,9 @@ describe('unsorted page', () => {
     render(Unsorted);
     await screen.findAllByTestId('unsorted-row');
     const row = within(rowOf('Mitschnitt 2026-11-20.ts'));
-    const title = row.getByLabelText('Titel');
+    const title = row.getByLabelText(/Dateiname/);
+    expect(title).toHaveValue('Mitschnitt 2026-11-20');
+    expect(row.getByText('.ts')).toBeInTheDocument();
     await user.clear(title);
     await user.type(title, 'Livemitschnitt');
     await user.type(row.getByRole('combobox'), 'max');
@@ -116,7 +119,7 @@ describe('unsorted page', () => {
     expect(row.getByText('library/mno/Max Beispiel/Livemitschnitt.ts')).toBeInTheDocument();
     await user.click(row.getByRole('button', { name: 'Zuordnen' }));
     await vi.waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0]).toEqual({ artist_id: 2, title: 'Livemitschnitt' });
+    expect(bodies[0]).toEqual({ artist_id: 2, title: 'Livemitschnitt', strict_name: true });
     expect(await row.findByText('Zuordnung angefordert …')).toBeInTheDocument();
   });
 
@@ -132,7 +135,11 @@ describe('unsorted page', () => {
     expect(row.getByText(/Gruppe wird beim Anlegen bestimmt/)).toBeInTheDocument();
     await user.click(row.getByRole('button', { name: 'Zuordnen' }));
     await vi.waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0]).toEqual({ artist_name: 'Brandneu', title: 'clip_final_v2' });
+    expect(bodies[0]).toEqual({
+      artist_name: 'Brandneu',
+      title: 'clip_final_v2',
+      strict_name: true
+    });
   });
 
   it('shows_conflict_and_keeps_row_editable', async () => {
@@ -157,10 +164,102 @@ describe('unsorted page', () => {
     h.handler?.({
       type: 'event',
       subscription: 'unsorted',
-      event: { type: 'sort.completed', data: { video_id: 4806 } }
+      event: { type: 'sort.completed', data: { video_id: ULID } },
+      video: { id: 4806, status: 'STORED' }
     });
     await vi.waitFor(() => expect(screen.getAllByTestId('unsorted-row')).toHaveLength(5));
     expect(screen.queryByText('clip_final_v2.avi')).toBeNull();
+  });
+
+  it('ignores_sort_completed_with_only_a_ulid_video_id', async () => {
+    render(Unsorted);
+    await screen.findAllByTestId('unsorted-row');
+    h.handler?.({
+      type: 'event',
+      subscription: 'unsorted',
+      event: { type: 'sort.completed', data: { video_id: ULID } }
+    });
+    expect(screen.getAllByTestId('unsorted-row')).toHaveLength(6);
+  });
+
+  it('prefills_filename_from_stored_path_and_shows_extension', async () => {
+    render(Unsorted);
+    await screen.findAllByTestId('unsorted-row');
+    const row = within(rowOf('Lena Muster - Frühlingslied.mkv'));
+    expect(row.getByLabelText(/Dateiname/)).toHaveValue('Lena Muster - Frühlingslied');
+    expect(row.getByText('.mkv')).toBeInTheDocument();
+  });
+
+  it('invalid_name_disables_assign_with_german_message', async () => {
+    const user = userEvent.setup();
+    render(Unsorted);
+    await screen.findAllByTestId('unsorted-row');
+    const row = within(rowOf('clip_final_v2.avi'));
+    await user.type(row.getByRole('combobox'), 'lena');
+    await user.click(await row.findByRole('option', { name: /Lena Muster/ }));
+    const name = row.getByLabelText(/Dateiname/);
+    await user.clear(name);
+    await user.type(name, 'a:b');
+    expect(row.getByRole('button', { name: 'Zuordnen' })).toBeDisabled();
+    expect(row.getByText(/Unzulässiges Zeichen „:“/)).toBeInTheDocument();
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('maps_400_invalid_name_to_german_message', async () => {
+    server.use(
+      http.post('/api/v1/unsorted/:id/assign', () =>
+        HttpResponse.json(
+          { title: 'Bad Request', status: 400, detail: 'Invalid file name', code: 'invalid_name' },
+          { status: 400, headers: { 'Content-Type': 'application/problem+json' } }
+        )
+      )
+    );
+    const user = userEvent.setup();
+    render(Unsorted);
+    await screen.findAllByTestId('unsorted-row');
+    const row = within(rowOf('clip_final_v2.avi'));
+    await user.type(row.getByRole('combobox'), 'lena');
+    await user.click(await row.findByRole('option', { name: /Lena Muster/ }));
+    await user.click(row.getByRole('button', { name: 'Zuordnen' }));
+    expect(await row.findByRole('alert')).toHaveTextContent('Der Dateiname ist unzulässig.');
+  });
+
+  it('shows_sort_failed_on_row_and_makes_it_editable_again', async () => {
+    server.use(
+      http.post('/api/v1/unsorted/:id/assign', () =>
+        HttpResponse.json(
+          {
+            command_id: '01JD7X3K9V5T2M8Q4R6WCMD001',
+            subject: 'vp.sort.assign',
+            accepted_at: new Date().toISOString()
+          },
+          { status: 202 }
+        )
+      )
+    );
+    const user = userEvent.setup();
+    render(Unsorted);
+    await screen.findAllByTestId('unsorted-row');
+    const row = within(rowOf('clip_final_v2.avi'));
+    await user.type(row.getByRole('combobox'), 'lena');
+    await user.click(await row.findByRole('option', { name: /Lena Muster/ }));
+    await user.click(row.getByRole('button', { name: 'Zuordnen' }));
+    expect(await row.findByText('Zuordnung angefordert …')).toBeInTheDocument();
+    h.handler?.({
+      type: 'event',
+      subscription: 'unsorted',
+      event: {
+        type: 'sort.failed',
+        causation_id: '01JD7X3K9V5T2M8Q4R6WCMD001',
+        data: { video_id: ULID, error: 'target_exists', detail: 'English detail' }
+      },
+      video: { id: 4806, status: 'UNORGANIZED' }
+    });
+    expect(await row.findByRole('alert')).toHaveTextContent(
+      'Ein Video mit diesem Namen existiert bereits.'
+    );
+    expect(row.queryByText(/English detail/)).toBeNull();
+    expect(row.getByRole('button', { name: 'Zuordnen' })).toBeEnabled();
   });
 
   it('empty_state', async () => {

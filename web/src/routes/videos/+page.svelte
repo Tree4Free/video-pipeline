@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { api } from '#lib/api';
@@ -28,6 +28,11 @@
   } from '#lib/encode/api';
   import EncodeStatusBadge from '#lib/components/EncodeStatusBadge.svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import RenameDialog from '#lib/videos/RenameDialog.svelte';
+  import { RenameTracker } from '#lib/videos/rename.svelte';
+  import { errorMessage, renameVideo } from '#lib/videos/rename';
+  import { nfc, splitFileName } from '#lib/naming';
+  import { live } from '#lib/live';
 
   const MIB = 1024 * 1024;
   const RETRY_MAX = 100;
@@ -46,9 +51,69 @@
   /** Videos waiting for the “encode again” confirmation. */
   let reencodeIds: number[] | null = $state(null);
 
+  const renames = new RenameTracker();
+  let renameTarget: Schemas['VideoSummary'] | null = $state(null);
+  let renameBusy = $state(false);
+  let renameError: string | null = $state(null);
+  let renameOpener: HTMLElement | null = null;
+
   const key = $derived(toSearch(filters, SPEC));
   const advancedCount = $derived(countActive(filters, SPEC, ADVANCED_KEYS));
   let open = $state(countActive(initial, SPEC, ADVANCED_KEYS) > 0);
+
+  onDestroy(() => renames.dispose());
+
+  $effect(() =>
+    live.subscribe(
+      {
+        id: 'videos-rename',
+        channels: ['events'],
+        filter: { event_types: ['library.moved', 'sort.failed'] }
+      },
+      (m) => {
+        const p = renames.apply(m);
+        if (p) {
+          list.patch(p.videoId, {
+            stored_path: p.storedPath,
+            ...(p.title ? { title: p.title } : {})
+          });
+        }
+      }
+    )
+  );
+
+  function openRename(v: Schemas['VideoSummary'], e: Event) {
+    renameOpener = e.currentTarget as HTMLElement;
+    renameError = null;
+    renameTarget = v;
+  }
+
+  function closeRename() {
+    renameTarget = null;
+    renameError = null;
+    renameOpener?.focus();
+  }
+
+  async function submitRename(title: string) {
+    const v = renameTarget;
+    const ext = v?.stored_path ? splitFileName(v.stored_path)?.ext : undefined;
+    if (!v || ext === undefined) return;
+    renameBusy = true;
+    renameError = null;
+    const name = nfc(title);
+    try {
+      const accepted = await renameVideo(v.id, name);
+      renames.start(v.id, accepted, name, ext);
+      closeRename();
+    } catch (e) {
+      renameError = errorMessage(e);
+    } finally {
+      renameBusy = false;
+    }
+  }
+
+  const renameable = (v: Schemas['VideoSummary']) => v.status === 'STORED' && !!v.stored_path;
+  const fileName = (v: Schemas['VideoSummary']) => v.stored_path?.split('/').at(-1) ?? '';
 
   onMount(() => {
     void loadProfileNames().then((p) => (profiles = p));
@@ -492,7 +557,7 @@
         <th>Name</th><th>Status</th><th>Encoding</th><th>Künstler</th><th>Dauer</th><th>
           Größe (vorher → nachher)
         </th>
-        <th>Codec</th><th>Aktualisiert</th>
+        <th>Codec</th><th>Aktualisiert</th><th>Aktionen</th>
       </tr>
     </thead>
     <tbody>
@@ -506,7 +571,25 @@
               onchange={() => selection.toggle(v.id)}
             />
           </td>
-          <td><a href={`/videos/${v.id}`}>{v.original_name}</a></td>
+          <td>
+            <a href={`/videos/${v.id}`}>{v.original_name}</a>
+            {#if renameable(v)}<div class="meta">{fileName(v)}</div>{/if}
+            {#if renames.entries[v.id]}
+              {@const r = renames.entries[v.id]!}
+              {#if r.state === 'pending'}
+                <div class="meta" role="status">Umbenennung angefordert …</div>
+              {:else if r.state === 'done'}
+                <div class="meta" role="status">{r.message}</div>
+              {:else if r.state === 'failed'}
+                <div class="error" role="alert">{r.message}</div>
+              {:else}
+                <div class="error" role="alert">
+                  {r.message} Status unter <a href="/services">Dienste</a> und
+                  <a href="/logs">Logs</a> prüfen.
+                </div>
+              {/if}
+            {/if}
+          </td>
           <td>
             {v.status}
             {#if v.stalled}<span class="error">▲ hängt</span>{/if}
@@ -517,6 +600,18 @@
           <td>{formatBytes(v.src_size_bytes)} → {formatBytes(v.size_bytes)}</td>
           <td>{v.video_codec ?? ''}</td>
           <td>{formatRelative(v.updated_at)}</td>
+          <td>
+            {#if renameable(v)}
+              <button
+                type="button"
+                aria-label={`Umbenennen: ${v.original_name}`}
+                disabled={renames.entries[v.id]?.state === 'pending'}
+                onclick={(e) => openRename(v, e)}
+              >
+                Umbenennen
+              </button>
+            {/if}
+          </td>
         </tr>
       {/each}
     </tbody>
@@ -537,6 +632,14 @@
   </p>
 </ConfirmDialog>
 
+<RenameDialog
+  video={renameTarget}
+  busy={renameBusy}
+  error={renameError}
+  onsubmit={(t) => void submitRename(t)}
+  oncancel={closeRename}
+/>
+
 {#if list.loading}<p>Lade …</p>{/if}
 {#if list.nextCursor && !list.loading}
   <p><button onclick={() => list.loadMore()}>Mehr laden</button></p>
@@ -548,6 +651,13 @@
 {/if}
 
 <style>
+  .meta {
+    color: var(--muted, inherit);
+    font-size: 0.85rem;
+  }
+  .error {
+    color: var(--bad);
+  }
   .hint {
     color: var(--muted, inherit);
     font-size: 0.9em;

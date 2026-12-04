@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { api, unwrap } from '#lib/api';
   import { live } from '#lib/live';
   import {
@@ -9,6 +10,7 @@
     type UnsortedItem
   } from '#lib/artists/api';
   import type { PickerResult } from '#lib/components/ArtistPicker.svelte';
+  import { errorMessage, sortFailedMessage } from '#lib/videos/rename';
   import UnsortedRow from './UnsortedRow.svelte';
 
   /** Without a `sort.completed` event the lists are reloaded after this delay. */
@@ -24,6 +26,10 @@
   let onlySuggested = $state(false);
   /** Video IDs with a pending (202) command. */
   let requested: number[] = $state([]);
+  /** Failure messages of rejected assignments (`sort.failed`), per video ID. */
+  let failures: Record<number, string> = $state({});
+  /** Command ID (= `causation_id` of the result events) to video ID. */
+  const commands = new SvelteMap<string, number>();
   /** Suggestion videos the user unticked, per artist card. */
   let unchecked: number[] = $state([]);
   let expanded: number[] = $state([]);
@@ -92,7 +98,7 @@
     } catch (e) {
       confirmError = {
         ...confirmError,
-        [g.artist.id]: e instanceof Error ? e.message : String(e)
+        [g.artist.id]: errorMessage(e)
       };
     } finally {
       confirming = null;
@@ -100,11 +106,16 @@
   }
 
   async function assign(item: UnsortedItem, picked: PickerResult, title: string): Promise<void> {
-    await assignUnsorted(
+    failures = Object.fromEntries(
+      Object.entries(failures).filter(([k]) => Number(k) !== item.video.id)
+    );
+    const accepted = await assignUnsorted(
       item.video.id,
       picked.kind === 'existing' ? { artistId: picked.artist.id } : { artistName: picked.name },
-      title
+      title,
+      { strictName: true }
     );
+    commands.set(accepted.command_id, item.video.id);
     markRequested([item.video.id]);
   }
 
@@ -116,11 +127,24 @@
 
   $effect(() =>
     live.subscribe(
-      { id: 'unsorted', channels: ['events'], filter: { event_types: ['sort.completed'] } },
+      {
+        id: 'unsorted',
+        channels: ['events'],
+        filter: { event_types: ['sort.completed', 'sort.failed'] }
+      },
       (m) => {
-        if (m.type !== 'event' || m.event.type !== 'sort.completed') return;
-        const id = (m.event.data as { video_id?: number } | undefined)?.video_id;
-        if (typeof id === 'number') removeVideos([id]);
+        if (m.type !== 'event') return;
+        const { type, causation_id: cause, data } = m.event;
+        if (type !== 'sort.completed' && type !== 'sort.failed') return;
+        // `data.video_id` is the video ULID; the numeric ID comes from the projection.
+        const id = m.video?.id ?? (cause ? commands.get(cause) : undefined);
+        if (id === undefined) return;
+        if (type === 'sort.completed') {
+          removeVideos([id]);
+        } else if (requested.includes(id)) {
+          requested = requested.filter((v) => v !== id);
+          failures = { ...failures, [id]: sortFailedMessage(data) };
+        }
       }
     )
   );
@@ -198,7 +222,12 @@
     {:else}
       <ul class="list">
         {#each items as item (item.video.id)}
-          <UnsortedRow {item} requested={requested.includes(item.video.id)} onassign={assign} />
+          <UnsortedRow
+            {item}
+            requested={requested.includes(item.video.id)}
+            failure={failures[item.video.id] ?? null}
+            onassign={assign}
+          />
         {/each}
       </ul>
       {#if cursor}

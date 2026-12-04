@@ -103,13 +103,15 @@ export type AssignTarget = { artistId: number } | { artistName: string };
 export async function assignUnsorted(
   videoId: number,
   target: AssignTarget,
-  title: string
-): Promise<void> {
+  title: string,
+  opts: { strictName?: boolean } = {}
+): Promise<Schemas['CommandAccepted']> {
+  const strict = opts.strictName ? { strict_name: true } : {};
   const body: Schemas['SortAssignRequest'] =
     'artistId' in target
-      ? { artist_id: target.artistId, title }
-      : { artist_name: target.artistName, title };
-  unwrap(
+      ? { artist_id: target.artistId, title, ...strict }
+      : { artist_name: target.artistName, title, ...strict };
+  return unwrap(
     await api.POST('/unsorted/{video_id}/assign', {
       params: { path: { video_id: videoId } },
       body,
