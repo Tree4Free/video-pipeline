@@ -120,7 +120,7 @@ Einstellungen. Ändert man sie bei laufendem Dienst, zeigt die App „Settings c
 - **Logs:** „Show Logs…“ zeigt die Ausgabe live; Dateien unter `~/Library/Logs/VideoPipeline/{encoder,hash-worker}.log`
   (rotiert bei 10 MB, drei Generationen). Zusätzlich leiten die Dienste ihre Logs (ab Level `info`, Zugangsdaten
   maskiert) über NATS an den Catalog weiter (`vp.log.batch.<service>`, #366); die Dateien bleiben unverändert.
-  Das Mindestlevel der Weiterleitung steuert `VP_LOG_FORWARD_LEVEL` (Standard `info`, `off` schaltet sie ab).
+  Die Mac-App setzt `VP_LOG_FORWARD_LEVEL` nicht, es gilt der Standard `info`; die Variable (`off` schaltet die Weiterleitung ab) steuert das Level bei den NAS-Diensten bzw. beim manuellen Start.
 - **Beenden:** „Quit Video Pipeline“ fragt nach und stoppt beide Dienste geordnet. Bei Absturz der App beenden sich die
   Kindprozesse nach wenigen Sekunden von selbst (`VP_EXIT_WITH_PARENT`); die App setzt außerdem `VP_STATUS_PIPE` für
   den internen Statuskanal. Beides ist Teil der Implementierung, ein Eingriff ist nicht nötig.

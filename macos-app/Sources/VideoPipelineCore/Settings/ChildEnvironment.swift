@@ -96,6 +96,8 @@ public struct ResolvedTools: Equatable, Sendable {
 /// | `VP_HEARTBEAT_INTERVAL_S` | all | no | default is right |
 /// | `VP_NATS_CONNECT_TIMEOUT_S` | hasher | no | default is right |
 /// | `VP_DEV_FAULTS` | all | no | fault injection, never in the app |
+/// | `VP_LOG_FORWARD_LEVEL` | all | no | default `info` is right; NATS log forwarding (#366/#369) |
+/// | `VP_GIT_COMMIT` | none at run time | no | build time only: baked in by `vp-build-info` / `BUILD_COMMIT`, exported by `build-app.sh` |
 /// | `VP_STATE_DIR`, `VP_MATCHER_INDEX`, `VP_MATCHER_SNAPSHOT_INTERVAL_S` | matcher | no | matcher runs on the NAS |
 /// | `VP_EXIT_WITH_PARENT` | all | no | added by `supervisedEnvironment` (#279) |
 /// | `VP_STATUS_PIPE` | all | no | FIFO path set by the launcher (#283), not by `ChildEnvironment` |
@@ -111,7 +113,7 @@ public enum ChildEnvironment {
         "VP_WORKDIR", "VP_FFMPEG", "VP_FFPROBE", "VP_SVTAV1", "VP_XAV",
         "VP_HEARTBEAT_INTERVAL_S", "VP_NATS_CONNECT_TIMEOUT_S", "VP_DEV_FAULTS",
         "VP_STATE_DIR", "VP_MATCHER_INDEX", "VP_MATCHER_SNAPSHOT_INTERVAL_S",
-        "VP_EXIT_WITH_PARENT", "VP_STATUS_PIPE",
+        "VP_EXIT_WITH_PARENT", "VP_STATUS_PIPE", "VP_LOG_FORWARD_LEVEL", "VP_GIT_COMMIT",
     ]
 
     /// Variables copied from the app's own environment.
