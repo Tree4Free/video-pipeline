@@ -58,3 +58,22 @@ export const encodeSkipReasonLabel = {
   already_excluded: 'bereits ausgeschlossen',
   not_excluded: 'nicht ausgeschlossen'
 } as const satisfies Record<Schemas['EncodeSelectionResult']['skipped'][number]['reason'], string>;
+
+/** German messages for `sort.failed` / API error codes of assign and rename (#392). */
+export const sortFailureLabel = {
+  not_in_library: 'Das Video liegt nicht (mehr) in der Bibliothek.',
+  invalid_name: 'Der Dateiname ist unzulässig.',
+  unchanged: 'Der Name ist unverändert.',
+  target_exists: 'Ein Video mit diesem Namen existiert bereits.',
+  not_unorganized: 'Das Video ist nicht mehr unsortiert.',
+  already_assigned: 'Das Video wurde bereits zugeordnet.',
+  assign_failed: 'Einsortieren fehlgeschlagen.'
+} as const;
+
+/** German labels for the reason of `library.moved`. */
+export const libraryMovedReasonLabel = {
+  artist_renamed: 'Künstler umbenannt',
+  artist_merged: 'Künstler zusammengeführt',
+  sort_assign: 'manuell zugeordnet',
+  rename: 'umbenannt'
+} as const satisfies Record<'artist_renamed' | 'artist_merged' | 'sort_assign' | 'rename', string>;

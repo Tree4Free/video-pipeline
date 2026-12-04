@@ -23,6 +23,11 @@ export class VideoList {
     await this.#fetch(filters, null);
   }
 
+  /** Replaces fields of a loaded row (live updates); no-op for unknown IDs. */
+  patch(id: number, fields: Partial<Schemas['VideoSummary']>): void {
+    this.items = this.items.map((v) => (v.id === id ? { ...v, ...fields } : v));
+  }
+
   async loadMore(): Promise<void> {
     if (!this.nextCursor || this.loading || !this.#filters) return;
     await this.#fetch(this.#filters, this.nextCursor);

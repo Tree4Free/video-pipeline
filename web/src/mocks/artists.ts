@@ -2,6 +2,7 @@
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import type { Schemas } from '../lib/api/types';
 import * as d from './data';
+import { checkFileStem, splitFileName } from '../lib/naming';
 
 const BASE = '/api/v1';
 const NOW = '2026-11-23T19:44:12Z';
@@ -82,7 +83,12 @@ const unsortedItem = (
   title: string,
   suggestion?: { id: number; name: string; title: string }
 ): Unsorted => ({
-  video: { ...d.videos[2]!, id, original_name: name },
+  video: {
+    ...d.videos[2]!,
+    id,
+    original_name: name,
+    stored_path: `library/_Unsortiert/${name}`
+  },
   inbox_relpath: `inbox/${name}`,
   title,
   ...(suggestion
@@ -185,9 +191,9 @@ const prerunResult = (): Prerun => {
   };
 };
 
-const problem = (status: number, title: string, detail: string) =>
+const problem = (status: number, title: string, detail: string, code?: string) =>
   HttpResponse.json(
-    { title, status, detail },
+    { title, status, detail, ...(code ? { code } : {}) },
     { status, headers: { 'Content-Type': 'application/problem+json' } }
   );
 const unauthorized = () => problem(401, 'Unauthorized', 'Anmeldung erforderlich');
@@ -450,7 +456,14 @@ export const artistHandlers: RequestHandler[] = [
       artist_id?: number;
       artist_name?: string;
       title: string;
+      strict_name?: boolean;
     };
+    if (body.strict_name) {
+      const ext = splitFileName(item.video.stored_path ?? '')?.ext ?? '';
+      if (checkFileStem(body.title, ext) !== null) {
+        return problem(400, 'Bad Request', 'Invalid file name', 'invalid_name');
+      }
+    }
     if (body.artist_id !== undefined) {
       if (!find(body.artist_id)) return problem(404, 'Not Found', 'Künstler nicht gefunden');
     } else {
