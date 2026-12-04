@@ -70,8 +70,25 @@ Optional: `apps/vp/catalog` als eigenes Dataset mit `16K` und den Rest (`nats`, 
 ## 3. Benutzer und Rechte
 
 - Container laufen als UID/GID **568:568** (TrueNAS-Benutzer `apps`), fest in `compose.yml` (`VP_UID`/`VP_GID`).
-- `videos` gehört `apps:apps`; der Init-Container setzt die Ordner auf Modus `2775` (setgid), damit per SMB geschriebene Dateien die Gruppe `apps` behalten.
+- `videos` gehört `apps:apps`; der Init-Container setzt die Ordner auf Modus `2775` (setgid), damit per SMB geschriebene Dateien die Gruppe `apps` behalten, und repariert bei jedem Start die Inbox (siehe „Inbox-Reparatur beim Start“).
 - SMB-Benutzer des Mac (*Credentials → Local Users*): Mitglied der Gruppe `apps`. Auf dem Dataset `videos` (ACL-Typ POSIX oder NFSv4) braucht die Gruppe `apps` Schreibrechte, damit vom Mac geschriebene Dateien für die Container les- und verschiebbar bleiben.
+
+### Inbox-Reparatur beim Start (storage-init)
+
+Bei jedem Start der App läuft `storage-init` als root und repariert **nur unter `inbox/`** die Rechte vorhandener Einträge, die für die Container nicht beschreibbar sind (typisch: per SMB/Finder angelegte Unterordner mit Besitzer des Mac-Benutzers und Modus `0755`):
+
+- Gruppe `apps` (568) und `g+rwx` plus setgid auf Ordnern, `g+rw` auf Dateien, jeweils nur dort, wo es fehlt (zweiter Lauf ändert nichts).
+- Der Besitzer bleibt unverändert. Es wird nie gelöscht oder verschoben; Symlinks und fremde Mounts in der Inbox werden nicht verfolgt.
+- Die Reparatur ist auf 120 s begrenzt (`VP_INBOX_REPAIR_TIMEOUT`); der Rest folgt beim nächsten Start. Fehler werden nur geloggt, der Start wird nie blockiert.
+
+**Grenzen:**
+
+- Die Reparatur wirkt nur **beim Start**. Was danach per SMB entsteht, ist nur dann für die Container verschiebbar, wenn die SMB-Freigabe passt (`force group = apps`, `create mask = 0664`, `directory mask = 2775` bzw. vererbte ACL); sonst genügt ein Neustart der App.
+- **NFSv4-ACL-Datasets** (TrueNAS-Standard für SMB-Freigaben): Das Skript erkennt sie an den Mount-Optionen und ändert nur die Gruppe, nicht die Modusbits (`chmod` würde die ACL umschreiben bzw. bei `aclmode=restricted` scheitern). Hier ist die ACL in der TrueNAS-UI der richtige Weg: Gruppe `apps` mit „Modify“ und Vererbung, „Apply permissions recursively“.
+- **Standard-ACL für neue Ordner** (`setfacl -d`) wird nur versucht, wenn `setfacl` vorhanden und das Dataset kein NFSv4 ist. Das ausgelieferte `alpine:3.22` enthält `setfacl` nicht, der Schritt wird dann übersprungen. Auf POSIX-ACL-Datasets auf dem Host: `setfacl -R -d -m g:apps:rwx /mnt/<pool>/videos/inbox`.
+- Abschalten mit `VP_INBOX_REPAIR=off` (Umgebungsvariable des Dienstes `storage-init`, in `compose.yml` per `environment` nachrüstbar).
+
+Die Log-Zeilen `init-storage: inbox: …` stehen in den App-Logs des Dienstes `storage-init` und nennen, was getan oder übersprungen wurde. Nicht auf echter TrueNAS-Hardware geprüft (#96).
 
 ## 4. SMB-Freigabe für den Mac
 
@@ -176,6 +193,7 @@ Catalog zusätzlich: `VP_CATALOG_BIND` (im Container `0.0.0.0:8080`; Freigabe be
 | Symptom | Ursache / Abhilfe |
 |---|---|
 | `storage-init` bricht ab („anderen Dateisystem“) | `videos` enthält Unter-Datasets/Mounts: ein Dataset verwenden |
+| `init-storage: inbox: Reparatur unvollständig` / `… abgebrochen` | NFSv4-`aclmode=restricted`, sehr große Inbox oder fremder Mount: ACL in der TrueNAS-UI setzen bzw. `VP_INBOX_REPAIR_TIMEOUT` erhöhen (Abschnitt 3) |
 | `permission denied` unter `/data` | Besitz/ACL prüfen: `apps:apps`, Modus `2775`, SMB-Benutzer in Gruppe `apps` |
 | Start scheitert an `/dev/dri/renderD128` | iGPU im BIOS aktivieren; `ls /dev/dri`; sonst Geräteeintrag entfernen |
 | `vainfo` meldet keine Profile | `VP_RENDER_GID` prüfen; Software-Dekodierung als Rückfall |
