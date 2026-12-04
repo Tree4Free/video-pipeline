@@ -569,6 +569,32 @@ fn library_moved_updates_path_and_sort_info() {
 }
 
 #[test]
+fn library_moved_rename_updates_path_and_title() {
+    let mut fx = stored_fixture();
+    let before = sort_info::get(&fx.conn, fx.video_pk()).unwrap().unwrap();
+    let renamed = "library/jkl/Lena Muster/Neuer Titel.mp4";
+    let send = |fx: &mut Fx| {
+        fx.send("library.moved", |d| {
+            d["from"] = json!("library/jkl/Lena Muster/Sommerlied.mp4");
+            d["to"] = json!(renamed);
+            d["artist"] = json!("Lena Muster");
+            d["title"] = json!("Neuer Titel");
+            d["reason"] = json!("rename");
+        })
+    };
+    send(&mut fx);
+    assert_eq!(stored_path(&fx).as_deref(), Some(renamed));
+    let v = videos::get_by_correlation(&fx.conn, VID).unwrap().unwrap();
+    assert_eq!(v.status, S::Stored);
+    let si = sort_info::get(&fx.conn, v.id).unwrap().unwrap();
+    assert_eq!(si.title, "Neuer Titel");
+    assert_eq!(si.artist_id, before.artist_id);
+    let state = (fx.dump(), stored_path(&fx), fx.warnings());
+    send(&mut fx);
+    assert_eq!((fx.dump(), stored_path(&fx), fx.warnings()), state);
+}
+
+#[test]
 fn library_moved_duplicate_delivery_changes_nothing() {
     let mut fx = stored_fixture();
     let e = fx.env("library.moved", |_| {});
