@@ -73,6 +73,32 @@ Optional: `apps/vp/catalog` als eigenes Dataset mit `16K` und den Rest (`nats`, 
 - `videos` gehört `apps:apps`; der Init-Container setzt die Ordner auf Modus `2775` (setgid), damit per SMB geschriebene Dateien die Gruppe `apps` behalten.
 - SMB-Benutzer des Mac (*Credentials → Local Users*): Mitglied der Gruppe `apps`. Auf dem Dataset `videos` (ACL-Typ POSIX oder NFSv4) braucht die Gruppe `apps` Schreibrechte, damit vom Mac geschriebene Dateien für die Container les- und verschiebbar bleiben.
 
+### Inbox-Rechte (SMB)
+
+Der Analyzer (UID 568) **verschiebt** Dateien per `rename` aus `inbox/` nach `work/`. Dafür braucht die Gruppe `apps`
+Schreib- und Suchrecht auf **jedem** Inbox-Unterordner, auch auf denen, die der Mac per SMB neu anlegt. Gehört so ein Ordner
+dem SMB-Benutzer und hat Modus `0755` (Samba-Standard: das setgid-Bit von `inbox/` vererbt nur die Gruppe, nicht `g+w`),
+darf der Dienst darin nichts entfernen. OpenZFS meldet das als `Operation not permitted (os error 1)` (`EPERM`), nicht
+als `EACCES`. Typisches Bild: Dateien direkt in `inbox/` werden übernommen, Dateien in Unterordnern nicht.
+
+Prüfen: `ls -ln /mnt/<pool>/videos/inbox` (fremde UID, `drwxr-sr-x` an den betroffenen Unterordnern) und
+`getfacl <ordner>` bzw. `nfs4xdr_getfacl <ordner>`. Der Analyzer loggt je Ordner einmal
+`inbox ingest blocked by file permissions` (Felder `op`, `from`, `to`, `parent_uid`, `parent_mode`, `process_uid`, `hint`)
+und meldet `degraded` mit Grund `inbox_permission`; das Feld `hint` nennt die wahrscheinliche Ursache.
+
+- **NFSv4-ACL (TrueNAS-Standard für SMB-Datasets):** *Datasets → videos → Edit ACL*: `owner@`, `group@` und die Gruppe `apps`
+  mit *Modify* und Vererbung (Dateien + Ordner); einmalig *Apply permissions recursively*. Freigabe-Zweck „Default share“,
+  ohne zusätzliche `create mask`.
+- **POSIX-ACL:** in den *Auxiliary Parameters* der Freigabe `force group = apps`, `create mask = 0664`,
+  `directory mask = 2775` (alternativ `inherit permissions = yes`); Default-ACL `setfacl -R -d -m g:apps:rwx <videos>`.
+- Kein Sticky-Bit an `inbox/` und den Unterordnern (`chmod -t`). Einfache Alternative: `force user = apps`, dann gehören
+  alle neuen Dateien UID 568.
+- Bestehende Ordner reparieren: `chgrp -R apps` und `chmod -R g+rwX` auf `inbox/` (bzw. ACL rekursiv anwenden).
+- Danach ist **kein Neustart** nötig: Der Analyzer versucht es spätestens nach 10 Minuten erneut, und sobald eine Datei
+  eines Ordners durchgeht, werden die übrigen Dateien dieses Ordners sofort nachgezogen.
+- `chmod 2775` aus `storage-init` kann auf einem NFSv4-ACL-Dataset mit `aclmode=restricted` scheitern; dann die ACL über
+  die Oberfläche setzen.
+
 ## 4. SMB-Freigabe für den Mac
 
 1. *Shares → SMB → Add*: Pfad `/mnt/<pool>/videos`, Zweck „Default share“ bzw. „Multi-user“.
@@ -177,6 +203,7 @@ Catalog zusätzlich: `VP_CATALOG_BIND` (im Container `0.0.0.0:8080`; Freigabe be
 |---|---|
 | `storage-init` bricht ab („anderen Dateisystem“) | `videos` enthält Unter-Datasets/Mounts: ein Dataset verwenden |
 | `permission denied` unter `/data` | Besitz/ACL prüfen: `apps:apps`, Modus `2775`, SMB-Benutzer in Gruppe `apps` |
+| `Operation not permitted (os error 1)` / Log `inbox ingest blocked by file permissions` / `degraded: inbox_permission` | Feld `hint` im Log bzw. den `degraded`-Text lesen; meist fehlt `apps` das Schreibrecht auf einem vom Mac angelegten Inbox-Unterordner, siehe „Inbox-Rechte (SMB)“ in Abschnitt 3 |
 | Start scheitert an `/dev/dri/renderD128` | iGPU im BIOS aktivieren; `ls /dev/dri`; sonst Geräteeintrag entfernen |
 | `vainfo` meldet keine Profile | `VP_RENDER_GID` prüfen; Software-Dekodierung als Rückfall |
 | Port nicht erreichbar | `VP_LAN_IP` muss die NAS-IP sein; Ports sind nie auf `0.0.0.0` gebunden |

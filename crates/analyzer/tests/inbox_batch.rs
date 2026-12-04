@@ -175,6 +175,7 @@ fn spawn_loop(
         PauseGate::never_paused(),
         InboxLoop {
             backoff: vec![Duration::from_millis(5), Duration::from_millis(10)],
+            permission_backoff: vec![Duration::from_millis(50)],
             summary_window: window,
             reasons: env.reasons.clone(),
             shutdown: env.shutdown.clone(),
@@ -378,6 +379,7 @@ async fn outage_pauses_calls_until_hold_expires() {
         PauseGate::never_paused(),
         InboxLoop {
             backoff: vec![Duration::from_millis(400)],
+            permission_backoff: vec![Duration::from_millis(50)],
             summary_window: Duration::from_secs(60),
             reasons: env.reasons.clone(),
             shutdown: env.shutdown.clone(),
@@ -457,6 +459,7 @@ async fn same_file_reported_twice_while_queued_creates_one_marker() {
         PauseGate::never_paused(),
         InboxLoop {
             backoff: vec![Duration::from_millis(300)],
+            permission_backoff: vec![Duration::from_millis(50)],
             summary_window: Duration::from_secs(60),
             reasons: env.reasons.clone(),
             shutdown: env.shutdown.clone(),
