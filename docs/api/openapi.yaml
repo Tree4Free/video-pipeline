@@ -622,6 +622,48 @@ paths:
           $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /videos/{video_id}/rename:
+    post:
+      tags: [videos]
+      operationId: renameVideo
+      summary: Gespeichertes Bibliotheksvideo umbenennen
+      description: |
+        Benennt die Datei eines `STORED`-Videos um (gleicher Ordner, gleiche Endung). Der Titel wird
+        nach Unicode NFC normalisiert und streng nach den Namensregeln aus Design-Doc 7.2 Schritt 5
+        geprüft, ohne Bereinigung. Das Ergebnis kommt asynchron als `vp.library.moved`
+        (`reason: rename`) bzw. `vp.sort.failed`; der Sorter prüft verbindlich noch einmal gegen das
+        Dateisystem.
+
+        Fehler tragen einen `code` im Problem-Body: `409 not_in_library` (nicht `STORED`, ersetzt
+        oder ohne gespeicherte Datei), `400 invalid_name`, `409 unchanged` (Name identisch),
+        `409 target_exists` (ein anderes Video im Ordner heißt gleich, Groß-/Kleinschreibung
+        ignoriert). Reine Groß-/Kleinschreibungsänderungen am eigenen Video sind erlaubt.
+      x-ui-area: Videos
+      x-nats-command:
+        subject: vp.library.rename
+        schema: schemas/commands/library.rename.v1.schema.json
+      parameters:
+        - $ref: '#/components/parameters/VideoId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenameVideoRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /videos/encode:
     post:
       tags: [videos]
@@ -1272,7 +1314,9 @@ paths:
       description: |
         Entweder `artist_id` (bestehender Künstler) oder `artist_name` (wird angelegt,
         falls unbekannt; der Catalog veröffentlicht dann zusätzlich `vp.artist.added`).
-        `409`, wenn das Video nicht (mehr) `UNORGANIZED` ist.
+        `409`, wenn das Video nicht (mehr) `UNORGANIZED` ist. Mit `strict_name: true` wird der Titel
+        nach NFC normalisiert und streng geprüft (`400` mit `code: invalid_name`); der Sorter
+        bereinigt ihn dann nicht, sondern lehnt Konflikte ab.
       x-ui-area: Unsortiert
       x-nats-command:
         subject: vp.sort.assign
@@ -2341,6 +2385,11 @@ components:
         status:
           type: integer
         detail:
+          type: string
+        code:
+          description: >-
+            Maschinenlesbarer Fehlercode, z. B. `invalid_name`, `target_exists`, `unchanged`,
+            `not_in_library`.
           type: string
         instance:
           type: string
@@ -3461,6 +3510,21 @@ components:
         title:
           type: string
           minLength: 1
+        strict_name:
+          description: >-
+            Titel nicht bereinigen, sondern streng prüfen und bei Verstoß ablehnen
+            (Standard: `false`).
+          type: boolean
+    RenameVideoRequest:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title:
+          description: Neuer Dateiname ohne Endung.
+          type: string
+          minLength: 1
+          maxLength: 1024
 
     # ── Künstler ──
     ArtistRef:

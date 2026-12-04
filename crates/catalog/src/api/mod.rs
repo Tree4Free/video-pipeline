@@ -19,6 +19,7 @@ pub mod paging;
 pub mod query;
 pub mod recheck;
 pub mod rejects;
+pub mod rename;
 pub mod services;
 pub mod settings;
 pub mod static_files;
@@ -83,6 +84,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .merge(dashboard::routes())
         .merge(duplicates::routes())
         .merge(rejects::routes())
+        .merge(rename::routes())
         .merge(services::routes())
         .merge(settings::routes())
         .merge(unsorted::routes())

@@ -282,6 +282,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/videos/{video_id}/rename": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Gespeichertes Bibliotheksvideo umbenennen
+         * @description Benennt die Datei eines `STORED`-Videos um (gleicher Ordner, gleiche Endung). Der Titel wird
+         *     nach Unicode NFC normalisiert und streng nach den Namensregeln aus Design-Doc 7.2 Schritt 5
+         *     geprüft, ohne Bereinigung. Das Ergebnis kommt asynchron als `vp.library.moved`
+         *     (`reason: rename`) bzw. `vp.sort.failed`; der Sorter prüft verbindlich noch einmal gegen das
+         *     Dateisystem.
+         *
+         *     Fehler tragen einen `code` im Problem-Body: `409 not_in_library` (nicht `STORED`, ersetzt
+         *     oder ohne gespeicherte Datei), `400 invalid_name`, `409 unchanged` (Name identisch),
+         *     `409 target_exists` (ein anderes Video im Ordner heißt gleich, Groß-/Kleinschreibung
+         *     ignoriert). Reine Groß-/Kleinschreibungsänderungen am eigenen Video sind erlaubt.
+         */
+        post: operations["renameVideo"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/videos/encode": {
         parameters: {
             query?: never;
@@ -642,7 +671,9 @@ export interface paths {
          * Manuell einem Künstler zuordnen und Titel korrigieren
          * @description Entweder `artist_id` (bestehender Künstler) oder `artist_name` (wird angelegt,
          *     falls unbekannt; der Catalog veröffentlicht dann zusätzlich `vp.artist.added`).
-         *     `409`, wenn das Video nicht (mehr) `UNORGANIZED` ist.
+         *     `409`, wenn das Video nicht (mehr) `UNORGANIZED` ist. Mit `strict_name: true` wird der Titel
+         *     nach NFC normalisiert und streng geprüft (`400` mit `code: invalid_name`); der Sorter
+         *     bereinigt ihn dann nicht, sondern lehnt Konflikte ab.
          */
         post: operations["assignUnsorted"];
         delete?: never;
@@ -1133,6 +1164,8 @@ export interface components {
             title: string;
             status: number;
             detail?: string;
+            /** @description Maschinenlesbarer Fehlercode, z. B. `invalid_name`, `target_exists`, `unchanged`, `not_in_library`. */
+            code?: string;
             instance?: string;
             /** @description Validierungsfehler (bei `400`/`422`) */
             errors?: {
@@ -1632,7 +1665,13 @@ export interface components {
             artist_id?: number;
             artist_name?: string;
             title: string;
+            /** @description Titel nicht bereinigen, sondern streng prüfen und bei Verstoß ablehnen (Standard: `false`). */
+            strict_name?: boolean;
         } & (unknown | unknown);
+        RenameVideoRequest: {
+            /** @description Neuer Dateiname ohne Endung. */
+            title: string;
+        };
         ArtistRef: {
             id: number;
             name: string;
@@ -2297,6 +2336,32 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["JobCancelRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["CommandAccepted"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    renameVideo: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Vom Client erzeugter Schlüssel (z. B. ULID); Wiederholungen mit gleichem Schlüssel lösen kein zweites Command aus. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                video_id: components["parameters"]["VideoId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameVideoRequest"];
             };
         };
         responses: {

@@ -59,7 +59,7 @@ pub fn routes() -> Router<AppState> {
 // ───────────────────────────── Hilfen ─────────────────────────────
 
 /// Nicht numerische IDs gibt es nicht → `404`.
-fn parse_id(s: &str) -> Result<i64, ApiError> {
+pub(super) fn parse_id(s: &str) -> Result<i64, ApiError> {
     s.parse().map_err(|_| ApiError::NotFound)
 }
 
@@ -144,7 +144,7 @@ fn stage_for_service(service: &str, reason_code: &str) -> Option<JobStage> {
     }
 }
 
-fn load_video(conn: &Connection, id: i64) -> Result<videos::Video, ApiError> {
+pub(super) fn load_video(conn: &Connection, id: i64) -> Result<videos::Video, ApiError> {
     videos::get(conn, id)?.ok_or(ApiError::NotFound)
 }
 
@@ -528,6 +528,8 @@ struct SortAssignRequest {
     artist_id: Option<i64>,
     artist_name: Option<String>,
     title: String,
+    #[serde(default)]
+    strict_name: bool,
 }
 
 fn title(t: &str) -> Result<SortAssignV1Title, ApiError> {
@@ -543,7 +545,8 @@ async fn assign_unsorted(
     idempotent(&state, &ctx, &format!("assign:{id}"), || async {
         let id = parse_id(&id)?;
         let req: SortAssignRequest = body(&b)?;
-        let new_title = title(&req.title)?;
+        let mut new_title = title(&req.title)?;
+        let strict = req.strict_name;
         let who = match (req.artist_id, &req.artist_name) {
             (Some(_), None) | (None, Some(_)) => (req.artist_id, req.artist_name.clone()),
             _ => {
@@ -552,7 +555,7 @@ async fn assign_unsorted(
                 ));
             }
         };
-        let (corr, name) = state
+        let (corr, name, stored_path) = state
             .readers
             .read(move |conn| {
                 Ok((|| {
@@ -565,16 +568,25 @@ async fn assign_unsorted(
                     if v.status != VideoStatus::Unorganized {
                         return conflict(format!("video is {}, not UNORGANIZED", v.status));
                     }
-                    Ok((v.correlation_id, name))
+                    Ok((v.correlation_id, name, v.stored_path))
                 })())
             })
             .await??;
+        if strict {
+            let (_, _, ext) = stored_path
+                .as_deref()
+                .and_then(super::rename::split_stored)
+                .ok_or_else(|| {
+                    ApiError::conflict_code("not_in_library", "video has no stored file")
+                })?;
+            new_title = title(&super::rename::check_title(&req.title, ext)?)?;
+        }
         let vid = video_id(&corr)?;
         let cmd = SortAssignV1 {
             video_id: vid.clone(),
             artist: artist_name(&name)?,
             title: Some(new_title),
-            strict_name: false,
+            strict_name: strict,
             requested_by: user(&ctx)?,
         };
         Ok(send(&state, cmd, video_ctx(&vid)).await?.into())

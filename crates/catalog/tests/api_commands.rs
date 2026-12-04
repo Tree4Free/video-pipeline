@@ -1670,3 +1670,197 @@ async fn cancel_of_library_video_without_active_encode_is_409() {
     }
     f.none_sent();
 }
+
+// ───────────────────────────── Umbenennen ─────────────────────────────
+
+async fn stored_video(f: &Fx, n: u64, path: &str) -> i64 {
+    let id = f.video(n, VideoStatus::Stored).await;
+    let path = path.to_owned();
+    f.app
+        .writer
+        .call(move |conn| videos::set_stored(conn, id, Some(&path), None, T))
+        .await
+        .unwrap();
+    id
+}
+
+async fn rename(f: &Fx, id: impl std::fmt::Display, title: &str) -> Resp {
+    f.post(
+        &format!("/api/v1/videos/{id}/rename"),
+        Some(json!({"title": title})),
+    )
+    .await
+}
+
+fn code(r: &Resp) -> String {
+    r.json()["code"].as_str().unwrap_or_default().to_owned()
+}
+
+#[tokio::test]
+async fn rename_publishes_one_valid_command() {
+    let f = fx().await;
+    let id = stored_video(&f, 1, "library/a/Alice/Alt.mp4").await;
+    // NFD input ("e" + combining acute) must arrive as NFC.
+    let r = rename(&f, id, "Cafe\u{301}").await;
+    accepted(&f, "renameVideo", &r);
+    let (subject, env) = f.one_command();
+    assert_eq!(subject, "vp.library.rename");
+    assert_eq!(env["data"]["title"], "Caf\u{e9}");
+    assert_eq!(env["data"]["video_id"], ulid(1));
+}
+
+#[tokio::test]
+async fn rename_state_errors_are_409_not_in_library() {
+    let f = fx().await;
+    let un = f.video(1, VideoStatus::Unorganized).await;
+    let queued = f.video(2, VideoStatus::SortQueued).await;
+    let no_path = f.video(3, VideoStatus::Stored).await;
+    let replaced = stored_video(&f, 4, "library/a/Alice/R.mp4").await;
+    let other = stored_video(&f, 5, "library/a/Alice/S.mp4").await;
+    f.app
+        .writer
+        .call(move |conn| videos::set_replaced_by(conn, replaced, Some(other), T))
+        .await
+        .unwrap();
+    for id in [un, queued, no_path, replaced] {
+        let r = rename(&f, id, "Neu").await;
+        check(&f.api, "renameVideo", &r, StatusCode::CONFLICT);
+        assert_eq!(code(&r), "not_in_library", "video {id}");
+    }
+    f.none_sent();
+}
+
+#[tokio::test]
+async fn rename_unknown_video_and_bad_body() {
+    let f = fx().await;
+    let id = stored_video(&f, 1, "library/a/Alice/Alt.mp4").await;
+    let r = rename(&f, 999, "Neu").await;
+    check(&f.api, "renameVideo", &r, StatusCode::NOT_FOUND);
+    let r = rename(&f, "abc", "Neu").await;
+    check(&f.api, "renameVideo", &r, StatusCode::NOT_FOUND);
+    let uri = format!("/api/v1/videos/{id}/rename");
+    for body in [
+        None,
+        Some(json!({})),
+        Some(json!({"title": "x", "extra": 1})),
+    ] {
+        let r = f.post(&uri, body).await;
+        check(&f.api, "renameVideo", &r, StatusCode::BAD_REQUEST);
+    }
+    f.none_sent();
+}
+
+#[tokio::test]
+async fn rename_invalid_names_are_400_invalid_name() {
+    let f = fx().await;
+    let id = stored_video(&f, 1, "library/a/Alice/Alt.mp4").await;
+    let long = "x".repeat(300);
+    let too_long = "y".repeat(1100);
+    for t in ["a/b", "con", ".hidden", "", "trail.", &long, &too_long] {
+        let r = rename(&f, id, t).await;
+        check(&f.api, "renameVideo", &r, StatusCode::BAD_REQUEST);
+        assert_eq!(code(&r), "invalid_name", "{t:?}");
+    }
+    f.none_sent();
+}
+
+#[tokio::test]
+async fn rename_unchanged_and_target_exists_are_409() {
+    let f = fx().await;
+    let id = stored_video(&f, 1, "library/a/Alice/Alt.mp4").await;
+    stored_video(&f, 2, "library/a/Alice/Belegt.mp4").await;
+    stored_video(&f, 3, "library/a/Alice/Sub/Tief.mp4").await;
+    stored_video(&f, 4, "library/a/Alice2/Nachbar.mp4").await;
+    let r = rename(&f, id, "Alt").await;
+    check(&f.api, "renameVideo", &r, StatusCode::CONFLICT);
+    assert_eq!(code(&r), "unchanged");
+    for t in ["Belegt", "belegt"] {
+        let r = rename(&f, id, t).await;
+        check(&f.api, "renameVideo", &r, StatusCode::CONFLICT);
+        assert_eq!(code(&r), "target_exists", "{t}");
+    }
+    f.none_sent();
+    // Other folders and sub-folders do not collide.
+    for t in ["Tief", "Nachbar"] {
+        let r = rename(&f, id, t).await;
+        accepted(&f, "renameVideo", &r);
+    }
+}
+
+#[tokio::test]
+async fn rename_case_only_of_own_video_is_accepted() {
+    let f = fx().await;
+    let id = stored_video(&f, 1, "library/a/Alice/alt.mp4").await;
+    let r = rename(&f, id, "Alt").await;
+    accepted(&f, "renameVideo", &r);
+    let (_, env) = f.one_command();
+    assert_eq!(env["data"]["title"], "Alt");
+}
+
+#[tokio::test]
+async fn rename_idempotency_key_replays_response() {
+    let f = fx().await;
+    let id = stored_video(&f, 1, "library/a/Alice/Alt.mp4").await;
+    let uri = format!("/api/v1/videos/{id}/rename");
+    let first = f
+        .post_key(&uri, "key-r", Some(json!({"title": "Neu"})))
+        .await;
+    let second = f
+        .post_key(&uri, "key-r", Some(json!({"title": "Neu"})))
+        .await;
+    assert_eq!(first.status, StatusCode::ACCEPTED);
+    assert_eq!(first.body, second.body);
+    f.one_command();
+}
+
+#[tokio::test]
+async fn assign_strict_name_passes_flag_and_normalizes() {
+    let f = fx().await;
+    let id = f.video(1, VideoStatus::Unorganized).await;
+    f.app
+        .writer
+        .call(move |conn| videos::set_stored(conn, id, Some("library/_Unsortiert/v1.mp4"), None, T))
+        .await
+        .unwrap();
+    let a = f.artist("Alice").await;
+    let uri = format!("/api/v1/unsorted/{id}/assign");
+    let r = f
+        .post(
+            &uri,
+            Some(json!({"artist_id": a, "title": "Cafe\u{301}", "strict_name": true})),
+        )
+        .await;
+    accepted(&f, "assignUnsorted", &r);
+    let (_, env) = f.one_command();
+    assert_eq!(env["data"]["strict_name"], true);
+    assert_eq!(env["data"]["title"], "Caf\u{e9}");
+}
+
+#[tokio::test]
+async fn assign_strict_name_invalid_is_400_and_default_is_not_strict() {
+    let f = fx().await;
+    let id = f.video(1, VideoStatus::Unorganized).await;
+    f.app
+        .writer
+        .call(move |conn| videos::set_stored(conn, id, Some("library/_Unsortiert/v1.mp4"), None, T))
+        .await
+        .unwrap();
+    let a = f.artist("Alice").await;
+    let uri = format!("/api/v1/unsorted/{id}/assign");
+    let r = f
+        .post(
+            &uri,
+            Some(json!({"artist_id": a, "title": "a/b", "strict_name": true})),
+        )
+        .await;
+    check(&f.api, "assignUnsorted", &r, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&r), "invalid_name");
+    f.none_sent();
+    let r = f
+        .post(&uri, Some(json!({"artist_id": a, "title": "a/b"})))
+        .await;
+    accepted(&f, "assignUnsorted", &r);
+    let (_, env) = f.one_command();
+    assert_eq!(env["data"]["strict_name"], false);
+    assert_eq!(env["data"]["title"], "a/b");
+}
