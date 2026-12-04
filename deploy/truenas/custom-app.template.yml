@@ -65,7 +65,8 @@ x-vp-after-init: &vp-after-init
     condition: service_completed_successfully
 
 services:
-  # Läuft einmalig als root: legt beide Ordner samt Unterordnern an (Design-Doc 3.2) und setzt die Rechte.
+  # Läuft einmalig als root: legt beide Ordner samt Unterordnern an (Design-Doc 3.2), setzt die Rechte und
+  # repariert die Gruppenrechte in inbox/ (README Abschnitt 3).
   storage-init:
     image: alpine:3.22
     user: "0:0"

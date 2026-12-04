@@ -30,7 +30,8 @@ x-vp-after-init: &vp-after-init
     condition: service_completed_successfully
 
 services:
-  # Legt einmalig die Ordnerstruktur an (Design-Doc 3.2); läuft als einziger Dienst als root.
+  # Legt einmalig die Ordnerstruktur an (Design-Doc 3.2) und repariert die Gruppenrechte in inbox/
+  # (README Abschnitt 3); läuft als einziger Dienst als root.
   storage-init:
     image: alpine:3.22
     user: "0:0"
