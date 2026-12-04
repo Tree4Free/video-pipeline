@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use vp_analyzer::ingest::{IngestInput, IngestMarker, IngestOutcome, Ingestor, MemoryEmit, Stage};
+use vp_analyzer::ingest::{
+    Begun, IngestInput, IngestMarker, IngestOutcome, Ingestor, MemoryEmit, Stage,
+};
 use vp_analyzer::rejects::RejectRules;
 use vp_analyzer::watcher::StableFile;
 use vp_common::generated::{Envelope, FileAvailableV1};
@@ -677,4 +679,42 @@ async fn old_marker_without_fs_relpath_resumes() {
     );
     assert!(!f.dir.path().join("inbox/a.mp4").exists());
     assert!(dir.join("original.mp4").exists());
+}
+
+#[tokio::test]
+async fn begin_reuses_created_marker_after_restart() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let file = put_inbox(&f, "a.mp4");
+    let Begun::Started { video_id: id1 } = f
+        .ingestor
+        .begin(IngestInput::Inbox(file.clone()))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a started marker");
+    };
+    // Restart: a new `Ingestor` on the same root, the file is reported again.
+    let again = ingestor(&f.root, f.emit.clone(), [Mode::Duration(60.0)]);
+    let Begun::Started { video_id: id2 } = again.begin(IngestInput::Inbox(file)).await.unwrap()
+    else {
+        panic!("expected a started marker");
+    };
+    assert_eq!(id1, id2);
+    assert_eq!(work_dirs(&f).len(), 1);
+}
+
+#[tokio::test]
+async fn begin_after_move_creates_new_marker() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let file = put_inbox(&f, "a.mp4");
+    let first = done(
+        f.ingestor
+            .ingest(IngestInput::Inbox(file.clone()))
+            .await
+            .unwrap(),
+    );
+    let file = put_inbox(&f, "a.mp4");
+    let second = done(f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap());
+    assert_ne!(first, second);
+    assert_eq!(work_dirs(&f).len(), 2);
 }

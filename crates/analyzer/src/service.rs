@@ -24,7 +24,7 @@ use crate::encode::Sorted;
 use crate::inbox::{
     DegradedReasons, InboxLoop, REASON_CROSS_DEVICE, REASON_PROBE_DEFER, run_inbox_loop,
 };
-use crate::ingest::{IngestError, IngestInput, IngestOutcome, Ingestor, NatsEmit};
+use crate::ingest::{IngestError, IngestInput, IngestOutcome, Ingestor, NatsEmit, error_chain};
 use crate::quality::QualityConfig;
 use crate::rejects::RejectRules;
 use crate::watcher::{self, WatcherConfig};
@@ -224,10 +224,11 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         runtime.pause_gate(),
         InboxLoop {
             backoff: DEFER_BACKOFF.to_vec(),
+            summary_window: Duration::from_secs(60),
             reasons: reasons.clone(),
             shutdown: shutdown.clone(),
             on_outcome: move |outcome| handle_outcome(outcome, &ing, &trk, &sd),
-            on_error: move |name: &str, e: &IngestError| log_ingest_error(name, e, &err_reasons),
+            on_error: move |name: &str, e: &IngestError| note_ingest_error(name, e, &err_reasons),
         },
     ));
 
@@ -529,7 +530,12 @@ async fn spawn_encode_select_consumer(runtime: &Runtime, ctx: &SortedCtx) -> any
 }
 
 fn log_ingest_error(name: &str, e: &IngestError, reasons: &DegradedReasons) {
-    tracing::error!(%name, error = %e, "Ingest fehlgeschlagen");
+    tracing::error!(%name, kind = e.kind(), error = %error_chain(e), "Ingest fehlgeschlagen");
+    note_ingest_error(name, e, reasons);
+}
+
+/// Side effects of a failed ingest (no log line: the inbox loop logs on its own).
+fn note_ingest_error(name: &str, e: &IngestError, reasons: &DegradedReasons) {
     if matches!(e, IngestError::CrossDevice { .. }) {
         reasons.set(
             REASON_CROSS_DEVICE,
