@@ -26,6 +26,7 @@ jobs:
       - run: brew install shellcheck
       - run: shellcheck -x deploy/macos/*.sh deploy/macos/legacy/*.sh deploy/macos/tests/*.sh
       - run: deploy/macos/tests/test-uninstall-launchd.sh
+      - run: deploy/macos/tests/test-build-svtav1-essential.sh
       - run: plutil -lint deploy/macos/legacy/launchd/*.plist
       - run: cargo build --release -p vp-encoder --target aarch64-apple-darwin
       # Tests ohne NATS/ffmpeg werden übersprungen (VP_REQUIRE_* nicht gesetzt).
