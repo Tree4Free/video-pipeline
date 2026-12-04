@@ -225,6 +225,7 @@ jobs:
               bash macos-app/scripts/tests/test-check-bash32.sh'
       - run: shellcheck -x deploy/macos/*.sh deploy/macos/legacy/*.sh deploy/macos/tests/*.sh
       - run: deploy/macos/tests/test-uninstall-launchd.sh
+      - run: deploy/macos/tests/test-build-svtav1-essential.sh
       - run: docker compose -f deploy/truenas/compose.yml --env-file deploy/truenas/vp.env.example --profile qsv config -q
       - run: ruff check deploy/truenas/tests && ruff format --check deploy/truenas/tests
       - run: ruff check tests/e2e && ruff format --check tests/e2e

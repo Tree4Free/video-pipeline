@@ -96,7 +96,9 @@ cmake --build "$work/opus-build" --target install
 )
 
 # SvtAv1EncApp: reuse the existing script (same repo and version as the Docker image)
+# (it verifies the pinned commit after cloning and copies the licenses from that checkout)
 PREFIX="$prefix" SVT_AV1_ESSENTIAL_VERSION="$SVT_AV1_ESSENTIAL_VERSION" \
+  SVT_AV1_ESSENTIAL_COMMIT="$SVT_AV1_ESSENTIAL_COMMIT" SVT_AV1_ESSENTIAL_LICENSE_DIR="$prefix/licenses" \
   "$repo/deploy/macos/build-svtav1-essential.sh"
 
 # License texts and source references
@@ -105,17 +107,13 @@ cp "$work/ffmpeg/COPYING.LGPLv2.1" "$lic/FFmpeg-COPYING.LGPLv2.1"
 cp "$work/ffmpeg/LICENSE.md" "$lic/FFmpeg-LICENSE.md"
 cp "$work/dav1d/COPYING" "$lic/dav1d-COPYING"
 cp "$work/opus/COPYING" "$lic/opus-COPYING"
-git clone --depth 1 --branch "$SVT_AV1_ESSENTIAL_VERSION" \
-  https://github.com/nekotrix/SVT-AV1-Essential.git "$work/svt"
-cp "$work/svt/LICENSE.md" "$lic/SVT-AV1-Essential-LICENSE.md"
-cp "$work/svt/PATENTS.md" "$lic/SVT-AV1-Essential-PATENTS.md"
 {
   echo "Bundled third-party tools (sources for LGPL/BSD components)"
   echo
   echo "FFmpeg $FFMPEG_VERSION  $FFMPEG_URL  sha256=$FFMPEG_SHA256"
   echo "dav1d $DAV1D_VERSION  $DAV1D_URL  sha256=$DAV1D_SHA256"
   echo "opus $OPUS_VERSION  $OPUS_URL  sha256=$OPUS_SHA256"
-  echo "SVT-AV1-Essential $SVT_AV1_ESSENTIAL_VERSION  https://github.com/nekotrix/SVT-AV1-Essential"
+  echo "SVT-AV1-Essential $SVT_AV1_ESSENTIAL_VERSION  https://github.com/nekotrix/SVT-AV1-Essential  commit=$SVT_AV1_ESSENTIAL_COMMIT"
   echo
   echo "ffmpeg configuration:"
   "$prefix/bin/ffmpeg" -hide_banner -buildconf

@@ -19,7 +19,7 @@ NATS, Catalog und die übrigen Dienste laufen auf dem NAS ([`../truenas/README.m
 
 | Datei | Zweck |
 |---|---|
-| `build-svtav1-essential.sh` | baut `SvtAv1EncApp` (gleiche Version wie `docker/rust.Dockerfile`); genutzt von `macos-app/scripts/build-tools.sh` |
+| `build-svtav1-essential.sh` | baut `SvtAv1EncApp` (gleiche Version und gleicher Commit wie `docker/rust.Dockerfile`, geprüft nach dem Klonen); genutzt von `macos-app/scripts/build-tools.sh` |
 | `build-xav.sh` | baut optional `xav`; die App nutzt es nur über die Werkzeug-Überschreibung in den Einstellungen |
 | `uninstall-launchd.sh` | Migrationshelfer: entfernt die alten launchd-Dienste, zeigt die zu übernehmenden Einstellungen |
 | `tests/test-uninstall-launchd.sh` | Test des Migrationshelfers mit Stubs (läuft auch unter Linux) |

@@ -78,10 +78,13 @@ RUN npm run build
 FROM ${ALPINE_IMAGE} AS svtav1
 ARG SVT_AV1_ESSENTIAL_REPO=https://github.com/nekotrix/SVT-AV1-Essential.git
 ARG SVT_AV1_ESSENTIAL_VERSION=v4.3.1-Essential
+ARG SVT_AV1_ESSENTIAL_COMMIT=9f7ebdc5ffbe3c135b223dd618d5155b43427703
 # hadolint ignore=DL3018
 RUN apk add --no-cache build-base cmake git nasm samurai
 WORKDIR /build
-RUN git clone --depth 1 --branch "${SVT_AV1_ESSENTIAL_VERSION}" "${SVT_AV1_ESSENTIAL_REPO}" svt
+RUN git clone --depth 1 --branch "${SVT_AV1_ESSENTIAL_VERSION}" "${SVT_AV1_ESSENTIAL_REPO}" svt \
+    && actual="$(git -C svt rev-parse 'HEAD^{commit}')" \
+    && if [ "$actual" != "${SVT_AV1_ESSENTIAL_COMMIT}" ]; then echo "error: ${SVT_AV1_ESSENTIAL_VERSION} resolves to $actual, expected pinned commit ${SVT_AV1_ESSENTIAL_COMMIT}" >&2; exit 1; fi
 RUN cmake -S svt -B out -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_SHARED_LIBS=OFF \
