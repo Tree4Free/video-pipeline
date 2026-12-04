@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Fails if the SVT-AV1-Essential version differs between versions.env, the
-# Dockerfile and the macOS build script. Runs on Linux and macOS.
+# Dockerfile and the macOS build script, or if a *_SHA256 in versions.env is UNVERIFIED or not a
+# lowercase 64-digit hex string. Runs on Linux and macOS.
+# VP_REPO_ROOT overrides the repository root (used by tests).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-repo="$(cd "$here/../.." && pwd)"
+repo="${VP_REPO_ROOT:-$(cd "$here/../.." && pwd)}"
 # shellcheck source=macos-app/scripts/versions.env
 source "$here/versions.env"
 
@@ -22,8 +24,13 @@ for pair in "rust.Dockerfile:$docker_v" "build-svtav1-essential.sh:$script_v"; d
   fi
 done
 for var in FFMPEG_SHA256 DAV1D_SHA256 OPUS_SHA256 PBS_SHA256; do
-  if [[ "${!var}" == "UNVERIFIED" ]]; then
-    echo "warning: $var is still UNVERIFIED in versions.env" >&2
+  value="${!var:-}"
+  if [[ "$value" == "UNVERIFIED" ]]; then
+    echo "error: $var is UNVERIFIED in versions.env" >&2
+    status=1
+  elif [[ ! "$value" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "error: $var in versions.env is not a lowercase 64-digit hex SHA-256: '$value'" >&2
+    status=1
   fi
 done
 [[ $status -eq 0 ]] && echo "versions ok ($SVT_AV1_ESSENTIAL_VERSION)"
