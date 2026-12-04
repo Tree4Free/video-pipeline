@@ -5,6 +5,7 @@
 //! wiederholt. Die Kernlogik hängt nur an [`Emit`] und [`ProbeRunner`] und ist ohne NATS testbar.
 
 pub mod marker;
+pub mod perm;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -26,6 +27,7 @@ use vp_common::probe::{ProbeInfo, ProbeRunner, Prober};
 use crate::rejects::{RejectRules, Verdict, check_extension, evaluate_probe, file_extension};
 use marker::MARKER_FILE;
 pub use marker::{EventKind, IngestMarker, Pending, RejectInfo, Stage};
+pub use perm::{FsOp, PermissionDenied};
 
 use crate::watcher::StableFile;
 
@@ -138,6 +140,9 @@ pub enum IngestError {
         "{from} und {to} liegen auf verschiedenen Dateisystemen; die Pipeline kopiert und löscht nie"
     )]
     CrossDevice { from: PathBuf, to: PathBuf },
+    /// `EPERM`/`EACCES` with diagnosis (#418); retried with its own, slower policy.
+    #[error("{0}")]
+    Permission(Box<PermissionDenied>),
     #[error(transparent)]
     Path(#[from] PathError),
     #[error(transparent)]
@@ -152,6 +157,7 @@ impl IngestError {
         match self {
             Self::Io { .. } => "io",
             Self::CrossDevice { .. } => "cross_device",
+            Self::Permission(_) => "permission",
             Self::Path(_) => "path",
             Self::Nats(_) => "nats",
             Self::Invalid(_) => "invalid",
@@ -163,7 +169,15 @@ impl IngestError {
         match self {
             Self::Path(_) | Self::Invalid(_) => true,
             Self::Nats(e) => matches!(e, NatsError::TooLarge { .. } | NatsError::Serialize(_)),
-            Self::Io { .. } | Self::CrossDevice { .. } => false,
+            Self::Io { .. } | Self::CrossDevice { .. } | Self::Permission(_) => false,
+        }
+    }
+
+    /// The permission diagnosis, if this is a permission error.
+    pub fn permission(&self) -> Option<&PermissionDenied> {
+        match self {
+            Self::Permission(p) => Some(p),
+            _ => None,
         }
     }
 
@@ -196,6 +210,52 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> IngestError + '_ {
     move |source| IngestError::Io {
         path: path.to_owned(),
         source,
+    }
+}
+
+/// Filesystem operations of the ingest that can be replaced in tests to inject errors.
+pub trait FsOps: Send + Sync {
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()>;
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()>;
+}
+
+/// Production implementation: plain `std::fs`.
+pub struct StdFs;
+
+impl FsOps for StdFs {
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::rename(from, to)
+    }
+
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(path)
+    }
+}
+
+/// Maps a failed filesystem call to the matching error class: cross-device, permission
+/// (with diagnosis) or plain I/O.
+pub fn fs_error(op: FsOp, path: &Path, to: Option<&Path>, e: std::io::Error) -> IngestError {
+    if e.kind() == std::io::ErrorKind::CrossesDevices
+        && let Some(to) = to
+    {
+        return IngestError::CrossDevice {
+            from: path.to_owned(),
+            to: to.to_owned(),
+        };
+    }
+    if perm::is_permission_error(&e) {
+        return IngestError::Permission(Box::new(perm::diagnose(
+            op,
+            path,
+            to,
+            e,
+            perm::ProcessIds::current(),
+            perm::FsFacts::of,
+        )));
+    }
+    IngestError::Io {
+        path: path.to_owned(),
+        source: e,
     }
 }
 
@@ -244,6 +304,7 @@ pub struct Ingestor<E: Emit, P: ProbeRunner> {
     /// `source_fs_relpath` -> `video_id` of markers still in `Stage::Created` (lazily scanned
     /// once); lets a repeated report of the same inbox file reuse its marker (#412).
     created_by_source: Mutex<Option<HashMap<String, String>>>,
+    fs: Arc<dyn FsOps>,
 }
 
 impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
@@ -262,7 +323,14 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
             rules: RwLock::new(rules),
             serial: tokio::sync::Mutex::new(()),
             created_by_source: Mutex::new(None),
+            fs: Arc::new(StdFs),
         }
+    }
+
+    /// Replaces the filesystem operations (error injection in tests).
+    pub fn with_fs(mut self, fs: Arc<dyn FsOps>) -> Self {
+        self.fs = fs;
+        self
     }
 
     fn created_index<R>(&self, f: impl FnOnce(&mut HashMap<String, String>) -> R) -> R {
@@ -365,11 +433,13 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
             }
         };
         let dir = self.work_dir(&marker.video_id);
-        std::fs::create_dir_all(&dir).map_err(io_err(&dir))?;
+        self.fs
+            .create_dir_all(&dir)
+            .map_err(|e| fs_error(FsOp::CreateWorkDir, &dir, None, e))?;
         if let Err(e) = marker.save(&dir) {
             // Do not leave an empty `work/<id>/` behind (non-recursive, so never deletes data).
             let _ = std::fs::remove_dir(&dir);
-            return Err(io_err(&dir)(e));
+            return Err(fs_error(FsOp::WriteMarker, &dir, None, e));
         }
         if let Some(rel) = marker.source_fs_relpath.clone() {
             self.created_index(|idx| {
@@ -603,20 +673,10 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
     }
 
     /// `rename` ohne Kopieren: verschiedene Dateisysteme sind ein Fehler.
-    fn rename(from: &Path, to: &Path) -> Result<(), IngestError> {
-        std::fs::rename(from, to).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::CrossesDevices {
-                IngestError::CrossDevice {
-                    from: from.to_owned(),
-                    to: to.to_owned(),
-                }
-            } else {
-                IngestError::Io {
-                    path: from.to_owned(),
-                    source: e,
-                }
-            }
-        })
+    fn rename(&self, op: FsOp, from: &Path, to: &Path) -> Result<(), IngestError> {
+        self.fs
+            .rename(from, to)
+            .map_err(|e| fs_error(op, from, Some(to), e))
     }
 
     /// `true`, wenn die Datei jetzt in `work/` liegt.
@@ -624,7 +684,7 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
         let src = self.source_physical(m)?;
         let dst = self.root.to_physical(&self.work_logical(m))?;
         if src.exists() {
-            Self::rename(&src, &dst)?;
+            self.rename(FsOp::MoveToWork, &src, &dst)?;
             Ok(true)
         } else {
             Ok(dst.exists())
@@ -702,9 +762,11 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
         let to = self.root.to_physical(&self.rejected_logical(m))?;
         if from.exists() {
             if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent).map_err(io_err(parent))?;
+                self.fs
+                    .create_dir_all(parent)
+                    .map_err(|e| fs_error(FsOp::CreateWorkDir, parent, None, e))?;
             }
-            Self::rename(&from, &to)?;
+            self.rename(FsOp::MoveToRejected, &from, &to)?;
         }
         let payload: VideoRejectedV1 = payload(json!({
             "video_id": m.video_id,
