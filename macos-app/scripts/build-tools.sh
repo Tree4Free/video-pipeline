@@ -77,6 +77,11 @@ cmake --build "$work/opus-build" --target install
 
 # ffmpeg (LGPL-2.1+; no --enable-gpl, no --enable-nonfree). Only our private deps are visible to
 # pkg-config and --disable-autodetect keeps everything else (Homebrew, SDL, xz, ...) out.
+# --extra-libs=-liconv: with --disable-autodetect, FFmpeg's configure only probes iconv in libc
+# (libc_iconv path, see "Funny iconv installations" in FFmpeg 8.0.1 configure) and never tries
+# -liconv. On macOS iconv lives in /usr/lib/libiconv.2.dylib (system library, allowed by
+# check-linkage.sh), so without the flag mpegts.o/decode.o fail to link with undefined _iconv*.
+# iconv is kept for -sub_charenc (non-UTF-8 text subtitles) and non-UTF-8 DVB names in MPEG-TS.
 (
   cd "$work/ffmpeg"
   PKG_CONFIG_LIBDIR="$deps/lib/pkgconfig" ./configure \
@@ -86,7 +91,7 @@ cmake --build "$work/opus-build" --target install
     --pkg-config-flags=--static \
     --disable-autodetect \
     --enable-videotoolbox --enable-audiotoolbox \
-    --enable-zlib --enable-bzlib --enable-iconv \
+    --enable-zlib --enable-bzlib --enable-iconv --extra-libs=-liconv \
     --enable-libdav1d --enable-libopus \
     --disable-ffplay --disable-doc --disable-network \
     --extra-cflags="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \

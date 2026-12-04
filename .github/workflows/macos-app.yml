@@ -94,6 +94,9 @@ jobs:
           if grep -q -- --enable-gpl <<<"$buildconf"; then
             echo "ffmpeg must be an LGPL build" >&2; exit 1
           fi
+          # iconv must be linked from the system libiconv (regression guard for #406).
+          otool -L "$bin/ffmpeg" | grep -q /usr/lib/libiconv
+          "$bin/ffmpeg" -hide_banner -buildconf | grep -q -- --enable-iconv
           tmp="$(mktemp -d)"
           "$bin/ffmpeg" -hide_banner -loglevel error -f lavfi -i testsrc2=d=1:s=320x240 \
             -pix_fmt yuv420p10le -f yuv4mpegpipe -strict -1 - |
