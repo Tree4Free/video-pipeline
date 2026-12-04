@@ -210,7 +210,19 @@ jobs:
       - run: pip install -r deploy/truenas/tests/requirements.txt ruff
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
       - run: shellcheck deploy/truenas/init-storage.sh
-      - run: shellcheck macos-app/scripts/*.sh
+      - run: shellcheck macos-app/scripts/*.sh macos-app/scripts/tests/*.sh
+      - run: macos-app/scripts/check-bash32.sh
+      - run: macos-app/scripts/tests/test-check-bash32.sh
+      # The macOS runner's /bin/bash is 3.2; run the script tests under the real thing (digest-pinned).
+      - name: macOS script tests under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src \
+            bash:3.2.57@sha256:2556c2da19c32c1614d318645c73a7bf64d38be21cf69e98e3ca51f053983719 \
+            bash -c 'set -e
+              for f in macos-app/scripts/*.sh macos-app/scripts/tests/*.sh deploy/macos/*.sh; do bash -n "$f"; done
+              bash macos-app/scripts/tests/test-check-versions.sh
+              bash macos-app/scripts/tests/test-check-linkage.sh
+              bash macos-app/scripts/tests/test-check-bash32.sh'
       - run: shellcheck -x deploy/macos/*.sh deploy/macos/legacy/*.sh deploy/macos/tests/*.sh
       - run: deploy/macos/tests/test-uninstall-launchd.sh
       - run: docker compose -f deploy/truenas/compose.yml --env-file deploy/truenas/vp.env.example --profile qsv config -q

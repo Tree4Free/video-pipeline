@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Tests check-linkage.sh --from-file against fixture otool outputs. Linux and macOS.
 set -euo pipefail
+# A bash that stops silently (e.g. on a bash 4 construct under 3.2) must fail, not pass.
+finished=0
+rc=0
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tool="$here/../check-linkage.sh"
 fx="$here/fixtures"
@@ -21,7 +24,7 @@ expect() {
 
 # Bundle tree for --bundle-root cases.
 root="$(mktemp -d)"
-trap 'rm -rf "$root"' EXIT
+trap 'rc=$?; rm -rf "$root"; if [[ $finished != 1 ]]; then echo "FAIL: test aborted early" >&2; exit 1; fi; exit $rc' EXIT
 py="$root/Contents/Resources/python"
 site="$py/lib/python3.13/site-packages"
 mkdir -p "$py/bin" "$site/numpy/_core" "$site/numpy.libs"
@@ -45,4 +48,5 @@ expect pass otool-dylib-self-id.txt --bundle-root "$root" --file-path "$py/bin/p
 expect fail otool-rpath.txt --bundle-root "$root"
 expect fail otool-homebrew-python.txt --bundle-root "$root" --file-path "$py/bin/python3.13"
 expect fail otool-homebrew.txt --bundle-root "$root"
+finished=1
 exit $fail

@@ -1,0 +1,34 @@
+# One construct per line; each line must trigger exactly one rule of check-bash32.sh.
+mapfile -t extra < <(python3 x.py)
+echo "${good^^}"
+local -n ref=other
+cmd &>>log
+cmd |& tee log
+  a) echo a ;;&
+  b) echo b ;&
+coproc cat
+wait -n
+shopt -s globstar
+echo "${x@Q}"
+if [[ -v name ]]; then :; fi
+echo "$EPOCHSECONDS"
+for i in {1..9..2}; do :; done
+echo "${arr[-1]}"
+printf '%(%Y)T\n' -1
+sed -i 's/a/b/' file
+p="$(readlink -f "$0")"
+p="$(realpath "$0")"
+date -d yesterday
+grep -oP 'a\Kb' file
+stat -c %s file
+sha256sum -c sums
+timeout 5 curl x
+xargs -r rm
+find . -printf '%p\n'
+install -D a b
+sort -V list
+jobs="$(nproc)"
+base64 -w0 file
+tac file
+head -n -1 file
+cp --parents a b
