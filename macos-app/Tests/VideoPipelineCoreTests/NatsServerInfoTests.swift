@@ -5,7 +5,8 @@ import XCTest
 
 final class NatsServerInfoTests: XCTestCase {
     func testParsesRealisticInfoLine() {
-        let line = "INFO {\"server_id\":\"NABC\",\"server_name\":\"nas\",\"version\":\"2.11.0\","
+        let line =
+            "INFO {\"server_id\":\"NABC\",\"server_name\":\"nas\",\"version\":\"2.11.0\","
             + "\"proto\":1,\"tls_required\":true,\"auth_required\":true}\r\n"
         let info = NatsServerInfo.parse(line: line)
         XCTAssertEqual(info?.serverName, "nas")
