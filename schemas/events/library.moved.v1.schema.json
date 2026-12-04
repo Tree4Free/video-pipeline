@@ -27,9 +27,10 @@
       "enum": [
         "artist_renamed",
         "artist_merged",
-        "sort_assign"
+        "sort_assign",
+        "rename"
       ],
-      "description": "Auslöser der Verschiebung."
+      "description": "Auslöser der Verschiebung. rename: Umbenennen über vp.library.rename, artist unverändert, title neu."
     },
     "artist": {
       "$ref": "../defs/artist-name.schema.json",

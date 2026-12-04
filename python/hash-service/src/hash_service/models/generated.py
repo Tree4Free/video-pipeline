@@ -651,6 +651,7 @@ class Reason2(StrEnum):
     artist_renamed = "artist_renamed"
     artist_merged = "artist_merged"
     sort_assign = "sort_assign"
+    rename = "rename"
 
 
 class Outcome(StrEnum):
@@ -1691,11 +1692,28 @@ class LibraryMovedV1(SchemaModel):
         None, description="Künstler nach der Verschiebung (falls geändert)."
     )
     from_: LogicalPath = Field(..., alias="from", description="Bisheriger Pfad.")
-    reason: Reason2 = Field(..., description="Auslöser der Verschiebung.")
+    reason: Reason2 = Field(
+        ...,
+        description="Auslöser der Verschiebung. rename: Umbenennen über vp.library.rename, artist unverändert, title neu.",
+    )
     title: constr(min_length=1, max_length=1024) | None = Field(
         None, description="Titel (ohne Endung) nach der Verschiebung (falls geändert)."
     )
     to: LogicalPath = Field(..., description="Neuer Pfad.")
+    video_id: VideoId
+
+
+class LibraryRenameV1(SchemaModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    requested_by: UserName = Field(
+        ..., description="Benutzer, der den Command in der UI ausgelöst hat."
+    )
+    title: constr(min_length=1, max_length=1024) = Field(
+        ...,
+        description="Neuer Dateiname ohne Endung (NFC). Ordner, Künstler und Endung bleiben; Regeln Design-Doc 7.2 Schritt 5, werden nicht still bereinigt.",
+    )
     video_id: VideoId
 
 
@@ -1987,6 +2005,10 @@ class SortAssignV1(SchemaModel):
     requested_by: UserName = Field(
         ..., description="Benutzer, der den Command in der UI ausgelöst hat."
     )
+    strict_name: bool | None = Field(
+        False,
+        description="true: title wird exakt als Dateiname verwendet. Unzulässiger Name → vp.sort.failed invalid_name, Ziel durch eine andere Datei belegt → target_exists (statt Bereinigung bzw. Suffix ' (2)'). Fehlt = false.",
+    )
     title: constr(min_length=1, max_length=1024) | None = Field(
         None, description="Korrigierter Titel; fehlt = bisherigen Titel behalten."
     )
@@ -2031,7 +2053,10 @@ class SortFailedV1(SchemaModel):
         extra="forbid",
     )
     detail: str | None = None
-    error: constr(min_length=1)
+    error: constr(min_length=1) = Field(
+        ...,
+        description="Fehlercode: not_unorganized, already_assigned, assign_failed, not_in_library, invalid_name, target_exists oder ein Ablage-Fehler.",
+    )
     video_id: VideoId
 
 

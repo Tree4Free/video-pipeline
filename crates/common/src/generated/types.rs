@@ -4283,7 +4283,7 @@ pub struct LibraryMovedV1 {
     pub artist: ::std::option::Option<ArtistName>,
     ///Bisheriger Pfad.
     pub from: LogicalPath,
-    ///Auslöser der Verschiebung.
+    ///Auslöser der Verschiebung. rename: Umbenennen über vp.library.rename, artist unverändert, title neu.
     pub reason: LibraryMovedV1Reason,
     ///Titel (ohne Endung) nach der Verschiebung (falls geändert).
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -4292,7 +4292,7 @@ pub struct LibraryMovedV1 {
     pub to: LogicalPath,
     pub video_id: VideoId,
 }
-///Auslöser der Verschiebung.
+///Auslöser der Verschiebung. rename: Umbenennen über vp.library.rename, artist unverändert, title neu.
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -4312,6 +4312,8 @@ pub enum LibraryMovedV1Reason {
     ArtistMerged,
     #[serde(rename = "sort_assign")]
     SortAssign,
+    #[serde(rename = "rename")]
+    Rename,
 }
 impl ::std::fmt::Display for LibraryMovedV1Reason {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -4319,6 +4321,7 @@ impl ::std::fmt::Display for LibraryMovedV1Reason {
             Self::ArtistRenamed => f.write_str("artist_renamed"),
             Self::ArtistMerged => f.write_str("artist_merged"),
             Self::SortAssign => f.write_str("sort_assign"),
+            Self::Rename => f.write_str("rename"),
         }
     }
 }
@@ -4329,6 +4332,7 @@ impl ::std::str::FromStr for LibraryMovedV1Reason {
             "artist_renamed" => Ok(Self::ArtistRenamed),
             "artist_merged" => Ok(Self::ArtistMerged),
             "sort_assign" => Ok(Self::SortAssign),
+            "rename" => Ok(Self::Rename),
             _ => Err("invalid value".into()),
         }
     }
@@ -4547,6 +4551,68 @@ impl ::std::convert::TryFrom<::std::string::String> for LibraryReencodedV1Reason
         value: ::std::string::String,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+///Einsortiertes Video umbenennen (Design-Doc 7.3). Nur Videos in der Bibliothek, nicht in _Unsortiert; Ordner, Künstler und Endung bleiben. Ergebnis ist vp.library.moved (reason rename), Ablehnung vp.sort.failed.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryRenameV1 {
+    ///Benutzer, der den Command in der UI ausgelöst hat.
+    pub requested_by: UserName,
+    ///Neuer Dateiname ohne Endung (NFC). Ordner, Künstler und Endung bleiben; Regeln Design-Doc 7.2 Schritt 5, werden nicht still bereinigt.
+    pub title: LibraryRenameV1Title,
+    pub video_id: VideoId,
+}
+///Neuer Dateiname ohne Endung (NFC). Ordner, Künstler und Endung bleiben; Regeln Design-Doc 7.2 Schritt 5, werden nicht still bereinigt.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct LibraryRenameV1Title(::std::string::String);
+impl ::std::ops::Deref for LibraryRenameV1Title {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<LibraryRenameV1Title> for ::std::string::String {
+    fn from(value: LibraryRenameV1Title) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for LibraryRenameV1Title {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for LibraryRenameV1Title {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 1024usize {
+            return Err("longer than 1024 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LibraryRenameV1Title {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for LibraryRenameV1Title {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 ///Gebündelte Anwendungs-Logs einer Service-Instanz (#366); Subject `vp.log.batch.<service>`, nicht persistent (Core-NATS). Verlustbehaftet: Einträge, die nicht gesendet werden konnten, zählt `dropped`.
@@ -6702,6 +6768,9 @@ pub struct SortAssignV1 {
     pub artist: ArtistName,
     ///Benutzer, der den Command in der UI ausgelöst hat.
     pub requested_by: UserName,
+    ///true: title wird exakt als Dateiname verwendet. Unzulässiger Name → vp.sort.failed invalid_name, Ziel durch eine andere Datei belegt → target_exists (statt Bereinigung bzw. Suffix ' (2)'). Fehlt = false.
+    #[serde(default)]
+    pub strict_name: bool,
     ///Korrigierter Titel; fehlt = bisherigen Titel behalten.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<SortAssignV1Title>,
@@ -6838,16 +6907,17 @@ impl<'de> ::serde::Deserialize<'de> for SortCompletedV1Title {
             })
     }
 }
-///Ablage gescheitert; die Datei bleibt in staging/.
+///Ablage gescheitert (die Datei bleibt in staging/) oder Zuordnung/Umbenennung abgelehnt.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SortFailedV1 {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub detail: ::std::option::Option<::std::string::String>,
+    ///Fehlercode: not_unorganized, already_assigned, assign_failed, not_in_library, invalid_name, target_exists oder ein Ablage-Fehler.
     pub error: SortFailedV1Error,
     pub video_id: VideoId,
 }
-///`SortFailedV1Error`
+///Fehlercode: not_unorganized, already_assigned, assign_failed, not_in_library, invalid_name, target_exists oder ein Ablage-Fehler.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
 pub struct SortFailedV1Error(::std::string::String);

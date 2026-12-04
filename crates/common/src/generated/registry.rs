@@ -186,6 +186,14 @@ impl Message for LibraryMovedV1 {
     const STREAM: Option<&'static str> = Some("VP_EVENTS");
 }
 
+impl Message for LibraryRenameV1 {
+    const TYPE: &'static str = "library.rename";
+    const VERSION: u32 = 1;
+    const SUBJECT: &'static str = "vp.library.rename";
+    const KIND: MessageKind = MessageKind::Command;
+    const STREAM: Option<&'static str> = Some("VP_EVENTS");
+}
+
 impl Message for LibraryReencodedV1 {
     const TYPE: &'static str = "library.reencoded";
     const VERSION: u32 = 1;
@@ -687,6 +695,16 @@ pub const CATALOG: &[CatalogEntry] = &[
         example: "examples/library.moved.v1.json",
     },
     CatalogEntry {
+        subject: "vp.library.rename",
+        r#type: "library.rename",
+        version: 1,
+        kind: MessageKind::Command,
+        stream: Some("VP_EVENTS"),
+        persistent: true,
+        schema: "commands/library.rename.v1.schema.json",
+        example: "examples/library.rename.v1.json",
+    },
+    CatalogEntry {
         subject: "vp.library.reencoded",
         r#type: "library.reencoded",
         version: 1,
@@ -1036,6 +1054,9 @@ pub fn roundtrip_payload(
         }
         ("library.moved", 1) => {
             serde_json::to_value(serde_json::from_value::<LibraryMovedV1>(data)?)
+        }
+        ("library.rename", 1) => {
+            serde_json::to_value(serde_json::from_value::<LibraryRenameV1>(data)?)
         }
         ("library.reencoded", 1) => {
             serde_json::to_value(serde_json::from_value::<LibraryReencodedV1>(data)?)

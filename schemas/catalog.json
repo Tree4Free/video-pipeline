@@ -386,6 +386,22 @@
       ]
     },
     {
+      "subject": "vp.library.rename",
+      "type": "library.rename",
+      "version": 1,
+      "kind": "command",
+      "schema": "commands/library.rename.v1.schema.json",
+      "example": "examples/library.rename.v1.json",
+      "persistent": true,
+      "stream": "VP_EVENTS",
+      "producers": [
+        "catalog"
+      ],
+      "consumers": [
+        "sorter"
+      ]
+    },
+    {
       "subject": "vp.library.reencoded",
       "type": "library.reencoded",
       "version": 1,

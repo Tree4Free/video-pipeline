@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "vp.sort.failed",
-  "description": "Ablage gescheitert; die Datei bleibt in staging/.",
+  "description": "Ablage gescheitert (die Datei bleibt in staging/) oder Zuordnung/Umbenennung abgelehnt.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -14,7 +14,8 @@
     },
     "error": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "description": "Fehlercode: not_unorganized, already_assigned, assign_failed, not_in_library, invalid_name, target_exists oder ein Ablage-Fehler."
     },
     "detail": {
       "type": "string"
