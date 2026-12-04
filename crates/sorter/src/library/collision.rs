@@ -1,6 +1,9 @@
 //! Namenskollisionen (Design-Doc 7.2 Schritt 6): Suffix ` (2)`, ` (3)` …, nie überschreiben.
 
-use vp_common::paths::StorageRoot;
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+
+use vp_common::paths::{StorageRoot, nfc};
 
 use super::LibraryError;
 use crate::naming::{MAX_COMPONENT_BYTES, sanitize_component};
@@ -46,4 +49,86 @@ pub fn free_target(storage: &StorageRoot, logical: &str) -> Result<String, Libra
         }
     }
     unreachable!("u32 range exhausted")
+}
+
+/// Tatsächlicher Plattenpfad zum logischen Pfad. Logische Pfade sind NFC, die Platte kann
+/// (z. B. nach einem Import von macOS) NFD tragen: dann wird im Elternordner ein Eintrag mit
+/// gleichem NFC-Namen gesucht. `None`, wenn nichts existiert.
+pub(super) fn resolve_on_disk(
+    storage: &StorageRoot,
+    logical: &str,
+) -> Result<Option<PathBuf>, LibraryError> {
+    let phys = storage.to_physical(logical)?;
+    match phys.symlink_metadata() {
+        Ok(_) => return Ok(Some(phys)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(LibraryError::io(format!("stat {logical}"), e)),
+    }
+    let (Some(dir), Some(name)) = (phys.parent(), phys.file_name()) else {
+        return Ok(None);
+    };
+    let want = nfc(&name.to_string_lossy());
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(LibraryError::io(format!("list folder of {logical}"), e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| LibraryError::io(format!("list folder of {logical}"), e))?;
+        if nfc(&entry.file_name().to_string_lossy()) == want {
+            return Ok(Some(entry.path()));
+        }
+    }
+    Ok(None)
+}
+
+/// Strenge Kollisionsprüfung: liefert den logischen Pfad der Datei, die den Zielnamen `to`
+/// belegt, oder `None`, wenn er frei ist. Eine Kollision ist jeder Eintrag im Zielordner, der
+/// nicht dieselbe Datei wie `from` ist (Vergleich `(dev, ino)`) und dessen Name nach NFC und
+/// ohne Groß-/Kleinschreibung dem Zielnamen entspricht (exakt, NFD- und Schreibweisen-Variante).
+/// Dieselbe Datei (reine Groß-/Kleinschreibungs-Änderung) ist keine Kollision; ein fehlender
+/// Zielordner bedeutet frei.
+pub(super) fn strict_conflict(
+    storage: &StorageRoot,
+    from: &str,
+    to: &str,
+) -> Result<Option<String>, LibraryError> {
+    let dst = storage.to_physical(to)?;
+    let (Some(dir), Some(name)) = (dst.parent(), dst.file_name()) else {
+        return Ok(None);
+    };
+    let want = nfc(&name.to_string_lossy()).to_lowercase();
+    let same = match resolve_on_disk(storage, from)? {
+        Some(p) => p
+            .symlink_metadata()
+            .map(|m| (m.dev(), m.ino()))
+            .map_err(|e| LibraryError::io(format!("stat {from}"), e))
+            .map(Some)?,
+        None => None,
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(LibraryError::io(format!("list folder of {to}"), e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| LibraryError::io(format!("list folder of {to}"), e))?;
+        let entry_name = nfc(&entry.file_name().to_string_lossy());
+        if entry_name.to_lowercase() != want {
+            continue;
+        }
+        let id = entry
+            .path()
+            .symlink_metadata()
+            .map(|m| (m.dev(), m.ino()))
+            .map_err(|e| LibraryError::io(format!("stat {to}"), e))?;
+        if Some(id) == same {
+            continue;
+        }
+        let logical = to
+            .rsplit_once('/')
+            .map_or(entry_name.clone(), |(d, _)| format!("{d}/{entry_name}"));
+        return Ok(Some(logical));
+    }
+    Ok(None)
 }

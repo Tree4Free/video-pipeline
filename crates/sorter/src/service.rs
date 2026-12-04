@@ -9,9 +9,9 @@ use tokio_util::sync::CancellationToken;
 use vp_common::generated::{
     ArtistAddedV1, ArtistAliasAddedV1, ArtistAliasRemovedV1, ArtistImportV1, ArtistMergedV1,
     ArtistPrerunV1, ArtistRemovedV1, ArtistRenamedV1, ArtistSource, CatalogVideoGetRequestV1,
-    DuplicateResolveV1, Envelope, JobRetryV1, JobStage, LibraryMovedV1Reason, RejectTrashV1,
-    SortAssignV1, SortRequestedV1, SorterConfig as GeneratedConfig, TrashPurgeV1, TrashRestoreV1,
-    Ulid, VerifyCompletedV1, VideoId,
+    DuplicateResolveV1, Envelope, JobRetryV1, JobStage, LibraryMovedV1Reason, LibraryRenameV1,
+    RejectTrashV1, SortAssignV1, SortRequestedV1, SorterConfig as GeneratedConfig, TrashPurgeV1,
+    TrashRestoreV1, Ulid, VerifyCompletedV1, VideoId,
 };
 use vp_common::message::Message;
 use vp_common::nats::{
@@ -26,7 +26,8 @@ use crate::artists_cache::{ArtistCache, ArtistEvent};
 use crate::emit::NatsSortEmitter;
 use crate::library::{
     EmitError, LibraryEnv, LibraryError, PlaceInput, PlaceSource, ReplacedFile, SortEmitter,
-    SortEnvelope, SortEvent, apply_reencode, assign, move_artist, place, retry, unorganized,
+    SortEnvelope, SortEvent, apply_reencode, assign, move_artist, place, rename, retry,
+    unorganized,
 };
 use crate::naming::{SorterConfig, fold};
 use crate::prerun::{self, ScannedFile};
@@ -34,7 +35,7 @@ use crate::remux::{FfmpegTools, RemuxTools};
 use crate::resort;
 use crate::trash::{self, TrashError};
 
-/// Serialisiert Ablage und Zuordnung, damit die Kollisionsprüfung ohne Wettlauf bleibt.
+/// Serialisiert Ablage, Zuordnung und Umbenennen, damit die Kollisionsprüfung ohne Wettlauf bleibt.
 ///
 /// Invariant: every handler that writes or reads sort markers (placing, assigning, retrying,
 /// suggesting on a new artist) holds this lock. Otherwise a `vp.artist.added` broadcast could scan
@@ -380,6 +381,38 @@ pub async fn handle_assign<E: SortEmitter>(
     }
 }
 
+/// Behandelt ein `vp.library.rename` (einsortiertes Video umbenennen). Ablehnungen sendet
+/// `rename` selbst als `vp.sort.failed`; nur vorübergehende Fehler ergeben einen Retry.
+pub async fn handle_library_rename<E: SortEmitter>(
+    envelope: &Envelope,
+    cmd: LibraryRenameV1,
+    emitter: &E,
+    storage: &StorageRoot,
+    config: &GeneratedConfig,
+    cache: &ArtistCache,
+) -> Result<(), HandlerError> {
+    let video_id = cmd.video_id.0.to_string();
+    let env = LibraryEnv {
+        storage: storage.clone(),
+        config: Arc::new(SorterConfig::from(config)),
+        artists: cache.snapshot(),
+    };
+    let emitter = CachingEmitter {
+        inner: emitter,
+        cache,
+    };
+    match rename(&envelope.id, &cmd, &env, &emitter).await {
+        Ok(outcome) => {
+            tracing::info!(%video_id, ?outcome, "rename finished");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!(%video_id, error = %e, "rename failed temporarily; will retry");
+            Err(HandlerError::Retry(format!("{video_id}: {e}")))
+        }
+    }
+}
+
 /// Behandelt ein `vp.artist.renamed`: Liste aktualisieren und alle Dateien des Künstlers an den
 /// neuen Ordner verschieben (je Datei ein `vp.library.moved`). Aufrufer serialisiert (Mutex).
 pub async fn handle_artist_renamed<E: SortEmitter>(
@@ -716,6 +749,12 @@ pub async fn run(runtime: Runtime, tools: FfmpegTools) -> anyhow::Result<()> {
     )
     .await?;
 
+    let rename_consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("sorter", LibraryRenameV1::SUBJECT),
+    )
+    .await?;
+
     let resolve_consumer = get_or_create_consumer(
         &runtime.js,
         &ConsumerSpec::durable("sorter", DuplicateResolveV1::SUBJECT),
@@ -1021,6 +1060,32 @@ pub async fn run(runtime: Runtime, tools: FfmpegTools) -> anyhow::Result<()> {
         runtime.pause_gate(),
     );
 
+    let rename_store = MemoryProcessedStore::default();
+    let rename_handler = |incoming: Incoming<LibraryRenameV1>, _d| {
+        let (cfg, cache) = (cfg_watch.current().value, cache.clone());
+        let (emitter, storage, serial) = (&emitter, &storage, &serial);
+        async move {
+            let _guard = serial.lock().await;
+            handle_library_rename(
+                &incoming.envelope,
+                incoming.payload,
+                emitter,
+                storage,
+                &cfg,
+                &cache,
+            )
+            .await
+        }
+    };
+    let consume_rename = run_consumer_gated(
+        rename_consumer,
+        &rename_store,
+        rename_handler,
+        shutdown.clone(),
+        1,
+        runtime.pause_gate(),
+    );
+
     let resolve_store = MemoryProcessedStore::default();
     let resolve_handler = |incoming: Incoming<DuplicateResolveV1>, _d| {
         let (emitter, storage, serial) = (&emitter, &storage, &serial);
@@ -1156,10 +1221,11 @@ pub async fn run(runtime: Runtime, tools: FfmpegTools) -> anyhow::Result<()> {
         let health = runtime.health();
         move |reason: String| health.set_degraded(Some(reason))
     };
-    let ((), (), (), (), (), (), (), (), (), (), shut) = tokio::join!(
+    let ((), (), (), (), (), (), (), (), (), (), (), shut) = tokio::join!(
         watch_consumer("verify.completed", consume, &on_consumer_end),
         watch_consumer("sort.requested", consume_sort_request, &on_consumer_end),
         watch_consumer("sort.assign", consume_assign, &on_consumer_end),
+        watch_consumer("library.rename", consume_rename, &on_consumer_end),
         watch_consumer("duplicate.resolve", consume_resolve, &on_consumer_end),
         watch_consumer("reject.trash", consume_reject_trash, &on_consumer_end),
         watch_consumer("trash.restore", consume_restore, &on_consumer_end),
@@ -1843,6 +1909,50 @@ mod tests {
         assert!(!fx.exists("library/_Unsortiert/Irgendwas.mp4"));
         assert_eq!(fx.cache.snapshot().resolve("neue band"), Some("Neue Band"));
         assert_eq!(&types(&em)[2..], ["artist.added", "sort.completed"]);
+    }
+
+    fn rename_cmd(title: &str) -> LibraryRenameV1 {
+        serde_json::from_value(json!({
+            "video_id": VID, "title": title, "requested_by": "admin"
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn library_rename_command_renames_file_and_retries_on_emit_error() {
+        let fx = fixture();
+        let em = MemoryEmitter::new();
+        let q = MockQueryClient::new();
+        fx.handle(&verify_event("Lena Muster - Lied.mkv", false), &q, &em)
+            .await
+            .unwrap();
+        let before = em.sent().len();
+        let cmd = rename_cmd("Neuer Titel");
+        let env = command_env(&cmd);
+        em.fail_after(0);
+        let err = handle_library_rename(&env, cmd.clone(), &em, &fx.storage, &fx.cfg, &fx.cache)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HandlerError::Retry(_)));
+        em.clear_failure();
+        handle_library_rename(&env, cmd, &em, &fx.storage, &fx.cfg, &fx.cache)
+            .await
+            .unwrap();
+        assert!(fx.exists("library/jkl/Lena Muster/Neuer Titel.mp4"));
+        assert!(!fx.exists("library/jkl/Lena Muster/Lied.mp4"));
+        assert_eq!(&types(&em)[before..], ["library.moved"]);
+    }
+
+    #[tokio::test]
+    async fn library_rename_of_unknown_video_sends_sort_failed_not_retry() {
+        let fx = fixture();
+        let em = MemoryEmitter::new();
+        let cmd = rename_cmd("Neu");
+        let env = command_env(&cmd);
+        handle_library_rename(&env, cmd, &em, &fx.storage, &fx.cfg, &fx.cache)
+            .await
+            .unwrap();
+        assert_eq!(types(&em), ["sort.failed"]);
     }
 
     fn command_env<M: Message>(cmd: &M) -> Envelope {

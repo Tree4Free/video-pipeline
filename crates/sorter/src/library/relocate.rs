@@ -12,14 +12,17 @@ use vp_common::generated::{
     LibraryMovedV1Title, Ulid, VideoId,
 };
 
+use super::collision::{resolve_on_disk, strict_conflict};
 use super::library_index::{by_artist, current, pending_move};
 use super::marker::{MovePlan, MoveStage, SortMarker};
 use super::reencode::finish_pending;
 use super::{
-    LibraryEnv, LibraryError, SortEmitter, SortEnvelope, SortEvent, conv, move_no_overwrite,
-    new_ulid, save, ulid,
+    LibraryEnv, LibraryError, SortEmitter, SortEnvelope, SortEvent, StrictMove, conv,
+    move_no_overwrite, move_strict, new_ulid, save, ulid,
 };
 use crate::naming::{self, LIBRARY_EXTENSION, Outcome, fold, letter_group};
+use vp_common::naming::check_file_stem;
+use vp_common::paths::nfc;
 
 /// Ausgang von [`move_video`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,9 +33,25 @@ pub enum MoveOutcome {
     Unchanged { path: String },
     /// Video hat keine einsortierte Datei (kein Marker, noch in `_Unsortiert`, Datei fehlt).
     NotInLibrary,
+    /// Dauerhaft abgelehnt (nur strikte Anfragen): `code` ist `invalid_name`, `target_exists`
+    /// oder `not_in_library`. Nichts wurde verschoben, der Marker hat keinen offenen Plan.
+    Refused { code: &'static str, detail: String },
 }
 
-/// Verschiebt die Datei des Videos zu `artist` (und optional neuem `title`).
+/// Was [`move_video`] verschieben soll.
+#[derive(Debug, Clone, Copy)]
+pub struct MoveRequest<'a> {
+    /// Neuer Künstler; `None` = Ordner und Künstler bleiben (Umbenennen).
+    pub artist: Option<&'a str>,
+    /// Neuer Titel; `None` = bisherigen behalten.
+    pub title: Option<&'a str>,
+    pub reason: LibraryMovedV1Reason,
+    /// Zielname exakt (NFC, strenge Prüfung, nie ein Suffix ` (2)`): bei Verstoß
+    /// [`MoveOutcome::Refused`].
+    pub strict: bool,
+}
+
+/// Verschiebt die Datei des Videos gemäß `req` (Künstler und/oder Titel).
 ///
 /// `cause` ist die ID des auslösenden Events/Commands (Idempotenzschlüssel). Bei
 /// [`LibraryMovedV1Reason::SortAssign`] wird ein unbekannter Künstler zuerst über
@@ -40,9 +59,7 @@ pub enum MoveOutcome {
 pub async fn move_video<E: SortEmitter>(
     cause: &Ulid,
     video_id: &VideoId,
-    artist: &str,
-    title: Option<&str>,
-    reason: LibraryMovedV1Reason,
+    req: &MoveRequest<'_>,
     env: &LibraryEnv,
     emitter: &E,
 ) -> Result<MoveOutcome, LibraryError> {
@@ -60,29 +77,35 @@ pub async fn move_video<E: SortEmitter>(
         .iter()
         .position(|p| p.cause_event_id == cause.as_str())
     {
-        let path = finish(&mut marker, i, &dir, env, emitter).await?;
-        return Ok(MoveOutcome::Moved { path });
+        return Ok(match finish(&mut marker, i, &dir, env, emitter).await? {
+            Finish::Done(path) => MoveOutcome::Moved { path },
+            Finish::Refused { code, detail } => MoveOutcome::Refused { code, detail },
+        });
     }
     // Unfertigen Tausch einer kodierten Fassung (7.6) und unfertige Verschiebung eines anderen
     // Auslösers zuerst abschließen.
     finish_pending(&mut marker, &dir, env, emitter).await?;
     if pending_move(&marker) {
         let i = marker.moves.len() - 1;
+        // Eine verworfene fremde Verschiebung ist ihr eigener Auslöser zu melden.
         finish(&mut marker, i, &dir, env, emitter).await?;
     }
 
     let Some(cur) = current(&marker) else {
         return Ok(MoveOutcome::NotInLibrary);
     };
-    if !env.storage.to_physical(&cur.path)?.is_file() {
+    if !resolve_on_disk(&env.storage, &cur.path)?.is_some_and(|p| p.is_file()) {
         tracing::warn!(video_id = %video_id.0.as_str(), path = %cur.path,
             "library file is missing; not moved");
         return Ok(MoveOutcome::NotInLibrary);
     }
-    let plan = match plan(cause, &cur, artist, title, reason, env) {
+    let plan = match plan(cause, &cur, req, env) {
         Ok(Some(p)) => p,
         Ok(None) => return Ok(MoveOutcome::Unchanged { path: cur.path }),
-        Err(detail) => return Err(LibraryError::Marker(detail)),
+        Err(PlanError::Refused { code, detail }) => {
+            return Ok(MoveOutcome::Refused { code, detail });
+        }
+        Err(PlanError::Invalid(detail)) => return Err(LibraryError::Marker(detail)),
     };
     // Alle Werte müssen in die generierten Typen passen, sonst scheitert die Verschiebung
     // jetzt und nicht erst nach dem Verschieben.
@@ -90,8 +113,10 @@ pub async fn move_video<E: SortEmitter>(
     marker.moves.push(plan);
     save(&marker, &dir)?;
     let i = marker.moves.len() - 1;
-    let path = finish(&mut marker, i, &dir, env, emitter).await?;
-    Ok(MoveOutcome::Moved { path })
+    Ok(match finish(&mut marker, i, &dir, env, emitter).await? {
+        Finish::Done(path) => MoveOutcome::Moved { path },
+        Finish::Refused { code, detail } => MoveOutcome::Refused { code, detail },
+    })
 }
 
 /// Verschiebt alle Dateien der Künstler `sources` zu `target` (Umbenennen/Zusammenführen).
@@ -108,7 +133,13 @@ pub async fn move_artist<E: SortEmitter>(
     for src in sources.iter().filter(|s| s.as_str() != target) {
         for entry in by_artist(&env.storage, src)? {
             let video_id = VideoId::from(ulid(&entry.video_id).map_err(LibraryError::Marker)?);
-            let out = move_video(cause, &video_id, target, None, reason, env, emitter).await?;
+            let req = MoveRequest {
+                artist: Some(target),
+                title: None,
+                reason,
+                strict: false,
+            };
+            let out = move_video(cause, &video_id, &req, env, emitter).await?;
             if matches!(out, MoveOutcome::Moved { .. }) {
                 moved += 1;
             }
@@ -147,42 +178,99 @@ fn warn_leftovers(env: &LibraryEnv, old_artist: &str) {
     }
 }
 
-/// Plant die Verschiebung. `Ok(None)`: Ziel = aktueller Pfad. `Err` = unbrauchbare Werte.
+/// Fehler von [`plan`].
+enum PlanError {
+    /// Dauerhaft abgelehnt (strikte Anfrage).
+    Refused { code: &'static str, detail: String },
+    /// Unbrauchbare Werte oder Platten-Fehler (vorübergehend, wie bisher).
+    Invalid(String),
+}
+
+impl From<LibraryError> for PlanError {
+    fn from(e: LibraryError) -> Self {
+        Self::Invalid(e.to_string())
+    }
+}
+
+/// Plant die Verschiebung. `Ok(None)`: Ziel = aktueller Pfad.
 fn plan(
     cause: &Ulid,
     cur: &super::library_index::LibraryEntry,
-    artist: &str,
-    title: Option<&str>,
-    reason: LibraryMovedV1Reason,
+    req: &MoveRequest<'_>,
     env: &LibraryEnv,
-) -> Result<Option<MovePlan>, String> {
+) -> Result<Option<MovePlan>, PlanError> {
     let cfg = env.config.as_ref();
-    let (artist, add_artist_match_key) = match env.artists.resolve(artist) {
-        Some(known) => (known.to_owned(), None),
-        None if reason == LibraryMovedV1Reason::SortAssign => {
-            (artist.to_owned(), Some(fold(artist, cfg.matching)))
-        }
-        None => (artist.to_owned(), None),
-    };
-    let title = title.map_or_else(|| cur.title.clone(), str::to_owned);
+    let strict = req.strict;
+    let reason = req.reason;
     let ext = cur
         .path
         .rsplit('/')
         .next()
         .and_then(|f| f.rsplit_once('.'))
         .map_or(LIBRARY_EXTENSION, |(_, e)| e);
-    let wanted = Outcome::Sorted {
-        group: letter_group(&artist, cfg),
-        artist: artist.clone(),
-        title: title.clone(),
-        rule: naming::Rule::Manual,
-        new_artist: add_artist_match_key.is_some(),
+    let title = req.title.map_or_else(
+        || cur.title.clone(),
+        |t| if strict { nfc(t) } else { t.to_owned() },
+    );
+    if strict && let Err(e) = check_file_stem(&title, ext) {
+        return Err(PlanError::Refused {
+            code: "invalid_name",
+            detail: e.to_string(),
+        });
     }
-    .target_path_with_ext(cfg, ext);
+    let (artist, add_artist_match_key, wanted) = match req.artist {
+        // Umbenennen: Ordner und Künstler bleiben, auch wenn die Künstlerliste den Namen
+        // inzwischen anders auflöst.
+        None => {
+            let dir = cur.path.rsplit_once('/').map_or("", |(d, _)| d);
+            let file = format!("{title}.{ext}");
+            let wanted = if dir.is_empty() {
+                file
+            } else {
+                format!("{dir}/{file}")
+            };
+            (cur.artist.clone(), None, wanted)
+        }
+        Some(artist) => {
+            let (artist, key) = match env.artists.resolve(artist) {
+                Some(known) => (known.to_owned(), None),
+                None if reason == LibraryMovedV1Reason::SortAssign => {
+                    (artist.to_owned(), Some(fold(artist, cfg.matching)))
+                }
+                None => (artist.to_owned(), None),
+            };
+            let wanted = Outcome::Sorted {
+                group: letter_group(&artist, cfg),
+                artist: artist.clone(),
+                title: title.clone(),
+                rule: naming::Rule::Manual,
+                new_artist: key.is_some(),
+            }
+            .target_path_with_ext(cfg, ext);
+            (artist, key, wanted)
+        }
+    };
+    if strict && !wanted.ends_with(&format!("/{title}.{ext}")) {
+        // Safety net: the sanitizer would have changed the name.
+        return Err(PlanError::Refused {
+            code: "invalid_name",
+            detail: "name would be altered by sanitizing".into(),
+        });
+    }
     if wanted == cur.path && add_artist_match_key.is_none() {
         return Ok(None);
     }
-    let to = super::free_target(&env.storage, &wanted).map_err(|e| e.to_string())?;
+    let to = if strict {
+        if let Some(taken) = strict_conflict(&env.storage, &cur.path, &wanted)? {
+            return Err(PlanError::Refused {
+                code: "target_exists",
+                detail: taken,
+            });
+        }
+        wanted
+    } else {
+        super::free_target(&env.storage, &wanted)?
+    };
     Ok(Some(MovePlan {
         cause_event_id: cause.to_string(),
         reason,
@@ -195,7 +283,18 @@ fn plan(
         event_id: new_ulid(),
         stage: MoveStage::Planned,
         emitted: 0,
+        strict,
     }))
+}
+
+/// Ausgang von [`finish`].
+enum Finish {
+    Done(String),
+    /// Strenger Plan verworfen, bevor etwas verschoben oder gesendet wurde.
+    Refused {
+        code: &'static str,
+        detail: String,
+    },
 }
 
 /// Setzt den Plan `marker.moves[i]` fort (verschieben, Events senden) und liefert den Zielpfad.
@@ -205,13 +304,38 @@ async fn finish<E: SortEmitter>(
     dir: &std::path::Path,
     env: &LibraryEnv,
     emitter: &E,
-) -> Result<String, LibraryError> {
+) -> Result<Finish, LibraryError> {
     let video_id = VideoId::from(ulid(&marker.video_id).map_err(LibraryError::Marker)?);
     let mut plan = marker.moves[i].clone();
     let cause = ulid(&plan.cause_event_id).map_err(LibraryError::Marker)?;
     // Ein unbrauchbarer Plan (nur durch Handarbeit möglich) wird nicht fortgesetzt.
     events(&plan, &video_id, &cause).map_err(LibraryError::Marker)?;
 
+    if plan.stage < MoveStage::Moved && plan.strict {
+        // Strikter Plan (Stufe `Planned`: nichts verschoben, nichts gesendet).
+        match move_strict(&env.storage, &plan.from, &plan.to)? {
+            StrictMove::Moved | StrictMove::AlreadyDone => {}
+            StrictMove::TargetTaken(taken) => {
+                marker.moves.remove(i);
+                save(marker, dir)?;
+                return Ok(Finish::Refused {
+                    code: "target_exists",
+                    detail: taken,
+                });
+            }
+            StrictMove::SourceMissing => {
+                marker.moves.remove(i);
+                save(marker, dir)?;
+                return Ok(Finish::Refused {
+                    code: "not_in_library",
+                    detail: format!("library file {} is missing", plan.from),
+                });
+            }
+        }
+        plan.stage = MoveStage::Moved;
+        marker.moves[i] = plan.clone();
+        save(marker, dir)?;
+    }
     if plan.stage < MoveStage::Moved {
         let (from, mut to) = (plan.from.clone(), plan.to.clone());
         move_no_overwrite(&env.storage, &from, &mut to)?.ok_or_else(|| {
@@ -237,7 +361,7 @@ async fn finish<E: SortEmitter>(
         marker.moves[i] = plan.clone();
         save(marker, dir)?;
     }
-    Ok(plan.to)
+    Ok(Finish::Done(plan.to))
 }
 
 /// Events der Verschiebung in Sendereihenfolge (Künstler zuerst), mit festen IDs.

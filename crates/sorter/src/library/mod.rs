@@ -38,6 +38,7 @@ pub mod library_index;
 pub mod marker;
 pub mod reencode;
 pub mod relocate;
+mod rename;
 pub mod retry;
 mod unorganized;
 
@@ -61,7 +62,8 @@ pub use marker::{
     Stage, TrashPlan,
 };
 pub use reencode::{ReencodeOutcome, apply_reencode};
-pub use relocate::{MoveOutcome, move_artist, move_video};
+pub use relocate::{MoveOutcome, MoveRequest, move_artist, move_video};
+pub use rename::{RenameOutcome, rename};
 pub use unorganized::{UnorganizedEntry, unorganized};
 
 use crate::naming::{self, ArtistIndex, LIBRARY_EXTENSION, NameInput, Outcome, SorterConfig};
@@ -1047,6 +1049,47 @@ fn move_no_overwrite(
     Ok(Some(()))
 }
 
+/// Ergebnis von [`move_strict`].
+enum StrictMove {
+    Moved,
+    /// Quelle fehlt, Ziel existiert: ein früherer Aufruf hat verschoben (Absturz vor dem
+    /// Marker-Update).
+    AlreadyDone,
+    SourceMissing,
+    /// Ziel durch eine andere Datei belegt (logischer Pfad der belegenden Datei).
+    TargetTaken(String),
+}
+
+/// Verschiebt `from` nach exakt `to` per atomarem `rename`, ohne Suffix und ohne zu
+/// überschreiben (strikte Namen, siehe [`collision::strict_conflict`]).
+fn move_strict(storage: &StorageRoot, from: &str, to: &str) -> Result<StrictMove, LibraryError> {
+    let Some(src) = collision::resolve_on_disk(storage, from)? else {
+        return Ok(if collision::resolve_on_disk(storage, to)?.is_some() {
+            StrictMove::AlreadyDone
+        } else {
+            StrictMove::SourceMissing
+        });
+    };
+    if let Some(taken) = collision::strict_conflict(storage, from, to)? {
+        return Ok(StrictMove::TargetTaken(taken));
+    }
+    let dst = storage.to_physical(to)?;
+    if let Some(dir) = dst.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| LibraryError::io(format!("create directory for {to}"), e))?;
+    }
+    std::fs::rename(&src, &dst)
+        .map_err(|e| LibraryError::io(format!("rename {from} -> {to}"), e))?;
+    Ok(StrictMove::Moved)
+}
+
+/// Feste Event-ID einer Ablehnung (`vp.sort.failed`), abgeleitet aus der Command-ID: eine
+/// erneute Zustellung sendet dasselbe Event noch einmal (JetStream-Dedupe).
+fn failed_event_id(command: &Ulid) -> Result<Ulid, String> {
+    let base = ::ulid::Ulid::from_string(command.as_str()).map_err(|e| e.to_string())?;
+    ulid(&::ulid::Ulid::from(u128::from(base) ^ 0xFA11).to_string())
+}
+
 fn exists(path: &Path, logical: &str) -> Result<bool, LibraryError> {
     path.symlink_metadata()
         .map(|_| true)
@@ -1062,5 +1105,7 @@ fn exists(path: &Path, logical: &str) -> Result<bool, LibraryError> {
 
 #[cfg(test)]
 mod remux_tests;
+#[cfg(test)]
+mod rename_tests;
 #[cfg(test)]
 pub(crate) mod tests;

@@ -677,7 +677,7 @@ fn cmd(artist: &str, title: Option<&str>) -> SortAssignV1 {
     serde_json::from_value(v).unwrap()
 }
 
-fn cmd_id(s: &str) -> Ulid {
+pub(crate) fn cmd_id(s: &str) -> Ulid {
     Ulid::try_from(s).unwrap()
 }
 
@@ -934,20 +934,20 @@ fn suggestion_event_validates_against_schema() {
 
 // ---- Bibliotheksdateien verschieben (#142) -----------------------------------------------
 
-const VID2: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T2W";
+pub(crate) const VID2: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T2W";
 const VID3: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T3X";
 const CAUSE: &str = "01JD7X0000000000000000005A";
 
-fn cause() -> Ulid {
+pub(crate) fn cause() -> Ulid {
     cmd_id(CAUSE)
 }
 
-fn vid(s: &str) -> VideoId {
+pub(crate) fn vid(s: &str) -> VideoId {
     VideoId(Ulid::try_from(s).unwrap())
 }
 
 /// Legt eine fertig einsortierte Bibliotheksdatei samt Marker an.
-fn lib_file(fx: &Fx, id: &str, artist: &str, title: &str, content: &str) -> String {
+pub(crate) fn lib_file(fx: &Fx, id: &str, artist: &str, title: &str, content: &str) -> String {
     let path = format!("library/x/{artist}/{title}.mp4");
     fx.put(&path, content);
     let marker = SortMarker {
@@ -985,7 +985,7 @@ fn lib_file(fx: &Fx, id: &str, artist: &str, title: &str, content: &str) -> Stri
     path
 }
 
-fn moved_events(em: &MemoryEmitter) -> Vec<LibraryMovedV1> {
+pub(crate) fn moved_events(em: &MemoryEmitter) -> Vec<LibraryMovedV1> {
     em.sent()
         .iter()
         .filter_map(|e| match &e.event {
@@ -995,7 +995,7 @@ fn moved_events(em: &MemoryEmitter) -> Vec<LibraryMovedV1> {
         .collect()
 }
 
-fn rel_fixture() -> Fx {
+pub(crate) fn rel_fixture() -> Fx {
     fixture_with(
         SorterConfig::default(),
         &[Artist::new("Zappa"), Artist::new("Lena Muster")],
@@ -1115,9 +1115,12 @@ async fn relocation_is_idempotent_with_same_event_ids() {
     let out = move_video(
         &cause(),
         &vid(VID),
-        "Zappa",
-        None,
-        LibraryMovedV1Reason::ArtistRenamed,
+        &MoveRequest {
+            artist: Some("Zappa"),
+            title: None,
+            reason: LibraryMovedV1Reason::ArtistRenamed,
+            strict: false,
+        },
         &fx.env,
         &em,
     )
@@ -1136,9 +1139,12 @@ async fn relocation_resumes_after_emit_failure_and_after_crash_before_marker_upd
     let r = move_video(
         &cause(),
         &vid(VID),
-        "Zappa",
-        None,
-        LibraryMovedV1Reason::ArtistRenamed,
+        &MoveRequest {
+            artist: Some("Zappa"),
+            title: None,
+            reason: LibraryMovedV1Reason::ArtistRenamed,
+            strict: false,
+        },
         &fx.env,
         &em,
     )
@@ -1175,9 +1181,12 @@ async fn relocation_resumes_after_emit_failure_and_after_crash_before_marker_upd
     let _ = move_video(
         &cause(),
         &vid(VID),
-        "Zappa",
-        None,
-        LibraryMovedV1Reason::ArtistRenamed,
+        &MoveRequest {
+            artist: Some("Zappa"),
+            title: None,
+            reason: LibraryMovedV1Reason::ArtistRenamed,
+            strict: false,
+        },
         &fx.env,
         &em,
     )
@@ -1190,9 +1199,12 @@ async fn relocation_resumes_after_emit_failure_and_after_crash_before_marker_upd
     move_video(
         &cause(),
         &vid(VID),
-        "Zappa",
-        None,
-        LibraryMovedV1Reason::ArtistRenamed,
+        &MoveRequest {
+            artist: Some("Zappa"),
+            title: None,
+            reason: LibraryMovedV1Reason::ArtistRenamed,
+            strict: false,
+        },
         &fx.env,
         &em,
     )
@@ -1219,9 +1231,12 @@ async fn target_equal_to_current_path_moves_nothing_and_sends_nothing() {
     let out = move_video(
         &cause(),
         &vid(VID),
-        "Lena Muster",
-        None,
-        LibraryMovedV1Reason::ArtistRenamed,
+        &MoveRequest {
+            artist: Some("Lena Muster"),
+            title: None,
+            reason: LibraryMovedV1Reason::ArtistRenamed,
+            strict: false,
+        },
         &fx.env,
         &em,
     )
@@ -1244,9 +1259,12 @@ async fn unorganized_video_is_not_in_library_for_relocation() {
     let out = move_video(
         &cause(),
         &vid(VID),
-        "Zappa",
-        None,
-        LibraryMovedV1Reason::ArtistRenamed,
+        &MoveRequest {
+            artist: Some("Zappa"),
+            title: None,
+            reason: LibraryMovedV1Reason::ArtistRenamed,
+            strict: false,
+        },
         &fx.env,
         &em,
     )
@@ -1903,11 +1921,11 @@ async fn retry_after_crash_between_archiving_and_planning_for_request() {
 
 // ---- Kodierte Fassung einsetzen (7.6, ab v0.7) -----------------------------------------
 
-const REENC: &str = "01JD7X0000000000000000004H";
+pub(crate) const REENC: &str = "01JD7X0000000000000000004H";
 const REENC2: &str = "01JD7X0000000000000000006C";
 
 /// Library file placed from `work/` (container `matroska,webm`, content `original`).
-async fn placed_original(fx: &Fx, name: &str, ext: &str) -> String {
+pub(crate) async fn placed_original(fx: &Fx, name: &str, ext: &str) -> String {
     fx.put_work(ext);
     let em = MemoryEmitter::new();
     let r = request(name, ext, "matroska,webm", false, false);
@@ -1919,7 +1937,7 @@ async fn placed_original(fx: &Fx, name: &str, ext: &str) -> String {
 }
 
 /// `verify.completed` of a re-encode: result `staging/<VID>/out.<ext>` with content `encoded`.
-fn reenc_verify(fx: &Fx, ext: &str, source: &str) -> VerifyCompletedV1 {
+pub(crate) fn reenc_verify(fx: &Fx, ext: &str, source: &str) -> VerifyCompletedV1 {
     fx.put(&format!("staging/{VID}/out.{ext}"), "encoded");
     let mut v = verify("Lena Muster - Lied.mkv", None, ext, false);
     v.source_sha256 =
@@ -1943,7 +1961,7 @@ pub(crate) fn marker_of(fx: &Fx) -> SortMarker {
         .unwrap()
 }
 
-async fn reenc(
+pub(crate) async fn reenc(
     fx: &Fx,
     id: &str,
     v: &VerifyCompletedV1,
@@ -2063,9 +2081,12 @@ async fn reencode_follows_a_relocation_during_encoding() {
     move_video(
         &cause(),
         &vid(VID),
-        "Lena Muster",
-        Some("Neuer Titel"),
-        LibraryMovedV1Reason::SortAssign,
+        &MoveRequest {
+            artist: Some("Lena Muster"),
+            title: Some("Neuer Titel"),
+            reason: LibraryMovedV1Reason::SortAssign,
+            strict: false,
+        },
         &fx.env,
         &em,
     )
@@ -2085,9 +2106,12 @@ async fn reencode_follows_a_relocation_during_encoding() {
     let out = move_video(
         &cmd_id(REENC2),
         &vid(VID),
-        "Lena Muster",
-        Some("Anderer Titel"),
-        LibraryMovedV1Reason::SortAssign,
+        &MoveRequest {
+            artist: Some("Lena Muster"),
+            title: Some("Anderer Titel"),
+            reason: LibraryMovedV1Reason::SortAssign,
+            strict: false,
+        },
         &fx.env,
         &em2,
     )
@@ -2386,9 +2410,12 @@ async fn relocation_finishes_an_unfinished_swap_first() {
     let out = move_video(
         &cause(),
         &vid(VID),
-        "Lena Muster",
-        Some("Umbenannt"),
-        LibraryMovedV1Reason::SortAssign,
+        &MoveRequest {
+            artist: Some("Lena Muster"),
+            title: Some("Umbenannt"),
+            reason: LibraryMovedV1Reason::SortAssign,
+            strict: false,
+        },
         &fx.env,
         &em,
     )
@@ -2405,4 +2432,159 @@ async fn relocation_finishes_an_unfinished_swap_first() {
         ["trash.added", "library.reencoded", "library.moved"]
     );
     assert_eq!(fx.read("library/jkl/Lena Muster/Umbenannt.mp4"), "encoded");
+}
+
+// ---- `sort.assign` mit `strict_name` (#396) ----------------------------------------------
+
+fn strict_cmd(artist: &str, title: Option<&str>) -> SortAssignV1 {
+    let mut v = serde_json::to_value(cmd(artist, title)).unwrap();
+    v["strict_name"] = true.into();
+    serde_json::from_value(v).unwrap()
+}
+
+fn failed_codes(em: &MemoryEmitter) -> Vec<String> {
+    em.sent()
+        .iter()
+        .filter_map(|e| match &e.event {
+            SortEvent::Failed(f) => Some(f.error.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn strict_assign_invalid_name_rejects() {
+    let fx = fixture();
+    let em = unsorted(&fx, "Lied.mkv").await;
+    let before = em.sent().len();
+    let files = fx.files();
+    let out = assign(
+        &cmd_id(CMD),
+        &strict_cmd("Lena Muster", Some("a/b")),
+        &fx.env,
+        &em,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, AssignOutcome::Rejected);
+    assert_eq!(failed_codes(&em), ["invalid_name"]);
+    assert_eq!(fx.files(), files);
+    assert!(marker_of(&fx).assign.is_none());
+    assert_valid(&em.sent()[before..]);
+    // Redelivery republishes the rejection under the same event ID.
+    assign(
+        &cmd_id(CMD),
+        &strict_cmd("Lena Muster", Some("a/b")),
+        &fx.env,
+        &em,
+    )
+    .await
+    .unwrap();
+    let ids: Vec<_> = em
+        .sent()
+        .iter()
+        .filter(|e| matches!(e.event, SortEvent::Failed(_)))
+        .map(|e| e.id.to_string())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], ids[1]);
+}
+
+#[tokio::test]
+async fn strict_assign_target_exists_rejects_without_suffix() {
+    let fx = fixture();
+    fx.put("library/jkl/Lena Muster/Lied.mp4", "existing");
+    let em = unsorted(&fx, "Lied.mkv").await;
+    let files = fx.files();
+    let out = assign(&cmd_id(CMD), &strict_cmd("Lena Muster", None), &fx.env, &em)
+        .await
+        .unwrap();
+    assert_eq!(out, AssignOutcome::Rejected);
+    assert_eq!(failed_codes(&em), ["target_exists"]);
+    assert_eq!(fx.files(), files);
+    assert_eq!(fx.read("library/jkl/Lena Muster/Lied.mp4"), "existing");
+    // Case variant counts as taken as well.
+    fx.put("library/jkl/Lena Muster/Anders.mp4", "x");
+    let em2 = MemoryEmitter::new();
+    let out = assign(
+        &cmd_id(CMD2),
+        &strict_cmd("Lena Muster", Some("anders")),
+        &fx.env,
+        &em2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, AssignOutcome::Rejected);
+    assert_eq!(failed_codes(&em2), ["target_exists"]);
+}
+
+#[tokio::test]
+async fn strict_assign_succeeds_with_exact_name() {
+    let fx = fixture();
+    let em = unsorted(&fx, "Lied.mkv").await;
+    let path = assigned(
+        assign(
+            &cmd_id(CMD),
+            &strict_cmd("Lena Muster", Some("Exakt")),
+            &fx.env,
+            &em,
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(path, "library/jkl/Lena Muster/Exakt.mp4");
+    assert_eq!(fx.read(&path), "encoded");
+    assert!(marker_of(&fx).assign.unwrap().strict);
+}
+
+#[tokio::test]
+async fn strict_assign_of_library_file_target_exists() {
+    let fx = rel_fixture();
+    let from = lib_file(&fx, VID, "Abba", "Lied", "a1");
+    fx.put("library/wxyz/Zappa/Lied.mp4", "z");
+    let em = MemoryEmitter::new();
+    let out = assign(&cmd_id(CMD), &strict_cmd("Zappa", None), &fx.env, &em)
+        .await
+        .unwrap();
+    assert_eq!(out, AssignOutcome::Rejected);
+    assert_eq!(failed_codes(&em), ["target_exists"]);
+    assert_eq!(fx.read(&from), "a1");
+    assert!(marker_of(&fx).moves.is_empty());
+    let out = assign(
+        &cmd_id(CMD2),
+        &strict_cmd("Zappa", Some("a\u{0}b")),
+        &fx.env,
+        &em,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, AssignOutcome::Rejected);
+    assert_eq!(failed_codes(&em), ["target_exists", "invalid_name"]);
+    // Without strict_name the collision still gets a suffix.
+    let path = assigned(
+        assign(
+            &cmd_id("01JD7X0000000000000000004C"),
+            &cmd("Zappa", None),
+            &fx.env,
+            &em,
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(path, "library/wxyz/Zappa/Lied (2).mp4");
+}
+
+#[tokio::test]
+async fn assign_without_strict_still_suffixes() {
+    let fx = fixture();
+    fx.put("library/jkl/Lena Muster/a b.mp4", "existing");
+    let em = unsorted(&fx, "Lied.mkv").await;
+    let path = assigned(
+        assign(&cmd_id(CMD), &cmd("Lena Muster", Some("a:b")), &fx.env, &em)
+            .await
+            .unwrap(),
+    );
+    // Sanitized (forbidden char replaced), not rejected.
+    assert!(path.starts_with("library/jkl/Lena Muster/a"));
+    assert!(failed_codes(&em).is_empty());
 }
