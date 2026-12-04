@@ -6,6 +6,7 @@
 
 pub mod marker;
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -145,6 +146,52 @@ pub enum IngestError {
     Invalid(String),
 }
 
+impl IngestError {
+    /// Short stable class name for logs and heartbeat texts.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Io { .. } => "io",
+            Self::CrossDevice { .. } => "cross_device",
+            Self::Path(_) => "path",
+            Self::Nats(_) => "nats",
+            Self::Invalid(_) => "invalid",
+        }
+    }
+
+    /// Retrying cannot help: bad name or data, or a message that can never be published.
+    pub fn is_permanent(&self) -> bool {
+        match self {
+            Self::Path(_) | Self::Invalid(_) => true,
+            Self::Nats(e) => matches!(e, NatsError::TooLarge { .. } | NatsError::Serialize(_)),
+            Self::Io { .. } | Self::CrossDevice { .. } => false,
+        }
+    }
+
+    /// The error is a NATS outage (not a property of the single file).
+    pub fn is_nats_outage(&self) -> bool {
+        matches!(
+            self,
+            Self::Nats(NatsError::Connect(_) | NatsError::JetStream(_) | NatsError::Publish(_))
+        )
+    }
+}
+
+/// `Display` of the error followed by its `source()` chain, `": "`-separated; a source whose
+/// text is already contained (like `Io`, which embeds its `source`) is skipped.
+pub fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = e.to_string();
+    let mut cur = e.source();
+    while let Some(src) = cur {
+        let text = src.to_string();
+        if !out.contains(&text) {
+            out.push_str(": ");
+            out.push_str(&text);
+        }
+        cur = src.source();
+    }
+    out
+}
+
 fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> IngestError + '_ {
     move |source| IngestError::Io {
         path: path.to_owned(),
@@ -194,6 +241,9 @@ pub struct Ingestor<E: Emit, P: ProbeRunner> {
     rules: RwLock<RejectRules>,
     /// Ein Ingest nach dem anderen (NAS-I/O, kein Wettlauf Watcher ↔ Consumer).
     serial: tokio::sync::Mutex<()>,
+    /// `source_fs_relpath` -> `video_id` of markers still in `Stage::Created` (lazily scanned
+    /// once); lets a repeated report of the same inbox file reuse its marker (#412).
+    created_by_source: Mutex<Option<HashMap<String, String>>>,
 }
 
 impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
@@ -211,7 +261,25 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
             source,
             rules: RwLock::new(rules),
             serial: tokio::sync::Mutex::new(()),
+            created_by_source: Mutex::new(None),
         }
+    }
+
+    fn created_index<R>(&self, f: impl FnOnce(&mut HashMap<String, String>) -> R) -> R {
+        let mut guard = self.created_by_source.lock().unwrap();
+        f(guard.get_or_insert_with(|| self.scan_created()))
+    }
+
+    fn scan_created(&self) -> HashMap<String, String> {
+        let Ok(entries) = std::fs::read_dir(self.root.root().join("work")) else {
+            return HashMap::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|e| IngestMarker::load(&e.path()).ok())
+            .filter(|m| m.stage == Stage::Created && m.pending.is_none())
+            .filter_map(|m| m.source_fs_relpath.map(|rel| (rel, m.video_id)))
+            .collect()
     }
 
     /// Neue Regeln gelten für alle folgenden Prüfungen.
@@ -257,6 +325,18 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
                 if !file.path.exists() {
                     return Ok(None);
                 }
+                // Same file reported again while its marker never left `Created`: reuse it.
+                let known = self.created_index(|idx| idx.get(&fs_relpath).cloned());
+                if let Some(id) = known {
+                    match IngestMarker::load(&self.work_dir(&id)) {
+                        Ok(m) if m.stage == Stage::Created && m.pending.is_none() => {
+                            return Ok(Some(m));
+                        }
+                        _ => self.created_index(|idx| {
+                            idx.remove(&fs_relpath);
+                        }),
+                    }
+                }
                 let mut marker = self.new_marker(
                     logical,
                     Origin::Manual,
@@ -286,7 +366,16 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
         };
         let dir = self.work_dir(&marker.video_id);
         std::fs::create_dir_all(&dir).map_err(io_err(&dir))?;
-        marker.save(&dir).map_err(io_err(&dir))?;
+        if let Err(e) = marker.save(&dir) {
+            // Do not leave an empty `work/<id>/` behind (non-recursive, so never deletes data).
+            let _ = std::fs::remove_dir(&dir);
+            return Err(io_err(&dir)(e));
+        }
+        if let Some(rel) = marker.source_fs_relpath.clone() {
+            self.created_index(|idx| {
+                idx.insert(rel, marker.video_id.clone());
+            });
+        }
         Ok(Some(marker))
     }
 
@@ -445,6 +534,13 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
                         m.stage = Stage::Moved;
                     }
                     m.save(&dir).map_err(io_err(&dir))?;
+                    if let Some(rel) = &m.source_fs_relpath {
+                        self.created_index(|idx| {
+                            if idx.get(rel) == Some(&m.video_id) {
+                                idx.remove(rel);
+                            }
+                        });
+                    }
                 }
                 Stage::Moved => self.after_move(&mut m).await?,
                 Stage::Ingested => {
@@ -737,3 +833,38 @@ async fn hash_file(path: PathBuf) -> std::io::Result<(String, u64)> {
 
 /// Für Aufrufer, die einen geteilten Ingestor halten.
 pub type SharedIngestor<E, P> = Arc<Ingestor<E, P>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_chain_skips_sources_already_in_the_text() {
+        let io = IngestError::Io {
+            path: "/x".into(),
+            source: std::io::Error::other("disk gone"),
+        };
+        assert_eq!(error_chain(&io), "E/A-Fehler bei /x: disk gone");
+
+        #[derive(Debug, thiserror::Error)]
+        #[error("outer")]
+        struct Outer(#[source] std::io::Error);
+        let nested = Outer(std::io::Error::other("inner cause"));
+        assert_eq!(error_chain(&nested), "outer: inner cause");
+    }
+
+    #[test]
+    fn error_classes() {
+        let publish = IngestError::Nats(NatsError::Publish("timed out".into()));
+        assert_eq!(publish.kind(), "nats");
+        assert!(publish.is_nats_outage() && !publish.is_permanent());
+        let big = IngestError::Nats(NatsError::TooLarge { size: 2, max: 1 });
+        assert!(big.is_permanent() && !big.is_nats_outage());
+        assert!(IngestError::Invalid("x".into()).is_permanent());
+        let io = IngestError::Io {
+            path: "/x".into(),
+            source: std::io::Error::other("e"),
+        };
+        assert!(!io.is_permanent() && io.kind() == "io");
+    }
+}

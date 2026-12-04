@@ -80,6 +80,7 @@ fn spawn_loop(env: &Env, rx: mpsc::Receiver<StableFile>) -> tokio::task::JoinHan
         PauseGate::never_paused(),
         InboxLoop {
             backoff: vec![Duration::from_millis(100)],
+            summary_window: Duration::from_millis(200),
             reasons: env.reasons.clone(),
             shutdown: env.shutdown.clone(),
             on_outcome: |_: IngestOutcome| {},

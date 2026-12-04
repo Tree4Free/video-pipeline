@@ -31,6 +31,24 @@ Je Datei, strikt nacheinander:
   ignorierte Dateien mit Grund (`debug`), nicht lesbare Ordner (`warn`), Ausfall des Watchers
   (`error` und `degraded`).
 
+### Große Inbox-Stapel (#412)
+
+Der Ingest läuft bewusst seriell (SHA-256 und `rename` sind I/O-gebunden); gedrosselt wird über den
+begrenzten Zulauf (Kanal mit Gegendruck auf den Watcher), höchstens einen Wiederholungsversuch je
+Schleifendurchlauf und Backoff mit Jitter (±20 %).
+
+- Je fehlgeschlagenem Versuch eine Zeile `inbox ingest failed, will retry` mit `kind` und `error`
+  (Ursachenkette); höchstens 5 je 60-s-Fenster (plus die erste je neuer `kind`), danach nur Zähler.
+- Pro Fenster eine Zusammenfassung `inbox ingest failures in the last window`
+  (`failed`, `suppressed`, `top_kind`, `top_cause`, `example`) und, solange Arbeit ansteht,
+  `inbox progress` (`done`, `rejected`, `deferred`, `pending_retry`, `failed_permanent`).
+- NATS-Ausfall (`kind = nats`): Die Inbox pausiert (`inbox paused: NATS publish failing`), nimmt
+  keine neuen Dateien und macht keine Versuche; nach Ablauf der Wartezeit genau ein Probeversuch.
+- `degraded`: `inbox_retry` nennt die letzte Ursache; dauerhafte Fehler (ungültiger Name/Pfad,
+  zu große Nachricht) werden nicht wiederholt und stehen unter `inbox_failed`.
+- Meldet der Watcher eine Datei erneut, deren Marker noch in `Created` steht, wird dieser Marker
+  wiederverwendet (kein zweiter Marker).
+
 ### Eine Instanz
 
 Beim Start wird `work/.analyzer.lock` exklusiv per `flock` gesperrt; ist sie belegt, bricht der Analyzer mit Fehlermeldung ab. Nur lokales Dateisystem (NAS), nicht SMB/NFS.
