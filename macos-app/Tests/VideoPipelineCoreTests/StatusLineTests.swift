@@ -162,7 +162,8 @@ final class StatusLineTests: XCTestCase {
     }
 
     func testSharedVectorMapping() throws {
-        let beat = #"{"subject":"vp.service.heartbeat","event":{"id":"A","source":"encoder@nas-01","#
+        let beat =
+            #"{"subject":"vp.service.heartbeat","event":{"id":"A","source":"encoder@nas-01","#
             + #""time":"2026-01-01T00:00:00.000Z","type":"service.heartbeat","version":1,"#
             + #""data":{"service":"encoder","instance":"encoder@nas-01","status":"running"}}}"#
         let parsed = try XCTUnwrap(StatusLine.parse(beat))
@@ -170,7 +171,8 @@ final class StatusLineTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(parsed.time).timeIntervalSince1970, 1_767_225_600, accuracy: 0.001)
 
         // The vectors' progress and non-ASCII heartbeat carry no video_id / status: parsed, but not mapped.
-        let progress = #"{"subject":"vp.encode.progress","event":{"source":"encoder@nas-01","#
+        let progress =
+            #"{"subject":"vp.encode.progress","event":{"source":"encoder@nas-01","#
             + #""time":"2026-01-01T00:00:01.500Z","type":"encode.progress","data":{"percent":42.5,"fps":12.25}}}"#
         let progressLine = try XCTUnwrap(StatusLine.parse(progress))
         XCTAssertEqual(progressLine.event, .other)
