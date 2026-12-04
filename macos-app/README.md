@@ -36,14 +36,18 @@ brew install nasm meson ninja cmake pkg-config   # nur zur Build-Zeit
 scripts/build-tools.sh                           # Ziel: $VP_TOOLS_PREFIX, Standard build/tools
 scripts/build-app.sh                             # nutzt die Werkzeuge; VP_APP_SKIP_TOOLS=1 baut nur die UI
 scripts/build-python.sh                          # Ziel: $VP_PYTHON_PREFIX, Standard build/python
-scripts/check-versions.sh && scripts/tests/test-check-linkage.sh && scripts/tests/test-hasher-requirements.sh   # auch unter Linux
+scripts/check-versions.sh && scripts/tests/test-check-versions.sh && scripts/tests/test-check-linkage.sh && scripts/tests/test-hasher-requirements.sh   # auch unter Linux
 ```
 
 ffmpeg ist ein LGPL-Build ohne x265: auf dem Mac gibt es `hevc-videotoolbox` und `av1-svt-essential`, kein `hevc-x265` (Design-Doc 11.2, 13).
 
+### Gepinnte Quellen aktualisieren
+
+`versions.env` pinnt Version, URL und SHA-256 von FFmpeg (8.0.1), dav1d, opus und python-build-standalone; die Herkunft der Prüfsummen steht im Kopfkommentar. `build-tools.sh`/`build-python.sh` brechen bei `UNVERIFIED` und bei abweichendem Hash ab, `check-versions.sh` scheitert zusätzlich bei `UNVERIFIED` und bei Werten, die keine 64 Hex-Zeichen (Kleinbuchstaben) sind. Aktualisieren: Archiv laden, `sha256sum` bilden und gegen die Upstream-Signatur (`gpg --verify` mit dem dokumentierten Schlüssel-Fingerprint) oder die Upstream-`SHA256SUMS` prüfen, dann Version, URL, Hash und Provenienz gemeinsam eintragen. Den „actual“-Wert eines fehlgeschlagenen Builds oder CI-Laufs nie ungeprüft übernehmen.
+
 ## Eingebettetes Python
 
-`build-python.sh` bettet eine relocatable CPython-Laufzeit (python-build-standalone) mit `vp-hash-service` und `pdqhash` in `Contents/Resources/python` ein; `vpdq` und `faiss-cpu` fehlen bewusst (Design-Doc 11.2). `PBS_SHA256` in `versions.env` ist `UNVERIFIED`, bis jemand sie gegen `SHA256SUMS` des Releases geprüft hat; das Skript bricht dann ab und nennt den tatsächlichen Hash. Der CI-Schritt „Embedded Python smoke test“ prüft `--version`/`--help`, isolierten `sys.path`, per `DYLD_PRINT_LIBRARIES` geladene Bibliotheken und hasht einen Testclip. Start des Workers: `LaunchCommand.hasher(...)` (`python3 -I -B -u -m hash_service worker`).
+`build-python.sh` bettet eine relocatable CPython-Laufzeit (python-build-standalone) mit `vp-hash-service` und `pdqhash` in `Contents/Resources/python` ein; `vpdq` und `faiss-cpu` fehlen bewusst (Design-Doc 11.2). `PBS_SHA256` in `versions.env` ist gegen die `SHA256SUMS` des PBS-Releases geprüft; bei Abweichung bricht das Skript ab. Der CI-Schritt „Embedded Python smoke test“ prüft `--version`/`--help`, isolierten `sys.path`, per `DYLD_PRINT_LIBRARIES` geladene Bibliotheken und hasht einen Testclip. Start des Workers: `LaunchCommand.hasher(...)` (`python3 -I -B -u -m hash_service worker`).
 
 ## Erster Start (Quarantäne)
 

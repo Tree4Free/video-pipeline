@@ -49,6 +49,7 @@ jobs:
         run: |
           shellcheck -x macos-app/scripts/*.sh macos-app/scripts/tests/*.sh
           macos-app/scripts/check-versions.sh
+          macos-app/scripts/tests/test-check-versions.sh
           macos-app/scripts/tests/test-check-linkage.sh
           python3 macos-app/scripts/hasher-requirements.py
           macos-app/scripts/tests/test-hasher-requirements.sh
