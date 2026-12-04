@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Tests check-versions.sh against a fixture repo layout. Linux and macOS.
 set -euo pipefail
+# A bash that stops silently (e.g. on a bash 4 construct under 3.2) must fail, not pass.
+finished=0
+rc=0
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tool="$here/../check-versions.sh"
 fail=0
 
 root="$(mktemp -d)"
-trap 'rm -rf "$root"' EXIT
+trap 'rc=$?; rm -rf "$root"; if [[ $finished != 1 ]]; then echo "FAIL: test aborted early" >&2; exit 1; fi; exit $rc' EXIT
 mkdir -p "$root/deploy/docker" "$root/deploy/macos" "$root/macos-app/scripts"
 echo 'ARG SVT_AV1_ESSENTIAL_VERSION=v1.2.3-Essential' >"$root/deploy/docker/rust.Dockerfile"
 # shellcheck disable=SC2016 # literal ${...} is the expected file content
@@ -44,8 +47,9 @@ expect pass valid "$good"
 expect fail unverified UNVERIFIED
 expect fail too-short "${good:0:63}"
 expect fail too-long "${good}0"
-expect fail uppercase "${good^^}"
+expect fail uppercase "$(printf '%s' "$good" | tr '[:lower:]' '[:upper:]')"
 expect fail empty ""
 expect fail svt-mismatch "$good" v9.9.9-Essential
 
+finished=1
 exit $fail

@@ -1,0 +1,23 @@
+# Portable counterparts and look-alikes; check-bash32.sh must report nothing here.
+while IFS= read -r line; do echo "$line"; done <<<"$reqs"
+clean_env "$py" -m pip install --no-deps x
+curl --connect-timeout 5 https://example.org
+x="${y:-a,b}"
+echo "${#arr[@]} ${arr[@]}"
+tar -xf f --strip-components=1
+sed -i.bak 's/a/b/' file
+sed -n 's/a/b/p' file
+cp -- a b
+# mapfile -t x in a comment
+mapfile -t x <f # bash32-ok: fixture for the escape hatch
+shasum -a 256 -c -
+find "$d" -type f -print0
+"${extra[@]}"
+echo "ffmpeg -buildconf" | grep -q -- --enable-gpl
+local -a items
+declare -r name=x
+head -n 1 file
+sort -u list
+install -m 755 a b
+sysctl -n hw.ncpu
+date +%s

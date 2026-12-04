@@ -88,9 +88,9 @@ if [[ "$skip_tools" != "1" ]]; then
 
   # Sign inside-out: every embedded Mach-O (.so, .dylib, python3.x) first, then bin/*, then the app.
   while IFS= read -r -d '' f; do
-    if file "$f" | grep -q 'Mach-O'; then
-      codesign --force --sign - --timestamp=none "$f"
-    fi
+    case "$(file -b "$f")" in
+      *Mach-O*) codesign --force --sign - --timestamp=none "$f" ;;
+    esac
   done < <(find "$app/Contents/Resources/python" -type f -print0)
   for f in "$app/Contents/Resources/bin/"*; do
     codesign --force --sign - --timestamp=none "$f"

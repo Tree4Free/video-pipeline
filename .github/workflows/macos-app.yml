@@ -47,12 +47,17 @@ jobs:
         run: brew install nasm meson ninja cmake pkg-config shellcheck
       - name: Script checks
         run: |
+          # Everything runs under /bin/bash (3.2 on the runner) and BSD tools, like the build scripts.
+          bash --version | head -1
+          /bin/bash macos-app/scripts/check-bash32.sh
+          /bin/bash macos-app/scripts/tests/test-check-bash32.sh
+          for f in macos-app/scripts/*.sh macos-app/scripts/tests/*.sh deploy/macos/*.sh; do /bin/bash -n "$f"; done
           shellcheck -x macos-app/scripts/*.sh macos-app/scripts/tests/*.sh
-          macos-app/scripts/check-versions.sh
-          macos-app/scripts/tests/test-check-versions.sh
-          macos-app/scripts/tests/test-check-linkage.sh
+          /bin/bash macos-app/scripts/check-versions.sh
+          /bin/bash macos-app/scripts/tests/test-check-versions.sh
+          /bin/bash macos-app/scripts/tests/test-check-linkage.sh
           python3 macos-app/scripts/hasher-requirements.py
-          macos-app/scripts/tests/test-hasher-requirements.sh
+          /bin/bash macos-app/scripts/tests/test-hasher-requirements.sh
       - name: Cache bundled tools
         uses: actions/cache@v4
         with:
@@ -84,7 +89,9 @@ jobs:
             grep -q " $enc " <<<"$encoders" || { echo "missing encoder: $enc" >&2; exit 1; }
           done
           if grep -q " libx265 " <<<"$encoders"; then echo "libx265 must not be bundled" >&2; exit 1; fi
-          if "$bin/ffmpeg" -hide_banner -buildconf | grep -q -- --enable-gpl; then
+          # Into a variable first: grep -q closing the pipe early gives ffmpeg SIGPIPE under pipefail.
+          buildconf="$("$bin/ffmpeg" -hide_banner -buildconf)"
+          if grep -q -- --enable-gpl <<<"$buildconf"; then
             echo "ffmpeg must be an LGPL build" >&2; exit 1
           fi
           tmp="$(mktemp -d)"

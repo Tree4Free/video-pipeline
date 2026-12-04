@@ -62,7 +62,17 @@ if [[ ! -f "$prefix/.stamp" || "$(cat "$prefix/.stamp")" != "$stamp" ]]; then
   # Third-party packages: base dependencies of the service plus the worker's native ones.
   # Installing the local package pulls in its dependencies; it is removed again so the cached
   # layer holds third-party code only (the local package is reinstalled below).
-  mapfile -t extra < <(python3 "$here/hasher-requirements.py")
+  # Read with the embedded interpreter: no host Python >= 3.11 needed for tomllib (the macOS
+  # system python3 is 3.9) and no bash 4 `mapfile` (the runner's /bin/bash is 3.2).
+  reqs="$(clean_env "$py" -I "$here/hasher-requirements.py")"
+  extra=()
+  while IFS= read -r line; do
+    if [[ -n "$line" ]]; then extra+=("$line"); fi
+  done <<<"$reqs"
+  if [[ ${#extra[@]} -eq 0 ]]; then
+    echo "error: hasher-requirements.py listed no packages" >&2
+    exit 1
+  fi
   clean_env "$py" -m pip install --no-cache-dir --no-compile "$service" "${extra[@]}"
   clean_env "$py" -m pip uninstall -y vp-hash-service
 

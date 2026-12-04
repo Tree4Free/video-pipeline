@@ -93,7 +93,8 @@ fi
 
 status=0
 while IFS= read -r -d '' f; do
-  if file "$f" | grep -q 'Mach-O'; then
+  case "$(file -b "$f")" in *Mach-O*) is_macho=1 ;; *) is_macho=0 ;; esac
+  if [[ $is_macho == 1 ]]; then
     id="$(otool -D "$f" 2>/dev/null | sed -n '2p')"
     bad="$(otool -L "$f" | bad_deps "$f" "$id")"
     if [[ -n "$bad" ]]; then
