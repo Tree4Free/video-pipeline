@@ -381,6 +381,27 @@ pub fn get_by_stored_path(conn: &Connection, stored_path: &str) -> Result<Option
         .optional()?)
 }
 
+/// Direct children `(id, stored_path)` of the logical directory `dir` (no trailing slash),
+/// via a range scan on the UNIQUE `stored_path` index (`'0'` is the character after `'/'`).
+pub fn stored_paths_in_dir(conn: &Connection, dir: &str) -> Result<Vec<(i64, String)>> {
+    let lo = format!("{dir}/");
+    let hi = format!("{dir}0");
+    let mut stmt = conn.prepare(
+        "SELECT id, stored_path FROM videos WHERE stored_path >= ?1 AND stored_path < ?2",
+    )?;
+    let rows = stmt.query_map([&lo, &hi], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, path) = row?;
+        if !path[lo.len()..].contains('/') {
+            out.push((id, path));
+        }
+    }
+    Ok(out)
+}
+
 /// Alle Videos mit derselben SHA-256 des Originals (exakte Duplikate).
 pub fn find_by_sha256_original(conn: &Connection, sha256: &str) -> Result<Vec<Video>> {
     let mut stmt = conn.prepare(&format!(
@@ -1028,6 +1049,23 @@ pub(crate) mod tests {
                 .unwrap()
                 .id,
             id
+        );
+
+        // Direct children only; sibling `library/A2` and sub-folders are excluded.
+        let id3 = add(&conn, "c3");
+        let id4 = add(&conn, "c4");
+        let id5 = add(&conn, "c5");
+        set_stored(&conn, id3, Some("library/A/b.mp4"), None, t).unwrap();
+        set_stored(&conn, id4, Some("library/A/sub/c.mp4"), None, t).unwrap();
+        set_stored(&conn, id5, Some("library/A2/d.mp4"), None, t).unwrap();
+        let mut in_dir = stored_paths_in_dir(&conn, "library/A").unwrap();
+        in_dir.sort();
+        assert_eq!(
+            in_dir,
+            vec![
+                (id, "library/A/a.mp4".to_string()),
+                (id3, "library/A/b.mp4".to_string())
+            ]
         );
 
         // stored_path ist UNIQUE.

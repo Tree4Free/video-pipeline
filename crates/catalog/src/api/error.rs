@@ -40,6 +40,13 @@ pub enum ApiError {
     GatewayTimeout(String),
     #[error("internal error: {0}")]
     Internal(String),
+    /// 4xx error with a machine-readable `code` in the problem body.
+    #[error("{status}: {code}: {detail}")]
+    Coded {
+        status: StatusCode,
+        code: &'static str,
+        detail: String,
+    },
 }
 
 impl From<DbError> for ApiError {
@@ -51,6 +58,22 @@ impl From<DbError> for ApiError {
 impl ApiError {
     pub fn bad_request(msg: impl Into<String>) -> Self {
         ApiError::BadRequest(msg.into())
+    }
+
+    pub fn bad_request_code(code: &'static str, detail: impl Into<String>) -> Self {
+        ApiError::Coded {
+            status: StatusCode::BAD_REQUEST,
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    pub fn conflict_code(code: &'static str, detail: impl Into<String>) -> Self {
+        ApiError::Coded {
+            status: StatusCode::CONFLICT,
+            code,
+            detail: detail.into(),
+        }
     }
 
     fn parts(&self) -> (StatusCode, &'static str, String) {
@@ -105,6 +128,11 @@ impl ApiError {
             ApiError::GatewayTimeout(m) => {
                 (StatusCode::GATEWAY_TIMEOUT, "Gateway Timeout", m.clone())
             }
+            ApiError::Coded { status, detail, .. } => (
+                *status,
+                status.canonical_reason().unwrap_or("Error"),
+                detail.clone(),
+            ),
             // Interne Details gehören ins Log, nicht in die Antwort.
             ApiError::Internal(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -133,6 +161,9 @@ impl IntoResponse for ApiError {
                 .map(|(pointer, message)| json!({ "pointer": pointer, "message": message }))
                 .collect();
         }
+        if let ApiError::Coded { code, .. } = &self {
+            body["code"] = json!(code);
+        }
         let mut resp = (status, Json(body)).into_response();
         resp.headers_mut().insert(
             header::CONTENT_TYPE,
@@ -151,4 +182,20 @@ impl IntoResponse for ApiError {
 /// Fallback für unbekannte Pfade unter `/api/`.
 pub async fn not_found() -> ApiError {
     ApiError::NotFound
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn coded_error_carries_code_in_body() {
+        let resp = ApiError::conflict_code("target_exists", "taken").into_response();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["code"], "target_exists");
+        assert_eq!(v["title"], "Conflict");
+        assert_eq!(v["detail"], "taken");
+    }
 }
