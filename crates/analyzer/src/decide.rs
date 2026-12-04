@@ -163,7 +163,9 @@ pub enum DecideError {
 impl From<IngestError> for DecideError {
     fn from(e: IngestError) -> Self {
         match e {
-            IngestError::Io { .. } | IngestError::Nats(_) => Self::Retry(e.to_string()),
+            IngestError::Io { .. } | IngestError::Permission(_) | IngestError::Nats(_) => {
+                Self::Retry(e.to_string())
+            }
             IngestError::CrossDevice { .. } | IngestError::Path(_) | IngestError::Invalid(_) => {
                 Self::Permanent(e.to_string())
             }

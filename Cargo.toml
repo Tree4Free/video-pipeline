@@ -51,7 +51,7 @@ syn = { version = "2", features = ["full"] }
 regress = "0.12"
 schemars = "0.8"
 tempfile = "3"
-rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
 jsonschema = { version = "0.63", default-features = false }
 proptest = "1"
 argon2 = "0.5"

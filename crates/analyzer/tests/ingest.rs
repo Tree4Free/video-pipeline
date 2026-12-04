@@ -718,3 +718,53 @@ async fn begin_after_move_creates_new_marker() {
     assert_ne!(first, second);
     assert_eq!(work_dirs(&f).len(), 2);
 }
+
+/// `rename` fails with `EPERM`: diagnosed, marker stays `Created`, file stays in the inbox,
+/// and the retry afterwards does not create a second marker (#418).
+#[tokio::test]
+async fn rename_eperm_keeps_marker_created_and_file_in_inbox() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use vp_analyzer::ingest::{FsOps, StdFs};
+
+    struct Flaky(AtomicBool);
+    impl FsOps for Flaky {
+        fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            if self.0.load(Ordering::SeqCst) {
+                return Err(std::io::Error::from_raw_os_error(1));
+            }
+            StdFs.rename(from, to)
+        }
+        fn create_dir_all(&self, p: &Path) -> std::io::Result<()> {
+            StdFs.create_dir_all(p)
+        }
+    }
+
+    let f = fixture([Mode::Duration(60.0)]);
+    let flaky = Arc::new(Flaky(AtomicBool::new(true)));
+    let ing = ingestor(&f.root, f.emit.clone(), [Mode::Duration(60.0)]).with_fs(flaky.clone());
+    let file = put_inbox(&f, "a.mp4");
+    let Begun::Started { video_id } = ing.begin(IngestInput::Inbox(file.clone())).await.unwrap()
+    else {
+        panic!("expected a marker");
+    };
+    let err = ing.resume_one(&video_id).await.unwrap_err();
+    let p = err.permission().expect("permission error");
+    assert_eq!(err.kind(), "permission");
+    assert!(!err.is_permanent());
+    assert_eq!(p.errno, Some(1));
+    assert!(p.to.is_some() && p.parent.is_some());
+    assert!(file.path.exists(), "file stays in the inbox");
+    assert_eq!(work_dirs(&f).len(), 1);
+
+    flaky.0.store(false, Ordering::SeqCst);
+    let again = ing.begin(IngestInput::Inbox(file.clone())).await.unwrap();
+    assert_eq!(
+        again,
+        Begun::Started {
+            video_id: video_id.clone()
+        }
+    );
+    assert_eq!(done(ing.resume_one(&video_id).await.unwrap()), video_id);
+    assert_eq!(work_dirs(&f).len(), 1, "no second marker");
+    assert!(!file.path.exists());
+}

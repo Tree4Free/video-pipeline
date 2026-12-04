@@ -55,6 +55,10 @@ Ab v0.7 kodiert der Encoder die **Bibliotheksdatei** unter `library/` und liest 
 muss daher lesbar sein. Der Encoder weist nichts mehr ab: Fehlschläge enden als `encode.failed`/`verify.failed`, ein nicht
 kleineres Ergebnis als `encode.skipped`, und die Bibliotheksdatei bleibt unverändert.
 
+Hinweis: Mount-Optionen wie `noowners`, `-d`/`-f` betreffen nur die Sicht auf dem Mac. Besitz und Rechte der vom Mac
+angelegten Ordner auf dem NAS bestimmt die SMB-Freigabe; damit der Analyzer Dateien aus Inbox-Unterordnern übernehmen kann,
+siehe `deploy/truenas/README.md`, Abschnitt „Inbox-Rechte (SMB)“.
+
 **a) `/etc/nsmb.conf`: SMB-Signing aus (Durchsatz, Design-Doc 3.3)** – nur, wenn das NAS es zulässt:
 
 ```ini

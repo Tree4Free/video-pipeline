@@ -47,6 +47,13 @@ pub const DEFER_BACKOFF: [Duration; 3] = [
     Duration::from_secs(600),
 ];
 
+/// Wartezeiten nach Rechtefehlern (#418); das Intervall wird gedeckelt, nicht die Versuchszahl.
+pub const PERMISSION_BACKOFF: [Duration; 3] = [
+    Duration::from_secs(60),
+    Duration::from_secs(300),
+    Duration::from_secs(600),
+];
+
 fn rules_from(cfg: &AnalyzerConfig) -> RejectRules {
     let inbox = cfg.inbox.clone().unwrap_or_default();
     let probe = cfg.probe.clone().unwrap_or_default();
@@ -224,6 +231,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         runtime.pause_gate(),
         InboxLoop {
             backoff: DEFER_BACKOFF.to_vec(),
+            permission_backoff: PERMISSION_BACKOFF.to_vec(),
             summary_window: Duration::from_secs(60),
             reasons: reasons.clone(),
             shutdown: shutdown.clone(),

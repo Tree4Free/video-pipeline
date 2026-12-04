@@ -49,6 +49,22 @@ Schleifendurchlauf und Backoff mit Jitter (±20 %).
 - Meldet der Watcher eine Datei erneut, deren Marker noch in `Created` steht, wird dieser Marker
   wiederverwendet (kein zweiter Marker).
 
+### Rechtefehler in der Inbox (#418)
+
+`EPERM`/`EACCES` bei `rename`/`create_dir_all` (typisch: ein vom Mac per SMB angelegter Inbox-Unterordner, in dem
+die Gruppe des Dienstes nichts verschieben darf; OpenZFS meldet das als `EPERM`) sind eine eigene Fehlerklasse
+(`IngestError::Permission`, `kind = permission`) mit Diagnose in `ingest::perm`.
+
+- Je Operation/Ordner/Errno genau eine Zeile `inbox ingest blocked by file permissions` (Erinnerung frühestens nach 1 h) mit
+  `op`, `from`, `to`, `errno`, `file_*`, `parent`, `parent_uid/gid/mode/acl`, `target_parent_mode`, `process_uid/gid/groups`, `hint`,
+  `retry_in_s`; keine `will retry`-Zeilen.
+- `degraded`-Grund `inbox_permission` (Anzahl Dateien/Ordner, Beispiel mit Besitzer, Modus und Hinweis); `inbox_retry`
+  zählt nur die übrigen Einträge. Nach Erfolg verschwindet der Grund (`inbox permission problem resolved`).
+- Wiederholung mit `permission_backoff` (Produktion 60 s, 300 s, 600 s, ±20 % Jitter) **ohne Versuchsgrenze**: gedeckelt wird das
+  Intervall, nicht die Zahl, damit eine Rechtekorrektur ohne Neustart greift. Geht eine Datei durch, werden die übrigen Dateien
+  desselben Ordners vorgezogen.
+- Abhilfe: `deploy/truenas/README.md`, Abschnitt „Inbox-Rechte (SMB)“.
+
 ### Eine Instanz
 
 Beim Start wird `work/.analyzer.lock` exklusiv per `flock` gesperrt; ist sie belegt, bricht der Analyzer mit Fehlermeldung ab. Nur lokales Dateisystem (NAS), nicht SMB/NFS.
