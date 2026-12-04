@@ -61,34 +61,25 @@ deploy/docker/test-image.sh hash-service vp-hash-service:test "$sha"
 **Versionen:** Basis-Images und SVT-AV1-Essential sind per Build-Arg festgelegt
 (`RUST_IMAGE`, `ALPINE_IMAGE`, `STATIC_IMAGE`, `PYTHON_IMAGE`, `SVT_AV1_ESSENTIAL_VERSION`).
 
-### Runner-Auswahl (#413)
+### Runner-Auswahl (#413, #416)
 
-Der Job `select-runner` in `images.yml` wählt je Plattform den Runner für `lint`, `build` und `merge`:
-den self-hosted Runner, wenn er online ist, sonst einen GitHub-gehosteten. Nur amd64 hat einen
-self-hosted Runner (Labels `self-hosted`, `Linux`, `X64`); arm64 bleibt auf `ARM64_RUNNER`, solange
-keine `SELF_HOSTED_LABELS_ARM64` gesetzt sind. Jeder Fehler der Abfrage (kein Token, API-Fehler,
-Timeout, ungültige Labels) führt zum GitHub-Runner mit Warnung, nie zum Abbruch. Ergebnis und Grund
-je Plattform stehen in der Job-Zusammenfassung.
+`images.yml` führt `lint`, `build` und `merge` standardmäßig auf dem self-hosted Runner (amd64, Labels
+`self-hosted`, `Linux`, `X64`) aus. Es gibt keinen Vorab-Job und kein Token.
+
+- **Manueller Start** (*Actions → Images → Run workflow*): Eingabe `runner` = `self-hosted` (Standard)
+  oder `github` (GitHub-gehostet); gilt für alle drei Jobs.
+- **Push auf `main` / Tags `v*`:** Standard `self-hosted`. Die Repository-Variable `IMAGES_RUNNER=github`
+  stellt ohne Code-Änderung auf GitHub-Runner um, sobald Cloud-Läufe wieder möglich sind. Jeder andere
+  Wert (auch ein Tippfehler) ergibt self-hosted. Bei manuellem Start hat die Eingabe Vorrang.
 
 | Name | Art | Standard | Bedeutung |
 |---|---|---|---|
-| `IMAGES_RUNNER_MODE` | Variable | `auto` | `auto`: self-hosted, wenn per API online (braucht `RUNNER_STATUS_TOKEN`, sonst GitHub). `github`: immer GitHub-gehostet (Notschalter). `self-hosted`: ohne Prüfung self-hosted, ohne Token. |
-| `SELF_HOSTED_LABELS_AMD64` | Variable | `self-hosted,Linux,X64` | Labels des amd64-Runners (Komma-Liste, nur `A-Za-z0-9._-`) |
-| `SELF_HOSTED_LABELS_ARM64` | Variable | leer | Labels eines arm64-Runners; leer = kein self-hosted arm64 |
-| `ARM64_RUNNER` | Variable | `ubuntu-24.04-arm` | GitHub-Runner für arm64 (Fallback), z. B. `ubuntu-24.04` (dann QEMU) |
-| `RUNNER_STATUS_TOKEN` | Secret, optional | – | Token zum Lesen der Runner-Liste; wird nur im Job `select-runner` verwendet |
+| `IMAGES_RUNNER` | Variable, optional | `self-hosted` | `github` = GitHub-gehostet für Push/Tags |
+| `ARM64_RUNNER` | Variable, optional | `ubuntu-24.04-arm` | Runner für arm64, nur bei aktiver arm64-Matrix; immer GitHub-gehostet (der self-hosted Runner ist nur amd64) |
 
-**Token (optional, für `auto`):** Der `GITHUB_TOKEN` darf die Runner-Liste nicht lesen. Fine-grained
-Personal Access Token anlegen: *Resource owner* = Repository-Besitzer, *Only select repositories* →
-`video-pipeline`, *Repository permissions* → *Administration: Read-only*, Ablaufdatum setzen; als
-Secret `RUNNER_STATUS_TOKEN` hinterlegen. Läuft das Token ab, meldet die Abfrage 401, und der Lauf
-nutzt GitHub-Runner (Warnung in der Zusammenfassung). Ohne Token: `IMAGES_RUNNER_MODE=self-hosted`
-(immer self-hosted, hängt bei Offline-Runner) oder Standard (immer GitHub).
-
-**Notschalter und Grenzen:** `IMAGES_RUNNER_MODE=github` erzwingt GitHub-Runner. Geht der Runner
-*nach* der Auswahl offline, warten die Jobs bis zu 24 Stunden: Lauf abbrechen, Notschalter setzen,
-neu starten. Ein „online, aber beschäftigter“ Runner wird trotzdem gewählt (die Jobs warten kurz);
-ein einzelner Runner arbeitet die Matrix nacheinander ab.
+**Grenzen:** Ist der self-hosted Runner offline, warten die Jobs bis zu 24 Stunden in der Queue: Lauf
+abbrechen und mit `runner=github` neu starten (bzw. `IMAGES_RUNNER=github` setzen). Ein Runner
+arbeitet die Matrix nacheinander ab.
 
 **Voraussetzungen des self-hosted Runners:** als **Repository-Runner** registriert, Labels wie oben,
 Docker mit Buildx, außerdem `jq`, `git`, `curl`, `tar`. Der Runner ist persistent: Der Workflow
@@ -96,11 +87,9 @@ entfernt am Ende nur das Test-Image `vp-<service>:test`, nie per `docker system 
 `--volumes`, weil der Docker-Daemon mit dem Host geteilt sein kann. QEMU (nur bei arm64-Emulation)
 registriert binfmt dauerhaft im Host-Kernel.
 
-**Sicherheit:** Der Workflow läuft nie bei Pull Requests (das Skript wählt bei `pull_request`
-zusätzlich immer GitHub). Fork-Pull-Request-Workflows für das private Repository ausgeschaltet
-lassen. Das Secret steht nur im Step `Runner wählen`. Wer Schreibrechte hat, kann über einen
-geänderten Workflow auf einem Branch plus `workflow_dispatch` an das Secret gelangen; härtbar durch
-ein Environment mit Branch-Regel `main`/`v*`.
+**Sicherheit:** Der Workflow hat keinen `pull_request`-Trigger; Fork-Pull-Request-Workflows für das
+private Repository ausgeschaltet lassen. Die Eingabe `runner` wird nur in `runs-on` ausgewertet, nie
+in `run:`-Blöcken. Es wird kein Secret außer `GITHUB_TOKEN` verwendet.
 
 ### Lizenzhinweis (Design-Doc 13)
 
