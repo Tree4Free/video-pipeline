@@ -860,3 +860,83 @@ async fn artist_renamed_moves_library_file_and_emits_library_moved() {
             .exists()
     );
 }
+
+#[tokio::test]
+async fn library_rename_moves_file_and_emits_library_moved_over_nats() {
+    let Some(server) = nats_server::NatsServer::start() else {
+        return;
+    };
+    let id = "01JD7W3K5Q8Z9X2M4N6P8R0T1V";
+    let dir = tempfile::tempdir().unwrap();
+    for (rel, content) in [
+        (format!("staging/{id}/out.mp4"), "encoded"),
+        (format!("work/{id}/original.mkv"), "original"),
+    ] {
+        let p = dir.path().join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, content).unwrap();
+    }
+
+    let client = async_nats::connect(server.url()).await.unwrap();
+    let js = async_nats::jetstream::new(client.clone());
+    ensure_streams(&js, StreamSetup::CreateOrUpdate)
+        .await
+        .unwrap();
+
+    let mut list = client.subscribe("vp.catalog.artists.list").await.unwrap();
+    let responder = client.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = list.next().await {
+            let resp: CatalogArtistsListResponseV1 = serde_json::from_value(json!({
+                "artists": [{ "id": 1, "name": "Lena Muster", "aliases": [],
+                              "match_key": "lena muster", "source": "import" }],
+                "generated_at": "2026-12-01T10:00:00Z"
+            }))
+            .unwrap();
+            if let Some(reply) = msg.reply {
+                responder
+                    .publish(reply, serde_json::to_vec(&resp).unwrap().into())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    let mut sub = client.subscribe("vp.>").await.unwrap();
+    client.flush().await.unwrap();
+
+    let child = spawn(&server.url(), dir.path());
+    let encoder = Publisher::new(client.clone(), Source::new("encoder", "e2e").unwrap());
+    let verify = verify_event(id);
+    encoder
+        .publish(&verify, &EventContext::for_video(&verify.video_id))
+        .await
+        .unwrap();
+    next_of(&mut sub, "sort.completed").await;
+
+    let catalog = Publisher::new(client.clone(), Source::new("catalog", "e2e").unwrap());
+    let rename: vp_common::generated::LibraryRenameV1 = serde_json::from_value(json!({
+        "video_id": id, "title": "Winterlied", "requested_by": "admin"
+    }))
+    .unwrap();
+    catalog
+        .publish(&rename, &EventContext::for_video(&rename.video_id))
+        .await
+        .unwrap();
+    let moved = next_of(&mut sub, "library.moved").await;
+    stop(child);
+    assert_eq!(moved["reason"], "rename");
+    assert_eq!(moved["video_id"], id);
+    assert_eq!(moved["artist"], "Lena Muster");
+    assert_eq!(moved["title"], "Winterlied");
+    assert_eq!(moved["to"], "library/jkl/Lena Muster/Winterlied.mp4");
+    assert!(
+        dir.path()
+            .join("library/jkl/Lena Muster/Winterlied.mp4")
+            .is_file()
+    );
+    assert!(
+        !dir.path()
+            .join("library/jkl/Lena Muster/Sommerlied.mp4")
+            .exists()
+    );
+}

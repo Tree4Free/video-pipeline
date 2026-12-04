@@ -132,6 +132,10 @@ pub struct AssignPlan {
     /// Anzahl bereits gesendeter Events (Künstler zuerst, dann `sort.completed`).
     #[serde(default)]
     pub emitted: usize,
+    /// `strict_name`: der Zielname ist exakt, bei Kollision wird abgelehnt statt ` (2)` zu
+    /// vergeben. Fehlt in alten Markern (= `false`).
+    #[serde(default)]
+    pub strict: bool,
 }
 
 /// Fortschritt einer Verschiebung innerhalb der Bibliothek.
@@ -169,6 +173,10 @@ pub struct MovePlan {
     /// Anzahl bereits gesendeter Events (Künstler zuerst, dann `library.moved`).
     #[serde(default)]
     pub emitted: usize,
+    /// Strenger Plan (Umbenennen, `strict_name`): Zielname exakt, nie ein Suffix ` (2)`.
+    /// Fehlt in alten Markern (= `false`).
+    #[serde(default)]
+    pub strict: bool,
 }
 
 /// Fortschritt des Einsetzens einer kodierten Fassung (Design-Doc 7.6).

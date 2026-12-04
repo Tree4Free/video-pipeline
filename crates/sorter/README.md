@@ -13,6 +13,11 @@ Design-Doc Abschnitt 7: leitet Künstler/Titel aus dem Dateinamen ab, legt in `l
 
 Kollisionen (Schritt 6) und das Verschieben (Schritt 7) übernimmt der Service, nicht diese Bibliothek.
 
+## Umbenennen und strikte Namen (Design-Doc 7.3)
+
+- `vp.library.rename` → `vp.library.moved` mit `reason: rename`: benennt ein einsortiertes Video um; Ordner, Künstler und Endung bleiben. Der Titel wird nach NFC normalisiert, aber nie still bereinigt und nie mit Suffix ` (2)` versehen (`vp_common::naming::check_file_stem`). Ablehnung als `vp.sort.failed` mit Code `invalid_name`, `target_exists` (auch Groß-/Kleinschreibungs- und NFD-Variante; dieselbe Datei zählt nicht) oder `not_in_library`; die Event-ID der Ablehnung ist aus der Command-ID abgeleitet. Ist der Name schon der aktuelle, passiert nichts. Idempotenz über den Sort-Marker (`moves[..].strict`), Consumer `sorter-library-rename` unter der Serialisierungssperre.
+- `vp.sort.assign` mit `strict_name: true` nutzt dieselben Regeln (`invalid_name`/`target_exists` statt Bereinigung bzw. Suffix); ohne das Flag bleibt das bisherige Verhalten.
+
 ## Vorlauf `prerun` (Design-Doc 7.2, 15)
 
 - `vp.artist.prerun` → `vp.artist.prerun_completed`: rekursiver Namensscan der Inbox (Pfad aus dem Command, Standard `inbox`; nur Namen, nichts wird verschoben, Endungen wie `inbox.extensions`, versteckte Dateien ignoriert). Ergebnis: Kandidaten (Trennzeichen-Regel) mit Anzahl, `known` und Beispielen sowie `unorganized_forecast`, die Zahl der Dateien, die nach Import aller Kandidaten in `_Unsortiert` landen. `causation_id` = Command-ID; die Event-ID ist daraus abgeleitet, eine erneute Zustellung erzeugt daher kein zweites Event. Höchstens `MAX_CANDIDATES` (20 000) Kandidaten, die häufigsten bleiben.
