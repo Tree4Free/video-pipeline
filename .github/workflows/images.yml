@@ -7,23 +7,12 @@ name: Images
 # Jede Architektur baut nativ auf einem eigenen Runner (kein QEMU für Rust/C++-Builds).
 # Steht kein arm64-Runner zur Verfügung, kann über die Repository-Variable `ARM64_RUNNER`
 # ein anderer Runner gesetzt werden (z. B. `ubuntu-24.04`); dann wird per QEMU emuliert.
-#
-# Runner-Auswahl (#413, #416): `inputs.runner` (nur manueller Start) -> Variable `IMAGES_RUNNER` -> `self-hosted`.
-# `github` = GitHub-gehostet, jeder andere Wert = self-hosted (amd64). arm64 läuft immer auf `ARM64_RUNNER`.
-# Der Ausdruck steht in `lint`, `build` und `merge` identisch (kein `env`-Kontext in `runs-on`): alle drei
-# Stellen gemeinsam ändern. Details: deploy/README.md, Abschnitt „Runner-Auswahl“.
 
 on:
   push:
     branches: [main]
     tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      runner:
-        description: "Runner für alle Jobs (self-hosted = eigener amd64-Runner, github = GitHub-gehostet)"
-        type: choice
-        options: [self-hosted, github]
-        default: self-hosted
 
 concurrency:
   group: images-${{ github.ref }}
@@ -38,11 +27,9 @@ env:
 
 jobs:
   lint:
-    runs-on: ${{ fromJSON((inputs.runner || vars.IMAGES_RUNNER || 'self-hosted') == 'github' && '"ubuntu-24.04"' || '["self-hosted","Linux","X64"]') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Runner
-        run: 'echo "Runner: ${RUNNER_NAME} (${RUNNER_ENVIRONMENT})" >> "$GITHUB_STEP_SUMMARY"'
       - uses: actions/checkout@v4
       - name: hadolint
         run: |
@@ -61,7 +48,7 @@ jobs:
   build:
     needs: lint
     name: build (${{ matrix.service }}, ${{ matrix.platform }})
-    runs-on: ${{ fromJSON(matrix.platform == 'linux/arm64' && toJSON(vars.ARM64_RUNNER || 'ubuntu-24.04-arm') || ((inputs.runner || vars.IMAGES_RUNNER || 'self-hosted') == 'github' && '"ubuntu-24.04"' || '["self-hosted","Linux","X64"]')) }}
+    runs-on: ${{ matrix.platform == 'linux/arm64' && (vars.ARM64_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     timeout-minutes: 120
     permissions:
       contents: read
@@ -166,18 +153,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      # Persistent runners keep images; remove only our own test tag (the Docker daemon may be shared with the
-      # host, so no prune, no -a, no volumes). Buildx instance and registry login are removed by their post steps.
-      - name: Aufräumen (self-hosted)
-        if: always() && runner.environment == 'self-hosted'
-        run: docker image rm -f "vp-${SERVICE}:test" || true
-        env:
-          SERVICE: ${{ matrix.service }}
-
   merge:
     if: github.event_name != 'pull_request'
     needs: build
-    runs-on: ${{ fromJSON((inputs.runner || vars.IMAGES_RUNNER || 'self-hosted') == 'github' && '"ubuntu-24.04"' || '["self-hosted","Linux","X64"]') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
