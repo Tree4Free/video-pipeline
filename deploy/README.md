@@ -61,36 +61,6 @@ deploy/docker/test-image.sh hash-service vp-hash-service:test "$sha"
 **Versionen:** Basis-Images und SVT-AV1-Essential sind per Build-Arg festgelegt
 (`RUST_IMAGE`, `ALPINE_IMAGE`, `STATIC_IMAGE`, `PYTHON_IMAGE`, `SVT_AV1_ESSENTIAL_VERSION`).
 
-### Runner-Auswahl (#413, #416)
-
-`images.yml` führt `lint`, `build` und `merge` standardmäßig auf dem self-hosted Runner (amd64, Labels
-`self-hosted`, `Linux`, `X64`) aus. Es gibt keinen Vorab-Job und kein Token.
-
-- **Manueller Start** (*Actions → Images → Run workflow*): Eingabe `runner` = `self-hosted` (Standard)
-  oder `github` (GitHub-gehostet); gilt für alle drei Jobs.
-- **Push auf `main` / Tags `v*`:** Standard `self-hosted`. Die Repository-Variable `IMAGES_RUNNER=github`
-  stellt ohne Code-Änderung auf GitHub-Runner um, sobald Cloud-Läufe wieder möglich sind. Jeder andere
-  Wert (auch ein Tippfehler) ergibt self-hosted. Bei manuellem Start hat die Eingabe Vorrang.
-
-| Name | Art | Standard | Bedeutung |
-|---|---|---|---|
-| `IMAGES_RUNNER` | Variable, optional | `self-hosted` | `github` = GitHub-gehostet für Push/Tags |
-| `ARM64_RUNNER` | Variable, optional | `ubuntu-24.04-arm` | Runner für arm64, nur bei aktiver arm64-Matrix; immer GitHub-gehostet (der self-hosted Runner ist nur amd64) |
-
-**Grenzen:** Ist der self-hosted Runner offline, warten die Jobs bis zu 24 Stunden in der Queue: Lauf
-abbrechen und mit `runner=github` neu starten (bzw. `IMAGES_RUNNER=github` setzen). Ein Runner
-arbeitet die Matrix nacheinander ab.
-
-**Voraussetzungen des self-hosted Runners:** als **Repository-Runner** registriert, Labels wie oben,
-Docker mit Buildx, außerdem `jq`, `git`, `curl`, `tar`. Der Runner ist persistent: Der Workflow
-entfernt am Ende nur das Test-Image `vp-<service>:test`, nie per `docker system prune`, `-a` oder
-`--volumes`, weil der Docker-Daemon mit dem Host geteilt sein kann. QEMU (nur bei arm64-Emulation)
-registriert binfmt dauerhaft im Host-Kernel.
-
-**Sicherheit:** Der Workflow hat keinen `pull_request`-Trigger; Fork-Pull-Request-Workflows für das
-private Repository ausgeschaltet lassen. Die Eingabe `runner` wird nur in `runs-on` ausgewertet, nie
-in `run:`-Blöcken. Es wird kein Secret außer `GITHUB_TOKEN` verwendet.
-
 ### Lizenzhinweis (Design-Doc 13)
 
 Der Code des Projekts steht unter MIT. Die Images `analyzer`, `encoder` und `hash-service`
