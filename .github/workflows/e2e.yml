@@ -47,3 +47,4 @@ jobs:
           name: e2e-logs
           path: tests/e2e/.logs/
           if-no-files-found: warn
+          include-hidden-files: true # .logs is a dot directory
