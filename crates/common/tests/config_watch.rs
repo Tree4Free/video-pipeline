@@ -181,10 +181,12 @@ async fn watch_lifecycle() {
         )
         .await
         .unwrap();
+    // `start` waits for the stored value: services read some settings only once at startup.
     let watch2 = ConfigWatch::<AnalyzerConfig>::start(js).await.unwrap();
-    assert!(
-        eventually(|| min_duration(&watch2) == 9.0).await,
-        "initial value not read"
+    assert_eq!(
+        min_duration(&watch2),
+        9.0,
+        "initial value not loaded by start"
     );
 }
 

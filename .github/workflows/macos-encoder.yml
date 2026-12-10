@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   macos-encoder:
-    runs-on: macos-14 # arm64
+    runs-on: macos-26 # arm64
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

@@ -63,6 +63,7 @@ def test_files_accounted_finds_lost_file_and_leftovers(tmp_path: Path) -> None:
     put(tmp_path, "work/C1/ingest.json")  # markers are no leftovers
     put(tmp_path, "staging/C1/sort.json")
     put(tmp_path, "staging/C1/sort.1.json")
+    put(tmp_path, "duplicates/C2/ingest.json")  # the marker alone is not the duplicate file
     videos = [
         video("a.mp4", "STORED", "C1", stored_path="library/G/A/a.mp4"),  # file is missing
         video("v.mp4", "DUPLICATE", "C2"),  # nothing in duplicates/C2
@@ -74,6 +75,12 @@ def test_files_accounted_finds_lost_file_and_leftovers(tmp_path: Path) -> None:
     assert "json" not in problems
     assert "leftovers in staging/C1" in problems
     assert "0 files in duplicates/C2" in problems
+
+
+def test_files_accounted_ignores_marker_beside_duplicate(tmp_path: Path) -> None:
+    put(tmp_path, "duplicates/C2/v.mp4")
+    put(tmp_path, "duplicates/C2/ingest.json")
+    assert inv.files_accounted(tmp_path, [video("v.mp4", "DUPLICATE", "C2")]) == []
 
 
 def test_no_duplicate_library_files(tmp_path: Path) -> None:

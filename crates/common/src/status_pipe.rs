@@ -266,7 +266,6 @@ fn to_line(obj: &serde_json::Map<String, Value>) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt as _;
     use std::process::Command;
     use std::time::{Duration, Instant};
 
