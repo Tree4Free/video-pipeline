@@ -1,123 +1,123 @@
-# Backups und Restore
+# Backups and restore
 
-Maßgeblich: Design-Doc 11.1. Diese Anleitung beschreibt, was gesichert wird, wie die Sicherung läuft und wie man wiederherstellt.
+Authoritative: design doc 11.1. This guide describes what is backed up, how the backup runs and how to restore.
 
-## 1. Was wird gesichert
+## 1. What is backed up
 
-| Was | Wie | Wo |
+| What | How | Where |
 |---|---|---|
-| `catalog.db` | SQLite-Online-Backup (Backup-API) durch den Catalog, täglich | `VP_CATALOG_BACKUP_DIR` (Compose: `/var/lib/vp/backups` = `apps/vp/catalog/backups`) |
-| KV-Bucket `vp-config` | JSON-Export durch den Catalog, im selben Lauf | dasselbe Verzeichnis, `vp-config-<ts>.json` |
-| NATS-Datenverzeichnis (`VP_EVENTS`, Work-Queues, KV) | ZFS-Snapshot von `apps/vp` | TrueNAS |
-| Medien (`videos`) | ZFS-Snapshot von `videos`, Replikation nach Wunsch | TrueNAS |
-| FAISS-Index-Snapshot (`apps/vp/matcher`) | nicht gesondert; lässt sich aus `vpdq_frames` neu aufbauen (#143) | – |
+| `catalog.db` | SQLite online backup (backup API) by the catalog, daily | `VP_CATALOG_BACKUP_DIR` (Compose: `/var/lib/vp/backups` = `apps/vp/catalog/backups`) |
+| KV bucket `vp-config` | JSON export by the catalog, in the same run | the same directory, `vp-config-<ts>.json` |
+| NATS data directory (`VP_EVENTS`, work queues, KV) | ZFS snapshot of `apps/vp` | TrueNAS |
+| Media (`videos`) | ZFS snapshot of `videos`, replication as desired | TrueNAS |
+| FAISS index snapshot (`apps/vp/matcher`) | not separately; can be rebuilt from `vpdq_frames` (#143) | – |
 
-Dateinamen: `catalog-<YYYYMMDDTHHMMSSZ>.db` und `vp-config-<YYYYMMDDTHHMMSSZ>.json` (UTC). Ein Backup entsteht zuerst als `*.tmp`, wird mit `PRAGMA integrity_check` geprüft, mit `fsync` gesichert und erst dann per `rename` umbenannt. Ein unvollständiges Backup trägt also nie den endgültigen Namen.
+File names: `catalog-<YYYYMMDDTHHMMSSZ>.db` and `vp-config-<YYYYMMDDTHHMMSSZ>.json` (UTC). A backup is first written as `*.tmp`, checked with `PRAGMA integrity_check`, flushed with `fsync`, and only then renamed via `rename`. An incomplete backup therefore never carries the final name.
 
-**Rotation:** Pro Art bleiben die `VP_CATALOG_BACKUP_KEEP` (Vorgabe 7) neuesten Dateien. Entfernt werden nur Dateien, die exakt auf die beiden Namensmuster passen, sowie liegengebliebene `*.tmp` älter als 1 Stunde. Fremde Dateien im Ordner bleiben unberührt. Das sind eigene Sicherungsdateien, keine Medien; die Regel „Die Pipeline löscht nie Dateien“ betrifft Videos. Rotiert wird nur nach einem erfolgreichen Lauf, ein fehlgeschlagenes Backup verdrängt also keine alten.
+**Rotation:** For each kind, the `VP_CATALOG_BACKUP_KEEP` (default 7) newest files are kept. Only files that exactly match the two name patterns are removed, plus leftover `*.tmp` files older than 1 hour. Other files in the folder are left untouched. These are the pipeline's own backup files, not media; the rule "the pipeline never deletes files" applies to videos. Rotation only happens after a successful run, so a failed backup never displaces old ones.
 
-### Konfiguration
+### Configuration
 
-| Variable | Vorgabe | Bedeutung |
+| Variable | Default | Meaning |
 |---|---|---|
-| `VP_CATALOG_BACKUP_DIR` | – (Backup aus) | Zielordner; wird bei Bedarf angelegt |
-| `VP_CATALOG_BACKUP_KEEP` | `7` (min. 1) | Anzahl aufbewahrter Sicherungen je Art |
-| `VP_CATALOG_BACKUP_INTERVAL_H` | `24` (min. 1) | Abstand der Läufe in Stunden |
+| `VP_CATALOG_BACKUP_DIR` | – (backup off) | Target folder; created if needed |
+| `VP_CATALOG_BACKUP_KEEP` | `7` (min. 1) | Number of backups kept per kind |
+| `VP_CATALOG_BACKUP_INTERVAL_H` | `24` (min. 1) | Interval between runs in hours |
 
-Der erste Lauf erfolgt 5 Minuten nach dem Start, danach im Intervall. Fehler werden als `ERROR` geloggt und beenden den Dienst nicht. Jeder Lauf loggt Größe, Dauer und Zahl der rotierten Dateien (`backup finished`).
+The first run happens 5 minutes after startup, then at the interval. Errors are logged as `ERROR` and do not stop the service. Each run logs size, duration and the number of rotated files (`backup finished`).
 
-Einmalig von Hand (z. B. vor einem Update, ohne NATS):
+One-off by hand (e.g. before an update, without NATS):
 
 ```sh
 docker compose exec catalog vp-catalog backup --out /var/lib/vp/backups
 ```
 
-Der `vp-config`-Export läuft nur im Dienst (er braucht NATS).
+The `vp-config` export only runs inside the service (it needs NATS).
 
-## 2. ZFS-Snapshots
+## 2. ZFS snapshots
 
 *Data Protection → Periodic Snapshot Tasks*:
 
-| Dataset | Rhythmus | Aufbewahrung |
+| Dataset | Schedule | Retention |
 |---|---|---|
-| `<pool>/apps/vp` | stündlich | 48 Stunden, dazu täglich 14 Tage |
-| `<pool>/videos` | täglich | 14 Tage, dazu wöchentlich 8 Wochen |
+| `<pool>/apps/vp` | hourly | 48 hours, plus daily for 14 days |
+| `<pool>/videos` | daily | 14 days, plus weekly for 8 weeks |
 
-Die Rhythmen sind Empfehlungen. Da das Backup-Verzeichnis in `apps/vp` liegt, sind die DB-Kopien in diesen Snapshots enthalten. Für den Schutz gegen Pool-Verlust die Snapshots per ZFS-Replikation oder Cloud-Sync auf ein zweites System übertragen (nicht Teil der Pipeline).
+The schedules are recommendations. Since the backup directory is in `apps/vp`, the DB copies are included in these snapshots. To protect against pool loss, transfer the snapshots to a second system via ZFS replication or Cloud Sync (not part of the pipeline).
 
-### NATS-Datenverzeichnis
+### NATS data directory
 
-Der JetStream-File-Store ist absturzkonsistent. Ein Snapshot im laufenden Betrieb genügt. Für ein ganz sauberes Backup vorher den Dienst anhalten: `docker compose stop nats`, Snapshot, `docker compose start nats`. Dabei pausieren Events kurz; Services verbinden sich selbstständig neu.
+The JetStream file store is crash-consistent. A snapshot during operation is sufficient. For a completely clean backup, stop the service first: `docker compose stop nats`, snapshot, `docker compose start nats`. Events pause briefly; services reconnect on their own.
 
-Der Stream `VP_EVENTS` hat `max_age: 0` und `max_bytes: 10 GiB` (`deploy/nats/jetstream/VP_EVENTS.json`): Er hält die Historie, bis die Grenze erreicht ist; danach verwirft er die ältesten Events.
+The stream `VP_EVENTS` has `max_age: 0` and `max_bytes: 10 GiB` (`deploy/nats/jetstream/VP_EVENTS.json`): it keeps the history until the limit is reached; after that it discards the oldest events.
 
 ## 3. Restore
 
-Vor jedem Restore den Catalog anhalten: `docker compose stop catalog`.
+Stop the catalog before every restore: `docker compose stop catalog`.
 
-### (a) `catalog.db` aus einer Sicherung
+### (a) `catalog.db` from a backup
 
 ```sh
 cd /mnt/<pool>/apps/vp/catalog
-mv catalog.db catalog.db.defekt          # nicht löschen, erst nach erfolgreichem Start aufräumen
-rm -f catalog.db-wal catalog.db-shm      # veraltete WAL-Dateien gehören nicht zur Kopie
+mv catalog.db catalog.db.defekt          # do not delete; clean up only after a successful start
+rm -f catalog.db-wal catalog.db-shm      # stale WAL files do not belong to the copy
 cp backups/catalog-<ts>.db catalog.db
 chown 568:568 catalog.db
 docker compose start catalog
 ```
 
-Die Kopie ist eigenständig (kein `-wal`/`-shm`). Events, die nach dem Backup entstanden sind, liefert der Catalog beim Start nach, soweit sein Consumer sie noch nicht bestätigt hat; was bereits bestätigt war, fehlt und lässt sich über (c) nur aus der Sicherung selbst ableiten. Zeitfenster daher klein halten (Intervall senken, Snapshots).
+The copy is self-contained (no `-wal`/`-shm`). Events created after the backup are delivered to the catalog on startup as long as its consumer has not yet acknowledged them; anything already acknowledged is missing and can only be derived from the backup itself via (c). Therefore keep the time window small (lower the interval, snapshots).
 
-### (b) `vp-config` zurückspielen
+### (b) Restoring `vp-config`
 
-Mit einem NATS-Benutzer, der in `vp-config` schreiben darf (Admin; der Catalog liest den Bucket nur):
+With a NATS user that may write to `vp-config` (admin; the catalog only reads the bucket):
 
 ```sh
 jq -r 'keys[]' vp-config-<ts>.json | while read -r key; do
   jq -c --arg k "$key" '.[$k]' vp-config-<ts>.json | nats kv put vp-config "$key"
 done
-nats kv ls vp-config      # Schlüssel prüfen
+nats kv ls vp-config      # check keys
 ```
 
-Existiert der Bucket nicht, zuerst `nats kv add vp-config` bzw. den Init-Schritt aus `deploy/nats` ausführen.
+If the bucket does not exist, first run `nats kv add vp-config` or the init step from `deploy/nats`.
 
-### (c) DB verloren oder Fachtabellen beschädigt: Neuaufbau aus dem Event-Log
+### (c) DB lost or domain tables damaged: rebuild from the event log
 
-`events` ist das unveränderte Log; `videos`, `vpdq_frames`, `rejects` usw. sind daraus abgeleitet.
+`events` is the unmodified log; `videos`, `vpdq_frames`, `rejects` etc. are derived from it.
 
-1. Letzte Sicherung zurückkopieren wie in (a).
-2. Fachtabellen neu aufbauen (Catalog gestoppt):
+1. Copy back the latest backup as in (a).
+2. Rebuild the domain tables (catalog stopped):
 
    ```sh
    docker compose run --rm --no-deps catalog rebuild --sorter-config /pfad/sorter.json
    ```
 
-   `sorter.json` ist der Eintrag `sorter` aus `vp-config-<ts>.json` (`jq .sorter vp-config-<ts>.json > sorter.json`). Er bestimmt die Alias-Schlüssel; ohne die Angabe gelten die Sorter-Vorgaben.
+   `sorter.json` is the `sorter` entry from `vp-config-<ts>.json` (`jq .sorter vp-config-<ts>.json > sorter.json`). It determines the alias keys; without it, the sorter defaults apply.
 3. `docker compose start catalog`.
 
-**Ohne jede Sicherung (d):** `vp-catalog replay` baut eine **leere** `catalog.db` aus dem Stream `VP_EVENTS` auf. Der Lauf nutzt einen eigenen, kurzlebigen Consumer `catalog-replay` (ab Sequenz 1, nur der Catalog darf ihn anlegen und löschen) und dieselbe Projektion wie der Betrieb. Der Betriebs-Consumer `catalog-all` bleibt unberührt: Er liefert danach ab seiner alten Position nach, und was schon eingespielt ist, erkennt die Projektion an der Event-ID als Duplikat.
+**Without any backup (d):** `vp-catalog replay` builds an **empty** `catalog.db` from the stream `VP_EVENTS`. The run uses its own short-lived consumer `catalog-replay` (from sequence 1; only the catalog may create and delete it) and the same projection as normal operation. The operational consumer `catalog-all` is left untouched: afterwards it delivers from its old position, and the projection recognizes anything already imported as a duplicate by its event ID.
 
 1. `docker compose stop catalog`
-2. Alte oder defekte DB beiseitelegen (umbenennen, **nicht löschen**): `mv catalog.db catalog.db.alt` samt `-wal`/`-shm`. Der Aufruf bricht mit Exit-Code 2 ab, wenn die Tabelle `events` schon Zeilen enthält.
+2. Set the old or broken DB aside (rename, **do not delete**): `mv catalog.db catalog.db.alt` together with `-wal`/`-shm`. The command aborts with exit code 2 if the `events` table already contains rows.
 3. ```sh
-   docker compose run --rm catalog replay            # ggf. mit --sorter-config /pfad/sorter.json
+   docker compose run --rm catalog replay            # optionally with --sorter-config /pfad/sorter.json
    ```
-   - Alias-Schlüssel richten sich nach den Sorter-Regeln: `--sorter-config`, sonst der Eintrag `sorter` im KV-Bucket `vp-config`, sonst die Vorgaben (steht im Log).
-   - Ist der Stream durch `max_bytes` schon gekürzt (er beginnt nicht bei Sequenz 1, siehe Abschnitt 2), bricht der Lauf mit „history incomplete“ ab. Mit `--allow-partial` wird nur das Vorhandene eingespielt; ältere Videos fehlen dann.
-   - `--batch <n>` (Vorgabe 500) bestimmt Nachrichten je Abruf und Transaktion.
-   - Das Log zeigt alle 5 s den Fortschritt; am Ende steht eine Zusammenfassung (Events, Videos, Sequenzen, Dauer).
-   - Bricht ein Lauf ab (Exit-Code 1, Meldung mit Event-ID und Sequenz), die halb gefüllte DB wegräumen und von vorn beginnen. Ein übrig gebliebener Consumer `catalog-replay` wird beim nächsten Lauf ersetzt oder verfällt nach 10 Minuten.
+   - Alias keys follow the sorter rules: `--sorter-config`, otherwise the `sorter` entry in the KV bucket `vp-config`, otherwise the defaults (shown in the log).
+   - If the stream has already been truncated by `max_bytes` (it does not start at sequence 1, see section 2), the run aborts with "history incomplete". With `--allow-partial`, only what is available is imported; older videos are then missing.
+   - `--batch <n>` (default 500) sets the messages per fetch and transaction.
+   - The log shows progress every 5 s; at the end there is a summary (events, videos, sequences, duration).
+   - If a run aborts (exit code 1, message with event ID and sequence), clear away the half-filled DB and start over. A leftover consumer `catalog-replay` is replaced on the next run or expires after 10 minutes.
 4. `docker compose start catalog`
-5. Prüfen: Videoanzahl in der UI bzw. `GET /api/v1/dashboard` mit dem Stand vor dem Verlust vergleichen.
+5. Verify: compare the video count in the UI or `GET /api/v1/dashboard` with the state before the loss.
 
-**Grenzen:** Thumbnails und Sicherungen sind nicht betroffen (Thumbnails entstehen bei Bedarf neu). Der Versionsverlauf der Einstellungen (`config_revisions`) wird **nicht** wiederhergestellt, weil `vp.config.changed` keine Werte enthält; die Einstellungen selbst liegen im KV-Bucket `vp-config`. Die Dauer bei sehr großen Streams (bis 10 GiB) ist noch nicht gemessen.
+**Limits:** Thumbnails and backups are not affected (thumbnails are regenerated on demand). The version history of the settings (`config_revisions`) is **not** restored, because `vp.config.changed` contains no values; the settings themselves are in the KV bucket `vp-config`. The duration for very large streams (up to 10 GiB) has not been measured yet.
 
-## 4. Protokoll des Restore-Tests
+## 4. Restore test log
 
-Ausgeführt am 29.11.2026 lokal mit dem Debug-Binary (`cargo build -p vp-catalog`), temporäre DB mit drei `video.ingested`-Events aus `schemas/examples`. `cnt` bezeichnet eine Abfrage der Zeilenzahlen aus `events` und `videos`.
+Performed on 2026-11-29 locally with the debug binary (`cargo build -p vp-catalog`), temporary DB with three `video.ingested` events from `schemas/examples`. `cnt` denotes a query of the row counts from `events` and `videos`.
 
 ```text
-$ vp-catalog rebuild                      # DB anlegen, Events einfügen, projizieren
+$ vp-catalog rebuild                      # create DB, insert events, project
 rebuilt from 3 events (0 skipped)
 $ cnt
 events 3 videos 3
@@ -125,20 +125,20 @@ events 3 videos 3
 $ vp-catalog backup --out ./backups
 ./backups/catalog-20261129T225604Z.db
 
-$ rm data/catalog.db*                     # DB verloren
+$ rm data/catalog.db*                     # DB lost
 $ cp backups/catalog-20261129T225604Z.db data/catalog.db
 $ cnt
-events 3 videos 3                         # Zeilenzahlen stimmen, integrity_check = ok
+events 3 videos 3                         # row counts match, integrity_check = ok
 
-$ <DELETE FROM videos>                    # Fachtabelle zerstört
+$ <DELETE FROM videos>                    # domain table destroyed
 $ cnt
 events 3 videos 0
 $ vp-catalog rebuild
 rebuilt from 3 events (0 skipped)
 $ cnt
-events 3 videos 3                         # aus der Kopie neu aufgebaut
+events 3 videos 3                         # rebuilt from the copy
 ```
 
-Automatisiert abgedeckt (`cargo test -p vp-catalog --test backup`): Backup unter laufender Schreiblast (`integrity_check = ok`, mindestens alle vorab committeten Zeilen, gleiche Schema-Version), Neuaufbau aus der Kopie, Fehlerfälle (Ziel nicht beschreibbar, Quelle fehlt, abgebrochenes Backup hinterlässt nur `*.tmp`).
+Covered by automated tests (`cargo test -p vp-catalog --test backup`): backup under concurrent write load (`integrity_check = ok`, at least all rows committed beforehand, same schema version), rebuild from the copy, error cases (target not writable, source missing, aborted backup leaves only `*.tmp`).
 
-**Nicht lokal geprüft:** der `vp-config`-Export gegen echtes NATS und der Ablauf auf dem NAS (ZFS-Snapshots, Compose-Variablen). Siehe PR.
+**Not verified locally:** the `vp-config` export against real NATS and the procedure on the NAS (ZFS snapshots, Compose variables). See PR.

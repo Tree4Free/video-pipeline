@@ -1,36 +1,36 @@
 # vp-sorter
 
-Design-Doc Abschnitt 7: leitet Künstler/Titel aus dem Dateinamen ab, legt in `library/<gruppe>/<Künstler>/<Titel>.mp4` ab, pflegt die Künstlerliste, verwaltet `_Unsortiert` und den Papierkorb.
+Design doc section 7: derives artist/title from the file name, stores in `library/<gruppe>/<Künstler>/<Titel>.mp4`, maintains the artist list, manages `_Unsortiert` and the trash.
 
-## Bibliothek `naming`
+## Library `naming`
 
-`vp_sorter::naming` ist reine Logik ohne I/O (Design-Doc 7.1, 7.2 Schritte 1–5) und wird auch vom Catalog für den Live-Test der Namensregeln genutzt:
+`vp_sorter::naming` is pure logic without I/O (design doc 7.1, 7.2 steps 1–5) and is also used by the catalog for the live test of the naming rules:
 
-- `analyze(NameInput, &SorterConfig, &ArtistIndex) -> Outcome` – Normalisieren, Trennzeichen-Regel, Künstlerlisten-Regel, optional Elternordner-Hinweis
-- `Outcome::Sorted { group, artist, title, rule, new_artist }` bzw. `Outcome::Unorganized { name }`
-- `Outcome::target_path(&SorterConfig)` – logischer Zielpfad (`library/<gruppe>/<Künstler>/<Titel>.mp4`), alle Bestandteile bereinigt und auf `MAX_COMPONENT_BYTES` gekürzt
-- `letter_group`, `sanitize_component`, `sanitize_file_name` als Bausteine
+- `analyze(NameInput, &SorterConfig, &ArtistIndex) -> Outcome` – normalization, separator rule, artist list rule, optional parent folder hint
+- `Outcome::Sorted { group, artist, title, rule, new_artist }` or `Outcome::Unorganized { name }`
+- `Outcome::target_path(&SorterConfig)` – logical target path (`library/<gruppe>/<Künstler>/<Titel>.mp4`), all components sanitized and truncated to `MAX_COMPONENT_BYTES`
+- `letter_group`, `sanitize_component`, `sanitize_file_name` as building blocks
 
-Kollisionen (Schritt 6) und das Verschieben (Schritt 7) übernimmt der Service, nicht diese Bibliothek.
+Collisions (step 6) and moving (step 7) are handled by the service, not by this library.
 
-## Umbenennen und strikte Namen (Design-Doc 7.3)
+## Renaming and strict names (design doc 7.3)
 
-- `vp.library.rename` → `vp.library.moved` mit `reason: rename`: benennt ein einsortiertes Video um; Ordner, Künstler und Endung bleiben. Der Titel wird nach NFC normalisiert, aber nie still bereinigt und nie mit Suffix ` (2)` versehen (`vp_common::naming::check_file_stem`). Ablehnung als `vp.sort.failed` mit Code `invalid_name`, `target_exists` (auch Groß-/Kleinschreibungs- und NFD-Variante; dieselbe Datei zählt nicht) oder `not_in_library`; die Event-ID der Ablehnung ist aus der Command-ID abgeleitet. Ist der Name schon der aktuelle, passiert nichts. Idempotenz über den Sort-Marker (`moves[..].strict`), Consumer `sorter-library-rename` unter der Serialisierungssperre.
-- `vp.sort.assign` mit `strict_name: true` nutzt dieselben Regeln (`invalid_name`/`target_exists` statt Bereinigung bzw. Suffix); ohne das Flag bleibt das bisherige Verhalten.
+- `vp.library.rename` → `vp.library.moved` with `reason: rename`: renames a video already filed into the library; folder, artist and extension stay. The title is normalized to NFC, but never silently sanitized and never given a ` (2)` suffix (`vp_common::naming::check_file_stem`). Rejection as `vp.sort.failed` with code `invalid_name`, `target_exists` (including case and NFD variants; the same file does not count) or `not_in_library`; the event ID of the rejection is derived from the command ID. If the name is already the current one, nothing happens. Idempotency via the sort marker (`moves[..].strict`), consumer `sorter-library-rename` under the serialization lock.
+- `vp.sort.assign` with `strict_name: true` uses the same rules (`invalid_name`/`target_exists` instead of sanitizing or suffixing); without the flag the previous behavior remains.
 
-## Vorlauf `prerun` (Design-Doc 7.2, 15)
+## Pre-run `prerun` (design doc 7.2, 15)
 
-- `vp.artist.prerun` → `vp.artist.prerun_completed`: rekursiver Namensscan der Inbox (Pfad aus dem Command, Standard `inbox`; nur Namen, nichts wird verschoben, Endungen wie `inbox.extensions`, versteckte Dateien ignoriert). Ergebnis: Kandidaten (Trennzeichen-Regel) mit Anzahl, `known` und Beispielen sowie `unorganized_forecast`, die Zahl der Dateien, die nach Import aller Kandidaten in `_Unsortiert` landen. `causation_id` = Command-ID; die Event-ID ist daraus abgeleitet, eine erneute Zustellung erzeugt daher kein zweites Event. Höchstens `MAX_CANDIDATES` (20 000) Kandidaten, die häufigsten bleiben.
-- `vp.artist.import` → je neuem Künstler `vp.artist.added` mit `source: import` (Event-ID je Eintrag aus der Command-ID abgeleitet). Bekannte Künstler werden übersprungen. Aliasse zu Bestandskünstlern veröffentlicht der Catalog selbst als `vp.artist.alias_added` (der Sorter ist dafür kein Producer).
-- Bibliothek: `vp_sorter::prerun::{scan, analyze_prerun, PrerunReport}`; die Prognose nutzt `naming::analyze` und stimmt deshalb mit der echten Sortierung überein.
-- CLI ohne NATS: `vp-sorter prerun (--dir <DIR> | --names <DATEI>) [--artists <txt|json>] [--config <sorter.json>] [--json]`.
+- `vp.artist.prerun` → `vp.artist.prerun_completed`: recursive name scan of the inbox (path from the command, default `inbox`; names only, nothing is moved, extensions as in `inbox.extensions`, hidden files ignored). Result: candidates (separator rule) with count, `known` and examples, plus `unorganized_forecast`, the number of files that end up in `_Unsortiert` after importing all candidates. `causation_id` = command ID; the event ID is derived from it, so a redelivery does not produce a second event. At most `MAX_CANDIDATES` (20,000) candidates; the most frequent are kept.
+- `vp.artist.import` → per new artist `vp.artist.added` with `source: import` (event ID per entry derived from the command ID). Known artists are skipped. Aliases for existing artists are published by the catalog itself as `vp.artist.alias_added` (the sorter is not a producer for this).
+- Library: `vp_sorter::prerun::{scan, analyze_prerun, PrerunReport}`; the forecast uses `naming::analyze` and therefore matches the actual sorting.
+- CLI without NATS: `vp-sorter prerun (--dir <DIR> | --names <DATEI>) [--artists <txt|json>] [--config <sorter.json>] [--json]`.
 
-## Remux nach MP4 (Design-Doc 7.5)
+## Remux to MP4 (design doc 7.5)
 
-`vp_sorter::remux` packt Videos aus `work/<id>/` vor der Ablage verlustfrei nach MP4 um, wenn die Quell-Probe es erlaubt, und legt sonst das Original im Originalcontainer ab (Warnung `REMUX_SKIPPED`/`REMUX_FAILED`, nie ein Reject):
+`vp_sorter::remux` losslessly repackages videos from `work/<id>/` into MP4 before storing them, if the source probe allows it, and otherwise stores the original in its original container (warning `REMUX_SKIPPED`/`REMUX_FAILED`, never a reject):
 
-- `decide(&ProbeInfo, ext, remux_to_mp4) -> RemuxDecision` – reine Entscheidung nach Tabelle 7.5 (`NotNeeded`, `Disabled`, `Remux(RemuxSpec)`, `Keep { reason }`); fehlende optionale Probe-Felder gelten als unbekannt.
-- `RemuxTools` – `ffmpeg`/`ffprobe` hinter einem Trait (`FfmpegTools` startet Prozesse, Tests nutzen eine Attrappe). `ToolError::Unavailable` (Werkzeug nicht startbar) führt zur Neuzustellung, `ToolError::Failed` zu `REMUX_FAILED`.
-- `remux_and_check` – Remux nach `staging/<id>/remux.mp4.part`, Strukturprüfung (`check_structure`), Paket-Durchlauf, SHA-256.
-- Binärpfade: `--ffmpeg`/`VP_FFMPEG` und `--ffprobe`/`VP_FFPROBE` (Standard: `PATH`). Das Image ist `runtime-ffmpeg`.
-- Der Sort-Marker (`remux`, `Stage::Remuxed`) macht jeden Schritt wiederholbar; ein Integrationstest mit echtem `ffmpeg` liegt in `tests/remux_ffmpeg.rs` (ohne `ffmpeg` übersprungen, mit `VP_REQUIRE_FFMPEG` Pflicht).
+- `decide(&ProbeInfo, ext, remux_to_mp4) -> RemuxDecision` – pure decision according to table 7.5 (`NotNeeded`, `Disabled`, `Remux(RemuxSpec)`, `Keep { reason }`); missing optional probe fields are treated as unknown.
+- `RemuxTools` – `ffmpeg`/`ffprobe` behind a trait (`FfmpegTools` starts processes, tests use a fake). `ToolError::Unavailable` (tool cannot be started) leads to redelivery, `ToolError::Failed` to `REMUX_FAILED`.
+- `remux_and_check` – remux to `staging/<id>/remux.mp4.part`, structure check (`check_structure`), packet pass, SHA-256.
+- Binary paths: `--ffmpeg`/`VP_FFMPEG` and `--ffprobe`/`VP_FFPROBE` (default: `PATH`). The image is `runtime-ffmpeg`.
+- The sort marker (`remux`, `Stage::Remuxed`) makes every step repeatable; an integration test with real `ffmpeg` is in `tests/remux_ffmpeg.rs` (skipped without `ffmpeg`, mandatory with `VP_REQUIRE_FFMPEG`).

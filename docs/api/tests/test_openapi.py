@@ -42,14 +42,14 @@ def operations(spec: dict):
 def ui_areas_from_design_doc() -> list[str]:
     """Area names from the table in design-doc section 9."""
     text = DESIGN_DOC.read_text(encoding="utf-8")
-    section = text.split("## 9. Web-UI", 1)[1].split("\n## ", 1)[0]
+    section = text.split("## 9. Web UI", 1)[1].split("\n## ", 1)[0]
     return re.findall(r"^\| \*\*(.+?)\*\* \|", section, flags=re.MULTILINE)
 
 
 def catalog_subjects() -> set[str]:
     """Subjects listed in the event catalog table (design-doc 4.3)."""
     text = DESIGN_DOC.read_text(encoding="utf-8")
-    section = text.split("### 4.3 Event-Katalog", 1)[1].split("\n### ", 1)[0]
+    section = text.split("### 4.3 Event catalog", 1)[1].split("\n### ", 1)[0]
     subjects: set[str] = set()
     for cell in re.findall(r"^\| (.+?) \|", section, flags=re.MULTILINE):
         names = re.findall(r"`([^`]+)`", cell)
@@ -99,7 +99,7 @@ def test_every_ui_area_is_covered(spec: dict) -> None:
 def test_readme_coverage_table_matches_spec(spec: dict) -> None:
     """Every operation is listed in the area → endpoint table and vice versa."""
     readme = README_PATH.read_text(encoding="utf-8")
-    table = readme.split("## Abdeckung der UI-Bereiche", 1)[1].split("\n## ", 1)[0]
+    table = readme.split("## UI area coverage", 1)[1].split("\n## ", 1)[0]
     listed = set(re.findall(r"`(GET|POST|PUT|PATCH|DELETE) (/[^`]*)`", table))
     actual = {(m.upper(), p) for p, m, _ in operations(spec)}
     assert listed == actual, (

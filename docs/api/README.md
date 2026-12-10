@@ -1,15 +1,15 @@
-# Catalog-API
+# Catalog API
 
-Vertrag zwischen Catalog-Service und Web-UI (Design-Doc 8.1, 9).
+Contract between the catalog service and the web UI (design doc 8.1, 9).
 
-| Datei | Inhalt |
+| File | Contents |
 |---|---|
-| [`openapi.yaml`](openapi.yaml) | REST-API, OpenAPI 3.1, Basis `/api/v1` |
-| [`websocket.md`](websocket.md) | Live-Stream unter `/api/v1/ws`: Nachrichtenformat, Abo-Filter |
-| [`tests/`](tests/) | Vertragsprüfungen (pytest) |
-| [`redocly.yaml`](redocly.yaml) | Lint-Konfiguration für `redocly lint` |
+| [`openapi.yaml`](openapi.yaml) | REST API, OpenAPI 3.1, base `/api/v1` |
+| [`websocket.md`](websocket.md) | Live stream at `/api/v1/ws`: message format, subscription filters |
+| [`tests/`](tests/) | Contract checks (pytest) |
+| [`redocly.yaml`](redocly.yaml) | Lint configuration for `redocly lint` |
 
-## Prüfen
+## Checks
 
 ```bash
 pip install -r docs/api/requirements.txt
@@ -18,70 +18,70 @@ pytest docs/api
 npx @redocly/cli@1.34.5 lint --config docs/api/redocly.yaml docs/api/openapi.yaml
 ```
 
-Die CI führt dieselben Schritte im Job `api` aus.
+CI runs the same steps in the `api` job.
 
-## Erweiterungen in `openapi.yaml`
+## Extensions in `openapi.yaml`
 
-| Erweiterung | Bedeutung |
+| Extension | Meaning |
 |---|---|
-| `x-ui-area` | UI-Bereich aus Design-Doc 9 (oder `Anmeldung`/`System`), auch als Liste |
-| `x-nats-command` | `{subject, schema}` des NATS-Commands, das der Endpunkt auslöst; Antwort `202` mit `CommandAccepted` |
-| `x-nats-event` | `{subject, schema}` des Events, das der Catalog selbst veröffentlicht (synchrone Antwort) |
-| `x-nats-query` | Subject der Request/Reply-Abfrage (Schemas unter `schemas/queries/`), die der Catalog beantwortet bzw. stellt; Antwort synchron |
-| `x-nats: none` | rein lesend bzw. nur Catalog-intern |
-| `x-nats-pending` | Subject steht noch nicht im Event-Katalog 4.3; das genannte Issue ergänzt es |
+| `x-ui-area` | UI area from design doc 9 (or `Anmeldung`/`System`), also as a list |
+| `x-nats-command` | `{subject, schema}` of the NATS command the endpoint triggers; response `202` with `CommandAccepted` |
+| `x-nats-event` | `{subject, schema}` of the event the catalog publishes itself (synchronous response) |
+| `x-nats-query` | Subject of the request/reply query (schemas under `schemas/queries/`) that the catalog answers or sends; synchronous response |
+| `x-nats: none` | read-only or catalog-internal only |
+| `x-nats-pending` | Subject is not yet in event catalog 4.3; the named issue adds it |
 
-Die Payload-Typen unter `components/schemas` sind vorläufig lokal definiert und werden nach dem Merge von #1 auf `schemas/defs/` umgestellt.
+The payload types under `components/schemas` are provisionally defined locally and will be switched to `schemas/defs/` after #1 is merged.
 
-## Abdeckung der UI-Bereiche
+## UI area coverage
 
-`pytest docs/api` prüft, dass diese Tabelle und `openapi.yaml` übereinstimmen.
+`pytest docs/api` checks that this table and `openapi.yaml` match.
 
-| Bereich | Endpunkte | NATS |
+| Area | Endpoints | NATS |
 |---|---|---|
 | **Anmeldung** | `POST /auth/login`, `POST /auth/logout`, `GET /auth/session` | – |
-| **Dashboard** | `GET /dashboard` (inkl. `encode_queues`); mögliche Einsparung: `GET /encode/preview`; Hängende Jobs: `POST /videos/{video_id}/jobs/retry`, `POST /videos/{video_id}/jobs/cancel`; live über `GET /ws` | `vp.job.retry`, `vp.job.cancel` |
-| **Services** | `GET /services`, `GET /services/{instance}`, `POST /services/{instance}/pause`, `POST /services/{instance}/resume`; Heartbeats live über `/ws` | `vp.service.pause`, `vp.service.resume` (#1) |
-| **Videos** | `GET /videos` (Filter u. a. nach `encode_status`, Größe, Codec, Bits pro Pixel), `GET /videos/{video_id}`, `GET /videos/{video_id}/events` (Zeitleiste), `GET /videos/{video_id}/thumbnail`, `POST /videos/encode` (Kodieren auswählen/ausschließen); Jobs siehe Dashboard | `vp.encode.select` |
-| **Duplikate** | `GET /duplicates`, `GET /duplicates/{duplicate_id}`, `POST /duplicates/{duplicate_id}/resolve`, `POST /duplicates/recheck`; Vorschaubilder über `/videos/{video_id}/thumbnail` | `vp.duplicate.resolve`, `vp.matcher.recheck` (Abfrage) |
+| **Dashboard** | `GET /dashboard` (incl. `encode_queues`); potential savings (`mögliche Einsparung`): `GET /encode/preview`; stuck jobs (`Hängende Jobs`): `POST /videos/{video_id}/jobs/retry`, `POST /videos/{video_id}/jobs/cancel`; live via `GET /ws` | `vp.job.retry`, `vp.job.cancel` |
+| **Services** | `GET /services`, `GET /services/{instance}`, `POST /services/{instance}/pause`, `POST /services/{instance}/resume`; heartbeats live via `/ws` | `vp.service.pause`, `vp.service.resume` (#1) |
+| **Videos** | `GET /videos` (filters include `encode_status`, size, codec, bits per pixel), `GET /videos/{video_id}`, `GET /videos/{video_id}/events` (timeline), `GET /videos/{video_id}/thumbnail`, `POST /videos/encode` (select/exclude for encoding); jobs see Dashboard | `vp.encode.select` |
+| **Duplikate** | `GET /duplicates`, `GET /duplicates/{duplicate_id}`, `POST /duplicates/{duplicate_id}/resolve`, `POST /duplicates/recheck`; preview images via `/videos/{video_id}/thumbnail` | `vp.duplicate.resolve`, `vp.matcher.recheck` (query) |
 | **Rejects** | `GET /rejects`, `GET /rejects/{reject_id}`, `POST /rejects/{reject_id}/retry`, `POST /rejects/{reject_id}/trash` | `vp.job.retry`, `vp.reject.trash` (#62) |
 | **Unsortiert** | `GET /unsorted`, `GET /unsorted/suggestions`, `POST /unsorted/suggestions/confirm`, `POST /unsorted/{video_id}/assign` | `vp.sort.assign` |
-| **Künstler** | `GET /artists`, `POST /artists`, `GET /artists/{artist_id}`, `PATCH /artists/{artist_id}`, `DELETE /artists/{artist_id}`, `POST /artists/{artist_id}/aliases`, `DELETE /artists/{artist_id}/aliases/{alias}`, `POST /artists/{artist_id}/merge`, `GET /artists/prerun`, `POST /artists/prerun`, `POST /artists/import` | Events `vp.artist.added`, `vp.artist.renamed`, `vp.artist.merged`, `vp.artist.removed` (#62), `vp.artist.alias_added` (#62), `vp.artist.alias_removed` (#62); Commands `vp.artist.prerun`, `vp.artist.import` (#1) |
-| **Papierkorb** | `GET /trash` (mit Gesamtgröße), `GET /trash/summary`, `POST /trash/{trash_id}/restore`, `POST /trash/{trash_id}/purge`, `POST /trash/purge` | `vp.trash.restore`, `vp.trash.purge` |
-| **Einstellungen** | `GET /settings`, `GET /settings/{key}`, `PUT /settings/{key}`, `GET /settings/{key}/history`, `GET /settings/{key}/history/{revision}`, `POST /settings/{key}/history/{revision}/restore`, `POST /settings/sorter/test` (Live-Test), `GET /encode/preview` (Regelvorschau auf den Bestand); „Regeln auf Bestand anwenden“: `POST /videos/encode` | Event `vp.config.changed`, Command `vp.encode.select` |
-| **Event-Log** | `GET /events`, `GET /events/{event_id}`; live über `/ws` | – |
-| **Logs** | `GET /logs` (Filter: Service, Instanz, Level, Zeitraum, Text, Video; Keyset-Cursor); live über `/ws`, Kanal `logs` | – |
+| **Künstler** | `GET /artists`, `POST /artists`, `GET /artists/{artist_id}`, `PATCH /artists/{artist_id}`, `DELETE /artists/{artist_id}`, `POST /artists/{artist_id}/aliases`, `DELETE /artists/{artist_id}/aliases/{alias}`, `POST /artists/{artist_id}/merge`, `GET /artists/prerun`, `POST /artists/prerun`, `POST /artists/import` | Events `vp.artist.added`, `vp.artist.renamed`, `vp.artist.merged`, `vp.artist.removed` (#62), `vp.artist.alias_added` (#62), `vp.artist.alias_removed` (#62); commands `vp.artist.prerun`, `vp.artist.import` (#1) |
+| **Papierkorb** | `GET /trash` (with total size), `GET /trash/summary`, `POST /trash/{trash_id}/restore`, `POST /trash/{trash_id}/purge`, `POST /trash/purge` | `vp.trash.restore`, `vp.trash.purge` |
+| **Einstellungen** | `GET /settings`, `GET /settings/{key}`, `PUT /settings/{key}`, `GET /settings/{key}/history`, `GET /settings/{key}/history/{revision}`, `POST /settings/{key}/history/{revision}/restore`, `POST /settings/sorter/test` (live test), `GET /encode/preview` (rule preview on the existing library); „Regeln auf Bestand anwenden“ (apply rules to existing library): `POST /videos/encode` | Event `vp.config.changed`, command `vp.encode.select` |
+| **Event-Log** | `GET /events`, `GET /events/{event_id}`; live via `/ws` | – |
+| **Logs** | `GET /logs` (filters: service, instance, level, time range, text, video; keyset cursor); live via `/ws`, channel `logs` | – |
 | **System** | `GET /health`, `GET /ws` | – |
 
-## Commands und Ergebnisse
+## Commands and results
 
-Ein Command-Endpunkt antwortet sofort mit `202` und `command_id`. Die UI erkennt das Ergebnis im Live-Stream am Event, dessen `causation_id` gleich `command_id` ist (siehe [`websocket.md`](websocket.md)).
+A command endpoint responds immediately with `202` and `command_id`. The UI recognizes the result in the live stream by the event whose `causation_id` equals `command_id` (see [`websocket.md`](websocket.md)).
 
-| Endpunkt | Command | Erwartetes Folge-Event |
+| Endpoint | Command | Expected follow-up event |
 |---|---|---|
-| `POST /services/{instance}/pause` / `resume` | `vp.service.pause` / `vp.service.resume` | nächster Heartbeat mit `paused` |
-| `POST /videos/{video_id}/jobs/retry`, `POST /rejects/{reject_id}/retry` | `vp.job.retry` | Event der wiederholten Stufe |
-| `POST /videos/{video_id}/jobs/cancel` | `vp.job.cancel` | `vp.encode.failed` bzw. Statuswechsel |
-| `POST /videos/encode` | `vp.encode.select` (je Video) | `queue`: `vp.encode.scheduled` des Analyzers; `exclude`/`include`: Statuswechsel `EXCLUDED`/`NONE` (vom Catalog projiziert) |
-| `POST /duplicates/{duplicate_id}/resolve` | `vp.duplicate.resolve` | `vp.encode.requested.*`, `vp.trash.added` o. ä. |
+| `POST /services/{instance}/pause` / `resume` | `vp.service.pause` / `vp.service.resume` | next heartbeat with `paused` |
+| `POST /videos/{video_id}/jobs/retry`, `POST /rejects/{reject_id}/retry` | `vp.job.retry` | event of the retried stage |
+| `POST /videos/{video_id}/jobs/cancel` | `vp.job.cancel` | `vp.encode.failed` or status change |
+| `POST /videos/encode` | `vp.encode.select` (per video) | `queue`: the analyzer's `vp.encode.scheduled`; `exclude`/`include`: status change `EXCLUDED`/`NONE` (projected by the catalog) |
+| `POST /duplicates/{duplicate_id}/resolve` | `vp.duplicate.resolve` | `vp.encode.requested.*`, `vp.trash.added` or similar |
 | `POST /rejects/{reject_id}/trash` | `vp.reject.trash` | `vp.trash.added` |
 | `POST /unsorted/{video_id}/assign`, `POST /unsorted/suggestions/confirm` | `vp.sort.assign` | `vp.sort.completed` |
 | `POST /artists/prerun` | `vp.artist.prerun` | `vp.artist.prerun_completed` |
-| `POST /artists/import` | `vp.artist.import` | `vp.artist.added` je Künstler |
+| `POST /artists/import` | `vp.artist.import` | `vp.artist.added` per artist |
 | `POST /trash/{trash_id}/restore` | `vp.trash.restore` | `vp.trash.restored` |
 | `POST /trash/{trash_id}/purge`, `POST /trash/purge` | `vp.trash.purge` | `vp.trash.purged` |
 
-## Encode-Regeln und Auswahl
+## Encode rules and selection
 
-`GET /encode/preview` und die Filter von `GET /videos` bzw. `POST /videos/encode` bilden die Regeln `analyzer.encode_policy` (Design-Doc 6.8) als SQL-Abfrage über die Videotabelle nach. Der Analyzer wertet dieselben Regeln einzeln je Datei aus (`vp_analyzer::encode_policy::evaluate`); die Semantik ist identisch:
+`GET /encode/preview` and the filters of `GET /videos` and `POST /videos/encode` replicate the `analyzer.encode_policy` rules (design doc 6.8) as an SQL query over the video table. The analyzer evaluates the same rules individually per file (`vp_analyzer::encode_policy::evaluate`); the semantics are identical:
 
-| Regel | Auswertung |
+| Rule | Evaluation |
 |---|---|
-| `mode: off` | trifft nichts (Vorschau: `count` 0, `filter` `null`) |
-| `min_size_mb` | in MiB; Grenze inklusiv (`Größe >= min`); `0` = keine Bedingung; Größe der aktuellen Datei (Ergebnis, sonst Quelle) |
-| `skip_codecs` | ohne Beachtung der Groß-/Kleinschreibung; ein unbekannter Codec wird nicht übersprungen; leere Liste = keine Bedingung |
-| `min_bits_per_pixel` | Videobitrate / (Breite × Höhe × fps), Grenze inklusiv; unbekannte Werte (Bitrate oder fps fehlt, Breite/Höhe/fps 0) treffen nie, außer bei Grenze `0` |
+| `mode: off` | matches nothing (preview: `count` 0, `filter` `null`) |
+| `min_size_mb` | in MiB; inclusive bound (`size >= min`); `0` = no condition; size of the current file (result, otherwise source) |
+| `skip_codecs` | case-insensitive; an unknown codec is not skipped; empty list = no condition |
+| `min_bits_per_pixel` | video bitrate / (width × height × fps), inclusive bound; unknown values (bitrate or fps missing, width/height/fps 0) never match, except with bound `0` |
 
-Es zählen nur Bibliotheksvideos (`STORED`, `UNORGANIZED`) mit `encode_status` `NONE`. **Abweichung:** Der Analyzer misst Bits pro Pixel an der Probe der abgelegten Datei, der Catalog an den Quelldaten (`src_*`); der Videostream wird beim Ablegen verlustfrei umgepackt, der Unterschied ist höchstens der Container-Overhead der Gesamtbitrate (unter 1 %).
+Only library videos (`STORED`, `UNORGANIZED`) with `encode_status` `NONE` count. **Deviation:** the analyzer measures bits per pixel on the probe of the stored file, the catalog on the source data (`src_*`); the video stream is remuxed losslessly when stored, so the difference is at most the container overhead of the total bitrate (below 1 %).
 
-`POST /videos/encode` sendet je geeignetem Video ein `vp.encode.select` (höchstens 10 000 je Aufruf) und meldet übersprungene Videos mit Grund in `skipped`; mit `Idempotency-Key` liefert eine Wiederholung dieselbe Antwort ohne neue Commands. Scheitert NATS mitten im Aufruf (`503`), sind die ersten Commands schon gesendet; eine Wiederholung ist unkritisch (`exclude`/`include` sind idempotent, `queue` überspringt bereits eingereihte Videos).
+`POST /videos/encode` sends one `vp.encode.select` per eligible video (at most 10,000 per call) and reports skipped videos with a reason in `skipped`; with `Idempotency-Key`, a repeated call returns the same response without new commands. If NATS fails mid-call (`503`), the first commands have already been sent; retrying is harmless (`exclude`/`include` are idempotent, `queue` skips videos that are already queued).

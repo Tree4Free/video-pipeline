@@ -1,38 +1,38 @@
-# Chaos-Tests
+# Chaos tests
 
-Robustheitstests (Issue #50, Design-Doc 13 und 15): Ein Service wird in einer bestimmten Phase hart beendet, NATS neu gestartet, das Netz zum Encoder getrennt oder `/data` für den Encoder gesperrt. Danach muss die Pipeline ohne Eingriff fertig werden. Die Tests nutzen den E2E-Stack (`tests/e2e/conftest.py`) und laufen **nur** mit dem Marker `chaos`:
+Robustness tests (issue #50, design doc 13 and 15): a service is killed hard in a specific phase, NATS is restarted, the network to the encoder is cut or `/data` is blocked for the encoder. Afterwards the pipeline must finish without intervention. The tests use the E2E stack (`tests/e2e/conftest.py`) and run **only** with the marker `chaos`:
 
 ```bash
 pytest tests/e2e -m chaos -rs --durations=20
 ```
 
-Ein normales `pytest tests/e2e` überspringt sie. In CI: `.github/workflows/chaos.yml` (Push auf `main`, Tags `v*`, manuell – nicht bei Pull Requests).
+A normal `pytest tests/e2e` skips them. In CI: `.github/workflows/chaos.yml` (push to `main`, tags `v*`, manual – not on pull requests).
 
-## Szenario-Matrix
+## Scenario matrix
 
-Je Szenario werden drei Videos (60 s, 640×360) abgelegt: zwei eindeutige und eine neu kodierte Variante eines vorher gespeicherten Videos (Duplikatpfad). Ab Design v0.7 wird zuerst abgelegt, das Encoding folgt danach und ist optional: `Titel 0` ist **MPEG-4**, damit die Encode-Regel des Dev-Seeds greift (`tests/e2e/README.md`, „Encode-Regeln im Dev-Seed“); alle anderen Videos sind H.264 und werden nicht kodiert. Sobald das erste Video die Phase erreicht, wird gestört; `kill` startet den Service nach 3 s wieder. Alle Videos müssen danach in einem Endzustand sein (`STORED`, `UNORGANIZED`, `DUPLICATE`, `REJECTED`), `Titel 0` zusätzlich mit `encode_status` `DONE` (Timeout 10 min).
+Per scenario three videos (60 s, 640×360) are dropped: two unique ones and a re-encoded variant of a previously stored video (duplicate path). From design v0.7 on, videos are stored first, encoding follows afterwards and is optional: `Titel 0` is **MPEG-4** so that the encode rule of the dev seed applies (`tests/e2e/README.md`, "Encode rules in the dev seed"); all other videos are H.264 and are not encoded. As soon as the first video reaches the phase, the disruption is triggered; `kill` restarts the service after 3 s. Afterwards all videos must be in a final state (`STORED`, `UNORGANIZED`, `DUPLICATE`, `REJECTED`), `Titel 0` additionally with `encode_status` `DONE` (timeout 10 min).
 
-Die Phase liegt auf einer von drei Achsen. „Verpasst“ (→ `skip`) heißt jeweils: das Video ist schon hinter der Zielphase.
+The phase lies on one of three axes. "Missed" (→ `skip`) means in each case: the video is already past the target phase.
 
-| Achse | Phasen | Verpasst, wenn … |
+| Axis | Phases | Missed if … |
 |---|---|---|
-| `status` | `DISCOVERED` … `SORT_QUEUED` (`phases.ORDER`) | Status dahinter oder Endzustand |
-| `encode` | `encode_status` `QUEUED`, `ENCODING` (`phases.ENCODE_ORDER`); vor dem Einsetzen in die Bibliothek (`STORED`) wird weiter gewartet | `encode_status` dahinter oder `DONE`/`SKIPPED`/`FAILED`/`EXCLUDED`; Video `DUPLICATE`/`REJECTED` |
-| `event` | Fenster nach `verify.completed`, bevor `library.reencoded` da ist (Sorter setzt ein, Design-Doc 7.6) | `library.reencoded` steht schon in der Zeitleiste |
+| `status` | `DISCOVERED` … `SORT_QUEUED` (`phases.ORDER`) | status past it or final state |
+| `encode` | `encode_status` `QUEUED`, `ENCODING` (`phases.ENCODE_ORDER`); before insertion into the library (`STORED`) the test keeps waiting | `encode_status` past it or `DONE`/`SKIPPED`/`FAILED`/`EXCLUDED`; video `DUPLICATE`/`REJECTED` |
+| `event` | window after `verify.completed`, before `library.reencoded` arrives (sorter inserts, design doc 7.6) | `library.reencoded` is already in the timeline |
 
-`HASH_QUEUED` wird im Betrieb nie erreicht (Design-Doc 10, „`HASH_QUEUED` im Betrieb“); die Hash-Szenarien nehmen darum `PROBED` mit hinzu, sonst würden sie immer übersprungen.
+`HASH_QUEUED` is never reached in operation (design doc 10, "`HASH_QUEUED` in operation"); the hash scenarios therefore include `PROBED` as well, otherwise they would always be skipped.
 
-Die Tabelle wird von `test_matrix.py` gegen `matrix.py` geprüft (`render_table()`).
+The table is checked against `matrix.py` (`render_table()`) by `test_matrix.py`.
 
 <!-- matrix:start -->
-| ID | Störung | Ziel | Phase | Dauer |
+| ID | Fault | Target | Phase | Duration |
 |---|---|---|---|---|
 | `kill-analyzer-ingest` | kill | `analyzer` | status: DISCOVERED / INGESTED | – |
 | `kill-analyzer-probed` | kill | `analyzer` | status: PROBED | – |
 | `kill-hash-worker` | kill | `hash-worker` | status: PROBED / HASH_QUEUED | – |
 | `kill-matcher` | kill | `matcher` | status: HASHED | – |
 | `kill-sorter-store` | kill | `sorter` | status: SORT_QUEUED | – |
-| `kill-sorter-apply` | kill | `sorter` | event: nach `verify.completed` | – |
+| `kill-sorter-apply` | kill | `sorter` | event: after `verify.completed` | – |
 | `kill-encoder-queued` | kill | `encoder` | encode: QUEUED | – |
 | `kill-encoder-encoding` | kill | `encoder` | encode: ENCODING | – |
 | `kill-catalog` | kill | `catalog` | encode: ENCODING | – |
@@ -42,33 +42,33 @@ Die Tabelle wird von `test_matrix.py` gegen `matrix.py` geprüft (`render_table(
 | `block-staging` | block_data | `staging` | encode: ENCODING | 30 s |
 <!-- matrix:end -->
 
-## Invarianten (`invariants.py`)
+## Invariants (`invariants.py`)
 
-- genau ein Video-Eintrag je Eingabe, genau ein Endzustand
-- jede Datei am erwarteten Ort (`stored_path`, `duplicates/<id>`, `rejected/<id>`); keine Mediendateien als Reste in `inbox/`, `work/<id>`, `staging/<id>` (Marker `*.json` wie `ingest.json`, `sort.json` bleiben laut Design-Doc 6.8/7.2/7.6 bestehen)
-- Bibliotheksdateien von `STORED`/`UNORGANIZED` lassen sich fehlerfrei dekodieren (`media.decodes`)
-- keine zwei Dateien in `library/` mit gleicher SHA-256
-- keine doppelten Event-IDs, höchstens ein `sort.completed`; `encode.completed` höchstens einmal je `encode.scheduled` bzw. Retry (`encode.failed`/`verify.failed` mit `will_retry`); `encode.requested` erreicht den Catalog nicht
-- höchstens ein `library.reencoded` `applied` je `encode.scheduled`
-- kein Datenverlust beim Einsetzen (Design-Doc 7.6, Absturz zwischen den beiden `rename`): letzter `applied`-Pfad ist `stored_path` und existiert; die ersetzte Bibliotheksdatei liegt im Papierkorb (`trash.added` `original`); ein verworfenes Ergebnis als `reject`
-- `Titel 0` hat `encode_status` `DONE` (nichts hängt in `QUEUED`/`ENCODING`, kein `FAILED`)
-- höchstens ein offener Duplikat-Fall je Paar
+- exactly one video entry per input, exactly one final state
+- every file in the expected place (`stored_path`, `duplicates/<id>`, `rejected/<id>`); no media files left over in `inbox/`, `work/<id>`, `staging/<id>` (marker `*.json` files such as `ingest.json`, `sort.json` remain per design doc 6.8/7.2/7.6)
+- library files of `STORED`/`UNORGANIZED` decode without errors (`media.decodes`)
+- no two files in `library/` with the same SHA-256
+- no duplicate event IDs, at most one `sort.completed`; `encode.completed` at most once per `encode.scheduled` or retry (`encode.failed`/`verify.failed` with `will_retry`); `encode.requested` does not reach the catalog
+- at most one `library.reencoded` `applied` per `encode.scheduled`
+- no data loss during insertion (design doc 7.6, crash between the two `rename` calls): the last `applied` path is `stored_path` and exists; the replaced library file is in the trash (`trash.added` `original`); a discarded result as `reject`
+- `Titel 0` has `encode_status` `DONE` (nothing stuck in `QUEUED`/`ENCODING`, no `FAILED`)
+- at most one open duplicate case per pair
 
-Bei einem Verstoß nennt die Meldung die Szenario-ID und die Zeitleisten; Service-Logs landen wie bei den E2E-Tests in `tests/e2e/.logs/`.
+On a violation, the message names the scenario ID and the timelines; service logs end up in `tests/e2e/.logs/` as with the E2E tests.
 
-## Verhalten und Grenzen
+## Behavior and limits
 
-- **Phase verpasst:** Sieht der Test das Video schon hinter der Zielphase, wird das Szenario mit `skip` („phase missed“) übersprungen und nicht als bestanden gewertet (`-rs` zeigt die Liste). Sehr kurze Phasen (`QUEUED` bei `parallel_jobs: 1`, das Fenster nach `verify.completed`) können zwischen zwei Abfragen (0,2 s) verschwinden. Ist ein Szenario beim Nachholen praktisch nie zu treffen, bleibt es mit dieser Begründung stehen: Skip ist nicht bestanden.
-- **`kill-sorter-apply`** trifft das Fenster zwischen den beiden `rename` beim Einsetzen nur zufällig. Deterministisch deckt das der Unit-Test `crates/sorter/src/library/tests.rs::reencode_resumes_after_crash_between_the_two_renames` ab; das Chaos-Szenario prüft das Ergebnis im echten Stack (ein Dev-Fehlerhaken im Sorter wäre Produktivcode und ist nicht Teil von #355).
-- **`block-staging` statt `block-work`:** Ab v0.7 liest der Encoder aus `library/` und schreibt nach `staging/<id>/`; `work/` enthält für ihn nur noch den Marker (fehlt er, macht der Encoder weiter).
-- **CI:** Der Workflow `chaos.yml` ist derzeit pausiert (#96).
-- **Gesunder Stack nach jedem Szenario:** `compose up -d --wait`; schlägt das fehl, wird der Stack neu gestartet (`down`, `up`).
-- **`block_data` ist eine Näherung:** `chmod 000` auf `work/` am Host. Die Container laufen als `VP_UID` (nicht root) und bekommen `EACCES` wie bei einer verschwundenen Freigabe. Als root auf dem Host wirkt das nicht, das Szenario wird dann übersprungen.
-- **Nicht simuliert:** echte SMB-Trennung und Ruhezustand des Macs – manuelle Abnahme in M7.
-- `kill` nutzt `compose kill -s SIGKILL`; `restart: unless-stopped` kann den Container vor dem expliziten `start` schon wiederbelebt haben (`start` ist dann wirkungslos).
-- Die Tests löschen keine Medien; nur der temporäre Datenordner des Stacks wird verändert.
-- Fehler, die ein Szenario findet, werden als Bug-Issue angelegt und das Szenario mit `pytest.mark.xfail(strict=True, reason="#<nr>")` markiert (Liste im PR).
+- **Phase missed:** If the test sees the video already past the target phase, the scenario is skipped with `skip` ("phase missed") and not counted as passed (`-rs` shows the list). Very short phases (`QUEUED` with `parallel_jobs: 1`, the window after `verify.completed`) can vanish between two polls (0.2 s). If a scenario is practically never hit when catching up, it stays with this justification: skip is not passed.
+- **`kill-sorter-apply`** hits the window between the two `rename` calls during insertion only by chance. The unit test `crates/sorter/src/library/tests.rs::reencode_resumes_after_crash_between_the_two_renames` covers this deterministically; the chaos scenario checks the result in the real stack (a dev fault hook in the sorter would be production code and is not part of #355).
+- **`block-staging` instead of `block-work`:** From v0.7 on the encoder reads from `library/` and writes to `staging/<id>/`; for it, `work/` only contains the marker (if it is missing, the encoder carries on).
+- **CI:** The `chaos.yml` workflow is currently paused (#96).
+- **Healthy stack after each scenario:** `compose up -d --wait`; if that fails, the stack is restarted (`down`, `up`).
+- **`block_data` is an approximation:** `chmod 000` on `work/` on the host. The containers run as `VP_UID` (not root) and get `EACCES` as with a vanished share. As root on the host this has no effect; the scenario is then skipped.
+- **Not simulated:** real SMB disconnect and sleep of the Mac – manual acceptance in M7.
+- `kill` uses `compose kill -s SIGKILL`; `restart: unless-stopped` may already have revived the container before the explicit `start` (`start` then has no effect).
+- The tests do not delete any media; only the stack's temporary data folder is modified.
+- Errors found by a scenario are filed as a bug issue and the scenario is marked with `pytest.mark.xfail(strict=True, reason="#<nr>")` (list in the PR).
 
-## Ohne Docker prüfbar
+## Testable without Docker
 
-`test_invariants.py`, `test_control.py` (Fake-`compose`/`docker`), `test_matrix.py`, `test_phases.py`.
+`test_invariants.py`, `test_control.py` (fake `compose`/`docker`), `test_matrix.py`, `test_phases.py`.

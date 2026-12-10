@@ -1,36 +1,36 @@
-# bench-index – Skalierungsbenchmark des Matcher-Index
+# bench-index – scaling benchmark of the matcher index
 
-Füllt den Matcher-Index mit synthetischen Frame-Hashes (Szenen mit ähnlichen Folgeframes,
-log-normal verteilte Videolängen, Ø 540 Hashes) und misst je Größe und Indextyp: Aufbauzeit,
-RSS (nach Aufbau und Spitze), Snapshot-Größe und -Zeit, Ladezeit und RSS nach dem Laden (frischer
-Prozess), Abfragezeit pro Video (p50/p95/max) und die Trefferquote gestörter Kopien.
-Referenz: Issue #28, Design-Doc 5.4 und 15.
+Fills the matcher index with synthetic frame hashes (scenes with similar consecutive frames,
+log-normally distributed video lengths, avg 540 hashes) and measures per size and index type: build time,
+RSS (after build and peak), snapshot size and time, load time and RSS after loading (fresh
+process), query time per video (p50/p95/max) and the hit rate of perturbed copies.
+Reference: issue #28, design doc 5.4 and 15.
 
-Indextypen (`--types`): alle laufen über den echten `hash_service.matcher.Matcher` mit einem
-`IndexSpec` (`hash_service.index`). Die Aliase `multihash` (= `multihash:16x16`, Standard) und `hash`
-(= `hash:20`) sowie beliebige Angaben wie `multihash:8x16`, `multihash:8x24` oder `hash:24`.
+Index types (`--types`): all run through the real `hash_service.matcher.Matcher` with an
+`IndexSpec` (`hash_service.index`). The aliases `multihash` (= `multihash:16x16`, default) and `hash`
+(= `hash:20`) as well as arbitrary specs such as `multihash:8x16`, `multihash:8x24` or `hash:24`.
 
-## Aufruf
+## Usage
 
 ```bash
 pip install -e 'python/hash-service[dev]'
 cd tools/bench-index
-python -m bench_index --smoke --out /tmp/bench            # 2e5 Frames, 20 Abfragen, wenige Sekunden
+python -m bench_index --smoke --out /tmp/bench            # 2e5 frames, 20 queries, a few seconds
 python -m bench_index --sizes 5e6,10e6,20e6 --types multihash,hash --queries 200 --out out/
-pytest                                                    # Tests (inkl. Smoke-Lauf)
+pytest                                                    # tests (incl. smoke run)
 ```
 
-Optionen: `--sizes`, `--types`, `--queries`, `--seed`, `--out`, `--workdir` (Zwischenablage der
-Snapshots; braucht bei 20 Mio. Frames mehrere GB). Ergebnis: `results.json` und `report.md`.
+Options: `--sizes`, `--types`, `--queries`, `--seed`, `--out`, `--workdir` (scratch storage for the
+snapshots; needs several GB at 20 million frames). Result: `results.json` and `report.md`.
 
-Jeder Fall läuft in eigenen Prozessen (`spawn`): einer baut den Index und schreibt den Snapshot, ein
-zweiter lädt ihn und misst die Abfragen. Wird ein Prozess vom OOM-Killer beendet oder löst
-`MemoryError` aus, steht `OOM` in der Tabelle, und der Lauf geht weiter.
+Each case runs in its own processes (`spawn`): one builds the index and writes the snapshot, a
+second loads it and measures the queries. If a process is killed by the OOM killer or raises
+`MemoryError`, the table shows `OOM`, and the run continues.
 
-## Lauf mit Speicherlimit (Docker)
+## Run with memory limit (Docker)
 
-Das Image aus `deploy/docker/hash-service.Dockerfile` enthält `tools/` nicht; deshalb das Repo
-mounten und `PYTHONPATH` setzen:
+The image from `deploy/docker/hash-service.Dockerfile` does not contain `tools/`; therefore mount the repo
+and set `PYTHONPATH`:
 
 ```bash
 docker run --rm --memory=1536m --memory-swap=1536m -v "$PWD:/repo" -w /repo/tools/bench-index \
@@ -38,17 +38,17 @@ docker run --rm --memory=1536m --memory-swap=1536m -v "$PWD:/repo" -w /repo/tool
   -m bench_index --sizes 5e6,10e6,20e6 --out /repo/bench-out
 ```
 
-`--memory-swap` gleich `--memory` verhindert, dass Swap das Limit verdeckt.
+Setting `--memory-swap` equal to `--memory` prevents swap from masking the limit.
 
-## Hinweise
+## Notes
 
-- Der Benchmark nutzt den Bulk-Pfad `Matcher.add_arrays` (Arrays statt `FrameHash`-Objekten).
-  Messungen ab dieser Version laufen ohne Objekt-Erzeugung; ältere Werte nutzten `Matcher.add`
-  mit Objekten und sind nur eingeschränkt vergleichbar. Nur `Full query` erzeugt weiterhin
-  Objekte, weil `Matcher.query` keinen Array-Pfad hat.
-- „Candidates“ ist die FAISS-Kandidatenstufe (über `Matcher._candidate_hits`, bewusst privat
-  genutzt); „Full query“ ist die echte `Matcher.query` inklusive exaktem Vergleich, für alle Typen.
-- Der Snapshot wird mit `hash_service.snapshot` (Format v2) geschrieben und geladen; „Peak loaded“ ist
-  die Spitze beim Laden und soll höchstens 10 % über dem RSS danach liegen.
-- `ru_maxrss` ist die Spitze (Linux kB, macOS Byte); der aktuelle Stand kommt aus
-  `/proc/self/statm`, sonst nur Linux; außerhalb von Linux wird die Spitze gemeldet.
+- The benchmark uses the bulk path `Matcher.add_arrays` (arrays instead of `FrameHash` objects).
+  Measurements from this version on run without object creation; older values used `Matcher.add`
+  with objects and are only partially comparable. Only `Full query` still creates
+  objects, because `Matcher.query` has no array path.
+- "Candidates" is the FAISS candidate stage (via `Matcher._candidate_hits`, deliberately used
+  although private); "Full query" is the real `Matcher.query` including exact comparison, for all types.
+- The snapshot is written and loaded with `hash_service.snapshot` (format v2); "Peak loaded" is
+  the peak during loading and should be at most 10 % above the RSS afterwards.
+- `ru_maxrss` is the peak (Linux kB, macOS bytes); the current value comes from
+  `/proc/self/statm` (Linux only); outside Linux the peak is reported.

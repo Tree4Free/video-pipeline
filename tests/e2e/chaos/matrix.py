@@ -37,12 +37,12 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("block-staging", "block_data", "staging", ("ENCODING",), 30, axis="encode"),
 )
 
-HEADER = "| ID | Störung | Ziel | Phase | Dauer |\n|---|---|---|---|---|\n"
+HEADER = "| ID | Fault | Target | Phase | Duration |\n|---|---|---|---|---|\n"
 
 
 def _phase(s: Scenario) -> str:
     if s.axis == "event":
-        return f"event: nach `{s.phase[0]}`"
+        return f"event: after `{s.phase[0]}`"
     return f"{s.axis}: {' / '.join(s.phase)}"
 
 

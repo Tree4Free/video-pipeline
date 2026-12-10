@@ -1,103 +1,103 @@
-# Dateiberechtigungen auf TrueNAS Scale
+# File permissions on TrueNAS Scale
 
-Diese Anleitung fasst zusammen, welche Rechte die Video-Pipeline auf TrueNAS Scale braucht, warum, und wie Sie sie einrichten und prüfen. Sie ergänzt die Installationsschritte in [`deploy/truenas/README.md`](../deploy/truenas/README.md) (Abschnitte 2–4) und im [Betriebshandbuch, Abschnitt 2](operations.md#2-installation-nas-truenas-scale). Grundlage ist Design-Doc [3.2](design-doc.md#32-gemeinsamer-speicher), [3.3](design-doc.md#33-zugriff-des-mac-mini-per-smb) und 11.1.
+This guide summarizes which permissions the video pipeline needs on TrueNAS Scale, why, and how to set them up and verify them. It complements the installation steps in [`deploy/truenas/README.md`](../deploy/truenas/README.md) (sections 2–4) and in the [operations manual, section 2](operations.md#2-nas-installation-truenas-scale). It is based on design doc [3.2](design-doc.md#32-shared-storage), [3.3](design-doc.md#33-mac-mini-access-via-smb) and 11.1.
 
-> **Stand:** Die hier beschriebenen Einstellungen sind noch nicht vollständig auf echter TrueNAS-Hardware geprüft (#96).
+> **Status:** The settings described here have not yet been fully verified on real TrueNAS hardware (#96).
 
-## Inhalt
+## Contents
 
-1. [Überblick: Wer greift worauf zu?](#1-überblick-wer-greift-worauf-zu)
-2. [Grundregeln](#2-grundregeln)
-3. [Datasets anlegen](#3-datasets-anlegen)
-4. [Benutzer und Gruppen](#4-benutzer-und-gruppen)
-5. [Rechte auf dem Dataset `videos`](#5-rechte-auf-dem-dataset-videos)
-6. [SMB-Freigabe für den Mac](#6-smb-freigabe-für-den-mac)
-7. [Rechte auf dem Dataset `apps/vp`](#7-rechte-auf-dem-dataset-appsvp)
-8. [GPU-Zugriff (`/dev/dri`)](#8-gpu-zugriff-devdri)
-9. [Was `storage-init` automatisch erledigt](#9-was-storage-init-automatisch-erledigt)
-10. [Prüfen](#10-prüfen)
-11. [Fehlerbehebung](#11-fehlerbehebung)
-12. [Checkliste](#12-checkliste)
+1. [Overview: who accesses what?](#1-overview-who-accesses-what)
+2. [Ground rules](#2-ground-rules)
+3. [Creating datasets](#3-creating-datasets)
+4. [Users and groups](#4-users-and-groups)
+5. [Permissions on the `videos` dataset](#5-permissions-on-the-videos-dataset)
+6. [SMB share for the Mac](#6-smb-share-for-the-mac)
+7. [Permissions on the `apps/vp` dataset](#7-permissions-on-the-appsvp-dataset)
+8. [GPU access (/dev/dri)](#8-gpu-access-devdri)
+9. [What `storage-init` does automatically](#9-what-storage-init-does-automatically)
+10. [Verification](#10-verification)
+11. [Troubleshooting](#11-troubleshooting)
+12. [Checklist](#12-checklist)
 
-## 1. Überblick: Wer greift worauf zu?
+## 1. Overview: who accesses what?
 
-Alle Container laufen als **UID/GID 568:568**, das ist der eingebaute TrueNAS-Benutzer bzw. die Gruppe `apps`. Nur der Einmal-Dienst `storage-init` läuft als root.
+All containers run as **UID/GID 568:568**, the built-in TrueNAS user and group `apps`. Only the one-shot service `storage-init` runs as root.
 
-| Wer | Identität | Pfad (Host) | Zugriff | Wozu |
+| Who | Identity | Path (host) | Access | Purpose |
 |---|---|---|---|---|
-| `storage-init` | `0:0` (root) | `videos`, `apps/vp` | lesen/schreiben, `chown`/`chmod` | Ordner anlegen, Besitz setzen, Inbox reparieren |
-| `analyzer` | `568:568` | `videos` (`/data`) | lesen/schreiben | `inbox/` → `work/`, `duplicates/`, `rejected/` verschieben |
-| `sorter` | `568:568` | `videos` (`/data`) | lesen/schreiben | `work/`/`staging/` → `library/`, `trash/` |
-| `catalog` | `568:568` | `videos` (`/data`), `apps/vp/catalog` | lesen/schreiben | Papierkorb leeren (`vp.trash.purge`), `catalog.db`, Backups |
-| `hash-worker` | `568:568` + Gruppe `render` | `videos` (`/data`, **nur lesen**), `/dev/dri/renderD128` | lesen | Videos dekodieren (Quick Sync) |
-| `matcher` | `568:568` | `apps/vp/matcher` | lesen/schreiben | FAISS-Index-Snapshot, Lock-Datei |
-| `nats` | `568:568` | `apps/vp/nats`, `apps/vp/tls` | lesen/schreiben bzw. lesen | JetStream-Daten, TLS-Schlüssel |
-| `encoder-qsv` (optional) | `568:568` + Gruppe `render` | `videos` (`/data`), `/dev/dri/renderD128` | lesen/schreiben | Encoding auf dem NAS |
-| Mac Mini (Encoder, Hash-Worker, Finder) | SMB-Benutzer, Mitglied von `apps` | `videos` per SMB | lesen/schreiben | Dateien in `inbox/` ablegen, Bibliotheksdateien lesen, Encodes nach `staging/<id>/` schreiben |
+| `storage-init` | `0:0` (root) | `videos`, `apps/vp` | read/write, `chown`/`chmod` | Create folders, set ownership, repair inbox |
+| `analyzer` | `568:568` | `videos` (`/data`) | read/write | Move `inbox/` → `work/`, `duplicates/`, `rejected/` |
+| `sorter` | `568:568` | `videos` (`/data`) | read/write | `work/`/`staging/` → `library/`, `trash/` |
+| `catalog` | `568:568` | `videos` (`/data`), `apps/vp/catalog` | read/write | Empty the trash (`vp.trash.purge`), `catalog.db`, backups |
+| `hash-worker` | `568:568` + group `render` | `videos` (`/data`, **read only**), `/dev/dri/renderD128` | read | Decode videos (Quick Sync) |
+| `matcher` | `568:568` | `apps/vp/matcher` | read/write | FAISS index snapshot, lock file |
+| `nats` | `568:568` | `apps/vp/nats`, `apps/vp/tls` | read/write or read | JetStream data, TLS keys |
+| `encoder-qsv` (optional) | `568:568` + group `render` | `videos` (`/data`), `/dev/dri/renderD128` | read/write | Encoding on the NAS |
+| Mac Mini (encoder, hash worker, Finder) | SMB user, member of `apps` | `videos` via SMB | read/write | Drop files into `inbox/`, read library files, write encodes to `staging/<id>/` |
 
-Daraus folgt das zentrale Problem: **Dateien und Ordner, die der Mac per SMB anlegt, gehören dem SMB-Benutzer**, müssen aber von den Containern (UID 568) verschoben werden können. Das betrifft vor allem `inbox/` (Ablage über den Finder) und `staging/<id>/` (der Encoder legt den Ordner an). Die gemeinsame Gruppe `apps` mit Schreibrecht löst das.
+This leads to the central problem: **files and folders the Mac creates via SMB belong to the SMB user**, but the containers (UID 568) must be able to move them. This mainly affects `inbox/` (drop via the Finder) and `staging/<id>/` (the encoder creates the folder). The shared group `apps` with write permission solves this.
 
-## 2. Grundregeln
+## 2. Ground rules
 
-- **Ein Dataset für alle Videoordner.** `inbox`, `work`, `staging`, `library`, `duplicates`, `rejected` und `trash` liegen in **einem** ZFS-Dataset ohne Unter-Datasets. Nur so ist jedes Verschieben ein atomares `rename`. `storage-init` bricht ab, wenn ein Ordner auf einem anderen Dateisystem liegt.
-- **Schreiben ins Elternverzeichnis zählt.** Für `rename` (Verschieben) braucht ein Prozess Schreib- und Suchrecht (`w`+`x`) auf dem **Quell- und dem Zielordner**, nicht auf der Datei selbst. Ein Unterordner mit Modus `0755`, der dem SMB-Benutzer gehört, blockiert deshalb den Analyzer, auch wenn die Datei darin lesbar ist.
-- **Kein Sticky-Bit** (`chmod +t`) auf den Videoordnern: Mit Sticky-Bit darf nur der Besitzer einer Datei sie verschieben.
-- **Gruppe `apps` mit Schreibrecht, vererbt.** Neue Dateien und Ordner müssen automatisch zur Gruppe `apps` gehören und gruppenbeschreibbar sein: über setgid-Ordner (`2775`) plus SMB-Masken (POSIX) oder über eine vererbte ACL (NFSv4).
-- **Nie `chmod -R 777`** und keine weltlesbaren Schlüssel. Die Gruppe `apps` reicht.
+- **One dataset for all video folders.** `inbox`, `work`, `staging`, `library`, `duplicates`, `rejected` and `trash` live in **one** ZFS dataset without child datasets. Only then is every move an atomic `rename`. `storage-init` aborts if a folder is on a different file system.
+- **Writing to the parent directory is what counts.** For `rename` (move), a process needs write and search permission (`w`+`x`) on the **source and the target folder**, not on the file itself. A subfolder with mode `0755` owned by the SMB user therefore blocks the analyzer, even if the file inside it is readable.
+- **No sticky bit** (`chmod +t`) on the video folders: with the sticky bit, only a file's owner may move it.
+- **Group `apps` with write permission, inherited.** New files and folders must automatically belong to group `apps` and be group-writable: via setgid folders (`2775`) plus SMB masks (POSIX) or via an inherited ACL (NFSv4).
+- **Never `chmod -R 777`** and no world-readable keys. The group `apps` is sufficient.
 
-## 3. Datasets anlegen
+## 3. Creating datasets
 
 *Datasets → Add Dataset*:
 
-| Dataset | Zweck | Empfehlung |
+| Dataset | Purpose | Recommendation |
 |---|---|---|
-| `<pool>/videos` | alle Videos (`/data` in den Containern), SMB-Freigabe für den Mac | `recordsize` 1M; Preset **SMB** (ACL-Typ NFSv4) oder **Generic** (POSIX), siehe Abschnitt 5; **keine Unter-Datasets** |
-| `<pool>/apps/vp` | `catalog.db`, NATS-Daten, Matcher-Index, TLS | `recordsize` 16K, bevorzugt auf SSD; Preset **Generic**, nicht per SMB freigeben |
+| `<pool>/videos` | all videos (`/data` in the containers), SMB share for the Mac | `recordsize` 1M; preset **SMB** (ACL type NFSv4) or **Generic** (POSIX), see section 5; **no child datasets** |
+| `<pool>/apps/vp` | `catalog.db`, NATS data, matcher index, TLS | `recordsize` 16K, preferably on SSD; preset **Generic**, do not share via SMB |
 
-Welcher ACL-Typ ein Dataset hat, zeigt die Shell:
+The shell shows which ACL type a dataset has:
 
 ```sh
 zfs get acltype,aclmode,aclinherit <pool>/videos
 ```
 
-`acltype=nfsv4` bedeutet NFSv4-ACL (TrueNAS-Standard beim Preset „SMB“), `posix`/`posixacl` bedeutet POSIX-ACL.
+`acltype=nfsv4` means NFSv4 ACL (TrueNAS default for the "SMB" preset), `posix`/`posixacl` means POSIX ACL.
 
-## 4. Benutzer und Gruppen
+## 4. Users and groups
 
-1. **Benutzer `apps` (568) und Gruppe `apps` (568)** sind auf TrueNAS Scale vorhanden; nichts anlegen. Prüfen:
+1. **User `apps` (568) and group `apps` (568)** already exist on TrueNAS Scale; do not create anything. Check:
 
    ```sh
    getent passwd apps   # apps:x:568:568:...
    getent group apps    # apps:x:568:
    ```
 
-2. **SMB-Benutzer für den Mac** anlegen: *Credentials → Local Users → Add*, z. B. `vpmac`, mit Passwort und *Samba Authentication* aktiv. Unter *Auxiliary Groups* die Gruppe **`apps`** eintragen. Ein eigener Benutzer statt `apps` selbst hat den Vorteil, dass das SMB-Passwort nichts mit den Containern zu tun hat.
+2. Create an **SMB user for the Mac**: *Credentials → Local Users → Add*, e.g. `vpmac`, with a password and *Samba Authentication* enabled. Under *Auxiliary Groups*, add the group **`apps`**. A dedicated user instead of `apps` itself has the advantage that the SMB password has nothing to do with the containers.
 
-3. Die UID/GID 568 ist in `custom-app.yml` fest eingetragen und in `compose.yml` über `VP_UID`/`VP_GID` einstellbar. Eine andere ID ist möglich, dann muss sie überall in dieser Anleitung statt 568 bzw. `apps` stehen. Empfehlung: bei 568 bleiben.
+3. UID/GID 568 is hard-coded in `custom-app.yml` and configurable in `compose.yml` via `VP_UID`/`VP_GID`. A different ID is possible, but then it must replace 568 or `apps` everywhere in this guide. Recommendation: stay with 568.
 
-## 5. Rechte auf dem Dataset `videos`
+## 5. Permissions on the videos dataset
 
-Ziel: `apps:apps` ist Besitzer der Ordner aus Design-Doc 3.2, Modus `2775`, und alles, was neu entsteht (auch per SMB), ist für die Gruppe `apps` beschreibbar. Die Ordner selbst legt `storage-init` an (Abschnitt 9). Je nach ACL-Typ wird die Vererbung unterschiedlich eingerichtet; nur **eine** der beiden Varianten verwenden.
+Goal: `apps:apps` owns the folders from design doc 3.2, mode `2775`, and everything newly created (including via SMB) is writable for group `apps`. `storage-init` creates the folders themselves (section 9). Inheritance is set up differently depending on the ACL type; use only **one** of the two variants.
 
-### 5.1 NFSv4-ACL (Preset „SMB“, TrueNAS-Standard)
+### 5.1 NFSv4 ACL ("SMB" preset, TrueNAS default)
 
 1. *Datasets → `videos` → Permissions → Edit*.
-2. **Owner** `apps`, **Owner Group** `apps` (jeweils *Apply User/Group*).
-3. ACL-Einträge (Typ *Allow*, Flags *Inherit*, also Dateien und Ordner erben):
+2. **Owner** `apps`, **Owner Group** `apps` (each with *Apply User/Group*).
+3. ACL entries (type *Allow*, flags *Inherit*, so files and folders inherit):
 
-   | Wer | Rechte |
+   | Who | Permissions |
    |---|---|
    | `owner@` | Full Control |
    | `group@` | Modify |
    | Group `apps` | Modify |
-   | `everyone@` | keine (Eintrag entfernen) oder Read |
+   | `everyone@` | none (remove entry) or Read |
 
-4. **Apply permissions recursively** und *Apply permissions to child datasets* (sollte es keine geben) anhaken, speichern.
-5. Bei NFSv4 ändert `storage-init` die Modusbits bewusst nicht, sondern setzt nur die Gruppe; die ACL ist maßgeblich. `chmod` kann bei `aclmode=restricted` scheitern, das ist hier erwartet.
+4. Check **Apply permissions recursively** and *Apply permissions to child datasets* (there should be none), then save.
+5. On NFSv4, `storage-init` deliberately does not change the mode bits, it only sets the group; the ACL is authoritative. `chmod` may fail with `aclmode=restricted`; that is expected here.
 
-### 5.2 POSIX-ACL (Preset „Generic“)
+### 5.2 POSIX ACL ("Generic" preset)
 
-1. Besitz und Modus setzt `storage-init`. Wer vorab selbst setzen will:
+1. `storage-init` sets ownership and mode. To set them yourself in advance:
 
    ```sh
    chown -R apps:apps /mnt/<pool>/videos
@@ -105,63 +105,63 @@ Ziel: `apps:apps` ist Besitzer der Ordner aus Design-Doc 3.2, Modus `2775`, und 
    find /mnt/<pool>/videos -type f -exec chmod 0664 {} +
    ```
 
-2. Standard-ACL, damit neue Ordner und Dateien gruppenbeschreibbar angelegt werden:
+2. Default ACL so that new folders and files are created group-writable:
 
    ```sh
    setfacl -R -m g:apps:rwX /mnt/<pool>/videos
    setfacl -R -d -m g:apps:rwx /mnt/<pool>/videos
    ```
 
-   Das Image von `storage-init` (`alpine:3.22`) enthält `setfacl` nicht; der Befehl muss deshalb einmalig in der TrueNAS-Shell laufen.
+   The `storage-init` image (`alpine:3.22`) does not include `setfacl`; the command must therefore be run once in the TrueNAS shell.
 
-3. Zusätzlich die SMB-Masken aus Abschnitt 6 setzen.
+3. Additionally set the SMB masks from section 6.
 
-### 5.3 Kein Sticky-Bit
+### 5.3 No sticky bit
 
 ```sh
 find /mnt/<pool>/videos -maxdepth 2 -type d -perm -1000 -exec chmod -t {} +
 ```
 
-## 6. SMB-Freigabe für den Mac
+## 6. SMB share for the Mac
 
 *Shares → SMB → Add*:
 
-- **Path:** `/mnt/<pool>/videos` (die ganze Wurzel, nicht nur `inbox/`: der Encoder liest `library/` und schreibt nach `staging/`).
-- **Purpose:** „Default share“.
-- **Zugriff:** nur der SMB-Benutzer aus Abschnitt 4 (bzw. die Gruppe `apps`); kein Gastzugang.
+- **Path:** `/mnt/<pool>/videos` (the whole root, not just `inbox/`: the encoder reads `library/` and writes to `staging/`).
+- **Purpose:** "Default share".
+- **Access:** only the SMB user from section 4 (or the group `apps`); no guest access.
 
-Je nach ACL-Typ:
+Depending on the ACL type:
 
-| ACL-Typ | Auxiliary Parameters der Freigabe |
+| ACL type | Auxiliary parameters of the share |
 |---|---|
-| NFSv4 | keine zusätzlichen Masken; die vererbte ACL aus 5.1 regelt alles |
+| NFSv4 | no additional masks; the inherited ACL from 5.1 handles everything |
 | POSIX | `force group = apps`<br>`create mask = 0664`<br>`directory mask = 2775` |
 
-Einfachste Alternative für beide Typen: `force user = apps` (und `force group = apps`). Dann gehört alles, was der Mac schreibt, direkt UID 568. Nachteil: Wer per SMB geschrieben hat, ist auf dem NAS nicht mehr erkennbar.
+Simplest alternative for both types: `force user = apps` (and `force group = apps`). Then everything the Mac writes belongs directly to UID 568. Drawback: on the NAS you can no longer tell who wrote via SMB.
 
-Weitere SMB-Hinweise (Signing, Apple-Erweiterungen, Unicode) stehen in [`deploy/truenas/README.md`, Abschnitt 4](../deploy/truenas/README.md#4-smb-freigabe-für-den-mac).
+More SMB notes (signing, Apple extensions, Unicode) are in [`deploy/truenas/README.md`, section 4](../deploy/truenas/README.md#4-smb-share-for-the-mac).
 
-## 7. Rechte auf dem Dataset `apps/vp`
+## 7. Permissions on the apps/vp dataset
 
-Unterordner und Besitz:
+Subfolders and ownership:
 
-| Ordner | Besitzer | Modus | Verwendet von |
+| Folder | Owner | Mode | Used by |
 |---|---|---|---|
-| `nats/` | `568:568` | `0750` oder `0755` | NATS (JetStream-Daten) |
-| `catalog/`, `catalog/backups/` | `568:568` | `0750` oder `0755` | Catalog (`catalog.db`, tägliches Backup) |
-| `matcher/` | `568:568` | `0750` oder `0755` | Matcher (Index-Snapshot, `matcher.lock`) |
-| `nats-config/` (nur klassische Variante) | root | `0755` | NATS-Konfiguration, nur gelesen |
-| `tls/` (nur klassische Variante) | root, Gruppe `568` | `0750` | Zertifikate, nur gelesen |
+| `nats/` | `568:568` | `0750` or `0755` | NATS (JetStream data) |
+| `catalog/`, `catalog/backups/` | `568:568` | `0750` or `0755` | Catalog (`catalog.db`, daily backup) |
+| `matcher/` | `568:568` | `0750` or `0755` | Matcher (index snapshot, `matcher.lock`) |
+| `nats-config/` (classic variant only) | root | `0755` | NATS configuration, read only |
+| `tls/` (classic variant only) | root, group `568` | `0750` | Certificates, read only |
 
-- **Schnellstart (`custom-app.yml`):** `storage-init` legt `nats`, `catalog`, `catalog/backups` und `matcher` an und setzt `568:568`. Nichts weiter zu tun.
-- **Klassische Variante (`compose.yml`):**
+- **Quick start (`custom-app.yml`):** `storage-init` creates `nats`, `catalog`, `catalog/backups` and `matcher` and sets `568:568`. Nothing else to do.
+- **Classic variant (`compose.yml`):**
 
   ```sh
   mkdir -p /mnt/<pool>/apps/vp/{nats,nats-config,catalog,catalog/backups,matcher,tls}
   chown -R 568:568 /mnt/<pool>/apps/vp/{nats,catalog,matcher}
   ```
 
-- **TLS-Schlüssel:** `server-key.pem` muss für NATS (568) lesbar sein, aber **nie weltlesbar**:
+- **TLS key:** `server-key.pem` must be readable by NATS (568), but **never world-readable**:
 
   ```sh
   chown root:568 /mnt/<pool>/apps/vp/tls/server-key.pem
@@ -169,91 +169,91 @@ Unterordner und Besitz:
   chmod 0644 /mnt/<pool>/apps/vp/tls/{ca.pem,server.pem}
   ```
 
-- `apps/vp` **nicht** per SMB freigeben. Nach einem Restore aus einem Snapshot oder Backup den Besitz wieder auf `568:568` setzen ([`backup.md`](backup.md)).
+- Do **not** share `apps/vp` via SMB. After restoring from a snapshot or backup, set ownership back to `568:568` ([`backup.md`](backup.md)).
 
-## 8. GPU-Zugriff (`/dev/dri`)
+## 8. GPU access (/dev/dri)
 
-`hash-worker` (und optional `encoder-qsv`) bekommen `/dev/dri/renderD128` durchgereicht und treten zusätzlich der Gruppe `render` bei (`group_add`). Deren GID unterscheidet sich je nach System:
+`hash-worker` (and optionally `encoder-qsv`) get `/dev/dri/renderD128` passed through and additionally join the group `render` (`group_add`). Its GID differs from system to system:
 
 ```sh
-ls -l /dev/dri                    # renderD128 muss existieren, Gruppe render, Modus crw-rw----
-stat -c %g /dev/dri/renderD128    # GID -> render-gid (custom-app.yml) bzw. VP_RENDER_GID (vp.env)
+ls -l /dev/dri                    # renderD128 must exist, group render, mode crw-rw----
+stat -c %g /dev/dri/renderD128    # GID -> render-gid (custom-app.yml) or VP_RENDER_GID (vp.env)
 ```
 
-Nach TrueNAS-Updates kann sich die GID ändern; dann den Wert anpassen ([`deploy/truenas/README.md`, Abschnitt 10](../deploy/truenas/README.md#10-nach-truenas-updates)). Ohne passende GID fällt der Hash-Worker auf Software-Dekodierung zurück.
+The GID can change after TrueNAS updates; then adjust the value ([`deploy/truenas/README.md`, section 10](../deploy/truenas/README.md#10-after-truenas-updates)). Without a matching GID, the hash worker falls back to software decoding.
 
-## 9. Was `storage-init` automatisch erledigt
+## 9. What storage-init does automatically
 
-Der Dienst `storage-init` ([`init-storage.sh`](../deploy/truenas/init-storage.sh)) läuft bei jedem Start der App einmal als root, bevor die anderen Dienste starten:
+The `storage-init` service ([`init-storage.sh`](../deploy/truenas/init-storage.sh)) runs once as root on every app start, before the other services start:
 
-1. Legt die Ordner aus Design-Doc 3.2 unter `/data` an (`inbox`, `work`, `staging`, `duplicates`, `rejected`, `trash`, `library` mit `abc` … `0-9` und `_Unsortiert`).
-2. Prüft, dass alle auf demselben Dateisystem liegen; sonst Abbruch.
-3. Setzt Besitz `568:568` und Modus `2775` auf genau diese Ordner (nicht rekursiv).
-4. **Repariert `inbox/`:** Vorhandene Einträge, denen Gruppe `apps` oder Gruppenschreibrecht fehlt, bekommen Gruppe 568 sowie `g+rwx`+setgid (Ordner) bzw. `g+rw` (Dateien). Auf NFSv4-Datasets nur die Gruppe, keine Modusbits. Begrenzt auf 120 s (`VP_INBOX_REPAIR_TIMEOUT`), abschaltbar mit `VP_INBOX_REPAIR=off`. Der Besitzer bleibt, nichts wird gelöscht oder verschoben.
-5. Versucht auf POSIX-Datasets eine Standard-ACL auf `inbox/` (nur wenn `setfacl` vorhanden ist, im ausgelieferten Image nicht).
-6. Nur `custom-app.yml`: legt `apps/vp/{nats,catalog,catalog/backups,matcher}` an und setzt `568:568`.
+1. Creates the folders from design doc 3.2 under `/data` (`inbox`, `work`, `staging`, `duplicates`, `rejected`, `trash`, `library` with `abc` … `0-9` and `_Unsortiert`).
+2. Checks that all of them are on the same file system; otherwise aborts.
+3. Sets ownership `568:568` and mode `2775` on exactly these folders (not recursively).
+4. **Repairs `inbox/`:** Existing entries lacking group `apps` or group write permission get group 568 plus `g+rwx`+setgid (folders) or `g+rw` (files). On NFSv4 datasets only the group, no mode bits. Limited to 120 s (`VP_INBOX_REPAIR_TIMEOUT`), can be disabled with `VP_INBOX_REPAIR=off`. The owner stays the same; nothing is deleted or moved.
+5. On POSIX datasets, tries to set a default ACL on `inbox/` (only if `setfacl` is available, which it is not in the shipped image).
+6. `custom-app.yml` only: creates `apps/vp/{nats,catalog,catalog/backups,matcher}` and sets `568:568`.
 
-**Grenzen:** Die Reparatur wirkt nur beim Start und nur unter `inbox/`. Was danach per SMB entsteht – auch Ordner unter `staging/` –, ist nur dann für die Container verschiebbar, wenn ACL bzw. SMB-Masken aus den Abschnitten 5 und 6 stimmen. Details: [`deploy/truenas/README.md`, „Inbox-Reparatur beim Start“](../deploy/truenas/README.md#inbox-reparatur-beim-start-storage-init).
+**Limits:** The repair only takes effect at startup and only under `inbox/`. Anything created afterwards via SMB – including folders under `staging/` – can only be moved by the containers if the ACL or SMB masks from sections 5 and 6 are correct. Details: [`deploy/truenas/README.md`, "Inbox repair at startup"](../deploy/truenas/README.md#inbox-repair-at-startup-storage-init).
 
-## 10. Prüfen
+## 10. Verification
 
-In der TrueNAS-Shell (*System → Shell*):
+In the TrueNAS shell (*System → Shell*):
 
 ```sh
-# Besitz und Modus der Wurzelordner: apps apps, drwxrwsr-x
+# Ownership and mode of the root folders: apps apps, drwxrwsr-x
 ls -ld /mnt/<pool>/videos /mnt/<pool>/videos/*
 ls -ln /mnt/<pool>/apps/vp
 
-# ACL anzeigen
+# Show ACL
 nfs4xdr_getfacl /mnt/<pool>/videos/inbox   # NFSv4
 getfacl /mnt/<pool>/videos/inbox           # POSIX
 
-# Schreibtest als Container-Benutzer
+# Write test as the container user
 sudo -u apps sh -c 'd=/mnt/<pool>/videos/inbox/.permtest && mkdir "$d" && touch "$d/f" && mv "$d/f" /mnt/<pool>/videos/work/.permtest-f && rm /mnt/<pool>/videos/work/.permtest-f && rmdir "$d"' && echo ok
 ```
 
-Vom Mac aus (nach dem Einhängen, siehe [`deploy/macos/README.md`](../deploy/macos/README.md)):
+From the Mac (after mounting, see [`deploy/macos/README.md`](../deploy/macos/README.md)):
 
 ```sh
 mkdir "$VP_STORAGE_ROOT/inbox/permtest" && touch "$VP_STORAGE_ROOT/inbox/permtest/a.txt"
 ```
 
-Danach auf dem NAS:
+Then on the NAS:
 
 ```sh
 ls -ln /mnt/<pool>/videos/inbox/permtest
 ```
 
-Erwartet: Gruppe `568`, Ordner `drwxrwsr-x` (POSIX) bzw. ACL mit `apps` *Modify* (NFSv4). Steht dort `drwxr-xr-x` mit fremder Gruppe, greift die Vererbung nicht (Abschnitte 5 und 6). Den Testordner anschließend am Mac wieder entfernen.
+Expected: group `568`, folder `drwxrwsr-x` (POSIX) or an ACL with `apps` *Modify* (NFSv4). If it shows `drwxr-xr-x` with a foreign group, inheritance is not working (sections 5 and 6). Remove the test folder from the Mac afterwards.
 
-Im laufenden Betrieb meldet der Analyzer Rechteprobleme selbst: Log `inbox ingest blocked by file permissions` (Feld `hint` nennt die wahrscheinliche Ursache) und Status `degraded` mit Grund `inbox_permission` in der Dienstliste der Web-UI.
+During operation, the analyzer reports permission problems itself: log `inbox ingest blocked by file permissions` (the `hint` field names the likely cause) and status `degraded` with reason `inbox_permission` in the service list of the web UI.
 
-## 11. Fehlerbehebung
+## 11. Troubleshooting
 
-| Symptom | Ursache | Abhilfe |
+| Symptom | Cause | Remedy |
 |---|---|---|
-| `storage-init` bricht ab: „anderen Dateisystem“ | Unter-Dataset oder fremder Mount in `videos` | Ein Dataset ohne Unter-Datasets verwenden (Abschnitt 3) |
-| `permission denied` unter `/data` | Besitz, Modus oder ACL falsch | `apps:apps`, `2775`, Gruppe `apps` mit Schreibrecht (Abschnitt 5) |
-| `Operation not permitted (os error 1)`, `degraded: inbox_permission` | vom Mac angelegter Unterordner gehört dem SMB-Benutzer, Modus `0755` | ACL-Vererbung bzw. SMB-Masken einrichten (5, 6); bestehende Ordner: `chgrp -R apps` + `chmod -R g+rwX` auf `inbox/` (POSIX) bzw. ACL rekursiv anwenden (NFSv4); oder App neu starten (Reparatur). Kein Neustart der Dienste nötig, der Analyzer versucht es nach spätestens 10 Minuten erneut |
-| Dateien direkt in `inbox/` gehen durch, in Unterordnern nicht | wie oben | wie oben |
-| Sorter kann Encode aus `staging/<id>/` nicht übernehmen | Ordner vom Mac-Encoder ohne Gruppenschreibrecht angelegt | Vererbung/SMB-Masken prüfen (5, 6); bestehende Ordner: `chgrp -R apps` + `chmod -R g+rwX` auf `staging/` |
-| `init-storage: inbox: Reparatur unvollständig` | NFSv4 mit `aclmode=restricted`, sehr große Inbox, fremder Mount | ACL in der UI setzen (5.1), `VP_INBOX_REPAIR_TIMEOUT` erhöhen |
-| Mac kann nicht schreiben | SMB-Benutzer nicht in `apps`, ACL ohne `apps` | Abschnitt 4 und 5 |
-| Catalog/NATS/Matcher starten nicht, „permission denied“ auf `/var/lib/…` oder `/state` | `apps/vp`-Unterordner gehören nicht 568 (z. B. nach Restore) | `chown -R 568:568 /mnt/<pool>/apps/vp/{nats,catalog,matcher}` |
-| NATS startet nicht, TLS-Schlüssel nicht lesbar | `server-key.pem` nicht für 568 lesbar | `chown root:568`, `chmod 0640` (Abschnitt 7) |
-| `vainfo` ohne Profile, Hash-Worker langsam | falsche `render`-GID | Abschnitt 8 |
+| `storage-init` aborts: "anderen Dateisystem" (different file system) | Child dataset or foreign mount in `videos` | Use one dataset without child datasets (section 3) |
+| `permission denied` under `/data` | Wrong ownership, mode or ACL | `apps:apps`, `2775`, group `apps` with write permission (section 5) |
+| `Operation not permitted (os error 1)`, `degraded: inbox_permission` | Subfolder created by the Mac belongs to the SMB user, mode `0755` | Set up ACL inheritance or SMB masks (5, 6); existing folders: `chgrp -R apps` + `chmod -R g+rwX` on `inbox/` (POSIX) or apply the ACL recursively (NFSv4); or restart the app (repair). No service restart needed; the analyzer retries within 10 minutes at the latest |
+| Files directly in `inbox/` go through, files in subfolders do not | as above | as above |
+| Sorter cannot take over encode from `staging/<id>/` | Folder created by the Mac encoder without group write permission | Check inheritance/SMB masks (5, 6); existing folders: `chgrp -R apps` + `chmod -R g+rwX` on `staging/` |
+| `init-storage: inbox: Reparatur unvollständig` (repair incomplete) | NFSv4 with `aclmode=restricted`, very large inbox, foreign mount | Set the ACL in the UI (5.1), increase `VP_INBOX_REPAIR_TIMEOUT` |
+| Mac cannot write | SMB user not in `apps`, ACL without `apps` | Sections 4 and 5 |
+| Catalog/NATS/matcher do not start, "permission denied" on `/var/lib/…` or `/state` | `apps/vp` subfolders not owned by 568 (e.g. after a restore) | `chown -R 568:568 /mnt/<pool>/apps/vp/{nats,catalog,matcher}` |
+| NATS does not start, TLS key not readable | `server-key.pem` not readable by 568 | `chown root:568`, `chmod 0640` (section 7) |
+| `vainfo` without profiles, hash worker slow | wrong `render` GID | Section 8 |
 
-Weitere Fehlerbilder: [`deploy/truenas/README.md`, Abschnitt 13](../deploy/truenas/README.md#13-fehlerbehebung) und [Betriebshandbuch, Abschnitt 8](operations.md#8-fehlerbehebung).
+More error scenarios: [`deploy/truenas/README.md`, section 13](../deploy/truenas/README.md#13-troubleshooting) and [operations manual, section 8](operations.md#8-troubleshooting).
 
-## 12. Checkliste
+## 12. Checklist
 
-- [ ] `<pool>/videos` ist **ein** Dataset ohne Unter-Datasets; `<pool>/apps/vp` angelegt
-- [ ] ACL-Typ von `videos` bekannt (`zfs get acltype`)
-- [ ] SMB-Benutzer für den Mac angelegt, Mitglied der Gruppe `apps`
-- [ ] `videos`: Besitzer `apps:apps`; NFSv4: `apps` *Modify* mit Vererbung, rekursiv angewendet – oder POSIX: Standard-ACL `g:apps:rwx`
-- [ ] SMB-Freigabe auf `/mnt/<pool>/videos`; bei POSIX `force group = apps`, `create mask = 0664`, `directory mask = 2775`
-- [ ] kein Sticky-Bit auf den Videoordnern
-- [ ] `apps/vp/{nats,catalog,matcher}` gehören `568:568`; `tls/server-key.pem` `root:568` `0640`
-- [ ] `render-gid` bzw. `VP_RENDER_GID` = `stat -c %g /dev/dri/renderD128`
-- [ ] `storage-init` mit Exit-Code 0 beendet, Log ohne Warnungen
-- [ ] Schreibtest vom Mac und als `apps` erfolgreich (Abschnitt 10)
+- [ ] `<pool>/videos` is **one** dataset without child datasets; `<pool>/apps/vp` created
+- [ ] ACL type of `videos` known (`zfs get acltype`)
+- [ ] SMB user for the Mac created, member of group `apps`
+- [ ] `videos`: owner `apps:apps`; NFSv4: `apps` *Modify* with inheritance, applied recursively – or POSIX: default ACL `g:apps:rwx`
+- [ ] SMB share on `/mnt/<pool>/videos`; for POSIX `force group = apps`, `create mask = 0664`, `directory mask = 2775`
+- [ ] no sticky bit on the video folders
+- [ ] `apps/vp/{nats,catalog,matcher}` owned by `568:568`; `tls/server-key.pem` `root:568` `0640`
+- [ ] `render-gid` or `VP_RENDER_GID` = `stat -c %g /dev/dri/renderD128`
+- [ ] `storage-init` finished with exit code 0, log without warnings
+- [ ] Write test from the Mac and as `apps` successful (section 10)

@@ -1,239 +1,239 @@
-# Design-Doc: Video-Ingest- und Verarbeitungspipeline
+# Design doc: Video ingest and processing pipeline
 
 | | |
 |---|---|
-| **Status** | Entwurf v0.7 |
-| **Autor** | _[Name]_ |
-| **Stand** | 03.12.2026 |
-| **Reviewer** | _[Namen]_ |
+| **Status** | Draft v0.7 |
+| **Author** | _[Name]_ |
+| **Date** | 03.12.2026 |
+| **Reviewers** | _[Names]_ |
 
-**Änderungen gegenüber v0.6:** Re-Encoding ist ein **optionaler Schritt am Ende**: Ein neues Video wird nach Hashing und Duplikatprüfung direkt einsortiert (verlustfrei nach MP4 umgepackt, wo möglich, sonst im Originalcontainer). Erst danach wird es kodiert – automatisch nach einstellbaren Regeln (Größe, Bitrate, Codec) oder manuell aus der UI; die kodierte Fassung ersetzt die Bibliotheksdatei an Ort und Stelle, die vorherige kommt in den Papierkorb. Betroffen: 1, 2, 3, 4.3, 5.6–5.8, 6.1, 6.6–6.8 (neu), 7.2–7.6 (7.5, 7.6 neu), 8.2, 9, 10, 13–15. Umsetzung: Tracking unter #53, Abschnitt „Umbau v0.7“.
+**Changes since v0.6:** Re-encoding is an **optional step at the end**: after hashing and the duplicate check, a new video is filed into the library directly (losslessly repackaged to MP4 where possible, otherwise in its original container). Only afterwards is it encoded – automatically according to configurable rules (size, bitrate, codec) or manually from the UI; the encoded version replaces the library file in place, and the previous one goes to the trash. Affected: 1, 2, 3, 4.3, 5.6–5.8, 6.1, 6.6–6.8 (new), 7.2–7.6 (7.5, 7.6 new), 8.2, 9, 10, 13–15. Implementation: tracked in #53, section "Umbau v0.7" (v0.7 rework).
 
-**Änderungen gegenüber v0.5:** Mac-App (Menüleiste) als Ablösung der launchd-Dienste auf dem Mac Mini (Abschnitt 11.2); launchd-Dienste nur noch als veralteter Fallback (#284).
+**Changes since v0.5:** Mac app (menu bar) replaces the launchd services on the Mac Mini (section 11.2); launchd services remain only as a deprecated fallback (#284).
 
-**Änderungen gegenüber v0.4:** Buchstabengruppen nach der Telefontastatur (`abc` … `pqrs`, `tuv`, `wxyz`) plus `0-9`; Ordner für nicht zuordenbare Videos heißt `_Unsortiert` und liegt neben den Gruppen; Rust bestätigt. Keine offenen Fragen mehr.
+**Changes since v0.4:** Letter groups follow the phone keypad (`abc` … `pqrs`, `tuv`, `wxyz`) plus `0-9`; the folder for videos that cannot be assigned is called `_Unsortiert` and sits next to the groups; Rust confirmed. No open questions left.
 
-**Änderungen gegenüber v0.3:** Implementierungssprachen festgelegt: Hashing und Matching in Python, alle anderen Services in Rust (Abschnitt 3.4); der Analyzer ist dafür in einen Rust-Teil (Ingest, Probe, Entscheidung) und einen Python-Hash-Service aufgeteilt. Bibliothek mit Buchstabengruppen (`/abc/<Künstler>/<Titel>.mp4`), Künstlerliste startet leer. Import auch aus Unterordnern der Inbox. TrueNAS Scale als NAS-Plattform: Deployment als Custom App, Quick Sync im Container, ZFS-Datasets und RAM-Bedarf des ZFS-Caches.
+**Changes since v0.3:** Implementation languages fixed: hashing and matching in Python, all other services in Rust (section 3.4); to that end the analyzer is split into a Rust part (ingest, probe, decision) and a Python hash service. Library with letter groups (`/abc/<Artist>/<Title>.mp4`), artist list starts empty. Import also from subfolders of the inbox. TrueNAS Scale as the NAS platform: deployment as a custom app, Quick Sync in the container, ZFS datasets and RAM requirements of the ZFS cache.
 
-**Änderungen gegenüber v0.2:** Konkrete Hardware (NAS mit Intel N95 und 8 GB RAM, Mac Mini M6 mit 32 GB RAM) eingearbeitet; Hash-Berechnung vom Matching getrennt, damit der Mac beim Erstbestand mithashen kann; Mengengerüst (10.000+ Videos, typisch 15 Minuten, HD) mit Index- und Durchsatzrechnung; xav als Werkzeug für parallelisiertes Encoding neu bewertet; Sortierregeln für die drei Namensschemata mit Künstlerliste und Ordner „Unorganisiert“; Originale nach erfolgreicher Verarbeitung in den Papierkorb, Löschen nur über die Web-UI; AV1 als Standard, da alle Abspielgeräte AV1 unterstützen.
+**Changes since v0.2:** Incorporated concrete hardware (NAS with Intel N95 and 8 GB RAM, Mac Mini M6 with 32 GB RAM); hash computation separated from matching so the Mac can help hash the initial backlog; sizing (10,000+ videos, typically 15 minutes, HD) with index and throughput calculations; xav re-evaluated as a tool for parallelized encoding; sorting rules for the three naming schemes with artist list and folder "Unorganisiert" (unorganized); originals go to the trash after successful processing, deletion only via the web UI; AV1 as the default, since all playback devices support AV1.
 
-**Änderungen gegenüber v0.1:** Modulare Service-Architektur mit einzelnen Containern und Verteilung auf mehrere Maschinen, eventgesteuerte Kommunikation mit lückenlosem Event-Log, Web-UI als Projektziel, skalierbarer Hash-Index für mehr als 10.000 Videos, Schwellwerte über die UI einstellbar, Duplikat-Workflow mit manuellem Ersetzen, Rejects mit Begründung in der DB, Evaluation von SVT-AV1-Essential und xav, Hardware-Optionen für Intel und Mac Mini, MP4 als Standard-Container, Dekodier-Prüfung nach dem Encoding fest eingeplant, Download-Service als spätere Erweiterung vorgesehen, Speicherzugriff des Mac Mini per SMB (Abschnitt 3.3).
+**Changes since v0.1:** Modular service architecture with individual containers and distribution across several machines, event-driven communication with a complete event log, web UI as a project goal, scalable hash index for more than 10,000 videos, thresholds configurable in the UI, duplicate workflow with manual replacement, rejects with reasons in the DB, evaluation of SVT-AV1-Essential and xav, hardware options for Intel and Mac Mini, MP4 as the default container, decode check after encoding firmly planned, download service planned as a later extension, Mac Mini storage access via SMB (section 3.3).
 
 ---
 
-## 1. Zusammenfassung
+## 1. Summary
 
-Wir bauen eine modulare, eventgesteuerte Pipeline, die Videos automatisch verarbeitet. Videos kommen per manueller Ablage in einen Eingangsordner oder später über einen eigenen Download-Service. Die Pipeline:
+We are building a modular, event-driven pipeline that processes videos automatically. Videos arrive by being dropped manually into an inbox folder or, later, via a dedicated download service. The pipeline:
 
-1. liest die technischen Metadaten aus und erkennt Duplikate über Wahrnehmungs-Hashes (vPDQ aus Metas ThreatExchange-/HMA-Suite),
-2. sortiert neue Videos anhand des Dateinamens in eine Ordnerstruktur ein (verlustfrei nach MP4 umgepackt, wo das ohne Verlust geht),
-3. kodiert **optional** danach einzelne Videos platzsparend nach AV1 oder H.265 – automatisch nach einstellbaren Regeln (z. B. nur große Dateien) oder manuell ausgewählt –, prüft das Ergebnis per Dekodier-Durchlauf und ersetzt damit die Datei in der Bibliothek.
+1. reads the technical metadata and detects duplicates using perceptual hashes (vPDQ from Meta's ThreatExchange/HMA suite),
+2. files new videos into a folder structure based on the file name (losslessly repackaged to MP4 where that is possible without loss),
+3. **optionally** encodes individual videos afterwards to AV1 or H.265 to save space – automatically according to configurable rules (e.g. only large files) or selected manually –, checks the result with a decode pass and uses it to replace the file in the library.
 
-Ein Video ist damit schon nach wenigen Minuten in der Bibliothek; das langwierige Encoding hält nichts mehr auf und lohnt sich vor allem bei großen Dateien.
+A video is thus in the library within a few minutes; the lengthy encoding no longer holds anything up and pays off mainly for large files.
 
-Jeder Schritt ist ein eigener Service in einem eigenen Container. Die Services können auf verschiedenen Rechnern laufen, etwa der Encoder auf einem Mac Mini und alles andere auf einem Intel-NAS. Sie kommunizieren ausschließlich über Events. Eine Web-UI überwacht und konfiguriert alle Services und dient zur manuellen Entscheidung über Duplikate.
+Each step is a separate service in its own container. The services can run on different machines, for example the encoder on a Mac Mini and everything else on an Intel NAS. They communicate exclusively via events. A web UI monitors and configures all services and is used to decide on duplicates manually.
 
-## 2. Ziele und Nicht-Ziele
+## 2. Goals and non-goals
 
-### Ziele (Phase 1)
-- Videos aus dem Eingangsordner ohne manuelles Zutun verarbeiten.
-- Duplikate auch dann erkennen, wenn sie anders kodiert, skaliert oder leicht verändert sind; ausgelegt auf **10.000+ Videos**.
-- Speicherbedarf per **optionalem** Re-Encoding nach AV1 oder H.265 senken, nachdem das Video schon einsortiert ist; Auswahl per Regeln (Größe, Bitrate, Codec) oder manuell in der UI; Codec, Encoder und Qualität konfigurierbar; **MP4 als Standard-Container** (unkodierte Videos werden verlustfrei umgepackt, wo möglich).
-- Nach jedem Encoding ein vollständiger Dekodier-Durchlauf zur Fehlererkennung.
-- Regelbasierte Einsortierung anhand des Dateinamens, unabhängig vom Encoding.
-- Metadaten, Hashes, Duplikate und Rejects samt Begründung in SQLite.
-- **Modulare Services**, jeder einzeln als Container lauffähig und auf mehrere Maschinen verteilbar.
-- **Eventgesteuert:** Jede Zustandsänderung ist ein Event; der gesamte Verlauf pro Video ist lückenlos nachvollziehbar.
-- **Web-UI:** Einstellungen ändern (auch die Schwellwerte der Duplikaterkennung), laufende Prozesse überwachen, Duplikate prüfen und auflösen.
-- Duplikate werden nie automatisch gelöscht.
+### Goals (phase 1)
+- Process videos from the inbox folder without manual intervention.
+- Detect duplicates even if they are encoded differently, scaled or slightly modified; designed for **10,000+ videos**.
+- Reduce storage requirements through **optional** re-encoding to AV1 or H.265 after the video has already been filed into the library; selection by rules (size, bitrate, codec) or manually in the UI; codec, encoder and quality configurable; **MP4 as the default container** (videos that are not encoded are losslessly repackaged where possible).
+- A full decode pass after every encode to detect errors.
+- Rule-based sorting into the library based on the file name, independent of encoding.
+- Metadata, hashes, duplicates and rejects including reasons in SQLite.
+- **Modular services**, each runnable as a container on its own and distributable across several machines.
+- **Event-driven:** every state change is an event; the entire history of each video can be traced without gaps.
+- **Web UI:** change settings (including the duplicate detection thresholds), monitor running processes, review and resolve duplicates.
+- Duplicates are never deleted automatically.
 
-### Phase 2 (vorgesehen, nicht Teil des ersten Schritts)
-- Download-Service, der sich über dieselben Events einklinkt.
-- Optionales Encoder-Backend mit Zielqualität (xav), siehe 6.3.
+### Phase 2 (planned, not part of the first step)
+- Download service that hooks in via the same events.
+- Optional encoder backend with target quality (xav), see 6.3.
 
-### Nicht-Ziele
-- Mediathek bzw. Abspiel-Frontend.
-- Abgleich mit externen Hash-Listen (ThreatExchange-Feeds).
-- Hochverfügbarkeit, also mehrere Instanzen von Broker oder Katalog.
+### Non-goals
+- Media library or playback frontend.
+- Matching against external hash lists (ThreatExchange feeds).
+- High availability, i.e. multiple instances of the broker or catalog.
 
-## 3. Architekturüberblick
+## 3. Architecture overview
 
 ```
                          ┌──────────────────────────────┐
-                         │            Web-UI            │
+                         │            Web UI            │
                          └──────────────┬───────────────┘
                                         │ REST + WebSocket
                          ┌──────────────▼───────────────┐
-                         │      Catalog-Service         │  einziger Schreiber
-                         │  (SQLite, Event-Log, API)    │  von catalog.db
+                         │      Catalog service         │  sole writer
+                         │  (SQLite, event log, API)    │  of catalog.db
                          └──────────────┬───────────────┘
                                         │
-  ═══════════════════════════════ NATS JetStream (Events, Commands, Config-KV) ═══════════════════════════════
+  ═══════════════════════════════ NATS JetStream (events, commands, config KV) ═══════════════════════════════
         │                     │                       │                         │                      │
  ┌──────▼─────────┐  ┌────────▼─────────┐  ┌──────────▼──────────┐  ┌───────────▼───────┐  ┌───────────▼───────┐
- │ Download       │  │ Analyzer  [Rust] │  │ Hash-Service [Py]   │  │ Encoder   [Rust]  │  │ Sorter    [Rust]  │
- │ (Phase 2)      │  │ Ingest · Probe · │  │ Hash-Worker (n×) ·  │  │ AV1 / H.265,      │  │ Regeln →          │
- │                │  │ Entscheidung     │  │ Matcher (1×, FAISS) │  │ Decode-Check      │  │ Bibliothek        │
+ │ Download       │  │ Analyzer  [Rust] │  │ Hash service [Py]   │  │ Encoder   [Rust]  │  │ Sorter    [Rust]  │
+ │ (phase 2)      │  │ Ingest · Probe · │  │ Hash worker (n×) ·  │  │ AV1 / H.265,      │  │ Rules →           │
+ │                │  │ Decision         │  │ Matcher (1×, FAISS) │  │ Decode check      │  │ Library           │
  └────────────────┘  └──────────────────┘  └─────────────────────┘  └───────────────────┘  └───────────────────┘
 
-           NAS (TrueNAS Scale, Intel N95, 4 Kerne, 8 GB):
-               Broker, Catalog, Web-UI, Analyzer, Hash-Worker, Matcher, Sorter
-               (+ optional Encoder mit QSV für das H.265-Schnellprofil)
-           Mac Mini (M6, 12 Kerne, 32 GB):  Encoder (nativ), beim Erstbestand zusätzlich Hash-Worker
-           Gemeinsamer Speicher: alle Videos auf dem NAS; Mac Mini greift per SMB zu
+           NAS (TrueNAS Scale, Intel N95, 4 cores, 8 GB):
+               Broker, Catalog, Web UI, Analyzer, Hash worker, Matcher, Sorter
+               (+ optional encoder with QSV for the fast H.265 profile)
+           Mac Mini (M6, 12 cores, 32 GB):  Encoder (native), plus hash worker for the initial backlog
+           Shared storage: all videos on the NAS; Mac Mini accesses them via SMB
 ```
 
-### 3.1 Services und Verantwortlichkeiten
+### 3.1 Services and responsibilities
 
-| Service | Sprache | Aufgabe | Zustand | Läuft auf |
+| Service | Language | Task | State | Runs on |
 |---|---|---|---|---|
-| **Analyzer** | Rust | Inbox (inkl. Unterordner) überwachen, Dateien übernehmen, `ffprobe`, SHA-256, Rejects; nach dem Matching Duplikat-Entscheidung und Verschieben der Datei; nach der Ablage Encode-Entscheidung (Regeln aus 6.8, manuelle Aufträge) | keiner | NAS (genau eine Instanz) |
-| **Hash-Service: Hash-Worker** | Python | vPDQ-Hashes berechnen; zustandslos und beliebig oft startbar | keiner | NAS; beim Erstbestand zusätzlich Mac |
-| **Hash-Service: Matcher** | Python | FAISS-Index halten, neue Hashes abfragen und aufnehmen, Match-Werte berechnen (gleiches Image wie der Worker, andere Rolle) | Index im Speicher plus Snapshot | NAS (genau eine Instanz) |
-| **Encoder** | Rust | Optionales Encoding von Bibliotheksvideos nach Profil (ruft FFmpeg, SvtAv1EncApp oder xav als Prozess auf), Dekodier-Prüfung, Ergebnis-Probe | zustandslos (Arbeitsverzeichnis lokal) | Mac Mini (nativ); optional NAS |
-| **Sorter** | Rust | Künstler und Titel aus dem Dateinamen ableiten, verlustfrei nach MP4 umpacken (7.5), ablegen, Kollisionen, kodierte Fassung einsetzen (7.6), Papierkorb | keiner | NAS |
-| **Catalog** | Rust | Einziger Schreiber der SQLite-DB; baut aus Events den aktuellen Stand; speichert alle Events; REST-/WebSocket-API für die UI | `catalog.db` | NAS |
-| **Web-UI** | TypeScript (SPA) | Überwachung, Konfiguration, Duplikat-Workflow; wird vom Catalog ausgeliefert | keiner | NAS |
-| **NATS JetStream** | (fertiges Programm) | Event-Broker, Work-Queues, Config-Store | Streams auf Platte | NAS |
-| **Download** (Phase 2) | frei wählbar | Videos herunterladen und als „verfügbar“ melden | eigener | beliebig |
+| **Analyzer** | Rust | Watch the inbox (incl. subfolders), take over files, `ffprobe`, SHA-256, rejects; after matching, duplicate decision and moving the file; after storing, encode decision (rules from 6.8, manual requests) | none | NAS (exactly one instance) |
+| **Hash service: hash worker** | Python | Compute vPDQ hashes; stateless and can be started any number of times | none | NAS; additionally Mac for the initial backlog |
+| **Hash service: matcher** | Python | Hold the FAISS index, query and add new hashes, compute match values (same image as the worker, different role) | Index in memory plus snapshot | NAS (exactly one instance) |
+| **Encoder** | Rust | Optional encoding of library videos per profile (calls FFmpeg, SvtAv1EncApp or xav as a process), decode check, result probe | stateless (local working directory) | Mac Mini (native); optionally NAS |
+| **Sorter** | Rust | Derive artist and title from the file name, losslessly repackage to MP4 (7.5), store, collisions, put the encoded version in place (7.6), trash | none | NAS |
+| **Catalog** | Rust | Sole writer of the SQLite DB; builds the current state from events; stores all events; REST/WebSocket API for the UI | `catalog.db` | NAS |
+| **Web UI** | TypeScript (SPA) | Monitoring, configuration, duplicate workflow; served by the catalog | none | NAS |
+| **NATS JetStream** | (off-the-shelf program) | Event broker, work queues, config store | Streams on disk | NAS |
+| **Download** (phase 2) | any | Download videos and report them as "available" | own | any |
 
-**Warum ein eigener Catalog-Service?** SQLite darf nicht über eine Netzwerkfreigabe von mehreren Rechnern beschrieben werden, weil das Sperren über NFS/SMB unzuverlässig ist. Darum gibt es genau einen Prozess, der `catalog.db` auf der lokalen Platte des NAS schreibt. Alle anderen Services melden Ergebnisse als Events. Wer weniger Container möchte, kann Catalog und Analyzer zusammenlegen, verliert dann aber die saubere Trennung zwischen Fachlogik und Datenhaltung.
+**Why a separate catalog service?** SQLite must not be written by several machines over a network share, because locking over NFS/SMB is unreliable. That is why there is exactly one process that writes `catalog.db` on the local disk of the NAS. All other services report results as events. Anyone who wants fewer containers can merge catalog and analyzer, but then loses the clean separation between business logic and data storage.
 
-### 3.2 Gemeinsamer Speicher
+### 3.2 Shared storage
 
-Alle Videodateien liegen auf dem NAS. Die Container binden dieselbe Freigabe unter demselben Pfad ein (`/data`), sodass Pfade in Events überall gültig sind.
+All video files live on the NAS. The containers mount the same share at the same path (`/data`), so paths in events are valid everywhere.
 
 ```
 /data
-├── inbox/            manuelle Ablage (auch in Unterordnern), später Ziel des Download-Service
-├── work/<video-id>/  vom Analyzer übernommene Originale, bis der Sorter sie ablegt
-├── staging/<id>/     Remux vor der Ablage (7.5) und fertige Encodes, die der Sorter einsetzt (7.6)
-├── library/          finale Ordnerstruktur (siehe 7.1)
-│   ├── abc/<Künstler>/<Titel>.mp4    (.mkv/.avi/…, wenn kein verlustfreier Remux möglich ist, 7.5)
+├── inbox/            manual drop (also in subfolders), later target of the download service
+├── work/<video-id>/  originals taken over by the analyzer, until the sorter stores them
+├── staging/<id>/     remux before storing (7.5) and finished encodes that the sorter puts in place (7.6)
+├── library/          final folder structure (see 7.1)
+│   ├── abc/<Artist>/<Title>.mp4    (.mkv/.avi/…, if no lossless remux is possible, 7.5)
 │   ├── def/ … jkl/ … mno/ pqrs/ tuv/ wxyz/
-│   ├── 0-9/<Künstler>/<Titel>.mp4
-│   └── _Unsortiert/<Originalname>.mp4
-├── duplicates/<id>/  erkannte Duplikate, warten auf Entscheidung in der UI
-├── rejected/<id>/    abgewiesene Dateien
-└── trash/<id>/       Originale nach Remux bzw. Re-Encoding und ersetzte Bestandsdateien;
-                      endgültiges Löschen nur über die Web-UI
+│   ├── 0-9/<Artist>/<Title>.mp4
+│   └── _Unsortiert/<original name>.mp4
+├── duplicates/<id>/  detected duplicates, waiting for a decision in the UI
+├── rejected/<id>/    rejected files
+└── trash/<id>/       originals after remux or re-encoding and replaced existing files;
+                      final deletion only via the web UI
 ```
 
-- `inbox`, `work`, `staging`, `library`, `duplicates`, `rejected` und `trash` liegen auf **demselben Dateisystem**. Verschiebungen zwischen ihnen sind dadurch atomare `rename`-Operationen. Auf TrueNAS heißt das: **ein einziges ZFS-Dataset** für alle diese Ordner. Liegen sie in verschiedenen Datasets, wird aus jedem „Verschieben“ ein Kopieren und Löschen, was langsam und nicht atomar ist (siehe 11.1).
-- Der Encoder auf dem Mac liest die Bibliotheksdatei über SMB, kodiert auf die **lokale SSD** und kopiert das Ergebnis erst am Ende nach `staging/<id>/` (zuerst als `.part`, danach umbenennen). So bremst das Netzwerk das Encoding nicht, und abgebrochene Kopien bleiben unsichtbar. Die Bibliotheksdatei selbst ändert nur der Sorter (7.6).
+- `inbox`, `work`, `staging`, `library`, `duplicates`, `rejected` and `trash` live on **the same file system**. Moves between them are therefore atomic `rename` operations. On TrueNAS this means: **a single ZFS dataset** for all of these folders. If they live in different datasets, every "move" becomes a copy and delete, which is slow and not atomic (see 11.1).
+- The encoder on the Mac reads the library file via SMB, encodes to the **local SSD** and copies the result to `staging/<id>/` only at the end (first as `.part`, then renamed). That way the network does not slow down encoding, and aborted copies remain invisible. Only the sorter changes the library file itself (7.6).
 
-### 3.3 Zugriff des Mac Mini per SMB
+### 3.3 Mac Mini access via SMB
 
-Alle Videos liegen auf dem NAS; der Mac greift über eine SMB-Freigabe darauf zu. Daraus folgt:
+All videos live on the NAS; the Mac accesses them via an SMB share. Consequences:
 
-- **Pfade in Events sind logisch, nicht physisch.** Events enthalten Pfade relativ zur Wurzel (`work/4711/original.mkv`). Jeder Service hat eine Einstellung `storage_root`: auf dem NAS `/data`, auf dem Mac z. B. `/Volumes/videos` (nativ) bzw. der Einhängepunkt im Container. So bleibt ein Event auf beiden Rechnern gültig.
-- **Mount stabil halten:** Die Freigabe hängt der Nutzer selbst ein (empfohlen `autofs`, siehe `deploy/macos/README.md`), damit sie auch nach dem Ruhezustand verfügbar ist; die Mac-App prüft nur die Erreichbarkeit (#282) und zeigt den Zustand. Die App braucht eine angemeldete Sitzung. Der Encoder prüft vor jedem Job, ob die Freigabe erreichbar ist; wenn nicht, nimmt er keine Jobs an und meldet das per Heartbeat an die UI.
-- **Der Encoder schreibt nur über `rename` innerhalb der Freigabe** (`staging/<id>/out.mp4.part` → `out.mp4`). Das ist auch über SMB atomar.
-- **Keine Dateisystem-Events über SMB:** Der Mac überwacht keine Ordner; er bekommt seine Arbeit nur über die Work-Queue. Der Inbox-Watcher läuft auf dem NAS (siehe 5.1).
-- **Unicode:** macOS kann Dateinamen über SMB in zerlegter Form (NFD) liefern. Der Encoder schreibt nur Namen, die er selbst erzeugt (`out.mp4`); Originalnamen kommen aus dem Event und werden im Sorter auf dem NAS nach NFC normalisiert.
-- **Leistung:** Gelesen wird das Original einmal sequenziell, und geschrieben wird nur das fertige Ergebnis. Gigabit-Ethernet reicht für AV1-Software-Encoding, weil das Encoding weit langsamer ist als die Leitung. Bei SMB ist das Signieren von Paketen (SMB-Signing) auf macOS oft aktiv und bremst merklich; deaktivierbar über `/etc/nsmb.conf` (`signing_required=no`), falls das NAS es zulässt.
-- **Encoder im Container auf dem Mac:** Docker Desktop reicht `/Volumes/…` über die VM-Dateifreigabe durch, was zusätzlich bremst. Besser ist es, die SMB-Freigabe direkt als Docker-Volume mit CIFS-Treiber einzubinden. Auch das spricht für den nativen Betrieb des Encoders auf dem Mac.
+- **Paths in events are logical, not physical.** Events contain paths relative to the root (`work/4711/original.mkv`). Each service has a `storage_root` setting: `/data` on the NAS, e.g. `/Volumes/videos` on the Mac (native) or the mount point in the container. This keeps an event valid on both machines.
+- **Keep the mount stable:** The user mounts the share themselves (recommended: `autofs`, see `deploy/macos/README.md`) so that it is still available after sleep; the Mac app only checks reachability (#282) and shows the state. The app requires a logged-in session. Before each job the encoder checks whether the share is reachable; if not, it accepts no jobs and reports this to the UI via heartbeat.
+- **The encoder writes only via `rename` within the share** (`staging/<id>/out.mp4.part` → `out.mp4`). This is atomic over SMB as well.
+- **No file system events over SMB:** The Mac does not watch any folders; it receives its work only via the work queue. The inbox watcher runs on the NAS (see 5.1).
+- **Unicode:** macOS can deliver file names over SMB in decomposed form (NFD). The encoder only writes names it generates itself (`out.mp4`); original names come from the event and are normalized to NFC in the sorter on the NAS.
+- **Performance:** The original is read once sequentially, and only the finished result is written. Gigabit Ethernet is sufficient for AV1 software encoding, because encoding is far slower than the link. With SMB, packet signing (SMB signing) is often active on macOS and slows things down noticeably; it can be disabled via `/etc/nsmb.conf` (`signing_required=no`) if the NAS allows it.
+- **Encoder in a container on the Mac:** Docker Desktop passes `/Volumes/…` through via the VM file sharing, which slows things down further. It is better to mount the SMB share directly as a Docker volume with the CIFS driver. This, too, argues for running the encoder natively on the Mac.
 
-### 3.4 Implementierung: Sprachen und Bibliotheken
+### 3.4 Implementation: languages and libraries
 
-**Grundsatz:** Python nur dort, wo die Hash-Bibliotheken es verlangen (vPDQ, PDQ, FAISS). Alles andere in **Rust**.
+**Principle:** Python only where the hash libraries require it (vPDQ, PDQ, FAISS). Everything else in **Rust**.
 
-**Warum Rust und nicht Kotlin/Java?**
+**Why Rust and not Kotlin/Java?**
 
-| Kriterium | Rust | Kotlin/Java (JVM) |
+| Criterion | Rust | Kotlin/Java (JVM) |
 |---|---|---|
-| RAM pro Service | typischerweise 10–50 MB | typischerweise 150–400 MB pro JVM |
-| Bei 4–5 Services auf einem NAS mit 8 GB | unkritisch | spürbar; konkurriert mit dem ZFS-Cache und dem Index |
-| Encoder nativ auf dem Mac | eine einzelne Binärdatei für `aarch64-apple-darwin`, als Kindprozess der Mac-App gebündelt | braucht eine installierte JVM |
-| Container-Images | sehr klein (statisch gelinkt, distroless) | größer |
-| NATS-Client | `async-nats` (offiziell, mit JetStream und Key-Value) | `jnats` (offiziell, ausgereift) |
-| Entwicklungstempo | langsamer am Anfang | schneller, wenn Kotlin vertraut ist |
+| RAM per service | typically 10–50 MB | typically 150–400 MB per JVM |
+| With 4–5 services on a NAS with 8 GB | not critical | noticeable; competes with the ZFS cache and the index |
+| Encoder native on the Mac | a single binary for `aarch64-apple-darwin`, bundled as a child process of the Mac app | requires an installed JVM |
+| Container images | very small (statically linked, distroless) | larger |
+| NATS client | `async-nats` (official, with JetStream and key-value) | `jnats` (official, mature) |
+| Development speed | slower at the start | faster if Kotlin is familiar |
 
-Den Ausschlag geben die 8 GB RAM des NAS und der native Encoder auf dem Mac. Fällt die Wahl trotzdem auf Kotlin, ändert sich an der Architektur nichts: Die Services sprechen nur über Events miteinander. Ein späterer Wechsel einzelner Services ist ebenfalls möglich.
+The deciding factors are the NAS's 8 GB of RAM and the native encoder on the Mac. If Kotlin is chosen anyway, nothing changes in the architecture: the services only talk to each other via events. Switching individual services later is also possible.
 
-**Bausteine (Rust):**
-- `tokio` (asynchrone Laufzeit), `async-nats` (Events, Work-Queues, Key-Value)
-- `notify` (Dateisystem-Events, rekursiv) für die Inbox
-- `rusqlite` oder `sqlx` (SQLite) im Catalog
-- `axum` (REST und WebSocket) im Catalog; liefert auch die gebaute Web-UI aus
-- `serde`/`serde_json`, `ulid`, `tracing` (strukturierte Logs)
-- FFmpeg, `ffprobe`, `SvtAv1EncApp` und xav werden als **externe Prozesse** aufgerufen, nicht als Bibliotheken eingebunden. Das hält den Build einfach und erlaubt, die Werkzeuge unabhängig zu aktualisieren.
+**Building blocks (Rust):**
+- `tokio` (async runtime), `async-nats` (events, work queues, key-value)
+- `notify` (file system events, recursive) for the inbox
+- `rusqlite` or `sqlx` (SQLite) in the catalog
+- `axum` (REST and WebSocket) in the catalog; also serves the built web UI
+- `serde`/`serde_json`, `ulid`, `tracing` (structured logs)
+- FFmpeg, `ffprobe`, `SvtAv1EncApp` and xav are called as **external processes**, not linked as libraries. This keeps the build simple and allows the tools to be updated independently.
 
-**Bausteine (Python, Hash-Service):** `vpdq`, `pdqhash`, `faiss-cpu`, `numpy`, `nats-py`, `pydantic`.
+**Building blocks (Python, hash service):** `vpdq`, `pdqhash`, `faiss-cpu`, `numpy`, `nats-py`, `pydantic`.
 
-**Gemeinsame Event-Definitionen:** Alle Event- und Command-Schemas liegen als **JSON Schema** zentral im Repository. Daraus werden die Rust-Typen (z. B. mit `typify`) und die Python-Modelle (`datamodel-code-generator` für pydantic) erzeugt. Ein CI-Schritt prüft, dass beide Seiten zum Schema passen.
+**Shared event definitions:** All event and command schemas live centrally in the repository as **JSON Schema**. The Rust types (e.g. with `typify`) and the Python models (`datamodel-code-generator` for pydantic) are generated from them. A CI step checks that both sides match the schema.
 
-**Repository-Aufbau (Monorepo):**
+**Repository layout (monorepo):**
 
 ```
-/schemas            JSON-Schemas für Events, Commands, Konfiguration
-/crates/common      Rust: Event-Umschlag, NATS-Anbindung, Config-Watch, Heartbeat, Pfad-Mapping
+/schemas            JSON schemas for events, commands, configuration
+/crates/common      Rust: event envelope, NATS connection, config watch, heartbeat, path mapping
 /crates/analyzer
 /crates/encoder
 /crates/sorter
 /crates/catalog
 /python/hash-service
-/web                Web-UI (TypeScript)
-/deploy             Compose-Datei für TrueNAS, macOS-Build-Skripte
-/macos-app          Menüleisten-App (Swift)
+/web                Web UI (TypeScript)
+/deploy             Compose file for TrueNAS, macOS build scripts
+/macos-app          Menu bar app (Swift)
 ```
 
-## 4. Eventgesteuertes Design
+## 4. Event-driven design
 
 ### 4.1 Broker: NATS JetStream
 
-| Option | Bewertung |
+| Option | Assessment |
 |---|---|
-| **NATS JetStream** (empfohlen) | Ein einzelnes kleines Programm, läuft auf x86 und ARM. Bietet persistente Streams mit Wiederabspielen, Work-Queues zum Verteilen auf mehrere Encoder und einen Key-Value-Store für die Konfiguration samt Änderungsverlauf. |
-| Redis Streams | Ebenfalls schlank, aber Persistenz und Consumer-Gruppen sind weniger komfortabel; kein eingebauter Config-Store mit Watch. |
-| RabbitMQ | Ausgereift, aber schwerer im Betrieb; Wiederabspielen nur mit Streams-Plugin. |
-| MQTT | Kein Wiederabspielen der Historie; ungeeignet als Event-Log. |
+| **NATS JetStream** (recommended) | A single small program, runs on x86 and ARM. Offers persistent streams with replay, work queues for distributing to several encoders and a key-value store for the configuration including change history. |
+| Redis Streams | Also lightweight, but persistence and consumer groups are less convenient; no built-in config store with watch. |
+| RabbitMQ | Mature, but heavier to operate; replay only with the streams plugin. |
+| MQTT | No replay of history; unsuitable as an event log. |
 
-**Rechte und Consumer (#76):** Jeder Service darf JetStream-Consumer nur unter festen Namen `<service>-<subject>` anlegen, lesen und bestätigen (Rechte in `deploy/nats/nats.conf`, aus dem Event-Katalog generiert); `STREAM.UPDATE` darf nur der Catalog. Nachrichten, die **jede Instanz** sehen muss (`vp.service.pause/resume` – nur bei den verarbeitenden Diensten, nicht beim Catalog (#254) –, `vp.job.retry/cancel`, Künstler-Events beim Sorter; `vp.job.retry` auch beim Sorter), lesen die Services per Core-NATS-Abo statt über Consumer je Instanz: höchstens einmal, ohne Nachlieferung nach einem Reconnect (der Sorter lädt die Künstlerliste dann neu). Details: `deploy/nats/README.md`.
+**Permissions and consumers (#76):** Each service may only create, read and acknowledge JetStream consumers under fixed names `<service>-<subject>` (permissions in `deploy/nats/nats.conf`, generated from the event catalog); only the catalog may use `STREAM.UPDATE`. Messages that **every instance** must see (`vp.service.pause/resume` – only for the processing services, not for the catalog (#254) –, `vp.job.retry/cancel`, artist events at the sorter; `vp.job.retry` also at the sorter) are read by the services via a core NATS subscription instead of via per-instance consumers: at most once, without redelivery after a reconnect (the sorter then reloads the artist list). Details: `deploy/nats/README.md`.
 
-### 4.2 Event-Format
+### 4.2 Event format
 
-Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
+A uniform envelope modeled on CloudEvents:
 
 ```json
 {
-  "id": "01JD7X…",               // ULID, eindeutig, zeitlich sortierbar
+  "id": "01JD7X…",               // ULID, unique, sortable by time
   "type": "video.hashed",
-  "version": 1,                  // Schema-Version des Payloads
+  "version": 1,                  // schema version of the payload
   "source": "analyzer@nas-01",
   "time": "2026-11-23T19:44:12.381Z",
-  "subject": "video/4711",       // betroffenes Objekt
-  "correlation_id": "01JD7W…",   // gleich für alle Events eines Videos
-  "causation_id": "01JD7X…",     // Event, das dieses ausgelöst hat
+  "subject": "video/4711",       // affected object
+  "correlation_id": "01JD7W…",   // same for all events of a video
+  "causation_id": "01JD7X…",     // event that triggered this one
   "data": { … }
 }
 ```
 
-`correlation_id` und `causation_id` erlauben, in der UI für jedes Video eine Zeitleiste und eine Ursache-Wirkungs-Kette anzuzeigen.
+`correlation_id` and `causation_id` make it possible to show a timeline and a cause-and-effect chain for each video in the UI.
 
-### 4.3 Event-Katalog
+### 4.3 Event catalog
 
-**Events** (Fakten, Vergangenheitsform) und **Commands** (Aufträge, meist aus der UI) werden getrennt.
+**Events** (facts, past tense) and **commands** (requests, mostly from the UI) are kept separate.
 
-| Subject | Art | Erzeuger | Verbraucher |
+| Subject | Kind | Producer | Consumer |
 |---|---|---|---|
-| `vp.file.available` | Event | Analyzer (Inbox-Watcher), Download | Analyzer |
+| `vp.file.available` | Event | Analyzer (inbox watcher), Download | Analyzer |
 | `vp.video.ingested` | Event | Analyzer | Catalog |
 | `vp.video.probed` | Event | Analyzer | Catalog |
-| `vp.video.rejected` | Event | Analyzer, Hash-Worker (`HASH_FAILED`), Sorter (`SORT_NO_RULE`); Encoder-Events `ENCODE_FAILED`/`VERIFY_FAILED` aus v0.6 verarbeitet der Catalog im Event-Log weiterhin (Rebuild) | Catalog |
-| `vp.hash.requested` | Command (Work-Queue) | Analyzer | Hash-Worker |
-| `vp.video.hashed` | Event | Hash-Worker | Matcher, Catalog |
+| `vp.video.rejected` | Event | Analyzer, hash worker (`HASH_FAILED`), Sorter (`SORT_NO_RULE`); the catalog still processes encoder events `ENCODE_FAILED`/`VERIFY_FAILED` from v0.6 in the event log (rebuild) | Catalog |
+| `vp.hash.requested` | Command (work queue) | Analyzer | Hash worker |
+| `vp.video.hashed` | Event | Hash worker | Matcher, Catalog |
 | `vp.match.completed` | Event | Matcher | Analyzer, Catalog |
 | `vp.video.unique` | Event | Analyzer | Catalog |
 | `vp.video.duplicate_detected` | Event | Analyzer | Catalog, UI |
 | `vp.sort.requested` | Command (v0.7) | Analyzer | Sorter, Catalog (`SORT_QUEUED`) |
-| `vp.sort.completed` / `.unorganized` / `.failed` | Event | Sorter | Catalog; Analyzer (Encode-Entscheidung, 6.8); Matcher (ersetzte Videos aus dem Index entfernen) |
-| `vp.library.moved` | Event | Sorter | Catalog (`videos.stored_path` und `sort_info` nachziehen) |
+| `vp.sort.completed` / `.unorganized` / `.failed` | Event | Sorter | Catalog; Analyzer (encode decision, 6.8); Matcher (remove replaced videos from the index) |
+| `vp.library.moved` | Event | Sorter | Catalog (update `videos.stored_path` and `sort_info`) |
 | `vp.library.rename` | Command | UI → Catalog | Sorter |
-| `vp.encode.select` | Command (v0.7) | UI → Catalog | Analyzer (manuell kodieren, ausschließen, wieder zulassen; 6.8) |
+| `vp.encode.select` | Command (v0.7) | UI → Catalog | Analyzer (encode manually, exclude, allow again; 6.8) |
 | `vp.encode.scheduled` | Event (v0.7) | Analyzer | Catalog (`encode_status` `QUEUED`), UI |
-| `vp.encode.requested.<profil>` | Command (Work-Queue) | Analyzer | Encoder |
-| `vp.encode.started` / `.progress` / `.completed` / `.failed` | Event | Encoder | Catalog, UI; `.failed` zusätzlich Analyzer (Wiederholungen zählen) |
+| `vp.encode.requested.<profil>` | Command (work queue) | Analyzer | Encoder |
+| `vp.encode.started` / `.progress` / `.completed` / `.failed` | Event | Encoder | Catalog, UI; `.failed` also Analyzer (counting retries) |
 | `vp.encode.skipped` | Event (v0.7) | Encoder | Catalog, UI |
 | `vp.verify.completed` / `.failed` | Event | Encoder | Catalog, Sorter |
 | `vp.library.reencoded` | Event (v0.7) | Sorter | Catalog, UI |
@@ -243,229 +243,229 @@ Ein einheitlicher Umschlag nach dem Vorbild von CloudEvents:
 | `vp.sort.assign` | Command | UI | Sorter |
 | `vp.artist.prerun` / `vp.artist.import` | Command | UI | Sorter |
 | `vp.artist.prerun_completed` | Event | Sorter | Catalog, UI |
-| `vp.trash.added` / `.restored` / `.purged` | Event | Sorter, Catalog | Catalog, UI; `.added` zusätzlich Matcher (entfernt Hashes verworfener Duplikate, #136) |
+| `vp.trash.added` / `.restored` / `.purged` | Event | Sorter, Catalog | Catalog, UI; `.added` also Matcher (removes hashes of discarded duplicates, #136) |
 | `vp.trash.purge` / `vp.trash.restore` | Command | UI | Sorter |
 | `vp.reject.trash` | Command | UI → Catalog | Sorter |
-| `vp.duplicate.resolve` | Command | UI → Catalog | Catalog, Analyzer, Sorter, Matcher (Ausnahmeliste) |
-| `vp.job.retry` / `vp.job.cancel` | Command | UI; `vp.job.cancel` zusätzlich Analyzer (bei `exclude`, 6.8) | betroffener Service |
-| `vp.service.pause` / `vp.service.resume` | Command | UI | betroffener Service |
-| `vp.config.changed` | Event | Catalog | alle |
-| `vp.service.heartbeat` | Event (nicht persistent) | alle | Catalog, UI |
-| `vp.log.batch.<service>` | Event (nicht persistent) | alle Rust- und Python-Services | Catalog |
+| `vp.duplicate.resolve` | Command | UI → Catalog | Catalog, Analyzer, Sorter, Matcher (exception list) |
+| `vp.job.retry` / `vp.job.cancel` | Command | UI; `vp.job.cancel` also Analyzer (on `exclude`, 6.8) | affected service |
+| `vp.service.pause` / `vp.service.resume` | Command | UI | affected service |
+| `vp.config.changed` | Event | Catalog | all |
+| `vp.service.heartbeat` | Event (not persistent) | all | Catalog, UI |
+| `vp.log.batch.<service>` | Event (not persistent) | all Rust and Python services | Catalog |
 
-- **`vp.job.retry` mit `orphaned: true` (#269):** Das optionale Flag (Standard `false`, nur bei `stage: encode`) bedeutet, dass der Absender (Catalog-API oder Watchdog) geprüft hat, dass kein Encoder an dem Job arbeitet. Der Analyzer darf das Video dann auch mit `encode_status` `ENCODING` neu einreihen; der Catalog setzt es dabei auf `QUEUED` (bis v0.6: Status `ENCODE_QUEUED`). Ohne das Flag bleibt es beim bisherigen Verhalten (Encoder bricht lokalen Job ab, NATS stellt erneut zu). Der Watchdog des Catalog sendet dieses Command selbst mit `requested_by: watchdog`; der Catalog ist damit weiterhin kein Producer von `video.rejected`. Das Schema steht seit #268.
-- Der Heartbeat enthält optional `commit` (Build-Commit, 12 Zeichen, ggf. `-dirty`, sonst `unknown`; #367). Rust-Services setzen ihn beim Bauen (`vp-build-info`, Env `VP_GIT_COMMIT`), der Hash-Service liest `hash_service/BUILD_COMMIT`; ältere Sender lassen das Feld weg.
-- `*.progress` und `heartbeat` laufen über einfaches NATS ohne Persistenz, damit das Event-Log nicht überläuft. Die Work-Queues liegen in eigenen Streams (`VP_HASH` für `vp.hash.requested`, `VP_ENCODE` für `vp.encode.requested.>`), alle anderen Subjects im JetStream-Stream `VP_EVENTS`. Der Catalog liest `VP_HASH`/`VP_ENCODE` nicht (ein weiterer Consumer würde Jobs verbrauchen); Aufträge kennt er nur über die Folge-Events. Ab v0.7 meldet der Analyzer jede Encode-Entscheidung zusätzlich als `vp.encode.scheduled` in `VP_EVENTS`; daraus setzt der Catalog `encode_status` `QUEUED` (10). `vp.sort.requested` liegt in `VP_EVENTS`, damit der Catalog `SORT_QUEUED` sieht; der Sorter liest es über einen dauerhaften Consumer. Bis v0.6 leitete der Catalog `ENCODE_QUEUED` aus `vp.video.unique`, `vp.duplicate.resolve` (`replace`/`not_duplicate`) und `vp.job.retry` (`stage: encode`) ab; für den Rebuild alter Event-Folgen gilt das nur noch für `vp.job.retry`. `vp.video.unique` und `vp.duplicate.resolve` ändern den Status nicht mehr (von v0.7 nicht zu unterscheiden): Ein Video bleibt beim Rebuild einer alten Folge in `HASHED`/`DUPLICATE`, bis `vp.encode.started` es nach `ENCODING` bringt; Endstatus und `encode_status` sind danach unverändert korrekt.
-- **Log-Weiterleitung (#366):** Jeder Service sendet seine Anwendungs-Logs gebündelt als `vp.log.batch.<service>` (Core-NATS, nicht persistent, Payload-Schema `log.batch`; der Catalog liest `vp.log.batch.>`, jeder Service darf nur sein eigenes Subject senden). Ein Batch enthält 1 bis 500 Einträge (`ts`, `level`, `target`, `message`, `fields`, optional `video_id`, wenn ein Feld `video_id` eine gültige ULID ist), höchstens etwa 256 KiB, und `dropped` (seit dem letzten gesendeten Batch verworfene Einträge). In `vp_common::telemetry` legt ein `tracing`-Layer die Einträge in einen Ringpuffer (10 000 Einträge; ist er voll, fällt der älteste weg und wird gezählt); ein Task sendet höchstens einmal pro Sekunde, sobald NATS verbunden ist, mit eigenem Publisher ohne Status-Pipe. Ein Sendefehler verwirft den Batch (kein Retry-Stau), erhöht `dropped` und erzeugt je Ausfall genau eine Warnung. Logging blockiert nie. Weitergeleitet wird ab `VP_LOG_FORWARD_LEVEL` (`off|error|warn|info|debug|trace`, Standard `info`), unabhängig von `RUST_LOG` für stdout; Einträge von `async_nats*` und `vp_common::telemetry*` werden nie weitergeleitet. **Maskierung:** Felder, deren Name `password`, `passwd`, `secret`, `token`, `api_key`, `apikey`, `authorization`, `credential` oder `cookie` enthält, erhalten den Wert `[redacted]`; in Nachricht und Feldwerten werden `scheme://user:pass@` zu `scheme://user:***@` und `Bearer <x>` zu `Bearer ***`. Die Regeln stehen in `crates/common/src/telemetry/redact.rs`, der gemeinsame Testvektor in `crates/common/tests/data/redact_cases.json` (Rust und Python prüfen ihn beide). Die Python-Services (Hash-Worker, Matcher) leiten über einen `logging.Handler` in `hash_service.runtime.logs` nach denselben Regeln weiter (Puffer, Batches, `VP_LOG_FORWARD_LEVEL`; ausgenommen sind die Logger `nats*` und `hash_service.runtime.logs`). Der Catalog speichert die Batches (siehe 8.2 `logs`, 8.3), die REST-Abfrage `GET /logs` steht in 9; Der WebSocket-Kanal `logs` stellt neu gespeicherte Einträge live zu (Filter wie `GET /logs` ohne Zeitraum, kein Nachholen; bei Rückstand `logs_dropped` mit der Zahl der übersprungenen Einträge statt Verbindungsabbruch), die UI zeigt sie im Bereich „Logs“ (Abschnitt 9).
-- **Schemas:** Je Subject ein Payload-Schema unter `schemas/events/` bzw. `schemas/commands/`, Zuordnung und Streams in `schemas/catalog.json`, Übersicht in `schemas/README.md`. `type` im Umschlag ist das Subject ohne `vp.` und ohne Profil-Suffix (`encode.requested`).
-- **Video-ID:** eine ULID, die der Analyzer beim Ingest vergibt – auch für Dateien, die schon vor dem Ingest abgewiesen werden. Sie ist `correlation_id` aller Events des Videos und Ordnername in `work/`, `staging/`, `duplicates/`, `rejected/` und `trash/`. Die INTEGER-ID der DB (8.2) erscheint nicht in Events; die Zuordnung läuft über `videos.correlation_id`.
-- **Inhalte, die sich aus dem Ablauf ergeben:**
-  - `vp.video.ingested` enthält den SHA-256 des Originals; `vp.hash.requested` enthält logischen Pfad und SHA-256, der Hash-Worker reicht ihn in `vp.video.hashed` an den Matcher weiter.
-  - `vp.match.completed` enthält alle Kandidaten mit `match_type` (`exact` über SHA-256, `perceptual`, `partial`), beiden Prozentwerten (`query_match_pct`, `target_match_pct`) und den verwendeten Schwellwerten (5.5). Paare aus der Ausnahmeliste filtert der Matcher selbst heraus; leere Kandidatenliste = kein Duplikat.
-  - `vp.sort.requested` enthält logischen Pfad in `work/<id>/`, Originalname, `inbox_relpath`, die Quell-Probe und optional `replaces_video_id` (Ersetzen-Ablauf 5.8); `vp.sort.completed` meldet es als `replaced_video_id` (bis v0.6 lief das Feld über `vp.encode.requested` und `vp.verify.completed`).
-  - `vp.encode.requested.<profil>` (ab v0.7) enthält den aktuellen Bibliothekspfad und `source_sha256` der Bibliotheksdatei; der Encoder reicht `source_sha256` über `vp.verify.completed` durch, der Sorter prüft damit vor dem Einsetzen, dass die Bibliotheksdatei unverändert ist (7.6).
-  - Nachsortieren (7.3): `vp.sort.suggested` je passendem Video in `_Unsortiert`; bestätigt wird mit `vp.sort.assign`.
-  - Vorlauf (7.2): `vp.artist.prerun` → `vp.artist.prerun_completed` (Kandidatenliste mit Häufigkeit, Beispielen und Prognose für `_Unsortiert`) → `vp.artist.import` (bestätigte Liste) → `vp.artist.added` mit `source: import`.
-  - Service-Steuerung (UI-Bereich „Services“): `vp.service.pause` / `vp.service.resume` für einen Service oder eine einzelne Instanz (nicht für den Catalog, #254).
-- **Abfragen (Request/Reply):** Lesende Abfragen laufen über Core-NATS-Request/Reply ohne Umschlag und ohne Event-Log: `vp.catalog.*` beim Catalog (Hash-Export, Videozeile, Künstlerliste) und `vp.matcher.recheck` beim Matcher („Erneut prüfen“, 5.5; Anfragender ist der Catalog). Schemas unter `schemas/queries/`, Zuordnung in `schemas/catalog.json` (`queries`), Details in `schemas/README.md`.
-- **Zustellung „mindestens einmal“:** Jeder Handler ist idempotent und merkt sich bereits verarbeitete Event-IDs.
-- **Ablauf als Choreografie:** Jeder Service reagiert auf das vorherige Event. Ein zentraler Orchestrator entfällt. Den Gesamtzustand eines Videos hält der Catalog, indem er die Events zu einer Zustandsmaschine verdichtet (siehe 10).
+- **`vp.job.retry` with `orphaned: true` (#269):** The optional flag (default `false`, only with `stage: encode`) means that the sender (catalog API or watchdog) has verified that no encoder is working on the job. The analyzer may then re-queue the video even if its `encode_status` is `ENCODING`; the catalog sets it to `QUEUED` in that case (up to v0.6: status `ENCODE_QUEUED`). Without the flag the previous behavior applies (encoder aborts the local job, NATS redelivers). The catalog's watchdog sends this command itself with `requested_by: watchdog`; the catalog therefore is still not a producer of `video.rejected`. The schema has existed since #268.
+- The heartbeat optionally contains `commit` (build commit, 12 characters, `-dirty` if applicable, otherwise `unknown`; #367). Rust services set it at build time (`vp-build-info`, env `VP_GIT_COMMIT`), the hash service reads `hash_service/BUILD_COMMIT`; older senders omit the field.
+- `*.progress` and `heartbeat` go over plain NATS without persistence so that the event log does not overflow. The work queues live in their own streams (`VP_HASH` for `vp.hash.requested`, `VP_ENCODE` for `vp.encode.requested.>`), all other subjects in the JetStream stream `VP_EVENTS`. The catalog does not read `VP_HASH`/`VP_ENCODE` (an additional consumer would consume jobs); it only learns about requests through the follow-up events. From v0.7 on, the analyzer additionally reports every encode decision as `vp.encode.scheduled` in `VP_EVENTS`; from this the catalog sets `encode_status` `QUEUED` (10). `vp.sort.requested` lives in `VP_EVENTS` so that the catalog sees `SORT_QUEUED`; the sorter reads it via a durable consumer. Up to v0.6 the catalog derived `ENCODE_QUEUED` from `vp.video.unique`, `vp.duplicate.resolve` (`replace`/`not_duplicate`) and `vp.job.retry` (`stage: encode`); for rebuilding old event sequences this now applies only to `vp.job.retry`. `vp.video.unique` and `vp.duplicate.resolve` no longer change the status (indistinguishable from v0.7): when an old sequence is rebuilt, a video stays in `HASHED`/`DUPLICATE` until `vp.encode.started` moves it to `ENCODING`; the final status and `encode_status` are then still correct.
+- **Log forwarding (#366):** Each service sends its application logs in batches as `vp.log.batch.<service>` (core NATS, not persistent, payload schema `log.batch`; the catalog reads `vp.log.batch.>`, each service may only publish on its own subject). A batch contains 1 to 500 entries (`ts`, `level`, `target`, `message`, `fields`, optionally `video_id` if a field `video_id` is a valid ULID), at most about 256 KiB, and `dropped` (entries discarded since the last batch sent). In `vp_common::telemetry` a `tracing` layer puts the entries into a ring buffer (10,000 entries; when it is full, the oldest is dropped and counted); a task sends at most once per second as soon as NATS is connected, with its own publisher without a status pipe. A send error discards the batch (no retry backlog), increments `dropped` and produces exactly one warning per outage. Logging never blocks. Entries at or above `VP_LOG_FORWARD_LEVEL` (`off|error|warn|info|debug|trace`, default `info`) are forwarded, independently of `RUST_LOG` for stdout; entries from `async_nats*` and `vp_common::telemetry*` are never forwarded. **Redaction:** fields whose name contains `password`, `passwd`, `secret`, `token`, `api_key`, `apikey`, `authorization`, `credential` or `cookie` get the value `[redacted]`; in the message and field values, `scheme://user:pass@` becomes `scheme://user:***@` and `Bearer <x>` becomes `Bearer ***`. The rules are in `crates/common/src/telemetry/redact.rs`, the shared test vector in `crates/common/tests/data/redact_cases.json` (Rust and Python both check it). The Python services (hash worker, matcher) forward via a `logging.Handler` in `hash_service.runtime.logs` according to the same rules (buffer, batches, `VP_LOG_FORWARD_LEVEL`; the loggers `nats*` and `hash_service.runtime.logs` are excluded). The catalog stores the batches (see 8.2 `logs`, 8.3), the REST query `GET /logs` is described in 9; the WebSocket channel `logs` delivers newly stored entries live (filters as for `GET /logs` without time range, no catch-up; on backlog `logs_dropped` with the number of skipped entries instead of dropping the connection), and the UI shows them in the "Logs" area (section 9).
+- **Schemas:** One payload schema per subject under `schemas/events/` or `schemas/commands/`, mapping and streams in `schemas/catalog.json`, overview in `schemas/README.md`. `type` in the envelope is the subject without `vp.` and without the profile suffix (`encode.requested`).
+- **Video ID:** a ULID that the analyzer assigns at ingest – also for files that are rejected before ingest. It is the `correlation_id` of all events of the video and the folder name in `work/`, `staging/`, `duplicates/`, `rejected/` and `trash/`. The DB's INTEGER ID (8.2) does not appear in events; the mapping goes via `videos.correlation_id`.
+- **Contents that follow from the flow:**
+  - `vp.video.ingested` contains the SHA-256 of the original; `vp.hash.requested` contains the logical path and SHA-256, and the hash worker passes it on to the matcher in `vp.video.hashed`.
+  - `vp.match.completed` contains all candidates with `match_type` (`exact` via SHA-256, `perceptual`, `partial`), both percentages (`query_match_pct`, `target_match_pct`) and the thresholds used (5.5). The matcher filters out pairs from the exception list itself; an empty candidate list = no duplicate.
+  - `vp.sort.requested` contains the logical path in `work/<id>/`, the original name, `inbox_relpath`, the source probe and optionally `replaces_video_id` (replace flow 5.8); `vp.sort.completed` reports it as `replaced_video_id` (up to v0.6 the field went via `vp.encode.requested` and `vp.verify.completed`).
+  - `vp.encode.requested.<profil>` (from v0.7) contains the current library path and the `source_sha256` of the library file; the encoder passes `source_sha256` through via `vp.verify.completed`, and the sorter uses it before putting the result in place to check that the library file is unchanged (7.6).
+  - Re-sorting (7.3): `vp.sort.suggested` per matching video in `_Unsortiert`; confirmation is via `vp.sort.assign`.
+  - Pre-run (7.2): `vp.artist.prerun` → `vp.artist.prerun_completed` (candidate list with frequency, examples and forecast for `_Unsortiert`) → `vp.artist.import` (confirmed list) → `vp.artist.added` with `source: import`.
+  - Service control (UI area "Services"): `vp.service.pause` / `vp.service.resume` for a service or a single instance (not for the catalog, #254).
+- **Queries (request/reply):** Read-only queries go over core NATS request/reply without envelope and without the event log: `vp.catalog.*` at the catalog (hash export, video row, artist list) and `vp.matcher.recheck` at the matcher („Erneut prüfen“ (recheck), 5.5; the requester is the catalog). Schemas under `schemas/queries/`, mapping in `schemas/catalog.json` (`queries`), details in `schemas/README.md`.
+- **"At least once" delivery:** Every handler is idempotent and remembers event IDs it has already processed.
+- **Flow as choreography:** Each service reacts to the previous event. There is no central orchestrator. The catalog holds the overall state of a video by condensing the events into a state machine (see 10).
 
-### 4.4 Verteilung der Encoding-Jobs
+### 4.4 Distribution of encoding jobs
 
-- Jedes Encoder-Profil hat ein eigenes Work-Queue-Subject, z. B. `vp.encode.requested.av1-svt-essential` oder `vp.encode.requested.hevc-videotoolbox`.
-- Jede Encoder-Instanz meldet beim Start ihre Fähigkeiten per Heartbeat: Plattform, verfügbare Encoder, Hardware-Beschleunigung, Anzahl paralleler Jobs. Sie abonniert nur die Profile, die sie beherrscht.
-- Laufen mehrere Instanzen (Mac und NAS), verteilt JetStream die Jobs automatisch. Ein Job, der nicht bestätigt wird (Absturz), wird nach Timeout neu zugestellt. Lange Encodes senden dafür regelmäßig ein „in progress“-Signal.
-- In der UI ist das Standardprofil wählbar, optional mit Regeln wie „über 2160p → Profil X“. **Ob** ein Video überhaupt kodiert wird, entscheiden die Encode-Regeln bzw. die manuelle Auswahl (6.8).
+- Each encoder profile has its own work queue subject, e.g. `vp.encode.requested.av1-svt-essential` or `vp.encode.requested.hevc-videotoolbox`.
+- At startup each encoder instance reports its capabilities via heartbeat: platform, available encoders, hardware acceleration, number of parallel jobs. It only subscribes to the profiles it supports.
+- If several instances are running (Mac and NAS), JetStream distributes the jobs automatically. A job that is not acknowledged (crash) is redelivered after a timeout. Long encodes therefore regularly send an "in progress" signal.
+- The default profile can be selected in the UI, optionally with rules such as "above 2160p → profile X". **Whether** a video is encoded at all is decided by the encode rules or the manual selection (6.8).
 
-### 4.5 Konfiguration
+### 4.5 Configuration
 
-- Die Konfiguration liegt im **NATS-Key-Value-Bucket `vp-config`**, je Service ein Schlüssel. Der Bucket ist versioniert, sodass ältere Stände wiederhergestellt werden können.
-- Die UI schreibt über die Catalog-API; der Catalog prüft gegen ein JSON-Schema und schreibt danach in den Bucket.
-- Services beobachten ihren Schlüssel und übernehmen Änderungen im laufenden Betrieb. Laufende Jobs behalten die Einstellungen, mit denen sie gestartet wurden.
-- Jede Änderung erzeugt `vp.config.changed` und landet so auch im Event-Log (wer hat wann was geändert).
-- **Catalog-Schlüssel `stuck_jobs.watchdog` (in Umsetzung, #269):** Einstellungen für die automatische Wiederholung verwaister Encodes (Videos mit `encode_status` `ENCODING`; Einstellungen `enabled`, `encoding_liveness_s` ≥ 300, `max_auto_retries`, `interval_s`; Standards `true`/900/2/60). Das Schema steht seit #268, die Logik folgt mit #269.
-- **Catalog-Schlüssel `logs` (#366):** Aufbewahrung der weitergeleiteten Anwendungs-Logs (`retention_days`, Standard 14, mindestens 1; `max_rows`, Standard 200000, mindestens 1000): Der Catalog löscht ältere Einträge bzw. die ältesten über der Obergrenze (Umsetzung in #370: alle 10 Minuten, beim Start nach 30 s und nach einem Schub von mehr als `max_rows / 10` neuen Einträgen; Änderungen wirken ohne Neustart beim nächsten Lauf).
-- **Stillgelegte Schlüssel (#340):** Entfernte Konfigurationsschlüssel (derzeit `encoder.skip_if_already_efficient` und `encoder.already_efficient`) ignorieren Services und Catalog beim Laden eines gespeicherten Stands mit einer Warnung. Der Catalog liefert und speichert sie nicht mehr; ein „Wiederherstellen“ alter Revisionen bleibt möglich. Die Schemas selbst kennen die Schlüssel nicht mehr.
+- The configuration lives in the **NATS key-value bucket `vp-config`**, one key per service. The bucket is versioned so that older states can be restored.
+- The UI writes via the catalog API; the catalog validates against a JSON schema and then writes to the bucket.
+- Services watch their key and apply changes at runtime. Running jobs keep the settings they were started with.
+- Every change produces `vp.config.changed` and thus also ends up in the event log (who changed what and when).
+- **Catalog key `stuck_jobs.watchdog` (in progress, #269):** Settings for automatically retrying orphaned encodes (videos with `encode_status` `ENCODING`; settings `enabled`, `encoding_liveness_s` ≥ 300, `max_auto_retries`, `interval_s`; defaults `true`/900/2/60). The schema has existed since #268, the logic follows with #269.
+- **Catalog key `logs` (#366):** Retention of the forwarded application logs (`retention_days`, default 14, minimum 1; `max_rows`, default 200000, minimum 1000): the catalog deletes older entries or the oldest ones above the limit (implementation in #370: every 10 minutes, at startup after 30 s and after a burst of more than `max_rows / 10` new entries; changes take effect at the next run without a restart).
+- **Retired keys (#340):** Services and the catalog ignore removed configuration keys (currently `encoder.skip_if_already_efficient` and `encoder.already_efficient`) with a warning when loading a stored state. The catalog no longer returns or stores them; "restoring" old revisions remains possible. The schemas themselves no longer know these keys.
 
-## 5. Analyzer (Rust) und Hash-Service (Python): Ingest, Probe, Duplikaterkennung
+## 5. Analyzer (Rust) and hash service (Python): ingest, probe, duplicate detection
 
 ### 5.1 Ingest
 
-- Dateisystem-Events auf `/data/inbox` **rekursiv inklusive aller Unterordner**, plus ein periodischer rekursiver Vollscan als Absicherung. Neu angelegte Unterordner werden automatisch mitüberwacht. Dateisystem-Events über NFS/SMB sind unzuverlässig; der Watcher läuft deshalb auf dem NAS selbst.
-- **Stabilitätsprüfung:** Größe und Änderungszeit über einen einstellbaren Zeitraum unverändert. Dateien mit `.part`/`.tmp` werden ignoriert.
-- **Systemdateien ignorieren:** Beim Kopieren vom Mac per SMB entstehen Begleitdateien, die keine Videos sind: `._*` (AppleDouble), `.DS_Store`, außerdem `Thumbs.db`, `desktop.ini` und alle versteckten Dateien. Sie werden übersprungen und nicht als Reject gemeldet.
-- **Unterordner:** Der relative Pfad in der Inbox (z. B. `Konzerte/2024/Lena Muster - Sommerlied.mp4`) wird als `inbox_relpath` gespeichert. Für die Sortierung zählt standardmäßig nur der Dateiname. Optional (Standard: aus) kann der direkte Elternordner als Künstler-Hinweis dienen, wenn der Dateiname keinen Künstler enthält.
-- **Aufräumen:** Unterordner, die nach der Übernahme leer sind (abgesehen von ignorierten Systemdateien), werden nach einer Wartezeit entfernt. Die Inbox selbst bleibt bestehen. Mit entfernt werden dabei nur reine Systemdateien (`._*`, `.DS_Store`, `Thumbs.db`, `desktop.ini`); unfertige Kopien (`.part`/`.tmp`), sonstige versteckte Dateien und versteckte Ordner könnten Nutzerdaten sein und verhindern das Aufräumen.
-- Übernahme per atomarem `rename` nach `work/<video-id>/` und Event `vp.video.ingested`.
-- Der Download-Service (Phase 2) legt Dateien ebenfalls in `inbox` ab oder sendet `vp.file.available` mit Pfad und Quell-Metadaten (URL, Zeitpunkt). Der Analyzer behandelt beide Wege gleich.
+- File system events on `/data/inbox` **recursively including all subfolders**, plus a periodic recursive full scan as a safeguard. Newly created subfolders are watched automatically. File system events over NFS/SMB are unreliable; the watcher therefore runs on the NAS itself.
+- **Stability check:** size and modification time unchanged over a configurable period. Files with `.part`/`.tmp` are ignored.
+- **Ignore system files:** Copying from the Mac via SMB creates companion files that are not videos: `._*` (AppleDouble), `.DS_Store`, as well as `Thumbs.db`, `desktop.ini` and all hidden files. They are skipped and not reported as rejects.
+- **Subfolders:** The relative path in the inbox (e.g. `Konzerte/2024/Lena Muster - Sommerlied.mp4`) is stored as `inbox_relpath`. By default only the file name counts for sorting. Optionally (default: off) the direct parent folder can serve as an artist hint if the file name contains no artist.
+- **Cleanup:** Subfolders that are empty after takeover (apart from ignored system files) are removed after a waiting period. The inbox itself remains. Only pure system files (`._*`, `.DS_Store`, `Thumbs.db`, `desktop.ini`) are removed along with them; incomplete copies (`.part`/`.tmp`), other hidden files and hidden folders could be user data and prevent the cleanup.
+- Takeover via atomic `rename` to `work/<video-id>/` and event `vp.video.ingested`.
+- The download service (phase 2) also drops files into `inbox` or sends `vp.file.available` with the path and source metadata (URL, time). The analyzer treats both paths the same way.
 
-### 5.2 Probe und Rejects
+### 5.2 Probe and rejects
 
-`ffprobe` liefert Container, Codecs, Dauer, Auflösung, Framerate, Bitrate, Farbtiefe/HDR, Audio- und Untertitelspuren.
+`ffprobe` provides container, codecs, duration, resolution, frame rate, bitrate, color depth/HDR, audio and subtitle tracks.
 
-Jede abgewiesene Datei wird nach `rejected/<id>/` verschoben **und** in der Tabelle `rejects` mit Begründung erfasst:
+Every rejected file is moved to `rejected/<id>/` **and** recorded with its reason in the `rejects` table:
 
-| Reason-Code | Bedeutung |
+| Reason code | Meaning |
 |---|---|
-| `UNSUPPORTED_EXTENSION` | Dateiendung nicht in der Positivliste |
-| `PROBE_FAILED` | `ffprobe` kann die Datei nicht lesen |
-| `NO_VIDEO_STREAM` | kein Videostream enthalten |
-| `TOO_SHORT` | kürzer als die eingestellte Mindestdauer |
-| `HASH_FAILED` | vPDQ-Berechnung fehlgeschlagen |
-| `ENCODE_FAILED` | nur bis v0.6: Encoding nach allen Wiederholungen gescheitert; ab v0.7 kein Reject, sondern `encode_status` `FAILED` (6.6) |
-| `VERIFY_FAILED` | nur bis v0.6: Dekodier-Prüfung hat Fehler gefunden; ab v0.7 kein Reject, sondern `encode_status` `FAILED` (6.6) |
-| `SORT_NO_RULE` | keine Sortierregel passt und kein Fallback gewünscht (`sorter.unorganized_fallback: false`, siehe 7.3) |
-| `MANUAL` | in der UI manuell abgewiesen |
+| `UNSUPPORTED_EXTENSION` | file extension not on the allow list |
+| `PROBE_FAILED` | `ffprobe` cannot read the file |
+| `NO_VIDEO_STREAM` | contains no video stream |
+| `TOO_SHORT` | shorter than the configured minimum duration |
+| `HASH_FAILED` | vPDQ computation failed |
+| `ENCODE_FAILED` | only up to v0.6: encoding failed after all retries; from v0.7 not a reject, but `encode_status` `FAILED` (6.6) |
+| `VERIFY_FAILED` | only up to v0.6: the decode check found errors; from v0.7 not a reject, but `encode_status` `FAILED` (6.6) |
+| `SORT_NO_RULE` | no sorting rule matches and no fallback wanted (`sorter.unorganized_fallback: false`, see 7.3) |
+| `MANUAL` | rejected manually in the UI |
 
-Zusätzlich gespeichert werden die Detailmeldung (z. B. stderr-Auszug), der Service und das auslösende Event. In der UI gibt es dafür eine eigene Ansicht mit „Erneut versuchen“ und „Endgültig löschen“.
+Additionally stored are the detail message (e.g. stderr excerpt), the service and the triggering event. The UI has a dedicated view for this with „Erneut versuchen“ (retry) and „Endgültig löschen“ (delete permanently).
 
 ### 5.3 Hashing
 
-- **SHA-256** über die Originaldatei: erkennt bitgleiche Kopien sofort, ohne das Video zu dekodieren.
-- **vPDQ** (Python-Paket `vpdq`, benötigt FFmpeg): ein PDQ-Hash pro Abtast-Frame (Standard 1 Frame/s, einstellbar). Im Gegensatz zu TMK+PDQF erkennt vPDQ auch Ausschnitte innerhalb längerer Videos.
-- Gehasht wird **das Original vor dem Encoding**, damit Duplikate keine Encoding-Zeit kosten. vPDQ ist robust gegen Re-Encoding, darum matcht das Original später auch gegen bereits kodierte Bestandsvideos.
-- **Frame-Ausdünnung:** Aufeinanderfolgende Frames, deren PDQ-Hash sich kaum vom vorherigen unterscheidet (Hamming-Distanz < einstellbarer Wert, z. B. 10), werden nicht gespeichert. Bei statischen Szenen reduziert das die Datenmenge erheblich, ohne die Erkennung zu verschlechtern.
-- Hinweis: Die `vpdq`-Python-Bindings laufen laut Projekt nicht nativ unter Windows. Im Linux-Container auf dem NAS spielt das keine Rolle.
+- **SHA-256** over the original file: detects bit-identical copies immediately, without decoding the video.
+- **vPDQ** (Python package `vpdq`, requires FFmpeg): one PDQ hash per sampled frame (default 1 frame/s, configurable). Unlike TMK+PDQF, vPDQ also detects excerpts within longer videos.
+- **The original is hashed before encoding**, so that duplicates cost no encoding time. vPDQ is robust against re-encoding, so the original later also matches against existing videos that have already been encoded.
+- **Frame thinning:** Consecutive frames whose PDQ hash barely differs from the previous one (Hamming distance < configurable value, e.g. 10) are not stored. For static scenes this reduces the amount of data considerably without degrading detection.
+- Note: According to the project, the `vpdq` Python bindings do not run natively on Windows. This does not matter in the Linux container on the NAS.
 
-**Hash-Berechnung und Matching getrennt:** Für vPDQ muss das ganze Video dekodiert werden, auch wenn nur 1 Frame/s gehasht wird. Auf dem N95 (4 schwache Effizienzkerne) ist das beim Erstbestand von 10.000+ Videos der Engpass. Darum:
+**Hash computation and matching separated:** For vPDQ the whole video has to be decoded, even if only 1 frame/s is hashed. On the N95 (4 weak efficiency cores) this is the bottleneck for an initial backlog of 10,000+ videos. Therefore:
 
-- Die Hash-Berechnung läuft in zustandslosen **Hash-Workern**, die Jobs aus der Work-Queue `vp.hash.requested` holen und `vp.video.hashed` mit den Frame-Hashes zurückmelden. Das Matching übernimmt eine einzelne **Matcher**-Instanz im Hash-Service. Sie meldet `vp.match.completed`; danach entscheidet der Analyzer (Rust) über „neu“ oder „Duplikat“ und verschiebt die Datei. So bleiben alle Dateioperationen in Rust, und Python rechnet nur.
-- **Auf dem NAS** dekodiert der Hash-Worker über Quick Sync. Der N95 dekodiert H.264, HEVC, VP9 und AV1 in Hardware. Dazu erzeugt der Worker die Frames selbst mit `ffmpeg -hwaccel qsv … -vf fps=1` und hasht sie mit PDQ (`pdqhash`). Das entspricht dem vPDQ-Verfahren, entlastet aber die CPU. Ob die Ergebnisse bitgleich zu `vpdq.computeHash` sind, wird in M3 geprüft. Kleine Abweichungen sind wegen der Hamming-Toleranz unkritisch, aber alle Videos müssen mit demselben Verfahren gehasht werden.
-- **Für den Erstbestand** läuft zusätzlich ein Hash-Worker auf dem Mac. Er hat deutlich mehr CPU-Leistung, liest über SMB und hasht mit Hardware-Dekodierung über VideoToolbox. Im laufenden Betrieb mit einzelnen neuen Videos reicht der NAS allein.
+- Hash computation runs in stateless **hash workers** that fetch jobs from the work queue `vp.hash.requested` and report back `vp.video.hashed` with the frame hashes. Matching is handled by a single **matcher** instance in the hash service. It reports `vp.match.completed`; the analyzer (Rust) then decides between "new" and "duplicate" and moves the file. This keeps all file operations in Rust, and Python only computes.
+- **On the NAS** the hash worker decodes via Quick Sync. The N95 decodes H.264, HEVC, VP9 and AV1 in hardware. To do so, the worker generates the frames itself with `ffmpeg -hwaccel qsv … -vf fps=1` and hashes them with PDQ (`pdqhash`). This corresponds to the vPDQ method but offloads the CPU. Whether the results are bit-identical to `vpdq.computeHash` is checked in M3. Small deviations are not critical thanks to the Hamming tolerance, but all videos must be hashed with the same method.
+- **For the initial backlog** an additional hash worker runs on the Mac. It has considerably more CPU power, reads via SMB and hashes with hardware decoding via VideoToolbox. In ongoing operation with individual new videos, the NAS alone is sufficient.
 
-### 5.4 Skalierbarer Index für 10.000+ Videos
+### 5.4 Scalable index for 10,000+ videos
 
-**Mengengerüst:** 10.000 Videos, 5–60 Minuten, typisch 15 Minuten, überwiegend HD.
+**Sizing:** 10,000 videos, 5–60 minutes, typically 15 minutes, mostly HD.
 
-| | 10.000 Videos | 20.000 Videos (Reserve) |
+| | 10,000 videos | 20,000 videos (headroom) |
 |---|---|---|
-| Frame-Hashes bei 1 Hash/s, Ø 15 min | 9 Mio. | 18 Mio. |
-| reine Hashdaten (32 Byte) | ≈ 290 MB | ≈ 580 MB |
-| nach Frame-Ausdünnung (Annahme: −40 %) | ≈ 5,4 Mio. / 175 MB | ≈ 10,8 Mio. / 350 MB |
+| Frame hashes at 1 hash/s, avg. 15 min | 9 M | 18 M |
+| raw hash data (32 bytes) | ≈ 290 MB | ≈ 580 MB |
+| after frame thinning (assumption: −40 %) | ≈ 5.4 M / 175 MB | ≈ 10.8 M / 350 MB |
 
-Ein Brute-Force-Vergleich jedes neuen Frames gegen Millionen Hashes ist auf dem N95 zu langsam; ein Index ist nötig.
+A brute-force comparison of every new frame against millions of hashes is too slow on the N95; an index is required.
 
-**RAM-Budget auf dem NAS (8 GB):** TrueNAS und der ZFS-Cache (ARC) brauchen ihren Anteil (siehe 11.1). Die Rust-Services, NATS und die Web-UI liegen zusammen bei wenigen hundert MB. Für den Matcher werden **1,5 GB** als Obergrenze eingeplant (Docker-Memory-Limit), damit der Index auch bei 20.000 Videos Platz hat; ein Hash-Worker auf dem NAS bekommt 512 MB. Die tatsächliche Größe wird in M3 gemessen; die bisherigen Messwerte stehen in [`docs/measurements/index.md`](measurements/index.md). Mit den Standardparametern von `IndexBinaryMultiHash` (16 × 16 Bit) wird das Budget überschritten, `IndexBinaryHash` (20 Bit) bleibt darin; welcher Index Standard wird, entscheidet #29 mit den N95-Werten.
+**RAM budget on the NAS (8 GB):** TrueNAS and the ZFS cache (ARC) need their share (see 11.1). The Rust services, NATS and the web UI together use a few hundred MB. **1.5 GB** is planned as the upper limit for the matcher (Docker memory limit), so that the index fits even with 20,000 videos; a hash worker on the NAS gets 512 MB. The actual size is measured in M3; the measurements so far are in [`docs/measurements/index.md`](measurements/index.md). With the default parameters of `IndexBinaryMultiHash` (16 × 16 bits) the budget is exceeded, `IndexBinaryHash` (20 bits) stays within it; #29 decides which index becomes the default based on the N95 figures.
 
-**Zweistufige Suche:**
+**Two-stage search:**
 
-1. **Kandidatensuche über FAISS:** Alle Frame-Hashes liegen in einem binären FAISS-Index für Hamming-Distanzen (`IndexBinaryMultiHash` oder `IndexBinaryHash`, beide für Bereichssuche mit kleinem Radius gebaut). Der Index-Typ ist austauschbar und wird über die Umgebungsvariable `VP_MATCHER_INDEX` des Matchers gewählt (`multihash:16x16`, Vorgabe, oder `hash:20`); das ist eine Deploy-Entscheidung, die am Snapshot hängt: Ein Typwechsel führt zum Neuaufbau aus `catalog.db`. Für das neue Video wird eine gleichmäßig verteilte Stichprobe von Frames abgefragt: mindestens `candidate_sample_frames` (Vorgabe 64), sonst jeder 4. Frame, höchstens 1024. Damit wird ein kurzer Bestandsausschnitt auch in einem langen neuen Video gefunden: Er braucht etwa `candidate_min_hits × n / 1024` Frames (bei 2 h Video ≈ 56 s), statt wie bei fester Stichprobe von 64 etwa 12,5 % der Länge. Jeder Treffer innerhalb `distance_tolerance` liefert eine Video-ID; Videos mit genügend Treffern werden Kandidaten.
-2. **Vollständiger vPDQ-Vergleich** nur gegen diese wenigen Kandidaten. Er liefert die Prozentwerte, wie viel vom neuen Video im alten enthalten ist und umgekehrt.
+1. **Candidate search via FAISS:** All frame hashes live in a binary FAISS index for Hamming distances (`IndexBinaryMultiHash` or `IndexBinaryHash`, both built for range search with a small radius). The index type is interchangeable and is selected via the matcher's environment variable `VP_MATCHER_INDEX` (`multihash:16x16`, default, or `hash:20`); this is a deployment decision tied to the snapshot: changing the type triggers a rebuild from `catalog.db`. For the new video, an evenly distributed sample of frames is queried: at least `candidate_sample_frames` (default 64), otherwise every 4th frame, at most 1024. This allows a short existing excerpt to be found even in a long new video: it needs about `candidate_min_hits × n / 1024` frames (≈ 56 s for a 2 h video), instead of about 12.5 % of the length with a fixed sample of 64. Every hit within `distance_tolerance` yields a video ID; videos with enough hits become candidates.
+2. **Full vPDQ comparison** only against these few candidates. It yields the percentages of how much of the new video is contained in the old one and vice versa.
 
-**Weitere Eigenschaften:**
-- Der Radius ist ein Parameter der Abfrage. Schwellwerte lassen sich darum **in der UI ändern, ohne den Index neu aufzubauen**.
-- Neue Videos werden inkrementell hinzugefügt. Der Index wird periodisch und beim Herunterfahren als Snapshot gespeichert und beim Start geladen bzw. aus `catalog.db` neu aufgebaut, falls der Snapshot fehlt, veraltet ist oder zu einem anderen Index-Typ gehört. Das Snapshot-Format (v2) besteht aus einzelnen `.npy`-Dateien; beim Laden wird `codes.npy` blockweise gelesen und in den Index eingefügt, damit keine Speicherspitze durch eine zweite vollständige Kopie entsteht.
-- Für die Zuordnung Index-Eintrag → Video gibt es ein Array mit fortlaufenden IDs.
-- **Nebenläufigkeit:** Das Matching läuft in einem einzigen Worker der Reihe nach. Ein Video wird in den Index aufgenommen, bevor das nächste geprüft wird. So werden auch zwei gleichzeitig eingelieferte Kopien als Duplikat erkannt.
-- **Speicherbedarf:** Der Index braucht ein Mehrfaches der reinen Hashdaten, bei 10.000 Videos mit `IndexBinaryMultiHash` (16 × 16) laut Messung (#28) aber ≈ 1,2 GB statt der ursprünglich angenommenen unter 1 GB; `IndexBinaryHash` (20 Bit) liegt bei ≈ 0,4 GB (Details und Vorbehalte in `docs/measurements/index.md`, Entscheidung in #29). Wird das Budget knapp, helfen eine geringere Abtastrate (z. B. 1 Hash alle 2 s) oder eine stärkere Frame-Ausdünnung. Beides lässt sich nur mit einem Neu-Hashing aller Videos ändern; darum wird es vor dem Erstbestand festgelegt.
+**Further properties:**
+- The radius is a query parameter. Thresholds can therefore be **changed in the UI without rebuilding the index**.
+- New videos are added incrementally. The index is saved as a snapshot periodically and on shutdown, and loaded at startup, or rebuilt from `catalog.db` if the snapshot is missing, stale or belongs to a different index type. The snapshot format (v2) consists of individual `.npy` files; when loading, `codes.npy` is read in blocks and inserted into the index so that no memory spike from a second full copy occurs.
+- For mapping index entry → video there is an array of sequential IDs.
+- **Concurrency:** Matching runs sequentially in a single worker. A video is added to the index before the next one is checked. This way, even two copies delivered at the same time are detected as duplicates.
+- **Memory requirements:** The index needs a multiple of the raw hash data; with 10,000 videos and `IndexBinaryMultiHash` (16 × 16), however, measurements (#28) show ≈ 1.2 GB instead of the originally assumed less than 1 GB; `IndexBinaryHash` (20 bits) is at ≈ 0.4 GB (details and caveats in `docs/measurements/index.md`, decision in #29). If the budget gets tight, a lower sampling rate (e.g. 1 hash every 2 s) or stronger frame thinning helps. Both can only be changed by re-hashing all videos; they are therefore fixed before the initial backlog.
 
-### 5.5 Schwellwerte (über die UI einstellbar)
+### 5.5 Thresholds (configurable in the UI)
 
-| Parameter | Bedeutung | Startwert |
+| Parameter | Meaning | Initial value |
 |---|---|---|
-| `distance_tolerance` | max. Hamming-Distanz zweier Frame-Hashes | 31 |
-| `quality_tolerance` | Frames mit geringerer PDQ-Qualität ignorieren (z. B. Schwarzbilder) | 50 |
-| `match_percent_duplicate` | Übereinstimmung in beide Richtungen ≥ Wert → Duplikat | 80 % |
-| `match_percent_partial` | Übereinstimmung nur in eine Richtung ≥ Wert → Ausschnitt | 80 % |
-| `candidate_min_hits` | Mindesttreffer in der Stichprobe für einen Kandidaten | 8 |
-| `sample_interval_s` | Abtastintervall für vPDQ | 1,0 |
-| `frame_dedupe_distance` | Ausdünnung ähnlicher Folge-Frames | 10 |
+| `distance_tolerance` | max. Hamming distance between two frame hashes | 31 |
+| `quality_tolerance` | ignore frames with lower PDQ quality (e.g. black frames) | 50 |
+| `match_percent_duplicate` | match in both directions ≥ value → duplicate | 80 % |
+| `match_percent_partial` | match in only one direction ≥ value → excerpt | 80 % |
+| `candidate_min_hits` | minimum hits in the sample for a candidate | 8 |
+| `sample_interval_s` | sampling interval for vPDQ | 1.0 |
+| `frame_dedupe_distance` | thinning of similar consecutive frames | 10 |
 
-Die Startwerte sind Ausgangspunkte; die echten Werte werden mit einem Testset kalibriert (siehe 13). Die UI kann über die Funktion „Erneut prüfen“ zeigen, wie sich geänderte Werte auf bestehende Paare auswirken: Die UI ruft `POST /duplicates/recheck` auf, der Catalog fragt den Matcher per `vp.matcher.recheck` (4.3). Geändert werden können nur Werte, die kein neues Hashing erfordern; `sample_interval_s` und `frame_dedupe_distance` gehören nicht dazu (5.4).
+The initial values are starting points; the real values are calibrated with a test set (see 13). Using the „Erneut prüfen“ (recheck) function, the UI can show how changed values affect existing pairs: the UI calls `POST /duplicates/recheck`, and the catalog asks the matcher via `vp.matcher.recheck` (4.3). Only values that do not require re-hashing can be changed; `sample_interval_s` and `frame_dedupe_distance` are not among them (5.4).
 
-### 5.6 Ergebnis
+### 5.6 Result
 
-- **Kein Duplikat:** `vp.video.unique` und `vp.sort.requested`; der Sorter legt das Video direkt in der Bibliothek ab (7.2). Ob es später kodiert wird, entscheidet sich erst nach der Ablage (6.8).
-- **Duplikat oder Ausschnitt:** Datei nach `duplicates/<id>/` verschieben und `vp.video.duplicate_detected` mit Verweis auf das Bestandsvideo, den Match-Typen (`exact`, `perceptual`, `partial`), den Prozentwerten und dem Qualitätsvergleich (5.7) senden. **Es wird nichts gelöscht, einsortiert oder kodiert**, bis in der UI entschieden ist.
+- **No duplicate:** `vp.video.unique` and `vp.sort.requested`; the sorter stores the video directly in the library (7.2). Whether it will be encoded later is decided only after storing (6.8).
+- **Duplicate or excerpt:** Move the file to `duplicates/<id>/` and send `vp.video.duplicate_detected` with a reference to the existing video, the match types (`exact`, `perceptual`, `partial`), the percentages and the quality comparison (5.7). **Nothing is deleted, filed into the library or encoded** until a decision has been made in the UI.
 
-### 5.7 Qualitätsvergleich bei Duplikaten
+### 5.7 Quality comparison for duplicates
 
-Für das neue und das bestehende Video wird ein Vergleich berechnet und in der UI nebeneinander angezeigt. Jedes Kriterium ergibt +1 (neues Video besser), −1 (schlechter) oder 0 (gleich oder unbekannt, z. B. bei fehlenden Quell-Metadaten). Die **Summe aus Vorzeichen × Gewicht** entscheidet: Bei einer Summe größer als 0 gilt das neue Video als **besser**.
+A comparison is computed for the new and the existing video and shown side by side in the UI. Each criterion yields +1 (new video better), −1 (worse) or 0 (equal or unknown, e.g. if source metadata is missing). The **sum of sign × weight** decides: if the sum is greater than 0, the new video is considered **better**.
 
-Die Standardgewichte 16/8/4/2/1 ergeben die folgende Rangfolge strikt, weil jedes Gewicht größer ist als die Summe aller folgenden. Die Rangfolge wird über die **Gewichte** eingestellt; Kriterien lassen sich einzeln abschalten. Ein Gewicht von 0 lässt ein Kriterium nicht in die Summe eingehen, es wird aber weiterhin ausgewertet und angezeigt. Die Reihenfolge der Liste bestimmt nur die Anzeige.
+The default weights 16/8/4/2/1 produce the following ranking strictly, because each weight is greater than the sum of all following ones. The ranking is configured via the **weights**; criteria can be disabled individually. A weight of 0 keeps a criterion out of the sum, but it is still evaluated and displayed. The order of the list only determines the display.
 
-1. höhere Auflösung (16),
-2. längere Dauer, also vollständiger (bei Ausschnitten entscheidend) (8),
-3. höhere Farbtiefe bzw. HDR (4),
-4. höhere effektive Qualität, geschätzt über die Bitrate pro Pixel und Frame, gewichtet nach Codec-Effizienz (2),
-5. mehr Audio-Kanäle bzw. höhere Audio-Bitrate (1).
+1. higher resolution (16),
+2. longer duration, i.e. more complete (decisive for excerpts) (8),
+3. higher color depth or HDR (4),
+4. higher effective quality, estimated from bits per pixel and frame, weighted by codec efficiency (2),
+5. more audio channels or higher audio bitrate (1).
 
-Wichtig: Das Bestandsvideo kann bereits neu kodiert sein (6.8). Verglichen wird darum immer mit den **Quell-Metadaten des Bestandsvideos** aus der DB (`src_*`-Felder, darunter `src_audio_channels`, `src_audio_bitrate` und `src_video_bitrate`, siehe 8.2), nicht mit der kodierten Datei. Die effektive Qualität (Punkt 4) rechnet mit der Video-Bitrate, wenn sie für beide Videos bekannt ist, sonst mit der Gesamtbitrate. Das Audio-Kriterium (Punkt 5) ist nur dann 0 (unbekannt), wenn die Audiowerte eines der beiden Videos fehlen. Umsetzung: #234 (Catalog) und #235 (Analyzer).
+Important: the existing video may already have been re-encoded (6.8). The comparison is therefore always made against the **source metadata of the existing video** from the DB (`src_*` fields, including `src_audio_channels`, `src_audio_bitrate` and `src_video_bitrate`, see 8.2), not against the encoded file. The effective quality (item 4) uses the video bitrate if it is known for both videos, otherwise the total bitrate. The audio criterion (item 5) is only 0 (unknown) if the audio values of one of the two videos are missing. Implementation: #234 (catalog) and #235 (analyzer).
 
-### 5.8 Duplikat-Workflow in der UI
+### 5.8 Duplicate workflow in the UI
 
-| Aktion | Wirkung |
+| Action | Effect |
 |---|---|
-| **Neue Datei übernehmen** | Die neue Datei wird einsortiert (`vp.sort.requested` mit `replaces_video_id`); danach gelten für sie die Encode-Regeln wie für jedes neue Video. Erst wenn sie erfolgreich abgelegt ist, wird die alte Datei nach `trash/` verschoben und kann dort endgültig gelöscht werden. Der alte DB-Eintrag wird als `REPLACED` markiert und verweist auf den neuen. Alte Hashes werden aus dem Index entfernt. |
-| **Neue Datei verwerfen** | Die Datei in `duplicates/` wird nach `trash/` verschoben; der Eintrag bleibt als `DISCARDED` erhalten. |
-| **Kein Duplikat** | Fehlalarm: Die Datei läuft normal weiter (Sortierung, danach Encode-Regeln). Das Paar kommt auf eine Ausnahmeliste und wird nicht erneut gemeldet. |
-| **Später entscheiden** | Keine Änderung. |
+| **Neue Datei übernehmen** (accept new file) | The new file is filed into the library (`vp.sort.requested` with `replaces_video_id`); after that the encode rules apply to it as to any new video. Only once it has been stored successfully is the old file moved to `trash/`, where it can be deleted permanently. The old DB entry is marked as `REPLACED` and points to the new one. Old hashes are removed from the index. |
+| **Neue Datei verwerfen** (discard new file) | The file in `duplicates/` is moved to `trash/`; the entry is kept as `DISCARDED`. |
+| **Kein Duplikat** (not a duplicate) | False alarm: the file continues normally (sorting, then encode rules). The pair is put on an exception list and is not reported again. |
+| **Später entscheiden** (decide later) | No change. |
 
-Jede Aktion ist ein Command `vp.duplicate.resolve` mit Benutzer und Zeitstempel und erscheint im Event-Log. Kann der Analyzer „Neue Datei übernehmen“ bzw. „Kein Duplikat“ nicht ausführen, meldet er `vp.video.rejected` (siehe 10). Die Pipeline löscht nie selbst Dateien; sie verschiebt höchstens nach `trash/` (siehe 7.4).
+Each action is a `vp.duplicate.resolve` command with user and timestamp and appears in the event log. If the analyzer cannot carry out „Neue Datei übernehmen“ or „Kein Duplikat“, it reports `vp.video.rejected` (see 10). The pipeline never deletes files itself; at most it moves them to `trash/` (see 7.4).
 
-## 6. Encoder-Service
+## 6. Encoder service
 
-### 6.1 Ablauf eines Jobs
+### 6.1 Job flow
 
-Ab v0.7 kodiert der Encoder nur Videos, die **bereits in der Bibliothek liegen** und nach 6.8 ausgewählt wurden. Bis zum Abschluss bleibt die Bibliotheksdatei unverändert und abspielbar.
+From v0.7 the encoder only encodes videos that **are already in the library** and have been selected according to 6.8. Until the job is finished, the library file remains unchanged and playable.
 
-1. Job aus der Work-Queue holen, `vp.encode.started` senden.
-2. Bibliotheksdatei (Pfad aus `vp.encode.requested`, bei Abweichung aktueller `stored_path` per `vp.catalog.video.get`) lesen und in das lokale Arbeitsverzeichnis kodieren; Fortschritt als `vp.encode.progress`.
-3. **Dekodier-Durchlauf** über das Ergebnis (6.6).
-4. Ergebnis per `ffprobe` prüfen und Metadaten erfassen. Ist es nicht kleiner als die Bibliotheksdatei (bzw. um weniger als `min_saving_percent`, 6.8), wird es verworfen: `vp.encode.skipped` (`NOT_SMALLER`), die Bibliotheksdatei bleibt.
-5. Ergebnis als `.part` nach `/data/staging/<id>/` kopieren und umbenennen.
-6. `vp.verify.completed` mit allen Metadaten des Ergebnisses und `source_sha256` senden, oder `failed` mit Grund. Das Einsetzen in die Bibliothek übernimmt der Sorter (7.6).
+1. Fetch the job from the work queue, send `vp.encode.started`.
+2. Read the library file (path from `vp.encode.requested`; if it differs, the current `stored_path` via `vp.catalog.video.get`) and encode it into the local working directory; progress as `vp.encode.progress`.
+3. **Decode pass** over the result (6.6).
+4. Check the result via `ffprobe` and record the metadata. If it is not smaller than the library file (or smaller by less than `min_saving_percent`, 6.8), it is discarded: `vp.encode.skipped` (`NOT_SMALLER`), the library file stays.
+5. Copy the result as `.part` to `/data/staging/<id>/` and rename it.
+6. Send `vp.verify.completed` with all metadata of the result and `source_sha256`, or `failed` with a reason. Putting it in place in the library is handled by the sorter (7.6).
 
-**Lebenszeichen (#274):** Von `vp.encode.started` bis zum Ende des Jobs sendet der Encoder mindestens
-alle 30 s ein `vp.encode.progress` – auch während Dekodier-Durchlauf, Verifikation und Staging-Kopie
-(dort mit `percent: 100`, ohne `fps`/`eta`). So hält der Watchdog für verwaiste Encodes (#269) einen
-gesunden Job nie für verwaist. Ein Abbruch (Cancel) unterbricht auch Verifikation und Staging
-(die Kopie nach spätestens einem 1-MiB-Block, `.part` wird entfernt).
+**Liveness signal (#274):** From `vp.encode.started` until the end of the job the encoder sends a `vp.encode.progress`
+at least every 30 s – also during the decode pass, verification and staging copy
+(there with `percent: 100`, without `fps`/`eta`). This way the watchdog for orphaned encodes (#269) never considers a
+healthy job orphaned. A cancellation (cancel) also interrupts verification and staging
+(the copy after at most one 1 MiB block; `.part` is removed).
 
-**Kein Hängenbleiben in `ENCODING` (#267):** Endet die *letzte* JetStream-Zustellung eines Jobs
-(`max_deliver`) ohne Ergebnis – Infrastrukturfehler, Shutdown-Abbruch oder nicht erreichbarer
-Speicher –, sendet der Encoder `vp.encode.failed` (`will_retry: false`) und bestätigt die Nachricht, statt sie
-still zu verwerfen (bis v0.6 zusätzlich `vp.video.rejected` mit `ENCODE_FAILED`). Die
-Bibliotheksdatei bleibt unverändert, das Video bleibt `STORED`/`UNORGANIZED` mit `encode_status`
-`FAILED` (10) und kann per `vp.job.retry` (`stage: encode`) neu eingereiht werden. Für Abstürze während der letzten Zustellung
-legt der Encoder je laufendem Job eine lokale Lease-Datei unter `<VP_WORKDIR>/.leases/<video_id>.json`
-an. Beim Start (vor den Consumern) räumt er die Leases der eigenen Instanz auf: lokales
-Arbeitsverzeichnis entfernen und nur dann die Abschlussereignisse senden, wenn keine Zustellung mehr
-übrig ist. Leases anderer Instanzen bleiben unberührt; unter `/data` wird nichts verändert.
+**No getting stuck in `ENCODING` (#267):** If the *last* JetStream delivery of a job
+(`max_deliver`) ends without a result – infrastructure error, shutdown abort or unreachable
+storage –, the encoder sends `vp.encode.failed` (`will_retry: false`) and acknowledges the message instead of
+silently discarding it (up to v0.6 additionally `vp.video.rejected` with `ENCODE_FAILED`). The
+library file remains unchanged, the video stays `STORED`/`UNORGANIZED` with `encode_status`
+`FAILED` (10) and can be re-queued via `vp.job.retry` (`stage: encode`). For crashes during the last delivery
+the encoder creates a local lease file per running job under `<VP_WORKDIR>/.leases/<video_id>.json`.
+At startup (before the consumers) it cleans up its own instance's leases: it removes the local
+working directory and sends the completion events only if no delivery is
+left. Leases of other instances remain untouched; nothing under `/data` is changed.
 
-### 6.2 Hardware: was wo möglich ist
+### 6.2 Hardware: what is possible where
 
-| | NAS: Intel N95 (Alder Lake-N, 4 E-Kerne, 8 GB) | Mac Mini: Apple M6 (12 CPU-Kerne, 32 GB) |
+| | NAS: Intel N95 (Alder Lake-N, 4 E-cores, 8 GB) | Mac Mini: Apple M6 (12 CPU cores, 32 GB) |
 |---|---|---|
-| **AV1 Software** (SVT-AV1 / -Essential) | technisch ja, aber viel zu langsam für 10.000 Videos | ✔ **Haupt-Encoder** |
-| **AV1 Hardware-Encoding** | ✘ (erst ab Arc bzw. Meteor Lake) | ✘ M6 dekodiert AV1 in Hardware, kodiert es aber nicht |
-| **AV1 Hardware-Decoding** | ✔ Quick Sync | ✔ VideoToolbox |
-| **H.265 Software** (x265) | zu langsam | ✔ technisch; nicht im App-Bundle (LGPL-FFmpeg ohne libx265, 11.2) |
-| **H.265 Hardware** | ✔ Quick Sync (`hevc_qsv`) | ✔ VideoToolbox (`hevc_videotoolbox`) |
-| **Container-Hinweis** | QSV im Container braucht `/dev/dri` | Docker auf macOS läuft in einer Linux-VM ohne Zugriff auf VideoToolbox → Encoder **nativ** betreiben (Kindprozess der Mac-App, 11.2) |
+| **AV1 software** (SVT-AV1 / -Essential) | technically yes, but far too slow for 10,000 videos | ✔ **main encoder** |
+| **AV1 hardware encoding** | ✘ (only from Arc or Meteor Lake) | ✘ M6 decodes AV1 in hardware but does not encode it |
+| **AV1 hardware decoding** | ✔ Quick Sync | ✔ VideoToolbox |
+| **H.265 software** (x265) | too slow | ✔ technically; not in the app bundle (LGPL FFmpeg without libx265, 11.2) |
+| **H.265 hardware** | ✔ Quick Sync (`hevc_qsv`) | ✔ VideoToolbox (`hevc_videotoolbox`) |
+| **Container note** | QSV in the container needs `/dev/dri` | Docker on macOS runs in a Linux VM without access to VideoToolbox → run the encoder **natively** (child process of the Mac app, 11.2) |
 
-**Folgerungen:**
-- Da alle Abspielgeräte AV1 unterstützen, ist **AV1 der Standard**. Kodiert wird es in Software auf dem **Mac Mini**; er ist der einzige sinnvolle AV1-Encoder in diesem Setup.
-- Der **NAS kodiert nicht** im Normalbetrieb. Seine Quick-Sync-Einheit wird für die Hardware-Dekodierung beim Hashing genutzt (5.3). Ein H.265-QSV-Encoder auf dem NAS bleibt als optionales Profil, etwa wenn der Mac längere Zeit nicht verfügbar ist.
-- Hardware-H.265 erzeugt bei gleicher Qualität deutlich größere Dateien als AV1 in Software. Es bleibt nur als „Schnell“-Profil erhalten.
+**Conclusions:**
+- Since all playback devices support AV1, **AV1 is the default**. It is encoded in software on the **Mac Mini**; it is the only sensible AV1 encoder in this setup.
+- The **NAS does not encode** in normal operation. Its Quick Sync unit is used for hardware decoding during hashing (5.3). An H.265 QSV encoder on the NAS remains as an optional profile, e.g. if the Mac is unavailable for a longer period.
+- Hardware H.265 produces considerably larger files than software AV1 at the same quality. It remains only as a "fast" profile.
 
-**Mac Mini als Encoder:** Zwei Betriebsarten, gleicher Code:
-- **Nativ** (empfohlen): Mac-App mit gebündeltem `vp-encoder`, `SvtAv1EncApp`, LGPL-FFmpeg und eingebettetem Python (11.2). Volle CPU-Leistung, VideoToolbox verfügbar.
-- **Container** (ARM64-Linux-Image): erfüllt die Anforderung „läuft als Container“, aber nur Software-Encoding und etwas Overhead durch die VM.
+**Mac Mini as encoder:** Two modes of operation, same code:
+- **Native** (recommended): Mac app with bundled `vp-encoder`, `SvtAv1EncApp`, LGPL FFmpeg and embedded Python (11.2). Full CPU performance, VideoToolbox available.
+- **Container** (ARM64 Linux image): meets the "runs as a container" requirement, but only software encoding and some overhead from the VM.
 
-### 6.3 Evaluation: SVT-AV1-Essential und xav
+### 6.3 Evaluation: SVT-AV1-Essential and xav
 
 **SVT-AV1-Essential**
-- Fork von SVT-AV1 mit sinnvollen Standardwerten und Komfortfunktionen, gedacht für gute Ergebnisse ohne Parameter-Tuning.
-- Einfache Voreinstellungen `--speed` (slower … faster) und `--quality` (higher … lower), die sich automatisch an die Auflösung anpassen. Preset und CRF lassen sich weiterhin direkt setzen.
-- Erzwingt 10-Bit-Kodierung und übernimmt psychovisuelle Optimierungen aus SVT-AV1-PSY/-HDR. Diese Standardwerte sind langsamer als bei Mainline; das lässt sich über ein schnelleres `--speed` ausgleichen.
-- Eingebaute Szenenwechsel-Erkennung (`--scd`) für Keyframes an Schnitten, also besseres Springen im Video.
-- Unterstützt HDR10+ und Dolby Vision.
-- Gleiche Lizenz wie Mainline (BSD-3-Clause-Clear plus AOM-Patentlizenz); Build-Skript für Linux und macOS.
-- Einschränkung: Die FFmpeg-Einbindung ist nicht dokumentiert, und es ist offen, ob `--speed`/`--quality` über FFmpeg wirken.
+- Fork of SVT-AV1 with sensible defaults and convenience features, intended for good results without parameter tuning.
+- Simple presets `--speed` (slower … faster) and `--quality` (higher … lower) that adapt automatically to the resolution. Preset and CRF can still be set directly.
+- Enforces 10-bit encoding and adopts psychovisual optimizations from SVT-AV1-PSY/-HDR. These defaults are slower than mainline; this can be compensated with a faster `--speed`.
+- Built-in scene change detection (`--scd`) for keyframes at cuts, i.e. better seeking in the video.
+- Supports HDR10+ and Dolby Vision.
+- Same license as mainline (BSD-3-Clause-Clear plus AOM patent license); build script for Linux and macOS.
+- Limitation: the FFmpeg integration is not documented, and it is unclear whether `--speed`/`--quality` take effect via FFmpeg.
 
-**→ Bewertung: sinnvoll und empfohlen als Standard-AV1-Encoder.** Einsatz über das eigenständige Programm `SvtAv1EncApp` in einer Pipe:
+**→ Assessment: sensible and recommended as the default AV1 encoder.** Used via the standalone program `SvtAv1EncApp` in a pipe:
 
 ```
 ffmpeg -i original -map 0:v:0 -pix_fmt yuv420p10le -f yuv4mpegpipe -strict -1 - \
@@ -473,153 +473,153 @@ ffmpeg -i original -map 0:v:0 -pix_fmt yuv420p10le -f yuv4mpegpipe -strict -1 - 
 ffmpeg -i video.ivf -i original -map 0:v -map 1:a? -c copy -movflags +faststart out.mp4
 ```
 
-Farb- und HDR10-Metadaten (`--color-primaries`, `--transfer-characteristics`, `--matrix-coefficients`, `--color-range`, `--mastering-display`, `--content-light`) werden aus der Probe als Argumente an `SvtAv1EncApp` übergeben, weil y4m sie nicht transportiert. Quellen mit variabler Bildrate werden im Dekodier-`ffmpeg` per `-fps_mode cfr -r <avg>` auf konstante Bildrate gebracht (Dauer und Tonsynchronität bleiben, Warnung `VFR_CONVERTED_TO_CFR`). Dynamische HDR-Metadaten (HDR10+, Dolby Vision) entfallen mit der Warnung `HDR_DYNAMIC_METADATA_DROPPED`; fehlen bei HDR10 Mastering-Display oder Content-Light-Level, meldet der Plan `HDR_METADATA_INCOMPLETE`.
+Color and HDR10 metadata (`--color-primaries`, `--transfer-characteristics`, `--matrix-coefficients`, `--color-range`, `--mastering-display`, `--content-light`) are passed from the probe as arguments to `SvtAv1EncApp`, because y4m does not carry them. Sources with a variable frame rate are converted to a constant frame rate in the decoding `ffmpeg` via `-fps_mode cfr -r <avg>` (duration and audio sync are preserved, warning `VFR_CONVERTED_TO_CFR`). Dynamic HDR metadata (HDR10+, Dolby Vision) is dropped with the warning `HDR_DYNAMIC_METADATA_DROPPED`; if mastering display or content light level is missing for HDR10, the plan reports `HDR_METADATA_INCOMPLETE`.
 
-Audio und, soweit MP4-tauglich, Untertitel kommen beim Zusammenführen aus dem Original (6.5). Mainline-`libsvtav1` direkt in FFmpeg bleibt als Ausweichprofil erhalten.
+Audio and, where MP4-compatible, subtitles are taken from the original during muxing (6.5). Mainline `libsvtav1` directly in FFmpeg remains as a fallback profile.
 
 **xav**
 
-xav ist in erster Linie ein Werkzeug zum **Parallelisieren** des AV1-Encodings:
+xav is primarily a tool for **parallelizing** AV1 encoding:
 
-- Es zerlegt ein Video an Szenenwechseln in Stücke (Chunks), kodiert mehrere Chunks **gleichzeitig** mit je einer eigenen Encoder-Instanz und fügt sie danach wieder zusammen. Szenenerkennung, Zuschneiden, Dekodieren, Encoding und Zusammenfügen erledigt es in einem Programm, sparsam mit RAM. Intern nutzt es FFMS2 statt FFmpeg-Aufrufen.
-- **Optional** kann es auf eine Zielqualität kodieren (CVVDP, Butteraugli, SSIMULACRA2). Das läuft über vship auf der GPU und ist ein Zusatz, nicht der Kern.
-- Optional Opus-Audio mit Lautheitsnormalisierung.
+- It splits a video into pieces (chunks) at scene changes, encodes several chunks **simultaneously**, each with its own encoder instance, and then joins them back together. It handles scene detection, cutting, decoding, encoding and joining in one program, with low RAM usage. Internally it uses FFMS2 instead of FFmpeg calls.
+- **Optionally** it can encode to a target quality (CVVDP, Butteraugli, SSIMULACRA2). This runs via vship on the GPU and is an add-on, not the core.
+- Optional Opus audio with loudness normalization.
 
-**Was bringt die Parallelisierung hier?** Es gibt zwei Wege, die 12 Kerne des M6 auszulasten:
+**What does parallelization bring here?** There are two ways to keep the M6's 12 cores busy:
 
-| | Parallel *innerhalb* eines Videos (xav) | Mehrere Videos gleichzeitig (`parallel_jobs`) |
+| | Parallel *within* a video (xav) | Several videos at once (`parallel_jobs`) |
 |---|---|---|
-| Auslastung | sehr gut, auch bei einem einzelnen langen Video | sehr gut, solange genug Videos in der Warteschlange stehen |
-| Zeit bis ein *einzelnes* Video fertig ist | kurz | lang (jedes Video läuft mit weniger Kernen) |
-| Gesamtdurchsatz beim Erstbestand | ähnlich | ähnlich |
-| Aufwand | zusätzliches Werkzeug, Build mit Rust Nightly, NASM, Clang; macOS-Unterstützung nicht dokumentiert; Ausgabe-Container nicht dokumentiert (Remux nach MP4 nötig) | nur eine Einstellung im Encoder-Service |
-| Fehlerfall | Chunk-Grenzen und Zusammenfügen als zusätzliche Fehlerquelle (durch Dekodier-Prüfung abgedeckt) | ein Job = eine Datei |
+| Utilization | very good, even for a single long video | very good, as long as enough videos are in the queue |
+| Time until a *single* video is done | short | long (each video runs with fewer cores) |
+| Total throughput for the initial backlog | similar | similar |
+| Effort | additional tool, build with Rust nightly, NASM, Clang; macOS support not documented; output container not documented (remux to MP4 required) | just one setting in the encoder service |
+| Failure case | chunk boundaries and joining as an additional source of errors (covered by the decode check) | one job = one file |
 
-Beim Erstbestand von 10.000 Videos steht die Warteschlange über Wochen voll. Dann bringt das Aufteilen innerhalb eines Videos kaum mehr Durchsatz als mehrere Videos gleichzeitig. Im laufenden Betrieb, wenn einzelne Videos schnell fertig werden sollen, ist xav klar im Vorteil.
+With an initial backlog of 10,000 videos the queue is full for weeks. Splitting within a video then yields hardly any more throughput than several videos at once. In ongoing operation, when individual videos should finish quickly, xav has a clear advantage.
 
-**→ Bewertung:** Für Phase 1 reicht `parallel_jobs` (Startwert 3 auf dem M6, per Benchmark bestimmt). xav wird im Benchmark M4 als **eigenes Profil `av1-xav`** auf dem Mac getestet. Zu klären sind dort: Lässt es sich auf macOS/ARM bauen? (Stand der Prüfung und Build-Skripte: [`docs/encoder/xav.md`](encoder/xav.md); am Quelltext erwartbar problematisch, am Gerät noch offen.) Welche SVT-AV1-Variante nutzt es intern? Bringt es mehr Durchsatz oder bessere Dateigrößen als SvtAv1EncApp mit `parallel_jobs`? Wenn ja, wird es Standard. Das Encoder-Interface ist von Anfang an darauf ausgelegt, sodass außer der Profilwahl nichts geändert werden muss.
+**→ Assessment:** For phase 1, `parallel_jobs` is sufficient (initial value 3 on the M6, determined by benchmark). xav is tested in benchmark M4 as a **separate profile `av1-xav`** on the Mac. Questions to answer there: Can it be built on macOS/ARM? (Status of the check and build scripts: [`docs/encoder/xav.md`](encoder/xav.md); problems are to be expected based on the source code, still open on the device.) Which SVT-AV1 variant does it use internally? Does it deliver more throughput or better file sizes than SvtAv1EncApp with `parallel_jobs`? If so, it becomes the default. The encoder interface is designed for this from the start, so nothing but the profile selection has to change.
 
-### 6.4 Encoder-Profile
+### 6.4 Encoder profiles
 
 ```yaml
 encoder:
   default_profile: av1-svt-essential
-  container: mp4                  # Standard; mkv optional
-  parallel_jobs: 3                # M6: Startwert, per Benchmark festlegen
-  workdir: /var/lib/vp/encoder    # lokale SSD
+  container: mp4                  # default; mkv optional
+  parallel_jobs: 3                # M6: initial value, determine by benchmark
+  workdir: /var/lib/vp/encoder    # local SSD
   keep_original_if_larger: true
-  min_saving_percent: 10          # kodierte Fassung nur einsetzen, wenn mindestens so viel kleiner (6.8)
+  min_saving_percent: 10          # only put the encoded version in place if it is at least this much smaller (6.8)
 
 profiles:
-  av1-svt-essential:              # Standard, Mac (Software)
+  av1-svt-essential:              # default, Mac (software)
     tool: svtav1-essential
     speed: slow
     quality: medium
     scd: true
-  av1-xav:                        # Kandidat aus Benchmark M4, Mac
+  av1-xav:                        # candidate from benchmark M4, Mac
     tool: xav
-    parallel_jobs: 1              # xav parallelisiert selbst über Chunks
+    parallel_jobs: 1              # xav parallelizes itself via chunks
     workers: auto
-    target_quality: null          # optional, nur mit unterstützter GPU
-  av1-svt-mainline:               # Ausweichprofil über ffmpeg/libsvtav1
+    target_quality: null          # optional, only with a supported GPU
+  av1-svt-mainline:               # fallback profile via ffmpeg/libsvtav1
     tool: ffmpeg
     vcodec: libsvtav1
     crf: 32
     preset: 6
     pix_fmt: yuv420p10le
-  hevc-x265:                      # CPU (Container/Intel; nicht im Mac-App-Bundle)
+  hevc-x265:                      # CPU (container/Intel; not in the Mac app bundle)
     tool: ffmpeg
     vcodec: libx265
     crf: 24
     preset: medium
-    tag: hvc1                     # nötig für Apple-Abspielgeräte in MP4
-  hevc-videotoolbox:              # schnell, nur Mac nativ
+    tag: hvc1                     # required for Apple playback devices in MP4
+  hevc-videotoolbox:              # fast, Mac native only
     tool: ffmpeg
     vcodec: hevc_videotoolbox
     quality: 60
     tag: hvc1
-  hevc-qsv:                       # schnell, Intel mit /dev/dri
+  hevc-qsv:                       # fast, Intel with /dev/dri
     tool: ffmpeg
     vcodec: hevc_qsv
     global_quality: 24
     tag: hvc1
 ```
 
-Alle Zahlenwerte sind Startwerte für den Benchmark in Meilenstein M4. Ein AV1-QSV-Profil entfällt, weil der N95 AV1 nicht in Hardware kodieren kann.
+All numeric values are initial values for the benchmark in milestone M4. There is no AV1 QSV profile, because the N95 cannot encode AV1 in hardware.
 
-### 6.5 MP4 als Standard-Container
+### 6.5 MP4 as the default container
 
-- **Geltungsbereich:** Diese Regeln gelten für die Ausgabe des Encoders. Nicht kodierte Videos packt der Sorter vor der Ablage verlustfrei nach MP4 um (7.5); ist das nicht möglich, bleibt der Originalcontainer, und das Video bekommt die Warnung `REMUX_SKIPPED` bzw. `REMUX_FAILED`.
-- Immer mit `-movflags +faststart` (Metadaten am Dateianfang, schnelles Abspielen).
-- H.265 mit `-tag:v hvc1`, sonst spielen Apple-Geräte die Datei nicht ab.
-- **Audio:** AAC und Opus werden kopiert; andere Formate (z. B. DTS, TrueHD, PCM) werden nach AAC oder Opus umgewandelt (einstellbar).
-- **Untertitel:** Text-Untertitel werden nach `mov_text` umgewandelt. Bild-Untertitel (PGS, VobSub) passen nicht in MP4; sie werden je nach Einstellung verworfen oder als Begleitdatei abgelegt. In beiden Fällen wird eine Warnung in der DB vermerkt.
-- **Cover, Zusatzvideo, Anhänge:** Die Probe (`probe-info`) meldet optional `cover_art`, `extra_video_streams` und `attachment_count`. Gemappt wird nur das Hauptvideo (`0:V:0`); in MP4 erzeugen Coverbild und Anhänge (z. B. Schriften), in jedem Container zusätzliche Videostreams eine Warnung. Fehlen die Felder (ältere Events), entfällt die Warnung.
-- **Farb- und HDR-Metadaten, VFR:** Die Probe meldet optional `color` (`primaries`, `transfer`, `matrix`, `range`; `unknown` entfällt), `mastering_display` (nur vollständig), `content_light` und `vfr` (`r_frame_rate` und `avg_frame_rate` weichen um mehr als 1 % ab). Der Encoder gibt sie an Encoder-Werkzeuge weiter, die sie nicht über das Pipe-Format erhalten (y4m kennt weder Farbraum noch HDR-Daten; IVF nur eine feste Bildrate). Fehlen die Felder (ältere Events), gilt „unbekannt“.
-- Ist ein Video nur mit MKV verlustfrei abbildbar, kann eine Encoder-Regel automatisch auf MKV ausweichen (einstellbar, Standard: aus). Das betrifft nur das Re-Encoding; beim Umpacken durch den Sorter bleibt stattdessen der Originalcontainer (`REMUX_SKIPPED`, 7.5).
+- **Scope:** These rules apply to the encoder's output. The sorter losslessly repackages videos that are not encoded to MP4 before storing them (7.5); if that is not possible, the original container is kept and the video gets the warning `REMUX_SKIPPED` or `REMUX_FAILED`.
+- Always with `-movflags +faststart` (metadata at the start of the file, fast playback start).
+- H.265 with `-tag:v hvc1`, otherwise Apple devices will not play the file.
+- **Audio:** AAC and Opus are copied; other formats (e.g. DTS, TrueHD, PCM) are converted to AAC or Opus (configurable).
+- **Subtitles:** Text subtitles are converted to `mov_text`. Image subtitles (PGS, VobSub) do not fit into MP4; depending on the setting they are discarded or stored as a companion file. In both cases a warning is recorded in the DB.
+- **Cover, extra video, attachments:** The probe (`probe-info`) optionally reports `cover_art`, `extra_video_streams` and `attachment_count`. Only the main video (`0:V:0`) is mapped; in MP4, a cover image and attachments (e.g. fonts) produce a warning, and additional video streams do so in every container. If the fields are missing (older events), there is no warning.
+- **Color and HDR metadata, VFR:** The probe optionally reports `color` (`primaries`, `transfer`, `matrix`, `range`; `unknown` is omitted), `mastering_display` (only if complete), `content_light` and `vfr` (`r_frame_rate` and `avg_frame_rate` differ by more than 1 %). The encoder passes them on to encoder tools that do not receive them via the pipe format (y4m knows neither color space nor HDR data; IVF only a fixed frame rate). If the fields are missing (older events), "unknown" applies.
+- If a video can only be represented losslessly in MKV, an encoder rule can automatically fall back to MKV (configurable, default: off). This only affects re-encoding; when the sorter repackages, the original container is kept instead (`REMUX_SKIPPED`, 7.5).
 
-### 6.6 Verifikation nach dem Encoding
+### 6.6 Verification after encoding
 
-Pflichtschritt nach jedem Encoding:
+Mandatory step after every encode:
 
-1. **Vollständiger Dekodier-Durchlauf:** `ffmpeg -v error -xerror -i out.mp4 -map 0 -f null -`. Jede Fehlermeldung und jeder Exit-Code ungleich 0 führen zu `VERIFY_FAILED`.
-2. **Strukturprüfung per `ffprobe`:** Zielcodec korrekt, Videostream vorhanden, Dauer weicht ≤ 1 s vom Original ab, Anzahl der Audiospuren wie erwartet.
-3. **Größenprüfung:** Ist das Ergebnis nicht kleiner als die Bibliotheksdatei und `keep_original_if_larger` gesetzt, bleibt die Bibliotheksdatei unverändert (`vp.encode.skipped`, `NOT_SMALLER`). Das Umpacken nach MP4 ist ab v0.7 Sache des Sorters vor der Ablage (7.5).
-4. **Optional:** Stichproben-Qualitätsmessung (z. B. VMAF an einigen Ausschnitten) zur Kontrolle der Profile.
+1. **Full decode pass:** `ffmpeg -v error -xerror -i out.mp4 -map 0 -f null -`. Any error message and any non-zero exit code leads to `VERIFY_FAILED`.
+2. **Structural check via `ffprobe`:** target codec correct, video stream present, duration deviates ≤ 1 s from the original, number of audio tracks as expected.
+3. **Size check:** If the result is not smaller than the library file and `keep_original_if_larger` is set, the library file remains unchanged (`vp.encode.skipped`, `NOT_SMALLER`). From v0.7, repackaging to MP4 is the sorter's job before storing (7.5).
+4. **Optional:** sample quality measurement (e.g. VMAF on a few excerpts) to check the profiles.
 
-Fehlschläge werden bis zu N-mal wiederholt (einstellbar), danach endgültig `vp.encode.failed` bzw. `vp.verify.failed` (`will_retry: false`, Grund `ENCODE_FAILED`/`VERIFY_FAILED` in `detail`). Ab v0.7 ist das **kein Reject** mehr: Das Video liegt bereits in der Bibliothek, die Datei bleibt unverändert, nur `encode_status` wird `FAILED` (10). Die UI zeigt fehlgeschlagene Encodes in der Videoliste (Filter) mit „Erneut versuchen“.
+Failures are retried up to N times (configurable), after that finally `vp.encode.failed` or `vp.verify.failed` (`will_retry: false`, reason `ENCODE_FAILED`/`VERIFY_FAILED` in `detail`). From v0.7 this is **no longer a reject**: the video is already in the library, the file remains unchanged, only `encode_status` becomes `FAILED` (10). The UI shows failed encodes in the video list (filter) with „Erneut versuchen“ (retry).
 
-### 6.7 Durchsatz und Dauer des Erstbestands
+### 6.7 Throughput and duration of the initial backlog
 
-Ab v0.7 kodiert der Erstbestand nur, was die Encode-Regeln auswählen (6.8); die Bibliothek ist schon nach Hashing und Sortierung vollständig nutzbar, das Encoding läuft danach im Hintergrund und kann jederzeit pausiert werden. Die folgende Rechnung ist die Obergrenze, wenn alles kodiert wird.
+From v0.7 the initial backlog only encodes what the encode rules select (6.8); the library is fully usable right after hashing and sorting, encoding runs afterwards in the background and can be paused at any time. The following calculation is the upper bound if everything is encoded.
 
-10.000 Videos × Ø 15 Minuten = **2.500 Stunden Videomaterial**. Die Gesamtdauer hängt allein davon ab, wie viel schneller als Echtzeit der Mac insgesamt kodiert (alle parallelen Jobs zusammen):
+10,000 videos × avg. 15 minutes = **2,500 hours of video material**. The total duration depends solely on how much faster than real time the Mac encodes in total (all parallel jobs combined):
 
-| Gesamt-Geschwindigkeit des Mac (alle Jobs) | Dauer für 2.500 h Material (Dauerbetrieb) |
+| Total speed of the Mac (all jobs) | Duration for 2,500 h of material (continuous operation) |
 |---|---|
-| 1× Echtzeit (≈ 25–30 fps bei HD) | ≈ 104 Tage |
-| 2× Echtzeit | ≈ 52 Tage |
-| 4× Echtzeit | ≈ 26 Tage |
-| 8× Echtzeit | ≈ 13 Tage |
+| 1× real time (≈ 25–30 fps for HD) | ≈ 104 days |
+| 2× real time | ≈ 52 days |
+| 4× real time | ≈ 26 days |
+| 8× real time | ≈ 13 days |
 
-Die echte Geschwindigkeit des M6 mit SVT-AV1-Essential ist noch nicht gemessen; der Benchmark in M4 legt sie fest. Die Tabelle zeigt, worauf es ankommt: Die Wahl zwischen `--speed slow` und `--speed medium` bzw. `fast` kann den Erstbestand um Wochen verkürzen, bei etwas größeren Dateien. Darum misst M4 für jede Stufe **Geschwindigkeit und Dateigröße** an 10–20 typischen Videos, und die Entscheidung fällt auf Basis dieser Zahlen. Denkbar ist auch, den Erstbestand mit einer schnelleren Stufe zu kodieren und für neue Videos die langsamere zu verwenden.
+The actual speed of the M6 with SVT-AV1-Essential has not been measured yet; the benchmark in M4 determines it. The table shows what matters: the choice between `--speed slow` and `--speed medium` or `fast` can shorten the initial backlog by weeks, at the cost of somewhat larger files. That is why M4 measures **speed and file size** for each level on 10–20 typical videos, and the decision is made based on these numbers. It is also conceivable to encode the initial backlog with a faster level and use the slower one for new videos.
 
-### 6.8 Auswahl: welche Videos kodiert werden (ab v0.7)
+### 6.8 Selection: which videos are encoded (from v0.7)
 
-Encoding ist optional und läuft erst, wenn ein Video in der Bibliothek liegt. Bei kleinen Dateien spart es wenig Platz, kostet aber viel Rechenzeit; darum wird gezielt ausgewählt.
+Encoding is optional and only runs once a video is in the library. For small files it saves little space but costs a lot of computing time; that is why videos are selected deliberately.
 
-**Automatisch per Regeln (Analyzer):** Nach `vp.sort.completed` bzw. `vp.sort.unorganized` prüft der Analyzer die Encode-Regeln gegen die Quell-Probe des Videos. Sind **alle** Regeln erfüllt, wählt er das Profil wie bisher (4.4), sendet `vp.encode.scheduled` (`reason: rule`) und `vp.encode.requested.<profil>`. Sonst bleibt das Video unkodiert (`encode_status` `NONE`). Spätere Verschiebungen (`vp.library.moved`, Nachsortieren) lösen keine neue Prüfung aus. Die Entscheidung hält der Analyzer im Marker `work/<id>/ingest.json` fest (das Verzeichnis bleibt mit dem Marker bestehen), damit eine erneute Zustellung von `sort.completed` keinen zweiten Job erzeugt.
+**Automatically by rules (analyzer):** After `vp.sort.completed` or `vp.sort.unorganized`, the analyzer checks the encode rules against the video's source probe. If **all** rules are met, it selects the profile as before (4.4), sends `vp.encode.scheduled` (`reason: rule`) and `vp.encode.requested.<profil>`. Otherwise the video remains unencoded (`encode_status` `NONE`). Later moves (`vp.library.moved`, re-sorting) do not trigger a new check. The analyzer records the decision in the marker `work/<id>/ingest.json` (the directory remains with the marker), so that a redelivery of `sort.completed` does not create a second job.
 
 ```yaml
 analyzer:
   encode_policy:
-    mode: rules              # off = nur manuell; rules = Regeln plus manuell
-    min_size_mb: 1024        # kleinere Dateien nicht automatisch kodieren
-    min_bits_per_pixel: 0.05 # Videobitrate / (Breite × Höhe × fps); darunter gilt die Datei als schon effizient
-    skip_codecs: [av1]       # Codecs, die nie automatisch kodiert werden (z. B. auch hevc)
+    mode: rules              # off = manual only; rules = rules plus manual
+    min_size_mb: 1024        # do not encode smaller files automatically
+    min_bits_per_pixel: 0.05 # video bitrate / (width × height × fps); below this the file is considered already efficient
+    skip_codecs: [av1]       # codecs that are never encoded automatically (e.g. also hevc)
 encoder:
-  min_saving_percent: 10     # kodierte Fassung nur einsetzen, wenn sie mindestens so viel kleiner ist (6.1)
+  min_saving_percent: 10     # only put the encoded version in place if it is at least this much smaller (6.1)
 ```
 
-Alle Zahlen sind Startwerte; die Messung in #167 (Dateigröße je Profil) legt sie fest. `encode_policy` ersetzt die Encoder-Option `skip_if_already_efficient` (6.4), die mit der Umstellung entfällt. `skip_if_already_efficient` (bis v0.6) und `already_efficient` sind seit #340 entfernt (4.5).
+All numbers are initial values; the measurement in #167 (file size per profile) determines them. `encode_policy` replaces the encoder option `skip_if_already_efficient` (6.4), which is dropped with the switch. `skip_if_already_efficient` (up to v0.6) and `already_efficient` have been removed since #340 (4.5).
 
-**Manuell (UI):** In der Videoliste lassen sich einzelne oder per Filter ausgewählte Videos (z. B. „größer als 500 MB, Codec H.264“) kodieren oder ausschließen. Die UI ruft dafür die Catalog-API auf; der Catalog sendet **je Video** ein Command `vp.encode.select` an den Analyzer:
+**Manually (UI):** In the video list, individual videos or videos selected by filter (e.g. "larger than 500 MB, codec H.264") can be encoded or excluded. The UI calls the catalog API for this; the catalog sends a `vp.encode.select` command to the analyzer **per video**:
 
-| `action` | Wirkung |
+| `action` | Effect |
 |---|---|
-| `queue` | Kodieren, unabhängig von den Regeln und einem Ausschluss; optional mit `profile`. Bereits kodierte Videos nur nach Bestätigung in der UI (erneutes verlustbehaftetes Kodieren). |
-| `exclude` | Nie automatisch kodieren; ein noch nicht gestarteter Job wird abgebrochen (`vp.job.cancel`). |
-| `include` | Ausschluss aufheben; die Regeln werden sofort neu geprüft. |
+| `queue` | Encode, regardless of the rules and of an exclusion; optionally with `profile`. Videos that have already been encoded only after confirmation in the UI (another lossy encode). |
+| `exclude` | Never encode automatically; a job that has not yet started is cancelled (`vp.job.cancel`). |
+| `include` | Lift the exclusion; the rules are re-checked immediately. |
 
-- **Regeln auf den Bestand anwenden:** Geänderte Regeln gelten nur für neu abgelegte Videos. Für den Bestand zeigt die UI eine Vorschau (Anzahl, Gesamtgröße der Treffer unter `encode_status` `NONE`) und reiht die Treffer auf Bestätigung als `queue` ein.
-- **Was mit dem Ergebnis passiert:** Der Sorter setzt die kodierte Fassung an Ort und Stelle ein (7.6); die vorherige Bibliotheksdatei kommt in den Papierkorb.
-- **Status:** `encode_status` je Video (`NONE`, `QUEUED`, `ENCODING`, `DONE`, `SKIPPED`, `FAILED`, `EXCLUDED`) läuft neben dem Video-Status (10).
+- **Applying rules to existing videos:** Changed rules only apply to newly stored videos. For existing videos the UI shows a preview (number, total size of the matches under `encode_status` `NONE`) and queues the matches as `queue` upon confirmation.
+- **What happens with the result:** The sorter puts the encoded version in place (7.6); the previous library file goes to the trash.
+- **Status:** `encode_status` per video (`NONE`, `QUEUED`, `ENCODING`, `DONE`, `SKIPPED`, `FAILED`, `EXCLUDED`) runs alongside the video status (10).
 
-## 7. Sorter-Service
+## 7. Sorter service
 
-### 7.1 Ordnerstruktur und Namensschemata
+### 7.1 Folder structure and naming schemes
 
-Die Bibliothek hat drei Ebenen: **Buchstabengruppe → Künstler → Video**.
+The library has three levels: **letter group → artist → video**.
 
 ```
 library/
@@ -637,58 +637,58 @@ library/
 └── _Unsortiert/
 ```
 
-**Buchstabengruppe:** Sie ergibt sich aus dem ersten Buchstaben des Künstlernamens:
-- Umlaute und Akzente zählen als Grundbuchstabe (Ä → a, Ö → o, Ü → u, É → e), ß als s.
-- Die Gruppen folgen der **Telefontastatur**: `abc`, `def`, `ghi`, `jkl`, `mno`, `pqrs`, `tuv`, `wxyz`. Sie sind konfigurierbar.
-- Künstler, die mit einer Ziffer oder einem Sonderzeichen beginnen, kommen in die eigene Gruppe `0-9`. Ebenso Buchstaben ohne lateinischen Grundbuchstaben (z. B. Ø, Æ, Kyrillisch) und Buchstaben, die in keiner konfigurierten Gruppe vorkommen. Gruppennamen werden ohne Unterscheidung von Groß- und Kleinschreibung verglichen.
-- Der Ordner `_Unsortiert` liegt neben den Gruppen. Der Unterstrich sorgt dafür, dass er in der Sortierung vor den Buchstabengruppen erscheint. Im Finder und im Windows-Explorer steht er meist ganz oben; Programme, die streng nach Zeichencode sortieren, zeigen ihn zwischen `0-9` und `abc`.
-- Optional (Standard: aus) wird ein führender Artikel ignoriert („The Beispiels“ → Gruppe `abc` statt `tuv`). `ignore_leading_articles: true` nutzt die Standardliste `The`, `Die`, `Der`, `Das`; alternativ kann eine eigene Liste angegeben werden. Der Artikel muss als ganzes Wort vor einem weiteren Wort stehen; der Künstlername selbst bleibt unverändert.
+**Letter group:** It is derived from the first letter of the artist name:
+- Umlauts and accents count as their base letter (Ä → a, Ö → o, Ü → u, É → e), ß as s.
+- The groups follow the **phone keypad**: `abc`, `def`, `ghi`, `jkl`, `mno`, `pqrs`, `tuv`, `wxyz`. They are configurable.
+- Artists starting with a digit or a special character go into their own group `0-9`. The same applies to letters without a Latin base letter (e.g. Ø, Æ, Cyrillic) and letters that do not occur in any configured group. Group names are compared case-insensitively.
+- The folder `_Unsortiert` sits next to the groups. The underscore makes it appear before the letter groups when sorted. In Finder and Windows Explorer it is usually at the very top; programs that sort strictly by character code show it between `0-9` and `abc`.
+- Optionally (default: off) a leading article is ignored ("The Beispiels" → group `abc` instead of `tuv`). `ignore_leading_articles: true` uses the default list `The`, `Die`, `Der`, `Das`; alternatively a custom list can be specified. The article must be a whole word in front of another word; the artist name itself remains unchanged.
 
-Die Ordner für Gruppen und Künstler legt der Sorter bei Bedarf an; die Künstlerliste **startet leer**.
+The sorter creates the folders for groups and artists as needed; the artist list **starts empty**.
 
-**Namensschemata:** Die Dateinamen kommen in drei Formen vor:
+**Naming schemes:** File names come in three forms:
 
-| Form | Beispiel | Ergebnis |
+| Form | Example | Result |
 |---|---|---|
-| `Künstler - Titel` | `Lena Muster - Sommerlied.mp4` | `jkl/Lena Muster/Sommerlied.mp4` |
-| `Künstler Titel` | `Lena Muster Sommerlied.mp4` | `jkl/Lena Muster/Sommerlied.mp4`, **nur wenn der Künstler bekannt ist** |
-| `Titel` | `Sommerlied.mp4` | `_Unsortiert/Sommerlied.mp4` |
+| `Artist - Title` | `Lena Muster - Sommerlied.mp4` | `jkl/Lena Muster/Sommerlied.mp4` |
+| `Artist Title` | `Lena Muster Sommerlied.mp4` | `jkl/Lena Muster/Sommerlied.mp4`, **only if the artist is known** |
+| `Title` | `Sommerlied.mp4` | `_Unsortiert/Sommerlied.mp4` |
 
-**Das Kernproblem ist die zweite Form:** Ohne Trennzeichen ist nicht erkennbar, wo der Künstler endet und der Titel beginnt („Lena Muster Sommerlied“ könnte auch Künstler „Lena“ mit Titel „Muster Sommerlied“ sein). Eine Regel allein kann das nicht lösen. Darum arbeitet der Sorter mit einer **Künstlerliste**.
+**The core problem is the second form:** Without a separator it is impossible to tell where the artist ends and the title begins ("Lena Muster Sommerlied" could also be artist "Lena" with title "Muster Sommerlied"). A rule alone cannot solve this. That is why the sorter works with an **artist list**.
 
-### 7.2 Ablauf
+### 7.2 Flow
 
-1. **Normalisieren:** Endung entfernen, Unterstriche und Mehrfach-Leerzeichen bereinigen, Unicode nach NFC.
-2. **Trennzeichen-Regel:** Enthält der Name ` - ` (auch ` – ` oder ` — `), wird am **ersten** Vorkommen getrennt: links Künstler, rechts Titel. Weitere Bindestriche gehören zum Titel („Künstler - Titel - Live“ → Titel „Titel - Live“). Ist der Künstler ein bekannter Alias, wird er auf den Hauptnamen abgebildet. Ein über diese Regel gefundener **neuer Künstler wird automatisch in die Künstlerliste aufgenommen**.
-3. **Künstlerlisten-Regel:** Kein Trennzeichen → der Name wird mit allen bekannten Künstlern (inklusive Aliassen) verglichen, ohne Unterscheidung von Groß- und Kleinschreibung und Akzenten. Gesucht wird der **längste** Künstlername, mit dem der Dateiname an einer Wortgrenze beginnt. Der Rest ist der Titel; Satzzeichen und Leerraum zwischen Künstler und Titel (`, ; : . - – —`) werden abgeschnitten („Lena Muster, Sommerlied“ → Titel „Sommerlied“). So gewinnt „Lena Muster Band“ gegen „Lena Muster“, wenn beide bekannt sind. Der längste Treffer entscheidet allein: Bleibt nach ihm kein Titel übrig (Name ist nur „Lena Muster“), wird nicht auf einen kürzeren Künstler („Lena“ mit Titel „Muster“) ausgewichen, sondern Schritt 4 greift.
-   - **Elternordner-Hinweis** (optional, `inbox_parent_folder_as_artist_hint`, Standard: aus): Greifen Schritt 2 und 3 nicht und lag die Datei in der Inbox in einem Unterordner, dessen Name ein bekannter Künstler oder Alias ist (gleicher Vergleich wie in Schritt 3, Unterstriche als Leerzeichen), wird dieser Künstler verwendet; der ganze normalisierte Dateiname wird zum Titel. Unbekannte Ordnernamen werden ignoriert. Angewandte Regel: `parent_folder`.
-4. **Kein Treffer** (unbekannter Künstler ohne Trennzeichen, oder nur ein Titel): `_Unsortiert/<Originalname>.mp4`, Status `UNORGANIZED`.
-5. **Zielpfad bilden:** `<Gruppe>/<Künstler>/<Titel>.mp4` (bzw. mit der Originalendung, wenn kein verlustfreier Remux möglich ist, 7.5). Zeichen, die in Datei- oder Ordnernamen unzulässig sind (`/ \ : * ? " < > |`), werden ersetzt; Namen werden auf eine sichere Länge gekürzt: höchstens **200 Bytes (UTF-8) je Pfadbestandteil**, bei Dateien inklusive Endung, gekürzt an einer Zeichengrenze; die Reserve zu 255 Bytes deckt Kollisions-Suffix und `.part` ab. Für den Mac und SMB werden außerdem führende und abschließende Punkte und Leerzeichen entfernt, Steuerzeichen ersetzt und reservierte Windows-Gerätenamen (`CON`, `NUL`, `COM1` …) mit `_` präfixiert. Bleibt nichts übrig, wird `_` verwendet.
-6. **Kollision** am Ziel: Suffix ` (2)`, ` (3)` …; nie überschreiben. Ausnahme: Bei `vp.sort.assign` mit `strict_name` und bei `vp.library.rename` (7.3) gibt es weder Bereinigung noch Suffix, sondern eine Ablehnung.
-7. Ablage (ab v0.7, ausgelöst durch `vp.sort.requested`): verlustfreier Remux nach MP4 in `staging/<id>/` (7.5) und `rename` in die Bibliothek, das Original aus `work/<id>/` kommt in den Papierkorb; ist kein Remux möglich, `rename` des Originals direkt aus `work/<id>/`. Danach `vp.sort.completed` mit Künstler, Titel, angewandter Regel und finalem Pfad. (Bis v0.6 löste `vp.verify.completed` die Ablage der kodierten Datei aus `staging/<id>/` aus.)
+1. **Normalize:** remove the extension, clean up underscores and multiple spaces, Unicode to NFC.
+2. **Separator rule:** If the name contains ` - ` (also ` – ` or ` — `), it is split at the **first** occurrence: artist on the left, title on the right. Further hyphens belong to the title ("Artist - Title - Live" → title "Title - Live"). If the artist is a known alias, it is mapped to the main name. A **new artist found via this rule is automatically added to the artist list**.
+3. **Artist list rule:** No separator → the name is compared with all known artists (including aliases), ignoring case and accents. The search looks for the **longest** artist name with which the file name begins at a word boundary. The rest is the title; punctuation and whitespace between artist and title (`, ; : . - – —`) are trimmed ("Lena Muster, Sommerlied" → title "Sommerlied"). This way "Lena Muster Band" wins over "Lena Muster" if both are known. The longest match alone decides: if no title remains after it (the name is just "Lena Muster"), there is no fallback to a shorter artist ("Lena" with title "Muster"); instead step 4 applies.
+   - **Parent folder hint** (optional, `inbox_parent_folder_as_artist_hint`, default: off): If steps 2 and 3 do not apply and the file was in an inbox subfolder whose name is a known artist or alias (same comparison as in step 3, underscores as spaces), that artist is used; the whole normalized file name becomes the title. Unknown folder names are ignored. Applied rule: `parent_folder`.
+4. **No match** (unknown artist without separator, or only a title): `_Unsortiert/<original name>.mp4`, status `UNORGANIZED`.
+5. **Build the target path:** `<group>/<artist>/<title>.mp4` (or with the original extension if no lossless remux is possible, 7.5). Characters that are not allowed in file or folder names (`/ \ : * ? " < > |`) are replaced; names are truncated to a safe length: at most **200 bytes (UTF-8) per path component**, for files including the extension, truncated at a character boundary; the margin to 255 bytes covers the collision suffix and `.part`. For the Mac and SMB, leading and trailing dots and spaces are also removed, control characters replaced and reserved Windows device names (`CON`, `NUL`, `COM1` …) prefixed with `_`. If nothing remains, `_` is used.
+6. **Collision** at the target: suffix ` (2)`, ` (3)` …; never overwrite. Exception: with `vp.sort.assign` with `strict_name` and with `vp.library.rename` (7.3) there is neither cleanup nor suffix, but a rejection.
+7. Storing (from v0.7, triggered by `vp.sort.requested`): lossless remux to MP4 in `staging/<id>/` (7.5) and `rename` into the library, the original from `work/<id>/` goes to the trash; if no remux is possible, `rename` of the original directly from `work/<id>/`. Then `vp.sort.completed` with artist, title, applied rule and final path. (Up to v0.6, `vp.verify.completed` triggered storing the encoded file from `staging/<id>/`.)
 
-**Reihenfolge beim Erstbestand:** Da die Künstlerliste leer startet, kann ein Video der Form „Künstler Titel“ in `_Unsortiert` landen, obwohl derselbe Künstler wenig später über ein Video mit Trennzeichen bekannt wird. Das fängt das Nachsortieren (7.3) auf. Zusätzlich gibt es einen **Vorlauf**: Vor dem Erstbestand liest der Sorter alle Dateinamen in der Inbox, sammelt die Künstler aus Namen mit Trennzeichen und zeigt die Liste in der UI zur Prüfung. Erst danach startet die Verarbeitung. So landen von Anfang an weniger Videos in `_Unsortiert`.
+**Order for the initial backlog:** Since the artist list starts empty, a video of the form "Artist Title" may end up in `_Unsortiert` even though the same artist becomes known shortly afterwards through a video with a separator. Re-sorting (7.3) catches this. In addition there is a **pre-run**: before the initial backlog, the sorter reads all file names in the inbox, collects the artists from names with separators and shows the list in the UI for review. Only then does processing start. This way fewer videos end up in `_Unsortiert` from the start.
 
-### 7.3 Künstlerliste und _Unsortiert-Ordner
+### 7.3 Artist list and _Unsortiert folder
 
-- Die Künstlerliste lebt in der DB (Tabelle `artists` mit Aliassen) und füllt sich automatisch aus Schritt 2. Sie kann in der UI gepflegt werden: anlegen, umbenennen, Aliasse zuordnen, Künstler zusammenführen.
-- Sie startet leer und wird vor dem Erstbestand über den Vorlauf (7.2) befüllt.
-- **Nachsortieren:** Kommt ein neuer Künstler dazu (`vp.artist.added`), prüft der Sorter alle Videos in `_Unsortiert` erneut. Passende Videos werden **nicht automatisch verschoben**, sondern in der UI als Vorschlag angezeigt („3 Videos passen zu Lena Muster“) und mit einem Klick bestätigt.
-- Option `unorganized_fallback` (Standard `true`): Bei `false` landen Videos ohne erkannten Künstler nicht in `_Unsortiert`, sondern der Sorter weist sie mit `vp.video.rejected` (`SORT_NO_RULE`, 5.2) ab. Der Standard bleibt `_Unsortiert`. Bei `false` verschiebt der Sorter das Original per atomarem `rename` von `work/<id>/` nach `rejected/<id>/` (ohne vorherigen Remux) und sendet nur `vp.video.rejected` (`service: sorter`), weder `vp.sort.unorganized` noch `vp.trash.added`; eine zu ersetzende Bibliotheksdatei bleibt unberührt, nichts geht in den Papierkorb. Die Entscheidung wird im Sort-Marker festgehalten und ändert sich bei einem späteren Wechsel der Option nicht mehr. Der Reject erscheint in der Reject-Liste; **Wiederholen (#212):** `vp.job.retry` mit `stage: sort` beantwortet der Sorter: Er verschiebt die Datei per `rename` zurück nach `work/<id>/`, archiviert den Marker als `sort.<command_id>.rejected.json` und legt das Video mit der Command-ID als Idempotenzschlüssel neu ab (aktuelle Konfiguration und Künstlerliste); der Sort-Marker hält dafür die `vp.sort.requested`-Payload fest. Das Ergebnis ist `sort.completed`, `sort.unorganized` oder erneut `vp.video.rejected`; der Catalog setzt dabei die offenen Rejects auf `RETRIED`. „In den Papierkorb“ verschiebt die Datei aus `rejected/<id>/` (Art `reject`). Bis v0.6 lag in `rejected/<id>/` die kodierte Datei und das Original zusätzlich in `work/<id>/` (eigener Papierkorb-Eintrag, Art `original`); solche Altfälle behandelt der Sorter weiter so.
-- In der UI kann jedes Video in `_Unsortiert` manuell einem Künstler zugeordnet und der Titel korrigiert werden. Ist der Künstler neu, wird er dabei angelegt. Mit `strict_name: true` in `vp.sort.assign` wird der eingegebene Titel exakt als Dateiname verwendet: Ein unzulässiger Name (Prüfung `vp_common::naming::check_file_stem`, Regeln 7.2 Schritt 5) wird mit `vp.sort.failed` `invalid_name` abgelehnt, ein durch eine andere Datei belegtes Ziel mit `target_exists`; Vorschläge bestätigen behält das bisherige Verhalten.
-- **Umbenennen:** `vp.library.rename` (UI → Catalog → Sorter) benennt ein einsortiertes Video (nicht in `_Unsortiert`) um: gleicher Ordner, Künstler und Endung bleiben, der neue Titel wird nach NFC gebracht und streng geprüft (keine Bereinigung, kein Suffix). Belegt eine **andere** Datei den Zielnamen, wird mit `vp.sort.failed` `target_exists` abgelehnt; eine reine Änderung der Groß-/Kleinschreibung ist erlaubt. Es wird nie überschrieben, verschoben wird per atomarem `rename`. Das Ergebnis meldet der Sorter als `vp.library.moved` (`reason: rename`, `title` neu); Ablehnungen als `vp.sort.failed` mit `not_in_library`, `invalid_name` oder `target_exists`.
-- Umbenennungen und Zusammenführungen von Künstlern verschieben die betroffenen Ordner; jede Verschiebung einer Datei meldet der Sorter als `vp.library.moved` (`video_id`, `from`, `to`, `reason`, optional `artist`/`title`); der Catalog zieht damit `stored_path` und `sort_info` nach. `moves` in `vp.artist.renamed`/`vp.artist.merged` bleibt leer, wenn der Catalog das Event veröffentlicht.
+- The artist list lives in the DB (table `artists` with aliases) and fills up automatically from step 2. It can be maintained in the UI: create, rename, assign aliases, merge artists.
+- It starts empty and is filled via the pre-run (7.2) before the initial backlog.
+- **Re-sorting:** When a new artist is added (`vp.artist.added`), the sorter re-checks all videos in `_Unsortiert`. Matching videos are **not moved automatically**, but shown in the UI as a suggestion ("3 videos match Lena Muster") and confirmed with one click.
+- Option `unorganized_fallback` (default `true`): with `false`, videos without a recognized artist do not end up in `_Unsortiert`; instead the sorter rejects them with `vp.video.rejected` (`SORT_NO_RULE`, 5.2). The default remains `_Unsortiert`. With `false` the sorter moves the original via atomic `rename` from `work/<id>/` to `rejected/<id>/` (without a prior remux) and sends only `vp.video.rejected` (`service: sorter`), neither `vp.sort.unorganized` nor `vp.trash.added`; a library file to be replaced remains untouched, nothing goes to the trash. The decision is recorded in the sort marker and no longer changes if the option is switched later. The reject appears in the reject list; **retry (#212):** the sorter answers `vp.job.retry` with `stage: sort`: it moves the file back to `work/<id>/` via `rename`, archives the marker as `sort.<command_id>.rejected.json` and stores the video again using the command ID as idempotency key (current configuration and artist list); for this, the sort marker records the `vp.sort.requested` payload. The result is `sort.completed`, `sort.unorganized` or `vp.video.rejected` again; the catalog sets the open rejects to `RETRIED` in the process. „In den Papierkorb“ (move to trash) moves the file out of `rejected/<id>/` (kind `reject`). Up to v0.6, `rejected/<id>/` contained the encoded file and the original was additionally in `work/<id>/` (separate trash entry, kind `original`); the sorter continues to handle such legacy cases this way.
+- In the UI, each video in `_Unsortiert` can be assigned to an artist manually and its title corrected. If the artist is new, it is created in the process. With `strict_name: true` in `vp.sort.assign` the entered title is used exactly as the file name: an invalid name (check `vp_common::naming::check_file_stem`, rules 7.2 step 5) is rejected with `vp.sort.failed` `invalid_name`, a target occupied by another file with `target_exists`; confirming suggestions keeps the previous behavior.
+- **Renaming:** `vp.library.rename` (UI → catalog → sorter) renames a video that has been filed into the library (not in `_Unsortiert`): the folder, artist and extension stay the same, the new title is converted to NFC and checked strictly (no cleanup, no suffix). If **another** file occupies the target name, it is rejected with `vp.sort.failed` `target_exists`; a change only in upper/lower case is allowed. Nothing is ever overwritten; moving is done via atomic `rename`. The sorter reports the result as `vp.library.moved` (`reason: rename`, new `title`); rejections as `vp.sort.failed` with `not_in_library`, `invalid_name` or `target_exists`.
+- Renaming and merging artists moves the affected folders; the sorter reports every move of a file as `vp.library.moved` (`video_id`, `from`, `to`, `reason`, optionally `artist`/`title`); the catalog uses it to update `stored_path` and `sort_info`. `moves` in `vp.artist.renamed`/`vp.artist.merged` remains empty when the catalog publishes the event.
 
 ```yaml
 sorter:
   library_root: library
-  letter_groups: [abc, def, ghi, jkl, mno, pqrs, tuv, wxyz]   # Telefontastatur
+  letter_groups: [abc, def, ghi, jkl, mno, pqrs, tuv, wxyz]   # phone keypad
   other_group: "0-9"
-  ignore_leading_articles: false      # true = ["The", "Die", "Der", "Das"] oder eigene Liste
+  ignore_leading_articles: false      # true = ["The", "Die", "Der", "Das"] or a custom list
   separators: [" - ", " – ", " — "]
   unorganized_dir: _Unsortiert
-  remux_to_mp4: true                  # false = immer Originalcontainer (7.5)
-  unorganized_fallback: true          # false = ohne erkannten Künstler mit SORT_NO_RULE abweisen (vp.video.rejected) statt nach unorganized_dir
+  remux_to_mp4: true                  # false = always keep the original container (7.5)
+  unorganized_fallback: true          # false = reject with SORT_NO_RULE (vp.video.rejected) if no artist is recognized, instead of moving to unorganized_dir
   inbox_parent_folder_as_artist_hint: false
   match: { case_insensitive: true, ignore_accents: true, word_boundary: true }
   auto_add_artists_from_separator: true
@@ -696,52 +696,52 @@ sorter:
   collision: suffix
 ```
 
-### 7.4 Originale und Papierkorb
+### 7.4 Originals and trash
 
-- Wurde das Video vor der Ablage umgepackt (7.5), verschiebt der Sorter nach `vp.sort.completed` das Original aus `work/<id>/` nach `trash/<id>/` und meldet `vp.trash.added` (Art `original`). Ohne Remux **ist** das Original die Bibliotheksdatei; dann kommt nichts in den Papierkorb.
-- Nach dem Einsetzen einer kodierten Fassung (7.6) kommt die vorherige Bibliotheksdatei in den Papierkorb (Art `original`).
-- Ebenfalls in den Papierkorb kommen: ersetzte Bestandsdateien und verworfene Duplikate (5.8) sowie Rejects, die in der UI zum Löschen markiert werden.
-- **Endgültig gelöscht wird nur über die Web-UI** (Command `vp.trash.purge` für einzelne Einträge oder alle). Wiederherstellen ist möglich, solange die Datei im Papierkorb liegt. Ein `vp.trash.purge` für einen schon gelöschten Eintrag löscht nichts, sendet aber `vp.trash.purged` mit der ursprünglichen Event-ID erneut (holt eine verpasste Bestätigung im Catalog nach; bei `all` nur für noch nicht gelöschte Einträge). Ein wiederhergestellter oder unbekannter Eintrag wird mit `warn` übersprungen; schlägt der Sorter-Consumer fehl, meldet sich der Sorter sofort als `degraded`. Die UI zeigt „Löschen angefordert“, bis `vp.trash.purged` eintrifft, und nach 30 s ohne Bestätigung einen Hinweis auf Dienste und Logs.
-- Ein automatisches Leeren nach N Tagen ist vorgesehen, aber standardmäßig **aus**.
-- Bei „Neue Datei übernehmen“ (5.8) verschiebt der Sorter nach erfolgreichem Ablegen der neuen Datei die alte nach `trash/`.
+- If the video was repackaged before storing (7.5), the sorter moves the original from `work/<id>/` to `trash/<id>/` after `vp.sort.completed` and reports `vp.trash.added` (kind `original`). Without a remux the original **is** the library file; then nothing goes to the trash.
+- After an encoded version has been put in place (7.6), the previous library file goes to the trash (kind `original`).
+- Also moved to the trash: replaced existing files and discarded duplicates (5.8) as well as rejects that are marked for deletion in the UI.
+- **Final deletion happens only via the web UI** (command `vp.trash.purge` for individual entries or all). Restoring is possible as long as the file is in the trash. A `vp.trash.purge` for an entry that has already been deleted deletes nothing but sends `vp.trash.purged` again with the original event ID (makes up for a missed confirmation in the catalog; with `all` only for entries not yet deleted). A restored or unknown entry is skipped with `warn`; if the sorter consumer fails, the sorter immediately reports itself as `degraded`. The UI shows „Löschen angefordert“ (deletion requested) until `vp.trash.purged` arrives, and after 30 s without confirmation a hint pointing to services and logs.
+- Automatic emptying after N days is planned but **off** by default.
+- With „Neue Datei übernehmen“ (accept new file, 5.8), the sorter moves the old file to `trash/` after the new file has been stored successfully.
 
-### 7.5 Verlustfreier Remux nach MP4 vor der Ablage (ab v0.7)
+### 7.5 Lossless remux to MP4 before storing (from v0.7)
 
-Videos, die nie kodiert werden, sollen trotzdem möglichst als MP4 in der Bibliothek liegen (6.5). Der Sorter packt sie darum vor der Ablage **ohne Neukodierung** um – aber nur, wenn dabei nichts verloren geht:
+Videos that are never encoded should still be in the library as MP4 wherever possible (6.5). The sorter therefore repackages them before storing **without re-encoding** – but only if nothing is lost in the process:
 
-- **Kein Remux nötig:** Die Quelle ist schon MP4 (Container `mov,mp4,…`, Endung `.mp4`/`.m4v`) → das Original wird direkt per `rename` abgelegt (Endung `.mp4`).
-- **Remux möglich**, wenn laut Quell-Probe alle Streams ohne Neukodierung in MP4 passen: Video H.264, HEVC (mit `-tag:v hvc1`), AV1, VP9; Audio AAC, MP3, AC-3, E-AC-3, Opus, ALAC; Text-Untertitel nur SubRip/`mov_text` (→ `mov_text`).
-- **Originalcontainer behalten**, sobald etwas verloren ginge oder umgewandelt werden müsste: andere Codecs (z. B. VC-1/WMV, MPEG-2, DTS, TrueHD, PCM), ASS/SSA- oder Bild-Untertitel (PGS, VobSub), Cover, Anhänge, zusätzliche Videostreams. Das Video wird dann mit Originalendung abgelegt und bekommt eine Warnung (`REMUX_SKIPPED` mit Grund). Ein späteres Re-Encoding (6.8) erzeugt ohnehin MP4.
-- **Ablauf:** `ffmpeg -nostdin -v error -y -i <work> -map 0 -c copy [-c:s mov_text] [-tag:v hvc1] -movflags +faststart -f mp4 staging/<id>/remux.mp4.part`, danach Strukturprüfung per `ffprobe` (MP4-Container, gleicher Videocodec, gleiche Audiocodecs in gleicher Reihenfolge, gleiche Zahl an Untertiteln, Dauer weicht ≤ 1 s ab; Zusatzvideo, Anhänge und Cover gleich, soweit die Quell-Probe sie kennt) und ein Paket-Durchlauf ohne Dekodieren (`ffmpeg -v error -i remux.mp4.part -map 0 -c copy -f null -`; jede Ausgabe auf stderr gilt als Fehler). Erst dann wird die Datei aus `staging/<id>/remux.mp4.part` **direkt** per `rename` in die Bibliothek gelegt (Endung `.mp4`, Kollisionsregel 7.2 Schritt 6); das Original kommt danach in den Papierkorb (7.4). Eine `.part`-Datei erreicht die Bibliothek nie. Der Sort-Marker hält fest, ob der Remux erledigt ist; nach einem Absturz währenddessen wiederholt sich der Remux und ersetzt die eigene `.part` (die einzige Datei, die der Sorter löscht). Schlägt Remux oder Prüfung fehl, wird das Original unverändert abgelegt (Warnung `REMUX_FAILED`, Ursache in `message`), **kein** Reject. Lassen sich `ffmpeg`/`ffprobe` gar nicht starten (nicht installiert, keine Rechte), ist das kein Befund über das Video: Die Ablage wird erneut zugestellt, bis die Werkzeuge verfügbar sind.
-- **Begründung der `.part`-Abweichung:** Ein vorheriges `rename` nach `out.mp4` entfällt bewusst. Bricht die Ablage nach einem fertigen `out.mp4` ab, dürfte die Wiederholung die Datei nach „die Pipeline löscht nie Dateien“ nicht ersetzen; eine eigene `.part` darf sie entfernen. Außerdem kollidiert `remux.mp4.part` nicht mit `staging/<id>/out.*` des Encoders und den Begleitdateien, die der Sorter beim Einsetzen kodierter Fassungen (7.6) einsammelt.
-- **Unbekannte Felder:** Fehlen optionale Felder der Quell-Probe (`cover_art`, `extra_video_streams`, `attachment_count`, ältere Events), gelten sie als unbekannt und verhindern den Remux nicht; ein Problem zeigt dann die Strukturprüfung oder `ffmpeg` selbst an (`REMUX_FAILED`).
-- **Warnungen:** `REMUX_SKIPPED` nennt in `message` alle Gründe (z. B. „Audio dts; Untertitel ass“), `REMUX_FAILED` die Ursache. Die Sort-Events tragen sie in `warnings`; `remuxed` ist nur bei einem erfolgreichen Remux `true`. Ein Sort-Reject (`unorganized_fallback: false`, 7.3) wird nicht umgepackt.
-- Der Remux ist reine Ein-/Ausgabe und läuft auf dem NAS (der Sorter läuft dafür im Image `runtime-ffmpeg`, Pfade per `VP_FFMPEG`/`VP_FFPROBE`); `ffmpeg`/`ffprobe` werden als Prozess hinter einem Trait aufgerufen. Der Sorter hält die Serialisierungssperre während des Remux; die Zeitgrenze beträgt 60 s plus Dateigröße bei 20 MB/s. `vp.sort.completed` meldet zusätzlich `remuxed` und den SHA-256 der abgelegten Datei (→ `videos.sha256_stored`).
-- Konfiguration: `sorter.remux_to_mp4: true` (Block in 7.3; bei `false` immer Originalcontainer).
+- **No remux needed:** The source is already MP4 (container `mov,mp4,…`, extension `.mp4`/`.m4v`) → the original is stored directly via `rename` (extension `.mp4`).
+- **Remux possible** if, according to the source probe, all streams fit into MP4 without re-encoding: video H.264, HEVC (with `-tag:v hvc1`), AV1, VP9; audio AAC, MP3, AC-3, E-AC-3, Opus, ALAC; text subtitles only SubRip/`mov_text` (→ `mov_text`).
+- **Keep the original container** as soon as something would be lost or would have to be converted: other codecs (e.g. VC-1/WMV, MPEG-2, DTS, TrueHD, PCM), ASS/SSA or image subtitles (PGS, VobSub), cover, attachments, additional video streams. The video is then stored with its original extension and gets a warning (`REMUX_SKIPPED` with reason). A later re-encode (6.8) produces MP4 anyway.
+- **Flow:** `ffmpeg -nostdin -v error -y -i <work> -map 0 -c copy [-c:s mov_text] [-tag:v hvc1] -movflags +faststart -f mp4 staging/<id>/remux.mp4.part`, then a structural check via `ffprobe` (MP4 container, same video codec, same audio codecs in the same order, same number of subtitles, duration deviates ≤ 1 s; extra video, attachments and cover the same, as far as the source probe knows them) and a packet pass without decoding (`ffmpeg -v error -i remux.mp4.part -map 0 -c copy -f null -`; any output on stderr counts as an error). Only then is the file moved from `staging/<id>/remux.mp4.part` **directly** into the library via `rename` (extension `.mp4`, collision rule 7.2 step 6); the original then goes to the trash (7.4). A `.part` file never reaches the library. The sort marker records whether the remux is done; after a crash in the middle of it, the remux is repeated and replaces its own `.part` (the only file the sorter deletes). If the remux or the check fails, the original is stored unchanged (warning `REMUX_FAILED`, cause in `message`), **not** a reject. If `ffmpeg`/`ffprobe` cannot be started at all (not installed, no permissions), that is no finding about the video: storing is redelivered until the tools are available.
+- **Rationale for the `.part` deviation:** A preceding `rename` to `out.mp4` is deliberately omitted. If storing aborts after a finished `out.mp4`, the retry would not be allowed to replace the file under "the pipeline never deletes files"; it may remove its own `.part`. In addition, `remux.mp4.part` does not collide with the encoder's `staging/<id>/out.*` and the companion files that the sorter collects when putting encoded versions in place (7.6).
+- **Unknown fields:** If optional fields of the source probe are missing (`cover_art`, `extra_video_streams`, `attachment_count`, older events), they are considered unknown and do not prevent the remux; any problem is then shown by the structural check or by `ffmpeg` itself (`REMUX_FAILED`).
+- **Warnings:** `REMUX_SKIPPED` lists all reasons in `message` (e.g. "Audio dts; Untertitel ass"), `REMUX_FAILED` the cause. The sort events carry them in `warnings`; `remuxed` is `true` only for a successful remux. A sort reject (`unorganized_fallback: false`, 7.3) is not repackaged.
+- The remux is pure I/O and runs on the NAS (for this the sorter runs in the `runtime-ffmpeg` image, paths via `VP_FFMPEG`/`VP_FFPROBE`); `ffmpeg`/`ffprobe` are called as a process behind a trait. The sorter holds the serialization lock during the remux; the time limit is 60 s plus the file size at 20 MB/s. `vp.sort.completed` additionally reports `remuxed` and the SHA-256 of the stored file (→ `videos.sha256_stored`).
+- Configuration: `sorter.remux_to_mp4: true` (block in 7.3; with `false` always the original container).
 
-### 7.6 Kodierte Fassung einsetzen (ab v0.7)
+### 7.6 Putting the encoded version in place (from v0.7)
 
-Der Sorter ist der einzige Service, der Bibliotheksdateien verschiebt; darum setzt er auch das Ergebnis eines Re-Encodings ein. Auslöser ist `vp.verify.completed` (Datei in `staging/<id>/`, `source_sha256`, Bibliothekspfad bei Auftrag). Die Schritte laufen je Video unter derselben Sperre wie Ablage und Nachsortieren:
+The sorter is the only service that moves library files; that is why it also puts the result of a re-encode in place. The trigger is `vp.verify.completed` (file in `staging/<id>/`, `source_sha256`, library path at the time of the request). The steps run per video under the same lock as storing and re-sorting:
 
-1. **Aktuellen Stand prüfen:** aktueller Bibliothekspfad laut Sort-Marker (berücksichtigt `vp.library.moved`). Ist das Video inzwischen ersetzt, im Papierkorb oder weicht die Datei von `source_sha256` ab (Prüfung über den im Marker gespeicherten SHA-256 plus Größe und Änderungszeit), wird nicht eingesetzt: Das Ergebnis kommt in den Papierkorb (Art `reject`) und `vp.library.reencoded` meldet `outcome: discarded` mit Grund.
-2. **Zielname:** gleicher Ordner, gleicher Dateiname mit Endung `.mp4`. Belegt eine **andere** Datei diesen Namen (vorher `.mkv`), gilt die Kollisionsregel aus 7.2 Schritt 6.
-3. **Tauschen:** zuerst die bisherige Bibliotheksdatei per `rename` nach `trash/<id>/`, dann die kodierte Fassung per `rename` aus `staging/<id>/` an den Zielpfad. Jeder Schritt steht vorher im Marker, sodass eine erneute Zustellung nach einem Absturz dort weitermacht. Begleitdateien (z. B. ausgelagerte Untertitel, 6.5) werden neben die Datei gelegt.
-4. **Melden:** `vp.trash.added` (Art `original`) und `vp.library.reencoded` (`outcome: applied`, neuer und bisheriger Pfad, Größe vorher/nachher, SHA-256, Profil). Der Catalog zieht damit `stored_path`, `sha256_stored`, die Ergebnis-Spalten und `encode_status` `DONE` nach.
+1. **Check the current state:** current library path according to the sort marker (takes `vp.library.moved` into account). If the video has been replaced in the meantime, is in the trash, or the file differs from `source_sha256` (checked via the SHA-256 stored in the marker plus size and modification time), it is not put in place: the result goes to the trash (kind `reject`) and `vp.library.reencoded` reports `outcome: discarded` with a reason.
+2. **Target name:** same folder, same file name with extension `.mp4`. If **another** file occupies this name (previously `.mkv`), the collision rule from 7.2 step 6 applies.
+3. **Swap:** first move the previous library file via `rename` to `trash/<id>/`, then move the encoded version via `rename` from `staging/<id>/` to the target path. Each step is recorded in the marker beforehand, so that a redelivery after a crash continues from there. Companion files (e.g. extracted subtitles, 6.5) are placed next to the file.
+4. **Report:** `vp.trash.added` (kind `original`) and `vp.library.reencoded` (`outcome: applied`, new and previous path, size before/after, SHA-256, profile). The catalog uses this to update `stored_path`, `sha256_stored`, the result columns and `encode_status` `DONE`.
 
-## 8. Catalog-Service und Datenmodell (SQLite)
+## 8. Catalog service and data model (SQLite)
 
-### 8.1 Rolle
+### 8.1 Role
 
-- Einziger Schreiber von `catalog.db`; WAL-Modus; lokale Platte des NAS.
-- Abonniert alle persistenten Events, schreibt sie **unverändert in `events`** und aktualisiert daraus die Fachtabellen (Projektion).
-- Weil die Events im JetStream-Stream erhalten bleiben, lässt sich die Datenbank bei Bedarf komplett aus den Events neu aufbauen (Aufbewahrung im Stream einstellbar; die Tabelle `events` ist das Langzeitarchiv).
-- Stellt mit `axum` eine REST-API (Lesen, Commands auslösen; Spezifikation in [`docs/api/openapi.yaml`](api/openapi.yaml)) und einen WebSocket (Live-Events) für die UI bereit und liefert die Web-UI aus.
-- Liefert dem Analyzer beim Start die Hashes zum Indexaufbau.
+- Sole writer of `catalog.db`; WAL mode; local disk of the NAS.
+- Subscribes to all persistent events, writes them **unchanged to `events`** and updates the domain tables from them (projection).
+- Because the events are retained in the JetStream stream, the database can be rebuilt completely from the events if needed (retention in the stream is configurable; the `events` table is the long-term archive).
+- Provides a REST API (reading, triggering commands; specification in [`docs/api/openapi.yaml`](api/openapi.yaml)) and a WebSocket (live events) for the UI with `axum`, and serves the web UI.
+- Supplies the analyzer with the hashes for building the index at startup.
 
 ### 8.2 Schema
 
 ```sql
--- Vollständiges Event-Log: Grundlage der Nachvollziehbarkeit
+-- Complete event log: basis for traceability
 CREATE TABLE events (
     id              TEXT PRIMARY KEY,        -- ULID
     type            TEXT NOT NULL,
@@ -761,34 +761,34 @@ CREATE TABLE videos (
     correlation_id    TEXT UNIQUE NOT NULL,
     original_name     TEXT NOT NULL,
     origin            TEXT NOT NULL,         -- manual | download
-    origin_ref        TEXT,                  -- z. B. URL (Phase 2)
-    status            TEXT NOT NULL,         -- siehe Abschnitt 10
-    status_event_id   TEXT,                  -- ID des Events/Commands, das status zuletzt geändert hat (NULL bei Altbeständen bis Rebuild)
+    origin_ref        TEXT,                  -- e.g. URL (phase 2)
+    status            TEXT NOT NULL,         -- see section 10
+    status_event_id   TEXT,                  -- ID of the event/command that last changed status (NULL for legacy rows until rebuild)
     stored_path       TEXT UNIQUE,
     replaced_by       INTEGER REFERENCES videos(id),
     sha256_original   TEXT NOT NULL,
     sha256_stored     TEXT,
-    -- Quelle
+    -- Source
     src_container TEXT, src_video_codec TEXT, src_audio_codecs TEXT,
-    src_size_bytes INTEGER, src_bitrate INTEGER,  -- src_bitrate = Gesamtbitrate
-    src_video_bitrate INTEGER,               -- Gesamtbitrate minus bekannte Audiobitraten; NULL, wenn unbekannt oder <= 0
-    src_audio_channels INTEGER,              -- beste Audiospur: meiste Kanäle, dann höchste Bitrate
-    src_audio_bitrate INTEGER,               -- Bitrate derselben Audiospur
+    src_size_bytes INTEGER, src_bitrate INTEGER,  -- src_bitrate = total bitrate
+    src_video_bitrate INTEGER,               -- total bitrate minus known audio bitrates; NULL if unknown or <= 0
+    src_audio_channels INTEGER,              -- best audio track: most channels, then highest bitrate
+    src_audio_bitrate INTEGER,               -- bitrate of the same audio track
     src_width INTEGER, src_height INTEGER, src_fps REAL,
     src_bit_depth INTEGER, src_hdr TEXT,
-    -- Ergebnis
+    -- Result
     container TEXT, video_codec TEXT, audio_codecs TEXT,
     size_bytes INTEGER, bitrate INTEGER,
     width INTEGER, height INTEGER, fps REAL, bit_depth INTEGER,
     duration_s        REAL,
     encode_profile    TEXT,
-    encode_settings   TEXT,                  -- JSON inkl. Encoder-Version und Host
-    encoded_on        TEXT,                  -- z. B. encoder@macmini
+    encode_settings   TEXT,                  -- JSON incl. encoder version and host
+    encoded_on        TEXT,                  -- e.g. encoder@macmini
     encode_seconds    REAL,
-    encode_status     TEXT NOT NULL DEFAULT 'NONE', -- NONE | QUEUED | ENCODING | DONE | SKIPPED | FAILED | EXCLUDED (Abschnitt 10)
-    encode_status_event_id TEXT,             -- ID des Events/Commands, das encode_status zuletzt geändert hat
-    encode_detail     TEXT,                  -- Grund bei SKIPPED/FAILED
-    warnings          TEXT,                  -- JSON, z. B. verworfene Untertitel
+    encode_status     TEXT NOT NULL DEFAULT 'NONE', -- NONE | QUEUED | ENCODING | DONE | SKIPPED | FAILED | EXCLUDED (section 10)
+    encode_status_event_id TEXT,             -- ID of the event/command that last changed encode_status
+    encode_detail     TEXT,                  -- reason for SKIPPED/FAILED
+    warnings          TEXT,                  -- JSON, e.g. discarded subtitles
     created_at        TEXT NOT NULL,
     updated_at        TEXT NOT NULL
 );
@@ -801,26 +801,26 @@ CREATE TABLE vpdq_frames (
     frame_number  INTEGER NOT NULL,
     timestamp_s   REAL    NOT NULL,
     quality       INTEGER NOT NULL,
-    pdq_hash      BLOB    NOT NULL,          -- 32 Byte
+    pdq_hash      BLOB    NOT NULL,          -- 32 bytes
     PRIMARY KEY (video_id, frame_number)
 ) WITHOUT ROWID;
 
 CREATE TABLE duplicates (
     id                INTEGER PRIMARY KEY,
-    video_id          INTEGER NOT NULL REFERENCES videos(id),  -- neue Datei
-    existing_id       INTEGER NOT NULL REFERENCES videos(id),  -- Bestand
+    video_id          INTEGER NOT NULL REFERENCES videos(id),  -- new file
+    existing_id       INTEGER NOT NULL REFERENCES videos(id),  -- existing video
     match_type        TEXT NOT NULL,         -- exact | perceptual | partial
     query_match_pct   REAL,
     target_match_pct  REAL,
-    new_is_better     INTEGER,               -- 0/1 laut Qualitätsvergleich
-    comparison        TEXT,                  -- JSON mit Einzelkriterien
-    thresholds        TEXT,                  -- JSON: verwendete Schwellwerte
+    new_is_better     INTEGER,               -- 0/1 according to quality comparison
+    comparison        TEXT,                  -- JSON with individual criteria
+    thresholds        TEXT,                  -- JSON: thresholds used
     status            TEXT NOT NULL,         -- OPEN | REPLACED | DISCARDED | NOT_DUPLICATE
     resolved_by       TEXT,
     resolved_at       TEXT
 );
 
-CREATE TABLE duplicate_exceptions (          -- als „kein Duplikat“ markierte Paare
+CREATE TABLE duplicate_exceptions (          -- pairs marked as "not a duplicate"
     video_a  INTEGER NOT NULL REFERENCES videos(id),
     video_b  INTEGER NOT NULL REFERENCES videos(id),
     PRIMARY KEY (video_a, video_b)
@@ -828,7 +828,7 @@ CREATE TABLE duplicate_exceptions (          -- als „kein Duplikat“ markiert
 
 CREATE TABLE rejects (
     id            INTEGER PRIMARY KEY,
-    video_id      INTEGER REFERENCES videos(id),  -- NULL, wenn nie ingestiert
+    video_id      INTEGER REFERENCES videos(id),  -- NULL if never ingested
     file_path     TEXT NOT NULL,
     reason_code   TEXT NOT NULL,
     reason_detail TEXT,
@@ -840,40 +840,40 @@ CREATE TABLE rejects (
 
 CREATE TABLE artists (
     id          INTEGER PRIMARY KEY,
-    name        TEXT NOT NULL UNIQUE,        -- Anzeige- und Ordnername
-    match_key   TEXT NOT NULL UNIQUE,        -- normalisiert: klein, ohne Akzente, NFC
+    name        TEXT NOT NULL UNIQUE,        -- display and folder name
+    match_key   TEXT NOT NULL UNIQUE,        -- normalized: lowercase, no accents, NFC
     source      TEXT NOT NULL,               -- separator | import | manual
     created_at  TEXT NOT NULL
 );
 
 CREATE TABLE artist_aliases (
-    alias_key   TEXT PRIMARY KEY,            -- normalisiert wie match_key
+    alias_key   TEXT PRIMARY KEY,            -- normalized like match_key
     artist_id   INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE
 );
 
 CREATE TABLE sort_info (
     video_id    INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
-    artist_id   INTEGER REFERENCES artists(id),   -- NULL bei _Unsortiert
+    artist_id   INTEGER REFERENCES artists(id),   -- NULL for _Unsortiert
     title       TEXT NOT NULL,
     rule        TEXT NOT NULL,               -- separator | artist_list | parent_folder | manual | unorganized
-    suggested_artist_id INTEGER REFERENCES artists(id)  -- Vorschlag beim Nachsortieren
+    suggested_artist_id INTEGER REFERENCES artists(id)  -- suggestion from re-sorting
 );
 
 CREATE TABLE trash (
     id            INTEGER PRIMARY KEY,
     video_id      INTEGER REFERENCES videos(id),
-    path          TEXT NOT NULL,             -- relativ zu storage_root
+    path          TEXT NOT NULL,             -- relative to storage_root
     kind          TEXT NOT NULL,             -- original | replaced | discarded_duplicate | reject
     size_bytes    INTEGER NOT NULL,
     added_at      TEXT NOT NULL,
-    purged_at     TEXT,                      -- NULL = noch im Papierkorb
+    purged_at     TEXT,                      -- NULL = still in the trash
     restored_at   TEXT,
-    trash_ulid    TEXT                       -- ULID des Sorters; Commands vp.trash.restore/purge adressieren Einträge darüber (Migration 2)
+    trash_ulid    TEXT                       -- the sorter's ULID; commands vp.trash.restore/purge address entries by it (migration 2)
 );
 CREATE UNIQUE INDEX idx_trash_ulid ON trash(trash_ulid);
 
--- Verlauf der Konfiguration über die Settings-API (#15); NATS-KV hält nur 64 Revisionen
--- ohne Benutzer und Kommentar. `revision` ist die KV-Revision (globale Stream-Sequenz).
+-- Configuration history via the settings API (#15); NATS KV only keeps 64 revisions
+-- without user and comment. `revision` is the KV revision (global stream sequence).
 CREATE TABLE config_revisions (
     key           TEXT    NOT NULL,
     revision      INTEGER NOT NULL CHECK (revision >= 1),
@@ -886,18 +886,18 @@ CREATE TABLE config_revisions (
     PRIMARY KEY (key, revision)
 );
 
--- Weitergeleitete Anwendungs-Logs (v0.8, Migration 7); keine Projektion, `rebuild` lässt sie unberührt
+-- Forwarded application logs (v0.8, migration 7); not a projection, `rebuild` leaves them untouched
 CREATE TABLE logs (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts         TEXT    NOT NULL,         -- Zeit des Senders, RFC 3339 UTC, Millisekunden
-    received   TEXT    NOT NULL,         -- Zeit der Speicherung im Catalog
+    ts         TEXT    NOT NULL,         -- sender's time, RFC 3339 UTC, milliseconds
+    received   TEXT    NOT NULL,         -- time stored in the catalog
     service    TEXT    NOT NULL,
     instance   TEXT    NOT NULL,         -- '<service>@<host>'
     level      INTEGER NOT NULL,         -- 1=ERROR 2=WARN 3=INFO 4=DEBUG 5=TRACE
     target     TEXT    NOT NULL,
     message    TEXT    NOT NULL,
-    fields     TEXT    NOT NULL,         -- JSON-Objekt mit skalaren Werten
-    video_ulid TEXT                      -- Video-ULID (= videos.correlation_id), sonst NULL
+    fields     TEXT    NOT NULL,         -- JSON object with scalar values
+    video_ulid TEXT                      -- video ULID (= videos.correlation_id), otherwise NULL
 );
 CREATE INDEX idx_logs_ts ON logs(ts);
 CREATE INDEX idx_logs_service ON logs(service, ts);
@@ -905,274 +905,274 @@ CREATE INDEX idx_logs_instance ON logs(instance, ts);
 CREATE INDEX idx_logs_video ON logs(video_ulid, ts) WHERE video_ulid IS NOT NULL;
 ```
 
-Der Block beschreibt das Endschema nach allen Migrationen; die einzelnen Schritte liegen in `crates/catalog/src/db/migrations/`, und der Test `schema_matches_design_doc` gleicht beides ab.
+The block describes the final schema after all migrations; the individual steps are in `crates/catalog/src/db/migrations/`, and the test `schema_matches_design_doc` compares the two.
 
-**Optionales Encoding (v0.7, 6.8):** Die Migration 6 hat folgende Spalten ergänzt (im Block oben enthalten).
+**Optional encoding (v0.7, 6.8):** Migration 6 added the following columns (included in the block above).
 
-- `videos.encode_status TEXT NOT NULL DEFAULT 'NONE'` – `NONE | QUEUED | ENCODING | DONE | SKIPPED | FAILED | EXCLUDED` (10); der Index `idx_videos_encode_status` dient den Filtern der UI.
-- `videos.encode_status_event_id TEXT` – Event/Command, das `encode_status` zuletzt geändert hat (Gegenstück zu `status_event_id`, für Retry und Watchdog).
-- `videos.encode_detail TEXT` – Grund bei `SKIPPED`/`FAILED`.
-- Die Spalten `container` … `bit_depth` und `size_bytes` beschreiben ab v0.7 immer die **aktuelle Bibliotheksdatei** (nach Remux bzw. nach dem Einsetzen der kodierten Fassung); `encode_*` bleiben `NULL`, solange das Video nicht kodiert ist. Die eingesparte Größe ergibt sich aus `src_size_bytes − size_bytes`.
-- Migration: Bestehende Zeilen mit `encode_profile` bekommen `DONE`, alle anderen `NONE`.
+- `videos.encode_status TEXT NOT NULL DEFAULT 'NONE'` – `NONE | QUEUED | ENCODING | DONE | SKIPPED | FAILED | EXCLUDED` (10); the index `idx_videos_encode_status` serves the UI filters.
+- `videos.encode_status_event_id TEXT` – event/command that last changed `encode_status` (counterpart to `status_event_id`, for retry and watchdog).
+- `videos.encode_detail TEXT` – reason for `SKIPPED`/`FAILED`.
+- From v0.7, the columns `container` … `bit_depth` and `size_bytes` always describe the **current library file** (after the remux or after the encoded version has been put in place); `encode_*` remain `NULL` as long as the video has not been encoded. The space saved is `src_size_bytes − size_bytes`.
+- Migration: existing rows with `encode_profile` get `DONE`, all others `NONE`.
 
-Die `src_*`-Werte der Tabelle `videos` stammen aus `vp.video.probed`. Die Berechnungsregeln für beste Audiospur und Video-Bitrate liegen gemeinsam in `vp_common::probe` (siehe #234), damit Analyzer, Encoder und Catalog gleich rechnen. Ältere Zeilen bleiben `NULL`, bis ein Rebuild läuft (`vp-catalog rebuild`). Eine eigene JSON-Spalte mit der vollständigen Probe wurde bewusst nicht gewählt: Einzelspalten passen zu den übrigen `src_*`-Feldern und sind filterbar, die vollständige Probe liegt ohnehin im Event-Log.
+The `src_*` values of the `videos` table come from `vp.video.probed`. The calculation rules for the best audio track and the video bitrate live together in `vp_common::probe` (see #234), so that analyzer, encoder and catalog compute the same way. Older rows remain `NULL` until a rebuild runs (`vp-catalog rebuild`). A separate JSON column with the full probe was deliberately not chosen: individual columns fit the other `src_*` fields and are filterable, and the full probe is in the event log anyway.
 
-### 8.3 Datenmenge
+### 8.3 Data volume
 
-`vpdq_frames` ist die größte Tabelle (5–9 Mio. Zeilen bei 10.000 Videos, je nach Frame-Ausdünnung). Mit 32-Byte-BLOBs und `WITHOUT ROWID` bleibt die Datei im Bereich weniger GB und ist für SQLite unproblematisch. `events` wächst mit etwa 10–15 Einträgen pro Video (ohne Fortschritts-Events), also rund 150.000 Zeilen bei 10.000 Videos.
+`vpdq_frames` is the largest table (5–9 M rows for 10,000 videos, depending on frame thinning). With 32-byte BLOBs and `WITHOUT ROWID` the file stays in the range of a few GB and is unproblematic for SQLite. `events` grows by about 10–15 entries per video (without progress events), i.e. around 150,000 rows for 10,000 videos.
 
-**Messung (Issue #5):** 1 Mio. `vpdq_frames`-Zeilen belegen 59 MiB (≈ 62 Byte pro Zeile inkl. B-Baum), eingefügt in ≈ 1,2 s (Release-Build, 4 vCPUs, eine Transaktion je Video). Hochgerechnet ergeben 9 Mio. Zeilen ≈ 530 MiB, 18 Mio. ≈ 1,1 GiB. Details in `crates/catalog/README.md`.
+**Measurement (issue #5):** 1 M `vpdq_frames` rows take up 59 MiB (≈ 62 bytes per row incl. B-tree), inserted in ≈ 1.2 s (release build, 4 vCPUs, one transaction per video). Extrapolated, 9 M rows ≈ 530 MiB, 18 M ≈ 1.1 GiB. Details in `crates/catalog/README.md`.
 
-**Logs (#370):** `logs` hält höchstens `logs.max_rows` Einträge (Standard 200.000) der letzten `logs.retention_days` Tage (Standard 14). Ein Eintrag belegt mit Indizes grob 0,5 KB, die Tabelle also bei den Standardwerten etwa 100 MB; sie liegt in `catalog.db` und damit auch in der täglichen Sicherung. Der Catalog schreibt die empfangenen Batches gebündelt (höchstens alle 500 ms eine Transaktion, spätestens bei 2.000 Einträgen) über den einzigen Writer. Seine eigenen Logs laufen wie die aller Services über `vp.log.batch.catalog` zu ihm zurück; damit daraus keine Rückkopplung entsteht, loggt der Pfad je Batch nichts unterhalb von `warn`, und Warnungen sind auf eine je Fehlerart und Minute gedrosselt. Logs sind keine Projektion: `vp-catalog rebuild` und `replay` lassen die Tabelle unberührt."
+**Logs (#370):** `logs` holds at most `logs.max_rows` entries (default 200,000) from the last `logs.retention_days` days (default 14). An entry including indexes takes up roughly 0.5 KB, so the table is about 100 MB with the default values; it lives in `catalog.db` and is therefore also included in the daily backup. The catalog writes the received batches in bulk (at most one transaction every 500 ms, at the latest at 2,000 entries) via the single writer. Its own logs, like those of all services, flow back to it via `vp.log.batch.catalog`; to avoid a feedback loop, the path logs nothing below `warn` per batch, and warnings are throttled to one per error type and minute. Logs are not a projection: `vp-catalog rebuild` and `replay` leave the table untouched."
 
-## 9. Web-UI
+## 9. Web UI
 
-| Bereich | Inhalt |
+| Area | Content |
 |---|---|
-| **Dashboard** | Warteschlangen je Stufe (Sortierung und Encoding getrennt), laufende Encodes mit Fortschritt und Restzeit, Durchsatz, eingesparter Speicher, mögliche Einsparung (unkodierte Videos, die die Regeln treffen), Fehlerquote |
-| **Services** | alle Instanzen mit Heartbeat, Host, Version, Build-Commit (Link auf GitHub; Abweichungen vom Commit des Catalog sind markiert, #367), Fähigkeiten, Auslastung; Pausieren und Fortsetzen je Service |
-| **Videos** | Suche und Filter über alle Metadaten (auch Größe, Codec, Bitrate, `encode_status`); die Standardansicht blendet verworfene, abgewiesene und ersetzte Videos (`DISCARDED`, `REJECTED`, `REPLACED`; ihre Dateien liegen im Papierkorb oder sind gelöscht) aus, ein Schalter und der Statusfilter blenden sie wieder ein, die Zeilen bleiben im Katalog; Detailseite mit **Zeitleiste aller Events** dieses Videos; einzeln oder für die Auswahl „Kodieren“, „Nicht kodieren“, „Wieder zulassen“, „Erneut versuchen“ (6.8) |
-| **Duplikate** | offene Fälle, Vorschaubilder beider Videos (Thumbnails an den übereinstimmenden Stellen), Qualitätsvergleich, Match-Werte, Aktionen aus 5.8 |
-| **Rejects** | Liste mit Grund und Detail, „Erneut versuchen“, „In den Papierkorb“ |
-| **Unsortiert** | Videos ohne erkannten Künstler; manuell zuordnen, Titel korrigieren, Vorschläge aus dem Nachsortieren bestätigen |
-| **Künstler** | Künstlerliste mit Aliassen und Buchstabengruppe; anlegen, umbenennen, zusammenführen; Vorlauf vor dem Erstbestand prüfen (7.2) |
-| **Papierkorb** | alle Einträge mit Art, Größe und Datum; Gesamtgröße; Wiederherstellen; einzeln oder alle endgültig löschen (mit Bestätigung) |
-| **Einstellungen** | Schwellwerte der Duplikaterkennung, Encode-Regeln mit Vorschau auf den Bestand (6.8), Encoder-Profile, Sortierregeln mit Live-Test an Beispielnamen, Remux, Ordner; Versionsverlauf mit Wiederherstellen |
-| **Event-Log** | durchsuchbar nach Typ, Service, Zeitraum, Video |
-| **Logs** | Anwendungs-Logs aller Services; Filter Service, Instanz, Level ab, Zeitraum, Text, Video; Live-Modus pausierbar, höchstens 1000 Zeilen im Browser; Video-IDs verlinkt; aus Services und Video-Detail erreichbar |
+| **Dashboard** | Queues per stage (sorting and encoding separately), running encodes with progress and remaining time, throughput, storage saved, potential savings (unencoded videos that match the rules), error rate |
+| **Services** | all instances with heartbeat, host, version, build commit (link to GitHub; deviations from the catalog's commit are highlighted, #367), capabilities, load; pause and resume per service |
+| **Videos** | Search and filter across all metadata (including size, codec, bitrate, `encode_status`); the default view hides discarded, rejected and replaced videos (`DISCARDED`, `REJECTED`, `REPLACED`; their files are in the trash or deleted), a toggle and the status filter show them again, the rows remain in the catalog; detail page with a **timeline of all events** for this video; individually or for the selection „Kodieren“ (encode), „Nicht kodieren“ (do not encode), „Wieder zulassen“ (allow again), „Erneut versuchen“ (retry) (6.8) |
+| **Duplikate** | open cases, preview images of both videos (thumbnails at the matching positions), quality comparison, match values, actions from 5.8 |
+| **Rejects** | list with reason and detail, „Erneut versuchen“ (retry), „In den Papierkorb“ (move to trash) |
+| **Unsortiert** | videos without a recognized artist; assign manually, correct titles, confirm suggestions from re-sorting |
+| **Künstler** | artist list with aliases and letter group; create, rename, merge; review the pre-run before the initial backlog (7.2) |
+| **Papierkorb** | all entries with kind, size and date; total size; restore; delete permanently individually or all (with confirmation) |
+| **Einstellungen** | duplicate detection thresholds, encode rules with a preview on existing videos (6.8), encoder profiles, sorting rules with a live test on sample names, remux, folders; version history with restore |
+| **Event-Log** | searchable by type, service, time range, video |
+| **Logs** | application logs of all services; filters for service, instance, minimum level, time range, text, video; pausable live mode, at most 1000 lines in the browser; video IDs linked; reachable from services and video detail |
 
-- Technik: SPA in TypeScript (z. B. SvelteKit oder React) gegen die Catalog-API; Live-Updates per WebSocket. Die gebaute UI sind statische Dateien, die der Catalog (Rust/axum) mit ausliefert; ein eigener Container ist nicht nötig.
-- **Logs (#370):** `GET /logs` liefert die weitergeleiteten Anwendungs-Logs (4.3), neueste zuerst, mit den Filtern `service` (mehrfach), `instance`, `level` (Mindestschwere), `from`/`to`, `q` (Text in Nachricht und Feldern), `video_id`, `correlation_id`. Der Cursor ist ein Keyset über Zeit und ID statt eines Offsets, weil laufend Einträge hinzukommen und aufgeräumt werden; es gibt deshalb kein `total`. Jeder Eintrag trägt neben der Video-ULID (`correlation_id`) die INTEGER-ID `video_id` des Videos (für den Link `/videos/{id}`), falls es bekannt ist. Der WebSocket-Kanal `logs` (#376) stellt neue Einträge live zu: dieselben Filter ohne `from`/`to`, kein Nachholen (dafür `GET /logs`), bei Rückstand eine Nachricht `logs_dropped` mit der Zahl der übersprungenen Einträge. Die UI zeigt sie im Bereich „Logs“ (#371).
-- **API-Vertrag:** REST-Endpunkte in [`docs/api/openapi.yaml`](api/openapi.yaml), Live-Stream in [`docs/api/websocket.md`](api/websocket.md); die Zuordnung UI-Bereich → Endpunkte steht in [`docs/api/README.md`](api/README.md).
-- **Ein Benutzer:** ein lokaler Account mit Passwort; die UI kann Dateien endgültig löschen, darum ist eine Anmeldung trotzdem Pflicht. Aktionen werden mit diesem Benutzer im Event-Log vermerkt.
-- **Zugriff:** Die Anwendung lauscht nur im lokalen Netz. Ein späterer Zugriff von außen läuft über ein VPN auf Netzwerkebene; die Anwendung braucht dafür nichts Eigenes und wird nie direkt ins Internet freigegeben.
+- Technology: SPA in TypeScript (e.g. SvelteKit or React) against the catalog API; live updates via WebSocket. The built UI consists of static files that the catalog (Rust/axum) serves as well; a separate container is not needed.
+- **Logs (#370):** `GET /logs` returns the forwarded application logs (4.3), newest first, with the filters `service` (multiple), `instance`, `level` (minimum severity), `from`/`to`, `q` (text in message and fields), `video_id`, `correlation_id`. The cursor is a keyset over time and ID instead of an offset, because entries are continuously added and cleaned up; there is therefore no `total`. In addition to the video ULID (`correlation_id`), each entry carries the video's INTEGER ID `video_id` (for the link `/videos/{id}`) if it is known. The WebSocket channel `logs` (#376) delivers new entries live: the same filters without `from`/`to`, no catch-up (use `GET /logs` for that), on backlog a `logs_dropped` message with the number of skipped entries. The UI shows them in the "Logs" area (#371).
+- **API contract:** REST endpoints in [`docs/api/openapi.yaml`](api/openapi.yaml), live stream in [`docs/api/websocket.md`](api/websocket.md); the mapping UI area → endpoints is in [`docs/api/README.md`](api/README.md).
+- **Single user:** one local account with a password; the UI can delete files permanently, so a login is still mandatory. Actions are recorded with this user in the event log.
+- **Access:** The application only listens on the local network. Later access from outside goes through a VPN at the network level; the application needs nothing of its own for this and is never exposed directly to the internet.
 
-## 10. Zustandsmaschine eines Videos
+## 10. State machine of a video
 
-Ab v0.7 hat jedes Video zwei Zustände: den **Video-Status** (wo steht das Video in der Pipeline) und den **Encode-Status** (optionales Encoding, erst ab `STORED`/`UNORGANIZED`).
+From v0.7 each video has two states: the **video status** (where the video is in the pipeline) and the **encode status** (optional encoding, only from `STORED`/`UNORGANIZED`).
 
 ```
-Video-Status:
+Video status:
 DISCOVERED → INGESTED → PROBED → HASH_QUEUED → HASHED ─┬─→ SORT_QUEUED ─┬─→ STORED
                                                        │                └─→ UNORGANIZED
-                                                       └─→ DUPLICATE ─┬─ (übernehmen) → SORT_QUEUED
-                                                                      ├─ (verwerfen)  → DISCARDED
-                                                                      └─ (kein Dup.)  → SORT_QUEUED
-         jede Stufe bis zur Ablage ──Fehler──→ REJECTED     UNORGANIZED ──(zugeordnet)──→ STORED     STORED → REPLACED
+                                                       └─→ DUPLICATE ─┬─ (accept)     → SORT_QUEUED
+                                                                      ├─ (discard)    → DISCARDED
+                                                                      └─ (not dup.)   → SORT_QUEUED
+         every stage before storing ──error──→ REJECTED     UNORGANIZED ──(assigned)──→ STORED     STORED → REPLACED
 
-Encode-Status (nur bei STORED/UNORGANIZED):
-NONE ──(Regel oder „Kodieren“: encode.scheduled)──→ QUEUED → ENCODING ─┬─→ DONE      (library.reencoded applied)
-  │                                                                     ├─→ SKIPPED   (encode.skipped, library.reencoded discarded)
-  └──(„Nicht kodieren“)──→ EXCLUDED ──(„Wieder zulassen“)──→ NONE       └─→ FAILED    (encode/verify.failed, will_retry: false)
-                                                       FAILED, SKIPPED, DONE ──(„Kodieren“/Retry)──→ QUEUED
+Encode status (only for STORED/UNORGANIZED):
+NONE ──(rule or „Kodieren“: encode.scheduled)──→ QUEUED → ENCODING ─┬─→ DONE      (library.reencoded applied)
+  │                                                                 ├─→ SKIPPED   (encode.skipped, library.reencoded discarded)
+  └──(„Nicht kodieren“)──→ EXCLUDED ──(„Wieder zulassen“)──→ NONE   └─→ FAILED    (encode/verify.failed, will_retry: false)
+                                                       FAILED, SKIPPED, DONE ──(„Kodieren“/retry)──→ QUEUED
 ```
 
-- **Alte Event-Folgen (bis v0.6):** `HASHED → ENCODE_QUEUED → ENCODING → VERIFIED → STORED/UNORGANIZED` bleibt im Catalog für den Rebuild gültig; Videos, die so abgelegt wurden, bekommen `encode_status` `DONE`. Neue Videos durchlaufen `ENCODE_QUEUED`/`ENCODING`/`VERIFIED` nicht mehr. Vor dem Umstieg wird die Pipeline leergefahren (14, Umbau v0.7).
-- **`SORT_QUEUED`:** gesetzt durch `vp.sort.requested` (liegt in `VP_EVENTS`). Hängt ein Video dort, gilt die Hängend-Erkennung wie für andere Zwischenzustände.
-- **Fehler beim Encoding** machen ein Video ab v0.7 **nicht** mehr `REJECTED`; die Bibliotheksdatei bleibt gültig, nur `encode_status` wird `FAILED`. Die folgenden Absätze beschreiben den Ablauf ab v0.7; der Ablauf bis v0.6 steht jeweils als kurzer Hinweis für den Rebuild dabei.
+- **Old event sequences (up to v0.6):** `HASHED → ENCODE_QUEUED → ENCODING → VERIFIED → STORED/UNORGANIZED` remains valid in the catalog for the rebuild; videos stored this way get `encode_status` `DONE`. New videos no longer pass through `ENCODE_QUEUED`/`ENCODING`/`VERIFIED`. Before switching over, the pipeline is drained (14, Umbau v0.7 (v0.7 rework)).
+- **`SORT_QUEUED`:** set by `vp.sort.requested` (lives in `VP_EVENTS`). If a video gets stuck there, stuck detection applies as for other intermediate states.
+- **Encoding errors** no longer make a video `REJECTED` from v0.7; the library file remains valid, only `encode_status` becomes `FAILED`. The following paragraphs describe the flow from v0.7; the flow up to v0.6 is noted briefly alongside for the rebuild.
 
-- Der Catalog leitet den Status ausschließlich aus Events ab.
-- **`HASH_QUEUED` im Betrieb:** `vp.hash.requested` liegt in `VP_HASH` und erreicht den Catalog nicht. `HASH_QUEUED` wird daher nicht erreicht; `vp.video.hashed` führt aus `PROBED` (bzw. `HASH_QUEUED`) nach `HASHED`. Der Analyzer sendet `hash.requested` unmittelbar nach `video.probed`, deshalb bedeutet `PROBED` im Betrieb „in der Hash-Queue“; für die Hängend-Erkennung übernimmt `PROBED` die Einstellungen von `HASH_QUEUED`. 
-- **Encode-Status im Betrieb:** `vp.encode.requested.<profil>` liegt in `VP_ENCODE` und erreicht den Catalog nicht. `encode_status` `QUEUED` setzt der Catalog stattdessen bei `vp.encode.scheduled` (Auslöser siehe 6.8) und bei `vp.job.retry` mit `stage: encode` (aus `FAILED`, oder mit `orphaned: true` auch aus `ENCODING`/`QUEUED`); der Analyzer sendet `encode.requested` jeweils unmittelbar danach. `vp.encode.started` ist nur aus `QUEUED`/`ENCODING` gültig, echte Fehlübergänge warnen weiter. Andere `vp.job.retry`-Fälle ändern den Status nicht und warnen nicht. Bis v0.6 setzte der Catalog `ENCODE_QUEUED` bei `vp.video.unique`, `vp.duplicate.resolve` (`replace`/`not_duplicate`) und `vp.job.retry` (aus `REJECTED`); für den Rebuild (`vp-catalog rebuild`) gilt davon nur noch `vp.job.retry` (siehe 4.3).
-- **Hängende Jobs:** Steht ein Video länger als eine einstellbare Zeit ohne Event in einem Zwischenzustand (`PROBED`, `HASH_QUEUED`, `SORT_QUEUED` usw.), markiert die UI es; ein Klick löst `vp.job.retry` aus. Verwaiste Encodes (`encode_status` `ENCODING`) wiederholt ein Watchdog im Catalog automatisch (#269), Einstellungen unter `stuck_jobs.watchdog` (`enabled`, `encoding_liveness_s`, `max_auto_retries`, `interval_s`; Details siehe „Verwaiste Encodes“ unten).
-- **Verwaiste Encodes (#269):** Ursache ist ein Encoder, der zwischen `encode.started` und dem Abschluss-Event wegfällt (Absturz, abgelaufene Lease, abgeschalteter Host): `encode_status` bleibt `ENCODING`, kein Event löst das je auf. Der Watchdog im Catalog prüft alle `interval_s` Sekunden nur `encode_status` `ENCODING` (nicht `QUEUED`: Warteschlangen, pausierte oder abgeschaltete Encoder sind dort normal). Ein Video gilt als verwaist, wenn (1) sein letztes Event älter als `encoding_liveness_s` ist, (2) seit `encoding_liveness_s` kein `vp.encode.progress` dafür eingegangen ist und (3) der Catalog selbst mindestens so lange läuft (Fortschritt liegt nur im Speicher). Dann sendet er `vp.job.retry` (`stage: encode`, `orphaned: true`, `requested_by: watchdog`) und wiederholt das frühestens nach `encoding_liveness_s`. Dasselbe Kriterium setzt `orphaned` beim manuellen Wiederholen über `POST /videos/{id}/jobs/retry`. Der Analyzer führt die Wiederholung aus (Plan im Marker, idempotent je Command-ID) und zählt die automatischen Wiederholungen seit dem letzten manuellen Retry; nach `max_auto_retries` meldet er `vp.encode.failed` (`will_retry: false`, `service: analyzer`, Ursache in `detail`; bis v0.6 `vp.video.rejected` mit `ENCODE_FAILED`), `encode_status` wird `FAILED`, das Video ist dann per UI wiederholbar und bekommt ein neues Kontingent. **Schutz vor Doppel-Encodes:** Der Encoder prüft vor dem Start `last_event_id` im Marker `work/<id>/ingest.json` (bleibt laut 6.8 bestehen); ist sie größer als die ID der Anfrage (ULID), ersetzt eine neuere Anfrage diese, und er bestätigt sie ohne Events. Fehlender oder unlesbarer Marker heißt „weitermachen“. Läuft der Job doch lokal (Fehlalarm), beendet ein `orphaned`-Retry ihn wie einen Nutzer-Abbruch (`encode.failed` `CANCELLED`, keine Neuzustellung), damit nur die neue Anfrage läuft. `encoding_liveness_s` (Standard 900) muss größer sein als die längste Phase des Encoders ohne Fortschrittsmeldung.
-- **Fehlgeschlagene Encodes wiederholen:** `vp.job.retry` mit `stage: encode` für ein Video mit `encode_status` `FAILED` beantwortet der Analyzer: Er sendet `vp.encode.scheduled` (`reason: retry`) und `vp.encode.requested.<profil>` (optional mit `profile` aus dem Command) mit dem aktuellen Bibliothekspfad und `source_sha256`; der Catalog setzt beim `vp.job.retry` `encode_status` auf `QUEUED`. Der Analyzer akzeptiert dafür `FAILED` oder `QUEUED` mit `encode_status_event_id` = ID des Retry-Commands (Feld aus `vp.catalog.video.get`, egal ob Catalog-Projektion oder Statusabfrage zuerst lief); ohne dieses Command wartende Videos (`QUEUED`/`ENCODING`) bleiben Sache des Encoders. Der Encoder bleibt zustandslos; laufende Jobs bricht er wie bisher ab (Neuzustellung). Lehnt der Analyzer den Retry dauerhaft ab (kein Bibliothekspfad, Original fehlt, unbekanntes Profil), meldet er `vp.encode.failed` (`will_retry: false`, `service: analyzer`, Ursache in `detail`); `encode_status` bleibt bzw. wird `FAILED` statt `QUEUED` ohne Job. Kann der Analyzer ein `replace`/`not_duplicate` nicht ausführen, meldet er weiterhin `vp.video.rejected` (das Video ist noch nicht abgelegt). Ein zweites `duplicate.resolve` (`AlreadyResolved`) sowie `discard`/`defer` bleiben ohne Event. Bis v0.6 antwortete der Analyzer so auf `REJECTED`-Videos (Reject des Encoders) und setzte sie auf `ENCODE_QUEUED`; die offenen Rejects wurden `RETRIED`.
-- **Neustart:** Services setzen über ihre dauerhaften JetStream-Consumer dort fort, wo sie aufgehört haben. Jeder Schritt ist idempotent; Arbeitsdateien werden bei Wiederholung verworfen und neu erzeugt.
+- The catalog derives the status exclusively from events.
+- **`HASH_QUEUED` in operation:** `vp.hash.requested` lives in `VP_HASH` and does not reach the catalog. `HASH_QUEUED` is therefore not reached; `vp.video.hashed` leads from `PROBED` (or `HASH_QUEUED`) to `HASHED`. The analyzer sends `hash.requested` immediately after `video.probed`, so in operation `PROBED` means "in the hash queue"; for stuck detection `PROBED` takes over the settings of `HASH_QUEUED`. 
+- **Encode status in operation:** `vp.encode.requested.<profil>` lives in `VP_ENCODE` and does not reach the catalog. Instead, the catalog sets `encode_status` `QUEUED` on `vp.encode.scheduled` (trigger see 6.8) and on `vp.job.retry` with `stage: encode` (from `FAILED`, or with `orphaned: true` also from `ENCODING`/`QUEUED`); the analyzer sends `encode.requested` immediately afterwards in each case. `vp.encode.started` is only valid from `QUEUED`/`ENCODING`; genuinely invalid transitions still produce warnings. Other `vp.job.retry` cases do not change the status and do not warn. Up to v0.6 the catalog set `ENCODE_QUEUED` on `vp.video.unique`, `vp.duplicate.resolve` (`replace`/`not_duplicate`) and `vp.job.retry` (from `REJECTED`); for the rebuild (`vp-catalog rebuild`) only `vp.job.retry` of these still applies (see 4.3).
+- **Stuck jobs:** If a video remains in an intermediate state (`PROBED`, `HASH_QUEUED`, `SORT_QUEUED` etc.) without an event for longer than a configurable time, the UI highlights it; a click triggers `vp.job.retry`. Orphaned encodes (`encode_status` `ENCODING`) are retried automatically by a watchdog in the catalog (#269), settings under `stuck_jobs.watchdog` (`enabled`, `encoding_liveness_s`, `max_auto_retries`, `interval_s`; for details see "Orphaned encodes" below).
+- **Orphaned encodes (#269):** The cause is an encoder that drops out between `encode.started` and the completion event (crash, expired lease, host switched off): `encode_status` remains `ENCODING`, and no event ever resolves it. The watchdog in the catalog checks only `encode_status` `ENCODING` every `interval_s` seconds (not `QUEUED`: queues, paused or switched-off encoders are normal there). A video is considered orphaned if (1) its last event is older than `encoding_liveness_s`, (2) no `vp.encode.progress` has been received for it for `encoding_liveness_s` and (3) the catalog itself has been running at least that long (progress is held only in memory). It then sends `vp.job.retry` (`stage: encode`, `orphaned: true`, `requested_by: watchdog`) and repeats this no earlier than after `encoding_liveness_s`. The same criterion sets `orphaned` for a manual retry via `POST /videos/{id}/jobs/retry`. The analyzer carries out the retry (plan in the marker, idempotent per command ID) and counts the automatic retries since the last manual retry; after `max_auto_retries` it reports `vp.encode.failed` (`will_retry: false`, `service: analyzer`, cause in `detail`; up to v0.6 `vp.video.rejected` with `ENCODE_FAILED`), `encode_status` becomes `FAILED`, and the video can then be retried via the UI and gets a new quota. **Protection against double encodes:** Before starting, the encoder checks `last_event_id` in the marker `work/<id>/ingest.json` (which remains according to 6.8); if it is greater than the ID of the request (ULID), a newer request supersedes this one, and the encoder acknowledges it without events. A missing or unreadable marker means "continue". If the job is in fact running locally (false alarm), an `orphaned` retry ends it like a user cancellation (`encode.failed` `CANCELLED`, no redelivery), so that only the new request runs. `encoding_liveness_s` (default 900) must be greater than the encoder's longest phase without a progress report.
+- **Retrying failed encodes:** The analyzer answers `vp.job.retry` with `stage: encode` for a video with `encode_status` `FAILED`: it sends `vp.encode.scheduled` (`reason: retry`) and `vp.encode.requested.<profil>` (optionally with `profile` from the command) with the current library path and `source_sha256`; on `vp.job.retry` the catalog sets `encode_status` to `QUEUED`. For this, the analyzer accepts `FAILED` or `QUEUED` with `encode_status_event_id` = ID of the retry command (field from `vp.catalog.video.get`, regardless of whether the catalog projection or the status query ran first); videos waiting without this command (`QUEUED`/`ENCODING`) remain the encoder's business. The encoder remains stateless; it aborts running jobs as before (redelivery). If the analyzer rejects the retry permanently (no library path, original missing, unknown profile), it reports `vp.encode.failed` (`will_retry: false`, `service: analyzer`, cause in `detail`); `encode_status` stays or becomes `FAILED` instead of `QUEUED` without a job. If the analyzer cannot carry out a `replace`/`not_duplicate`, it still reports `vp.video.rejected` (the video has not been stored yet). A second `duplicate.resolve` (`AlreadyResolved`) as well as `discard`/`defer` produce no event. Up to v0.6 the analyzer responded this way to `REJECTED` videos (reject by the encoder) and set them to `ENCODE_QUEUED`; the open rejects became `RETRIED`.
+- **Restart:** Services resume where they left off via their durable JetStream consumers. Every step is idempotent; working files are discarded and recreated on retry.
 
 ## 11. Deployment
 
-- **Build-Commit (#365, #367):** Alle Images (und `macos-app/scripts/build-app.sh` für die Mac-App) bekommen den Commit über das Build-Arg bzw. die Umgebungsvariable `VP_GIT_COMMIT`; er steht im Heartbeat (`commit`), im Image-Label `org.opencontainers.image.revision` und beim Catalog zusätzlich in `GET /health`.
-- Ein Container-Image pro Service, Multi-Arch (`linux/amd64`, `linux/arm64`). Rust-Services als statisch gelinkte Binärdatei in einem minimalen Image plus FFmpeg, wo nötig.
-- **Images-CI (#413, #416):** Standard ist der self-hosted Runner (amd64); beim manuellen Start wählbar (`self-hosted`/`github`), für Push/Tags per Variable `IMAGES_RUNNER` umstellbar; Details in `deploy/README.md`.
-- **Mac Mini:** Encoder und Hash-Worker (Python, eingebettete Laufzeit) laufen nativ als Kindprozesse der Menüleisten-App (11.2); Verbindung zu NATS auf dem NAS; NAS-Freigabe per SMB vom Nutzer eingehängt (siehe 3.3). Die launchd-Dienste bleiben nur als veralteter Fallback unter `deploy/macos/legacy/` (11.2).
+- **Build commit (#365, #367):** All images (and `macos-app/scripts/build-app.sh` for the Mac app) get the commit via the build arg or the environment variable `VP_GIT_COMMIT`; it appears in the heartbeat (`commit`), in the image label `org.opencontainers.image.revision` and, for the catalog, additionally in `GET /health`.
+- One container image per service, multi-arch (`linux/amd64`, `linux/arm64`). Rust services as a statically linked binary in a minimal image plus FFmpeg where needed.
+- **Images CI (#413, #416):** The default is the self-hosted runner (amd64); selectable when started manually (`self-hosted`/`github`), switchable for push/tags via the variable `IMAGES_RUNNER`; details in `deploy/README.md`.
+- **Mac Mini:** Encoder and hash worker (Python, embedded runtime) run natively as child processes of the menu bar app (11.2); connection to NATS on the NAS; NAS share mounted via SMB by the user (see 3.3). The launchd services remain only as a deprecated fallback under `deploy/macos/legacy/` (11.2).
 
-### 11.1 NAS mit TrueNAS Scale
+### 11.1 NAS with TrueNAS Scale
 
-**Container:** TrueNAS Scale betreibt Apps mit Docker. Die Pipeline wird als **Custom App per YAML** (Docker Compose) installiert. Ein Stack enthält NATS, Catalog (mit Web-UI), Analyzer, Hash-Worker, Matcher, Sorter und optional einen QSV-Encoder. Die Compose-Datei liegt im Repository unter `/deploy`.
+**Containers:** TrueNAS Scale runs apps with Docker. The pipeline is installed as a **custom app via YAML** (Docker Compose). One stack contains NATS, catalog (with web UI), analyzer, hash worker, matcher, sorter and optionally a QSV encoder. The compose file is in the repository under `/deploy`.
 
 ```yaml
 services:
   hash-worker:
-    image: ghcr.io/<projekt>/hash-service:latest
+    image: ghcr.io/<project>/hash-service:latest
     command: ["worker"]
     devices:
-      - /dev/dri/renderD128:/dev/dri/renderD128   # Quick Sync für die Dekodierung
-    group_add: ["<GID der render-Gruppe>"]
+      - /dev/dri/renderD128:/dev/dri/renderD128   # Quick Sync for decoding
+    group_add: ["<GID of the render group>"]
     volumes:
       - /mnt/<pool>/videos:/data
     deploy:
       resources:
         limits: { memory: 512M, cpus: "3" }
   matcher:
-    image: ghcr.io/<projekt>/hash-service:latest
+    image: ghcr.io/<project>/hash-service:latest
     command: ["matcher"]
     volumes:
-      - /mnt/<pool>/apps/vp/matcher:/state          # Index-Snapshot
+      - /mnt/<pool>/apps/vp/matcher:/state          # index snapshot
     deploy:
       resources:
         limits: { memory: 1536M }
-  # analyzer, sorter, catalog, nats … analog
+  # analyzer, sorter, catalog, nats … likewise
 ```
 
-- **Quick Sync im Container:** `/dev/dri` muss auf dem Host vorhanden sein (in der Shell `ls /dev/dri` prüfen). Im Container braucht der Prozess Zugriff auf `renderD128`, also die passende Gruppe per `group_add`. Danach mit `vainfo` im Container prüfen, ob HEVC- und AV1-Dekodierung gemeldet werden. Das ist der erste Test in M2. Klappt es nicht, dekodiert der Hash-Worker in Software; der Mac-Worker gleicht das beim Erstbestand aus.
+- **Quick Sync in the container:** `/dev/dri` must exist on the host (check with `ls /dev/dri` in the shell). In the container the process needs access to `renderD128`, i.e. the matching group via `group_add`. Then check with `vainfo` in the container whether HEVC and AV1 decoding are reported. This is the first test in M2. If it does not work, the hash worker decodes in software; the Mac worker compensates for this during the initial backlog.
 - **Datasets:**
-  - `videos`: **ein einziges Dataset** für `inbox`, `work`, `staging`, `library`, `duplicates`, `rejected`, `trash` (atomare Verschiebungen, 3.2). Per SMB für den Mac freigegeben. Große `recordsize` (z. B. 1M) passt zu großen Videodateien.
-  - `apps/vp`: `catalog.db`, NATS-Daten, Index-Snapshot. Am besten auf SSD, falls vorhanden. Für SQLite eine kleine `recordsize` (z. B. 16K).
-  - ZFS-Snapshots von `apps/vp` ergänzen das tägliche SQLite-Backup.
-- **Berechtigungen:** Die Container laufen mit einer festen UID/GID, die auf beiden Datasets Schreibrechte hat. Der SMB-Benutzer des Mac bekommt dieselben Rechte auf `videos`, damit Dateien, die der Mac schreibt, für die Container lesbar bleiben.
-- **RAM und ZFS-Cache:** ZFS nutzt freien RAM als Lesecache (ARC) und gibt ihn bei Bedarf wieder frei. Bei nur 8 GB kann das unter Last trotzdem knapp werden. Darum:
-  - feste Memory-Limits für alle Container (Matcher 1,5 GB – ob der Index damit auskommt, hängt vom Index-Typ ab, siehe 5.4 und #29 –, Hash-Worker 512 MB, Rust-Services je 128–256 MB, NATS 256 MB),
-  - Speicherverbrauch in M7 unter Volllast beobachten,
-  - nur wenn Container durch Speichermangel beendet werden: den ARC über ein Init-Skript begrenzen (`zfs_arc_max`, z. B. auf 3 GB).
-- **Updates:** TrueNAS-Updates können den Kernel und damit die GPU-Treiber ändern. Nach jedem Update den Quick-Sync-Test (`vainfo`) wiederholen.
-- **Netzwerk:** NATS mit Benutzer/Token und TLS; NATS und Web-UI nur im lokalen Netz erreichbar; Zugriff von außen ausschließlich über VPN.
-- **Versionierung:** Event-Schemas versioniert (`version`-Feld); Services akzeptieren mindestens die aktuelle und die vorherige Version.
-- **Backups:** `catalog.db` per SQLite-Online-Backup täglich, NATS-Datenverzeichnis, Konfigurations-Bucket.
+  - `videos`: **a single dataset** for `inbox`, `work`, `staging`, `library`, `duplicates`, `rejected`, `trash` (atomic moves, 3.2). Shared via SMB for the Mac. A large `recordsize` (e.g. 1M) suits large video files.
+  - `apps/vp`: `catalog.db`, NATS data, index snapshot. Preferably on SSD, if available. A small `recordsize` (e.g. 16K) for SQLite.
+  - ZFS snapshots of `apps/vp` complement the daily SQLite backup.
+- **Permissions:** The containers run with a fixed UID/GID that has write permissions on both datasets. The Mac's SMB user gets the same permissions on `videos`, so that files written by the Mac remain readable for the containers.
+- **RAM and ZFS cache:** ZFS uses free RAM as a read cache (ARC) and releases it when needed. With only 8 GB this can still get tight under load. Therefore:
+  - fixed memory limits for all containers (matcher 1.5 GB – whether the index fits depends on the index type, see 5.4 and #29 –, hash worker 512 MB, Rust services 128–256 MB each, NATS 256 MB),
+  - monitor memory usage under full load in M7,
+  - only if containers are terminated due to lack of memory: limit the ARC via an init script (`zfs_arc_max`, e.g. to 3 GB).
+- **Updates:** TrueNAS updates can change the kernel and thus the GPU drivers. Repeat the Quick Sync test (`vainfo`) after every update.
+- **Network:** NATS with user/token and TLS; NATS and web UI reachable only on the local network; access from outside exclusively via VPN.
+- **Versioning:** Event schemas versioned (`version` field); services accept at least the current and the previous version.
+- **Backups:** `catalog.db` via SQLite online backup daily, NATS data directory, configuration bucket.
 
-### 11.2 Mac-App (Menüleiste)
+### 11.2 Mac app (menu bar)
 
-Eine native Menüleisten-App ersetzt die launchd-Dienste auf dem Mac Mini. Sie macht sichtbar, ob und was im Hintergrund läuft, und bündelt alle Einstellungen in einer UI. Code: `macos-app/`.
+A native menu bar app replaces the launchd services on the Mac Mini. It makes visible whether and what is running in the background, and bundles all settings in one UI. Code: `macos-app/`.
 
-**Leitlinien:**
-- Native **SwiftUI**-App in der **Menüleiste** (`MenuBarExtra`, Stil `.window`, kein Dock-Icon, `LSUIElement = YES`). Zielplattform macOS 14+, Apple Silicon.
-- Encoder (`vp-encoder`) und Hash-Worker (`vp-hash-service worker`) laufen **nur als Kindprozesse der App** und nur, solange sie läuft. Kein launchd-Dienst, nichts unsichtbar im Hintergrund.
-- Der gesamte Code liegt in `macos-app/` und vermischt sich nicht mit `crates/`, `python/`, `web/`.
-- **Vollständig gebündelt:** `vp-encoder`, `SvtAv1EncApp`, `ffmpeg`/`ffprobe` und eine eingebettete Python-Laufzeit mit `hash-service` liegen im `.app`-Bundle.
-- Die **SMB-Freigabe hängt der Nutzer selbst ein**; die App prüft nur, ob `storage_root` erreichbar ist, und zeigt den Zustand.
-- Verbindung zur Pipeline wie bisher ausschließlich über NATS auf dem NAS (TLS, Benutzer `encoder` bzw. `hash-worker`). Die Instanzen erscheinen über `vp.service.heartbeat` in der Service-Registry des Catalog (`crates/catalog/src/live/services.rs`) und in der Web-UI; es gibt keine neuen Subjects.
+**Guidelines:**
+- Native **SwiftUI** app in the **menu bar** (`MenuBarExtra`, style `.window`, no Dock icon, `LSUIElement = YES`). Target platform macOS 14+, Apple Silicon.
+- Encoder (`vp-encoder`) and hash worker (`vp-hash-service worker`) run **only as child processes of the app** and only as long as it is running. No launchd service, nothing invisible in the background.
+- All the code lives in `macos-app/` and does not mix with `crates/`, `python/`, `web/`.
+- **Fully bundled:** `vp-encoder`, `SvtAv1EncApp`, `ffmpeg`/`ffprobe` and an embedded Python runtime with `hash-service` are inside the `.app` bundle.
+- The **user mounts the SMB share themselves**; the app only checks whether `storage_root` is reachable and shows the state.
+- Connection to the pipeline, as before, exclusively via NATS on the NAS (TLS, user `encoder` or `hash-worker`). The instances appear via `vp.service.heartbeat` in the catalog's service registry (`crates/catalog/src/live/services.rs`) and in the web UI; there are no new subjects.
 
-**Architektur:** Die App ist Supervisor für zwei Kindprozesse. Einstellungen werden als `VP_*`-Umgebungsvariablen an die Kindprozesse übergeben (die Abbildung ist eine reine Funktion im Core-Modul, #278). Passwörter liegen nur im Schlüsselbund und gelangen ausschließlich über die Umgebung des Kindprozesses an diesen. Das Swift-Package trennt ein UI-freies Core-Modul (`VideoPipelineCore`, testbar auch unter Linux), das App-Target (`VideoPipeline`) und die Tests. Ein Swift Package statt Xcode-Projekt, weil es ohne GUI mit `swift build`/`swift test` baut und reviewbar bleibt; das `.app`-Bundle setzt `macos-app/scripts/build-app.sh` zusammen.
+**Architecture:** The app is a supervisor for two child processes. Settings are passed to the child processes as `VP_*` environment variables (the mapping is a pure function in the core module, #278). Passwords are kept only in the keychain and reach the child process exclusively via its environment. The Swift package separates a UI-free core module (`VideoPipelineCore`, testable on Linux as well), the app target (`VideoPipeline`) and the tests. A Swift package instead of an Xcode project, because it builds without a GUI with `swift build`/`swift test` and remains reviewable; `macos-app/scripts/build-app.sh` assembles the `.app` bundle.
 
-**Einstellungen und Umgebung (#278):** Die Einstellungen (`AppSettings`) liegen als JSON in `UserDefaults` (Schlüssel `settings.v1`); der Typ hat kein Passwortfeld. Passwörter liegen nur im Schlüsselbund (Login-Schlüsselbund, Dienst `com.tree4free.videopipeline.nats`, Konto = Dienstrolle `encoder`/`hash-worker`), werden nur beim Start eines Kindprozesses gelesen, ausschließlich über dessen Umgebung (`VP_NATS_PASSWORD`) übergeben und nie geloggt oder in Dateien geschrieben (bei `kill -9` der App bleiben sie nur in der Umgebung des Kindprozesses, für denselben Nutzer per `ps eww` sichtbar – wie zuvor bei `vp.env`). Die Abbildung Einstellungen → Umgebung ist die reine Funktion `ChildEnvironment.make` im Core-Modul; von der App-Umgebung werden nur `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG` übernommen, `PATH` enthält das gebündelte `bin/` und die System-Pfade (kein Homebrew).
+**Settings and environment (#278):** The settings (`AppSettings`) are stored as JSON in `UserDefaults` (key `settings.v1`); the type has no password field. Passwords are kept only in the keychain (login keychain, service `com.tree4free.videopipeline.nats`, account = service role `encoder`/`hash-worker`), are read only when a child process is started, passed exclusively via its environment (`VP_NATS_PASSWORD`) and never logged or written to files (on `kill -9` of the app they remain only in the child process's environment, visible to the same user via `ps eww` – as before with `vp.env`). The mapping settings → environment is the pure function `ChildEnvironment.make` in the core module; from the app environment only `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG` are taken over, and `PATH` contains the bundled `bin/` and the system paths (no Homebrew).
 
-| Variable | Encoder | Hash-Worker | Quelle |
+| Variable | Encoder | Hash worker | Source |
 |---|---|---|---|
-| `VP_NATS_URL`, `VP_INSTANCE`, `VP_LOG_FORMAT=json` | ja | ja | Einstellungen |
-| `VP_NATS_CA_FILE`, `VP_STORAGE_ROOT` | wenn gesetzt | wenn gesetzt | Einstellungen |
-| `VP_NATS_USER`, `VP_NATS_PASSWORD` | ja (nur zusammen) | ja (nur zusammen) | Einstellungen, Schlüsselbund |
-| `RUST_LOG`, `VP_WORKDIR`, `VP_FFMPEG`, `VP_FFPROBE`, `VP_SVTAV1` | ja | – | Log-Level, Einstellungen, Bundle bzw. Override |
-| `VP_LOG_FORWARD_LEVEL` | nein (Standard `info`) | nein (Standard `info`, #369) | Mindestlevel der über NATS weitergeleiteten Logs (4.3); die App setzt die Variable nicht |
-| `VP_XAV` | nur mit Override | – | Override |
-| `VP_LOG_LEVEL` | – | ja | Log-Level |
+| `VP_NATS_URL`, `VP_INSTANCE`, `VP_LOG_FORMAT=json` | yes | yes | Settings |
+| `VP_NATS_CA_FILE`, `VP_STORAGE_ROOT` | if set | if set | Settings |
+| `VP_NATS_USER`, `VP_NATS_PASSWORD` | yes (only together) | yes (only together) | Settings, keychain |
+| `RUST_LOG`, `VP_WORKDIR`, `VP_FFMPEG`, `VP_FFPROBE`, `VP_SVTAV1` | yes | – | Log level, settings, bundle or override |
+| `VP_LOG_FORWARD_LEVEL` | no (default `info`) | no (default `info`, #369) | Minimum level of the logs forwarded via NATS (4.3); the app does not set the variable |
+| `VP_XAV` | only with override | – | Override |
+| `VP_LOG_LEVEL` | – | yes | Log level |
 
-Bewusst nicht gesetzt: `VP_HEARTBEAT_INTERVAL_S`, `VP_NATS_CONNECT_TIMEOUT_S` (Defaults), `VP_DEV_FAULTS`, `VP_STATE_DIR`, `VP_MATCHER_*` (nur NAS), `VP_LOG_FORWARD_LEVEL` (Standard `info`), `VP_GIT_COMMIT` (nur Build-Zeit, von `build-app.sh` exportiert, #367). `VP_EXIT_WITH_PARENT` setzt der Supervisor (#279). Ein Test gleicht die im Code gelesenen `VP_*`-Variablen mit der Liste in `ChildEnvironment` ab.
+Deliberately not set: `VP_HEARTBEAT_INTERVAL_S`, `VP_NATS_CONNECT_TIMEOUT_S` (defaults), `VP_DEV_FAULTS`, `VP_STATE_DIR`, `VP_MATCHER_*` (NAS only), `VP_LOG_FORWARD_LEVEL` (default `info`), `VP_GIT_COMMIT` (build time only, exported by `build-app.sh`, #367). `VP_EXIT_WITH_PARENT` is set by the supervisor (#279). A test compares the `VP_*` variables read in the code with the list in `ChildEnvironment`.
 
-**Einstellungsfenster (#287):** Ein SwiftUI-`Settings`-Fenster, geöffnet über „Settings…“ im Menüleistenfenster (die App wird vorher aktiviert, sonst öffnet es sich bei `LSUIElement` hinter anderen Fenstern). Es bearbeitet einen Entwurf der `AppSettings`; erst „Save“ schreibt in `UserDefaults`, „Revert“ verwirft. Validierungsfehler des Core-Validators stehen als rote Zeile direkt unter dem jeweiligen Feld; Speichern bleibt auch bei Fehlern möglich, der Start eines Dienstes wird dagegen blockiert (#279, `SettingsModel.startBlockers(for:)`). Passwortfelder zeigen nie einen gespeicherten Wert: leer = gespeichertes Passwort behalten, nicht leer = beim Speichern im Schlüsselbund ersetzen; „Remove“ löscht es. Neue Passwörter liegen nur im Speicher des Fensters bis zum Speichern. Die Prüfknöpfe laufen außerhalb des Main-Actors mit Zeitlimit: „Check NATS“ öffnet nur eine TCP-Verbindung, liest die `INFO`-Zeile (Servername, Version, `tls_required`) und prüft, ob die CA-Datei mindestens ein gültiges X.509-Zertifikat enthält; es gibt weder TLS-Handshake noch Login. „Check storage“ prüft, ob `storage_root` ein lesbares Verzeichnis ist, ohne bei einem hängenden SMB-Mount die Oberfläche zu blockieren.
+**Settings window (#287):** A SwiftUI `Settings` window, opened via "Settings…" in the menu bar window (the app is activated first, otherwise with `LSUIElement` it opens behind other windows). It edits a draft of the `AppSettings`; only "Save" writes to `UserDefaults`, "Revert" discards. Validation errors from the core validator appear as a red line directly below the respective field; saving remains possible even with errors, whereas starting a service is blocked (#279, `SettingsModel.startBlockers(for:)`). Password fields never show a stored value: empty = keep the stored password, not empty = replace it in the keychain on save; "Remove" deletes it. New passwords are kept only in the window's memory until saved. The check buttons run off the main actor with a time limit: "Check NATS" only opens a TCP connection, reads the `INFO` line (server name, version, `tls_required`) and checks whether the CA file contains at least one valid X.509 certificate; there is neither a TLS handshake nor a login. "Check storage" checks whether `storage_root` is a readable directory, without blocking the interface on a hanging SMB mount.
 
-**Live-Status (#283):** Das Fenster zeigt je Dienst die Heartbeat-Aktualität („last heartbeat 5 s ago“), den Status samt `status_detail` (`running`, `paused` = „Paused via web UI“, `degraded`), beim Encoder die laufenden Jobs mit Fortschritt und ETA und beim Hasher aktive Jobs und die Zahl der gehashten Videos seit dem Start. Quelle ist die Status-Pipe der Kindprozesse (`VP_STATUS_PIPE`, #303): Die App legt je Start eine FIFO (Modus 0600, im temporären Verzeichnis) an, öffnet das Leseende **vor** dem Spawn und übergibt den Pfad; die Dienste schreiben jedes erfolgreich veröffentlichte Event als eine JSON-Zeile `{"subject", "event"}` (höchstens 16 KiB, bei Überlänge mit `data: null` und `data_omitted`). Der Kern parst die Zeilen (`StatusLine`) und führt sie in einem reinen Reducer (`LiveStatus`) zusammen; der Kanal ist verlustbehaftet, der Reducer toleriert Lücken (der Heartbeat repariert den Zustand, Jobs ohne Update verfallen nach 10 Heartbeat-Intervallen, ein Heartbeat älter als 3 Intervalle gilt als veraltet). Verworfen: ein NATS-Abonnement der App (die Benutzer `encoder`/`hash-worker` dürfen `vp.service.heartbeat` und `vp.encode.progress` nicht abonnieren; ein dritter Benutzer samt Passwort und Swift-NATS-Client mit eigener CA wäre nötig) und die Catalog-REST-API (Catalog-URL und Login, nichts sichtbar bei ausgefallenem Catalog). Einschränkung: „registriert“ heißt „der Dienst hat seinen Heartbeat erfolgreich veröffentlicht“, nicht „der Catalog hat ihn empfangen“; maßgeblich dafür bleibt die Service-Ansicht der Web-UI. Pause und Resume bleiben in der Web-UI; die App zeigt nur „Paused via web UI“.
+**Live status (#283):** The window shows per service how recent the heartbeat is ("last heartbeat 5 s ago"), the status including `status_detail` (`running`, `paused` = "Paused via web UI", `degraded`), for the encoder the running jobs with progress and ETA, and for the hasher active jobs and the number of videos hashed since startup. The source is the status pipe of the child processes (`VP_STATUS_PIPE`, #303): for each start the app creates a FIFO (mode 0600, in the temporary directory), opens the read end **before** the spawn and passes the path; the services write each successfully published event as one JSON line `{"subject", "event"}` (at most 16 KiB; if too long, with `data: null` and `data_omitted`). The core parses the lines (`StatusLine`) and merges them in a pure reducer (`LiveStatus`); the channel is lossy, and the reducer tolerates gaps (the heartbeat repairs the state, jobs without an update expire after 10 heartbeat intervals, a heartbeat older than 3 intervals is considered stale). Rejected: a NATS subscription by the app (the users `encoder`/`hash-worker` are not allowed to subscribe to `vp.service.heartbeat` and `vp.encode.progress`; a third user including password and a Swift NATS client with its own CA would be needed) and the catalog REST API (catalog URL and login, nothing visible when the catalog is down). Limitation: "registered" means "the service has successfully published its heartbeat", not "the catalog has received it"; the service view of the web UI remains authoritative for that. Pause and resume remain in the web UI; the app only shows "Paused via web UI".
 
-**Lebenszyklus:**
-- Start/Stopp pro Dienst in der UI: Start = Prozess starten, Stopp = SIGTERM, nach einer Frist SIGKILL.
-- Rust-Dienste beenden sich nach SIGTERM spätestens nach 20 s, auch ohne NATS; ein zweites SIGTERM beendet sofort (#299). Die SIGKILL-Frist des Supervisors sollte daher ≥ 20 s sein.
-- Beenden der App stoppt beide Dienste geordnet.
-- Stürzt die App ab (auch `kill -9`), beenden sich die Kindprozesse selbst über `VP_EXIT_WITH_PARENT=1` (#277); JetStream stellt nicht bestätigte Jobs neu zu.
-- **Supervisor (#279, `VideoPipelineCore/Supervisor`):** ein reiner Zustandsautomat (`SupervisorMachine`) pro Dienst mit den Zuständen gestoppt, startet, läuft, stoppt, Fehler (mit Neustart nach Backoff) und Fehler (manuell starten). Ein Prozess zählt nach 3 s als „läuft“. **Absturz:** automatischer Neustart mit Backoff 2/4/8/16/32 s, höchstens 5 Neustarts in Folge, danach „Fehler – manuell starten“; ein Lauf von mindestens 60 s setzt den Zähler zurück, ein manueller Start ebenfalls. Die Fehlermeldung enthält den Exit-Status und die letzte Ausgabezeile. **Stopp:** SIGTERM an den Dienst, nach der Frist (Encoder 60 s, Hasher 30 s, konfigurierbar) SIGKILL an die ganze Prozessgruppe; die Eskalation ist zwingend, weil ein Dienst bei unerreichbarem NATS beim Beenden hängen kann (#299). Nach jedem Prozessende wird die Gruppe per SIGKILL aufgeräumt (verwaiste `ffmpeg`/`SvtAv1EncApp`). `SupervisorGroup.stopAll` stoppt beide Dienste parallel und kehrt spätestens nach der längsten Frist plus 10 s zurück.
-- **Start der Kindprozesse:** direkt per `posix_spawn` (kein Shell- oder Wrapper-Prozess, denn `VP_EXIT_WITH_PARENT` beobachtet die Eltern-PID und diese muss die App sein), in eigener Prozessgruppe, stdin = `/dev/null`, stdout und stderr in einer Pipe, keine weiteren Dateideskriptoren (`POSIX_SPAWN_CLOEXEC_DEFAULT`). Die Umgebung ist die der Einstellungen plus `VP_EXIT_WITH_PARENT=1`; sie wird nie geloggt.
-- **Logs:** je Dienst `~/Library/Logs/VideoPipeline/encoder.log` bzw. `hash-worker.log` (Rotation bei 10 MB, 3 alte Dateien) und ein Ringpuffer der letzten 500 Zeilen im Speicher. Zeilen des Dienstes werden unverändert geschrieben (JSON), eigene Zeilen des Supervisors tragen Zeitstempel und `[supervisor]`. Die Oberfläche dazu beschreibt der nächste Punkt.
-- **Menüleistenfenster (#300):** je Dienst ein Schalter mit Zustandstext („Stopped“, „Starting…“, „Running“, „Stopping…“, „Error – retrying in N s“, „Error – start manually“) und der letzten Fehlermeldung. Der Schalter ist gesperrt, solange der Dienst stoppt, die App beendet wird oder `startBlockers(for:)` nicht leer ist (dann Hinweis „Settings incomplete“ mit Link zu den Einstellungen; `prepare` wirft zusätzlich als zweite Sperre). Haben sich die Einstellungen seit dem Start geändert, bietet die Zeile „Restart“ an. Das Menüleisten-Symbol zeigt den Gesamtzustand (aus, aktiv, Fehler). „Show Logs…“ öffnet ein Logfenster (Ringpuffer, eine Aktualisierung je Sekunde, „Open in Console“, „Show in Finder“). **Beenden:** Der Quit-Knopf fragt nach, wenn ein Dienst läuft oder einen Neustart erwartet (ein laufender Encode wird abgebrochen und neu zugestellt); Abmelden, Herunterfahren und Neustart des Macs fragen nicht. Danach stoppt `SupervisorGroup.stopAll` beide Dienste (SIGTERM, begrenzte Wartezeit, SIGKILL) und die App beendet sich erst dann (`applicationShouldTerminate` mit `.terminateLater`). **Schalterzustand:** Der gewünschte Zustand je Dienst liegt in `UserDefaults` (`supervisor.desired.<dienst>`), wird nur durch den Schalter geändert (nicht durch Abstürze oder Beenden) und beim Start der App wiederhergestellt, außer `startBlockers(for:)` ist nicht leer.
-- **Threading-Regel:** `prepare` läuft auf der Queue des Supervisors und berührt keine `@MainActor`-Objekte; es liest nur eine sperrengeschützte Kopie der Einstellungen und Start-Blocker (`LaunchInputs`) und den Schlüsselbund. Der Main-Thread ruft `ServiceSupervisor.state` und `recentLines()` nie synchron auf (Zustand kommt aus `onChange`, Logzeilen werden im Hintergrund gelesen), sonst droht ein Deadlock zwischen `queue.sync` und `main.sync`. Befehl und Umgebung eines Kindprozesses entstehen nur in der reinen Funktion `launchSpec` (inklusive `VP_EXIT_WITH_PARENT=1`).
-- Kein automatischer Start eines versteckten Dienstes; optional „Beim Anmelden starten“ nur für die sichtbare App (siehe unten, #282).
-- **Speicher-Check (#282, `StorageMonitor` im Core):** prüft `storage_root` alle 30 s und sofort nach dem Aufwachen (`NSWorkspace.didWakeNotification`, erneut nach 10 s, weil SMB verzögert wieder verbindet) sowie bei geändertem Pfad. Jede Prüfung läuft auf einer Hintergrund-Queue, nie auf Main; nach 5 s ohne Ergebnis gilt „Not responding“ (`timedOut`). Eine hängende Prüfung (ein `stat` auf einem toten SMB-Mount) lässt sich nicht abbrechen; deshalb startet pro Pfad höchstens eine Prüfung gleichzeitig, solange sie nicht zurückgekehrt ist (höchstens ein blockierter Thread je Pfad). Ihr spätes Ergebnis wird danach normal veröffentlicht. Die App hängt nichts ein.
-- **Fehlende Freigabe:** blockiert keinen Start. Beide Dienste vertragen eine fehlende Freigabe zur Laufzeit (der Encoder meldet sich `degraded`, #107; der Hash-Worker lässt Aufträge für fehlende Dateien fehlschlagen und bleibt registriert). Die App zeigt die Warnung dauerhaft: eine Zeile im Menüleistenfenster („Storage not reachable – mount the share in Finder“), einen Hinweis an jedem laufenden Dienst und das Warnsymbol im Menüleisten-Icon, solange ein Dienst aktiv ist und der Speicher nicht `ok` ist (Priorität: Fehler, Warnung, aktiv, aus). Es gibt keinen Bestätigungsdialog.
-- **Ruhezustand verhindern (#282):** solange mindestens ein Dienst aktiv ist (startet, läuft, stoppt oder wartet nach einem Absturz auf den automatischen Neustart), hält die App eine IOKit-Assertion `PreventUserIdleSystemSleep` mit dem Grund „Video Pipeline: encoder/hasher running“ (sichtbar in `pmset -g assertions`). Der Bildschirm darf weiter schlafen; Deckel schließen oder „Ruhezustand“ im Apple-Menü verhindert die Assertion nicht. Einstellung „Prevent sleep while a service runs“, Standard an, wirkt sofort und liegt als App-Präferenz (`app.preventSleep`) außerhalb von `AppSettings`, damit sie keinen „Restart to apply“-Hinweis auslöst. Beim Beenden wird die Assertion freigegeben.
-- **Beim Anmelden starten (#282):** Einstellung „Open at login“ über `SMAppService.mainApp`, Standard aus (nichts ist registriert). Das System ist die Quelle der Wahrheit (kein eigener Speicher); bei `requiresApproval` zeigt die App den Hinweis „Approve in System Settings → General → Login Items“ mit Schaltfläche. Registriert wird nur die sichtbare App, nie ein Hilfsprozess oder `LaunchAgent`. Bei ad hoc signierten Builds kann die Registrierung die App unter `/Applications` und eine erneute Freigabe nach einem Update verlangen.
-- **Status-Kanal (#303, `VP_STATUS_PIPE`):** Die Dienste dürfen `vp.service.heartbeat` und `vp.encode.progress` mit ihren NATS-Rechten nicht abonnieren; ein zusätzlicher Lese-Benutzer samt NATS-Client in Swift oder Catalog-Zugangsdaten in der App kämen als neue Zugangsdaten und Abhängigkeiten dazu. Stattdessen legt die App eine FIFO an (0600, privates Temp-Verzeichnis, Leseende vor dem Start geöffnet) und übergibt den absoluten Pfad in `VP_STATUS_PIPE` (`vp-common` und Python-Runtime, ohne die Variable unverändertes Verhalten; ein relativer Pfad ist ein Konfigurationsfehler). Jedes **erfolgreich veröffentlichte** Event (JetStream nach dem PubAck, Core-NATS nach dem Flush, Heartbeats eingeschlossen) wird als eine JSON-Zeile `{"subject": "<NATS-Subject>", "event": <Umschlag wie veröffentlicht>}` hineingeschrieben. Eine Zeile hat höchstens **16 KiB** inklusive `\n` (entspricht dem Standard des `LineSplitter` in der App; beide ändern sich nur gemeinsam); passt der Umschlag nicht, wird `data` durch `null` ersetzt und `"data_omitted": true` ergänzt, passt auch das nicht, entfällt die Zeile. Der Kanal ist **nicht blockierend und verlustbehaftet**: `publish` reiht die Zeile nur in eine begrenzte Warteschlange (256) ein, ein eigener Thread schreibt; ist sie voll, entfällt die Zeile, beim regulären Stop werden noch eingereihte Zeilen bis zu 1 s nachgeschrieben (Rust und Python), danach oder bei hartem Exit können Zeilen verloren gehen, ein Schreibfehler (`EPIPE`, `EBADF`) schaltet den Spiegel mit einer Warnung ab, und fehlt der Leser beim Start (`ENXIO`), läuft der Dienst mit einer Warnung ohne Spiegel. Der Leser der App muss Lücken tolerieren (#283). **FIFO-Pfad statt vererbtem Dateideskriptor:** der Workspace verbietet `unsafe_code`, Rust könnte einen geerbten Deskriptor weder übernehmen noch auf `FD_CLOEXEC` setzen, und ein geerbter Deskriptor gelangte in `ffmpeg`/`SvtAv1EncApp`; eine vom Dienst selbst geöffnete FIFO ist close-on-exec. Gemeinsame Testvektoren: `crates/common/tests/fixtures/status_pipe/vectors.json`.
+**Lifecycle:**
+- Start/stop per service in the UI: start = start the process, stop = SIGTERM, SIGKILL after a grace period.
+- Rust services exit no later than 20 s after SIGTERM, even without NATS; a second SIGTERM exits immediately (#299). The supervisor's SIGKILL grace period should therefore be ≥ 20 s.
+- Quitting the app stops both services in an orderly fashion.
+- If the app crashes (including `kill -9`), the child processes exit on their own via `VP_EXIT_WITH_PARENT=1` (#277); JetStream redelivers unacknowledged jobs.
+- **Supervisor (#279, `VideoPipelineCore/Supervisor`):** a pure state machine (`SupervisorMachine`) per service with the states stopped, starting, running, stopping, error (with restart after backoff) and error (start manually). A process counts as "running" after 3 s. **Crash:** automatic restart with backoff 2/4/8/16/32 s, at most 5 restarts in a row, then "error – start manually"; a run of at least 60 s resets the counter, as does a manual start. The error message contains the exit status and the last output line. **Stop:** SIGTERM to the service, after the grace period (encoder 60 s, hasher 30 s, configurable) SIGKILL to the whole process group; the escalation is mandatory because a service can hang on exit when NATS is unreachable (#299). After every process exit the group is cleaned up via SIGKILL (orphaned `ffmpeg`/`SvtAv1EncApp`). `SupervisorGroup.stopAll` stops both services in parallel and returns at the latest after the longest grace period plus 10 s.
+- **Starting the child processes:** directly via `posix_spawn` (no shell or wrapper process, because `VP_EXIT_WITH_PARENT` watches the parent PID and that must be the app), in its own process group, stdin = `/dev/null`, stdout and stderr into a pipe, no other file descriptors (`POSIX_SPAWN_CLOEXEC_DEFAULT`). The environment is that of the settings plus `VP_EXIT_WITH_PARENT=1`; it is never logged.
+- **Logs:** per service `~/Library/Logs/VideoPipeline/encoder.log` or `hash-worker.log` (rotation at 10 MB, 3 old files) and an in-memory ring buffer of the last 500 lines. Lines from the service are written unchanged (JSON); the supervisor's own lines carry a timestamp and `[supervisor]`. The corresponding interface is described in the next item.
+- **Menu bar window (#300):** per service a toggle with a status text ("Stopped", "Starting…", "Running", "Stopping…", "Error – retrying in N s", "Error – start manually") and the last error message. The toggle is locked while the service is stopping, the app is quitting or `startBlockers(for:)` is not empty (then the hint "Settings incomplete" with a link to the settings; `prepare` additionally throws as a second lock). If the settings have changed since the start, the row offers "Restart". The menu bar icon shows the overall state (off, active, error). "Show Logs…" opens a log window (ring buffer, one refresh per second, "Open in Console", "Show in Finder"). **Quitting:** The Quit button asks for confirmation if a service is running or awaiting a restart (a running encode is aborted and redelivered); logging out, shutting down and restarting the Mac do not ask. Then `SupervisorGroup.stopAll` stops both services (SIGTERM, bounded wait, SIGKILL), and only then does the app quit (`applicationShouldTerminate` with `.terminateLater`). **Toggle state:** The desired state per service is stored in `UserDefaults` (`supervisor.desired.<dienst>`), is changed only by the toggle (not by crashes or quitting) and is restored when the app starts, unless `startBlockers(for:)` is not empty.
+- **Threading rule:** `prepare` runs on the supervisor's queue and does not touch any `@MainActor` objects; it only reads a lock-protected copy of the settings and start blockers (`LaunchInputs`) and the keychain. The main thread never calls `ServiceSupervisor.state` and `recentLines()` synchronously (state comes from `onChange`, log lines are read in the background), otherwise a deadlock between `queue.sync` and `main.sync` threatens. The command and environment of a child process are created only in the pure function `launchSpec` (including `VP_EXIT_WITH_PARENT=1`).
+- No automatic start of a hidden service; optionally "Open at login" only for the visible app (see below, #282).
+- **Storage check (#282, `StorageMonitor` in core):** checks `storage_root` every 30 s and immediately after wake (`NSWorkspace.didWakeNotification`, again after 10 s, because SMB reconnects with a delay) as well as when the path changes. Each check runs on a background queue, never on main; after 5 s without a result "Not responding" (`timedOut`) applies. A hanging check (a `stat` on a dead SMB mount) cannot be aborted; therefore at most one check per path runs at a time as long as it has not returned (at most one blocked thread per path). Its late result is then published normally. The app does not mount anything.
+- **Missing share:** does not block a start. Both services tolerate a missing share at runtime (the encoder reports itself as `degraded`, #107; the hash worker fails requests for missing files and stays registered). The app shows the warning persistently: a line in the menu bar window ("Storage not reachable – mount the share in Finder"), a hint on each running service and the warning symbol in the menu bar icon, as long as a service is active and storage is not `ok` (priority: error, warning, active, off). There is no confirmation dialog.
+- **Prevent sleep (#282):** as long as at least one service is active (starting, running, stopping or waiting for the automatic restart after a crash), the app holds an IOKit assertion `PreventUserIdleSystemSleep` with the reason "Video Pipeline: encoder/hasher running" (visible in `pmset -g assertions`). The display may still sleep; closing the lid or "Sleep" in the Apple menu is not prevented by the assertion. The setting "Prevent sleep while a service runs", on by default, takes effect immediately and is stored as an app preference (`app.preventSleep`) outside of `AppSettings`, so that it does not trigger a "Restart to apply" hint. The assertion is released on quit.
+- **Open at login (#282):** setting "Open at login" via `SMAppService.mainApp`, off by default (nothing is registered). The system is the source of truth (no storage of its own); on `requiresApproval` the app shows the hint "Approve in System Settings → General → Login Items" with a button. Only the visible app is registered, never a helper process or `LaunchAgent`. With ad hoc signed builds, registration may require the app to be in `/Applications` and re-approval after an update.
+- **Status channel (#303, `VP_STATUS_PIPE`):** With their NATS permissions the services are not allowed to subscribe to `vp.service.heartbeat` and `vp.encode.progress`; an additional read-only user including a NATS client in Swift, or catalog credentials in the app, would add new credentials and dependencies. Instead, the app creates a FIFO (0600, private temp directory, read end opened before the start) and passes the absolute path in `VP_STATUS_PIPE` (`vp-common` and Python runtime; without the variable, behavior is unchanged; a relative path is a configuration error). Every **successfully published** event (JetStream after the PubAck, core NATS after the flush, heartbeats included) is written into it as one JSON line `{"subject": "<NATS subject>", "event": <envelope as published>}`. A line is at most **16 KiB** including `\n` (matches the default of the `LineSplitter` in the app; both only change together); if the envelope does not fit, `data` is replaced by `null` and `"data_omitted": true` is added; if that does not fit either, the line is dropped. The channel is **non-blocking and lossy**: `publish` only enqueues the line into a bounded queue (256), and a dedicated thread writes; if the queue is full, the line is dropped; on a regular stop, lines still queued are written for up to 1 s (Rust and Python), after which, or on a hard exit, lines may be lost; a write error (`EPIPE`, `EBADF`) disables the mirror with a warning, and if the reader is missing at startup (`ENXIO`), the service runs without a mirror with a warning. The app's reader must tolerate gaps (#283). **FIFO path instead of an inherited file descriptor:** the workspace forbids `unsafe_code`, Rust could neither adopt an inherited descriptor nor set it to `FD_CLOEXEC`, and an inherited descriptor would leak into `ffmpeg`/`SvtAv1EncApp`; a FIFO opened by the service itself is close-on-exec. Shared test vectors: `crates/common/tests/fixtures/status_pipe/vectors.json`.
 
-**Bundle-Layout** (`Resources/bin`, `Resources/licenses` und `Resources/python` sind festgelegt, #280/#281):
+**Bundle layout** (`Resources/bin`, `Resources/licenses` and `Resources/python` are fixed, #280/#281):
 
 ```
 VideoPipeline.app/Contents/
   Info.plist
   MacOS/VideoPipeline
   Resources/bin/{vp-encoder,SvtAv1EncApp,ffmpeg,ffprobe}
-  Resources/python/          # eingebettete Laufzeit (bin/python3, lib/…) mit hash-service
+  Resources/python/          # embedded runtime (bin/python3, lib/…) with hash-service
   Resources/licenses/
 ```
 
-Logs unter `~/Library/Logs/VideoPipeline/`, Arbeitsverzeichnis des Encoders unter `~/Library/Application Support/VideoPipeline/` (lokale Platte).
+Logs under `~/Library/Logs/VideoPipeline/`, the encoder's working directory under `~/Library/Application Support/VideoPipeline/` (local disk).
 
-**Werkzeuge und Lizenzen:** `build-app.sh` baut `vp-encoder` (`cargo build --release -p vp-encoder --target aarch64-apple-darwin`) und ruft `macos-app/scripts/build-tools.sh` auf. Dieses baut `ffmpeg`/`ffprobe` **aus dem Quelltext** als LGPL-2.1+-Build (ohne `--enable-gpl`/`--enable-nonfree`) mit VideoToolbox/AudioToolbox, statisch gelinktem dav1d (AV1-Dekodierung) und libopus sowie `SvtAv1EncApp` über `deploy/macos/build-svtav1-essential.sh` (gleiche Version wie das Docker-Image, `check-versions.sh` prüft das). Gepinnte Quellen samt SHA-256 stehen in `macos-app/scripts/versions.env`; `--disable-autodetect` und ein auf private Abhängigkeiten beschränktes `PKG_CONFIG_LIBDIR` halten Homebrew-Bibliotheken fern, `check-linkage.sh` (`otool -L`) erzwingt, dass nur `/usr/lib` und `/System/Library` gelinkt sind. **Auf dem Mac gibt es kein `libx265`:** das Profil `hevc-x265` steht dort nicht zur Verfügung (der Encoder protokolliert das beim Capability-Check); HEVC läuft über `hevc-videotoolbox`, AV1 über `av1-svt-essential` (Standard). Nicht gebündelt sind außerdem `libsvtav1` in ffmpeg (`av1-svt-mainline`) und `xav`. Alle eingebetteten Binärdateien werden ad hoc signiert, ihre Lizenztexte und `SOURCES.txt` (Quellen, Versionen, ffmpeg-Konfiguration) liegen in `Resources/licenses/`. Wer x265 auf dem Mac will, ändert nur die Configure-Flags (`--enable-gpl --enable-libx265`) und die Lizenztexte; das Bundle wäre dann GPL.
+**Tools and licenses:** `build-app.sh` builds `vp-encoder` (`cargo build --release -p vp-encoder --target aarch64-apple-darwin`) and calls `macos-app/scripts/build-tools.sh`. That script builds `ffmpeg`/`ffprobe` **from source** as an LGPL-2.1+ build (without `--enable-gpl`/`--enable-nonfree`) with VideoToolbox/AudioToolbox, statically linked dav1d (AV1 decoding) and libopus, as well as `SvtAv1EncApp` via `deploy/macos/build-svtav1-essential.sh` (same version as the Docker image; `check-versions.sh` checks this). Pinned sources including SHA-256 are in `macos-app/scripts/versions.env`; `--disable-autodetect` and a `PKG_CONFIG_LIBDIR` restricted to private dependencies keep Homebrew libraries out, and `check-linkage.sh` (`otool -L`) enforces that only `/usr/lib` and `/System/Library` are linked. **There is no `libx265` on the Mac:** the `hevc-x265` profile is not available there (the encoder logs this during the capability check); HEVC runs via `hevc-videotoolbox`, AV1 via `av1-svt-essential` (default). Also not bundled are `libsvtav1` in ffmpeg (`av1-svt-mainline`) and `xav`. All embedded binaries are ad hoc signed; their license texts and `SOURCES.txt` (sources, versions, ffmpeg configuration) are in `Resources/licenses/`. Anyone who wants x265 on the Mac only changes the configure flags (`--enable-gpl --enable-libx265`) and the license texts; the bundle would then be GPL.
 
-**Eingebettetes Python (#281):** `macos-app/scripts/build-python.sh` entpackt eine relocatable CPython-3.13-Laufzeit (python-build-standalone, `aarch64-apple-darwin`, Version und SHA-256 in `versions.env`) nach `Resources/python/` und installiert `vp-hash-service` samt `pdqhash`; die Umgebung ist bereinigt (`env -i`, nur Systempfade), pdqhash wird ohne Wheel mit Apple clang gebaut, Homebrew wird nie benötigt. Gestartet wird der Worker als `python3 -I -B -u -m hash_service worker` (`LaunchCommand.hasher`): `-I` ignoriert `PYTHON*` und das Nutzer-Site-Verzeichnis, `-B` verhindert `.pyc`-Schreiben ins signierte Bundle (sie entstehen beim Build), das Konsolenskript `vp-hash-service` wird nicht genutzt, weil sein Shebang auf den absoluten Build-Pfad zeigt. **Abweichung vom Extra `hashing`:** `vpdq` und `faiss-cpu` sind nicht im Bundle. Der Worker braucht nur ffmpeg, `pdqhash` und `numpy`; `vpdq` dient nur dem Referenzwerkzeug (`hash_service.reference`) und linkt gegen gemeinsam genutzte libav-Bibliotheken, `faiss-cpu` nur dem Matcher, der auf dem NAS läuft. `hasher-requirements.py` leitet die Liste aus dem Extra ab und schlägt fehl, wenn ein Ausschluss veraltet. Der Worker findet `ffmpeg`/`ffprobe` über `PATH` (`ChildEnvironment` stellt das gebündelte `bin/` voran). Alle `.so`/`.dylib` werden ad hoc signiert; `check-linkage.sh --bundle-root` lässt neben `/usr/lib` und `/System/Library` nur Abhängigkeiten zu, die innerhalb der App liegen, und der CI-Smoke-Test prüft zur Laufzeit per `DYLD_PRINT_LIBRARIES`, dass kein Image von außerhalb geladen wird, und hasht einen Testclip ohne NATS.
+**Embedded Python (#281):** `macos-app/scripts/build-python.sh` unpacks a relocatable CPython 3.13 runtime (python-build-standalone, `aarch64-apple-darwin`, version and SHA-256 in `versions.env`) to `Resources/python/` and installs `vp-hash-service` including `pdqhash`; the environment is sanitized (`env -i`, system paths only), pdqhash is built without a wheel using Apple clang, and Homebrew is never needed. The worker is started as `python3 -I -B -u -m hash_service worker` (`LaunchCommand.hasher`): `-I` ignores `PYTHON*` and the user site directory, `-B` prevents writing `.pyc` files into the signed bundle (they are created during the build); the console script `vp-hash-service` is not used because its shebang points to the absolute build path. **Deviation from the `hashing` extra:** `vpdq` and `faiss-cpu` are not in the bundle. The worker only needs ffmpeg, `pdqhash` and `numpy`; `vpdq` only serves the reference tool (`hash_service.reference`) and links against shared libav libraries, `faiss-cpu` only serves the matcher, which runs on the NAS. `hasher-requirements.py` derives the list from the extra and fails if an exclusion becomes outdated. The worker finds `ffmpeg`/`ffprobe` via `PATH` (`ChildEnvironment` prepends the bundled `bin/`). All `.so`/`.dylib` files are ad hoc signed; `check-linkage.sh --bundle-root` allows, besides `/usr/lib` and `/System/Library`, only dependencies located inside the app, and the CI smoke test checks at runtime via `DYLD_PRINT_LIBRARIES` that no image is loaded from outside, and hashes a test clip without NATS.
 
-**Build und Verteilung:** CI-Job `macos-app` (`.github/workflows/macos-app.yml`, `macos-14`/arm64) führt Lint, Tests und `build-app.sh` aus und lädt die ad-hoc signierte `.app` (`codesign -s -`) als Zip-Artefakt hoch. Kein Apple-Developer-Konto, keine Notarisierung: Gatekeeper setzt die Quarantäne, daher beim ersten Start Rechtsklick → Öffnen oder `xattr -dr com.apple.quarantine VideoPipeline.app`.
+**Build and distribution:** The CI job `macos-app` (`.github/workflows/macos-app.yml`, `macos-14`/arm64) runs lint, tests and `build-app.sh` and uploads the ad hoc signed `.app` (`codesign -s -`) as a zip artifact. No Apple Developer account, no notarization: Gatekeeper sets the quarantine flag, so on first launch right-click → Open or `xattr -dr com.apple.quarantine VideoPipeline.app`.
 
-**Ablösung von launchd (#284):** Die App löst die launchd-Dienste ab. Die alten Dateien bleiben bis zur Prüfung der App auf einem echten Mac (#286) als veralteter Fallback unter `deploy/macos/legacy/` und werden danach entfernt (#308). Die Migration läuft über `deploy/macos/uninstall-launchd.sh` und die Anleitung in `deploy/macos/README.md`; die App warnt, solange alte Plists existieren. Betrieb ohne Aufsicht heißt: automatische Anmeldung plus „Open at login“; einen Start ohne Anmeldung gibt es nicht.
+**Replacing launchd (#284):** The app replaces the launchd services. The old files remain as a deprecated fallback under `deploy/macos/legacy/` until the app has been verified on a real Mac (#286), and are removed afterwards (#308). Migration is done via `deploy/macos/uninstall-launchd.sh` and the instructions in `deploy/macos/README.md`; the app warns as long as old plists exist. Unattended operation means: automatic login plus "Open at login"; there is no start without login.
 
-## 12. Alternativen
+## 12. Alternatives
 
-| Alternative | Warum (vorerst) nicht |
+| Alternative | Why not (for now) |
 |---|---|
-| HMA als Dienst betreiben | Eigener Dienst und eigene Datenbank parallel zu SQLite; Mehrwert liegt vor allem im Austausch externer Hash-Listen, der hier kein Ziel ist. Die verwendeten Algorithmen stammen trotzdem aus derselben Suite. |
-| TMK+PDQF statt vPDQ | Erkennt keine Ausschnitte; Python-Anbindung nur über Drittprojekte |
-| Zentraler Orchestrator statt Choreografie | Einfacher zu durchschauen, aber ein zusätzlicher Engpass; der Catalog bietet die Gesamtsicht ohnehin |
-| SQLite auf der Netzwerkfreigabe für alle Services | Unzuverlässiges Sperren über NFS/SMB, Gefahr beschädigter Datenbanken |
-| Postgres statt SQLite | Wäre für mehrere Schreiber die robustere Wahl; mit einem einzigen Schreiber (Catalog) reicht SQLite. Ein späterer Wechsel betrifft nur den Catalog. |
-| Hardware-Encoding als Standard | Deutlich größere Dateien bei gleicher Qualität; widerspricht dem Ziel minimaler Dateigröße |
+| Run HMA as a service | Separate service and separate database alongside SQLite; its added value lies mainly in exchanging external hash lists, which is not a goal here. The algorithms used still come from the same suite. |
+| TMK+PDQF instead of vPDQ | Does not detect excerpts; Python binding only via third-party projects |
+| Central orchestrator instead of choreography | Easier to follow, but an additional bottleneck; the catalog provides the overall view anyway |
+| SQLite on the network share for all services | Unreliable locking over NFS/SMB, risk of corrupted databases |
+| Postgres instead of SQLite | Would be the more robust choice for multiple writers; with a single writer (catalog) SQLite is sufficient. A later switch only affects the catalog. |
+| Hardware encoding as the default | Considerably larger files at the same quality; contradicts the goal of minimal file size |
 
-## 13. Risiken
+## 13. Risks
 
-- **Falsch-positive Duplikate** (Intros, Abspann, Standbilder, ähnliche Serienfolgen) → Qualitätsfilter, Schwellwerte am Testset kalibrieren, Ausnahmeliste, nie automatisch löschen.
-- **Encoding-Dauer des Erstbestands** (2.500 h Material, nur der Mac kodiert AV1) → ab v0.7 blockiert sie die Bibliothek nicht mehr, und die Encode-Regeln (6.8) kodieren nur große bzw. ineffiziente Dateien; Benchmark in M4; schnellere Speed-Stufe für den Erstbestand; xav prüfen; die Pipeline läuft über Wochen, darum müssen Neustarts, Updates und Ruhezustand des Mac ohne Datenverlust überstanden werden.
-- **Hashing auf dem schwachen NAS** → QSV-Dekodierung; zusätzlicher Hash-Worker auf dem Mac für den Erstbestand.
-- **Mehrdeutige Dateinamen** („Künstler Titel“ ohne Trennzeichen) → Künstlerliste, längster Treffer, sonst _Unsortiert; nie raten.
-- **SMB-Verbindung** zwischen Mac und NAS (Abbrüche, Ruhezustand, SMB-Signing) → lokale Arbeitskopie, Prüfung der Freigabe vor jedem Job, Durchsatz im Benchmark mitmessen.
-- **Unicode in Dateinamen** zwischen macOS und Linux/SMB → NFC-Normalisierung im Sorter.
-- **Bibliotheksdatei ändert sich während des Encodings** (Nachsortieren, Künstler umbenannt, Duplikat ersetzt) → Encoder liest über den aktuellen Pfad, der Sorter prüft vor dem Einsetzen `source_sha256` und den aktuellen Pfad (7.6); im Zweifel wird das Ergebnis verworfen, nie die Bibliotheksdatei.
-- **Encoder liest über SMB aus der Bibliothek**, während Nutzer dieselben Dateien abspielen → nur lesender Zugriff; das Tauschen per `rename` auf dem NAS stört offene Lese-Handles nicht.
-- **Remux ändert die Datei** (neuer SHA-256, `.mp4` statt Originalendung) → nur verlustfreie Fälle (7.5), Prüfung vor der Ablage, Original im Papierkorb; Duplikaterkennung nutzt weiter den SHA-256 und die Hashes des Originals.
-- **Event-Schemas** ändern sich mit der Zeit → Versionierung ab Tag eins.
-- **RAM des NAS** (8 GB für TrueNAS, ZFS-Cache, FAISS-Index und Services) → Rust statt JVM, feste Memory-Limits, Index-Größe in M3 messen; bei Bedarf Abtastrate senken oder ARC begrenzen.
-- **Quick Sync unter TrueNAS** funktioniert nicht immer auf Anhieb im Container (Gerät, Gruppenrechte, Treiber nach Updates) → früher Test in M2; Software-Dekodierung als Rückfallebene.
-- **Zwei Sprachen** (Rust und Python) bedeuten zwei Toolchains → gemeinsame JSON-Schemas mit Code-Erzeugung; Python bleibt auf den Hash-Service beschränkt.
-- **Mac-App braucht eine angemeldete Sitzung** (nach Stromausfall: automatische Anmeldung, nicht mit FileVault) → in `deploy/macos/README.md` dokumentiert.
-- **macOS-Build bisher ungeprüft** (App, Bundle, Anleitung) → Prüfung auf dem Mac Mini in #286.
-- **Lizenzen:** PDQ/vPDQ unter eigener Lizenz im ThreatExchange-Repo; x265 ist GPL → vor Weitergabe der Images prüfen. Das Mac-Bundle enthält deshalb nur LGPL-ffmpeg (ohne x265) mit dav1d/opus (BSD) und SVT-AV1-Essential (BSD-3-Clause-Clear + Patentlizenz); Lizenztexte liegen im Bundle (11.2).
+- **False-positive duplicates** (intros, credits, still images, similar episodes of a series) → quality filter, calibrate thresholds on the test set, exception list, never delete automatically.
+- **Encoding duration of the initial backlog** (2,500 h of material, only the Mac encodes AV1) → from v0.7 it no longer blocks the library, and the encode rules (6.8) only encode large or inefficient files; benchmark in M4; faster speed level for the initial backlog; evaluate xav; the pipeline runs for weeks, so restarts, updates and Mac sleep must be survived without data loss.
+- **Hashing on the weak NAS** → QSV decoding; additional hash worker on the Mac for the initial backlog.
+- **Ambiguous file names** ("Artist Title" without separator) → artist list, longest match, otherwise _Unsortiert; never guess.
+- **SMB connection** between Mac and NAS (disconnects, sleep, SMB signing) → local working copy, check the share before each job, measure throughput in the benchmark as well.
+- **Unicode in file names** between macOS and Linux/SMB → NFC normalization in the sorter.
+- **Library file changes during encoding** (re-sorting, artist renamed, duplicate replaced) → the encoder reads via the current path, the sorter checks `source_sha256` and the current path before putting the result in place (7.6); when in doubt, the result is discarded, never the library file.
+- **Encoder reads from the library via SMB** while users play the same files → read-only access; swapping via `rename` on the NAS does not disturb open read handles.
+- **Remux changes the file** (new SHA-256, `.mp4` instead of the original extension) → only lossless cases (7.5), check before storing, original in the trash; duplicate detection continues to use the SHA-256 and hashes of the original.
+- **Event schemas** change over time → versioning from day one.
+- **NAS RAM** (8 GB for TrueNAS, ZFS cache, FAISS index and services) → Rust instead of JVM, fixed memory limits, measure index size in M3; if needed, lower the sampling rate or limit the ARC.
+- **Quick Sync under TrueNAS** does not always work right away in the container (device, group permissions, drivers after updates) → early test in M2; software decoding as a fallback.
+- **Two languages** (Rust and Python) mean two toolchains → shared JSON schemas with code generation; Python stays limited to the hash service.
+- **Mac app requires a logged-in session** (after a power failure: automatic login, not compatible with FileVault) → documented in `deploy/macos/README.md`.
+- **macOS build not yet verified** (app, bundle, instructions) → verification on the Mac Mini in #286.
+- **Licenses:** PDQ/vPDQ under their own license in the ThreatExchange repo; x265 is GPL → check before distributing the images. The Mac bundle therefore only contains LGPL ffmpeg (without x265) with dav1d/opus (BSD) and SVT-AV1-Essential (BSD-3-Clause-Clear + patent license); license texts are in the bundle (11.2).
 
-## 14. Umsetzungsplan
+## 14. Implementation plan
 
-| Meilenstein | Inhalt |
+| Milestone | Content |
 |---|---|
-| **M1 Fundament** | Monorepo, JSON-Schemas mit Code-Erzeugung für Rust und Python, `crates/common`, NATS-Setup, Catalog-Service mit Event-Log und Schema, Custom App auf TrueNAS, Datasets und SMB-Freigabe |
-| **M2 Analyzer** | Analyzer (Rust): rekursiver Watcher, Ingest, Probe, Rejects, SHA-256; Hash-Service (Python): Worker mit QSV-Dekodierung (zuerst `vainfo`-Test), Matcher mit FAISS-Index und Snapshot |
-| **M3 Kalibrierung** | Testset aufbauen, Schwellwerte messen, Indexgröße und Abfragezeit bei simulierten 10.000–20.000 Videos auf dem N95 messen; Abtastrate und Ausdünnung endgültig festlegen |
-| **M4 Encoder** | Profile SVT-AV1-Essential, x265, VideoToolbox; Dekodier-Prüfung; Benchmark auf dem M6: Speed-Stufen, `parallel_jobs`, xav im Vergleich (Geschwindigkeit, Dateigröße, VMAF) |
-| **M5 Sorter** | Buchstabengruppen, Namensregeln, Künstlerliste mit Vorlauf, _Unsortiert, Nachsortieren, Kollisionen, Unicode, Papierkorb, Ersetzen-Ablauf |
-| **M6 Web-UI** | Dashboard, Services, Videos mit Zeitleiste, Duplikate, Rejects, _Unsortiert, Künstler, Papierkorb, Einstellungen, Anmeldung |
-| **M7 Betrieb** | Backups, Fehlertests (Abstürze, Netzunterbrechung, Ruhezustand des Mac), Dokumentation; Start des Erstbestands |
-| **Umbau v0.7** | Encoding optional am Ende (6.8, 7.5, 7.6, 10): Schemas zuerst, dann Analyzer, Sorter, Encoder, Catalog, Web-UI, Ende-zu-Ende-Test und Umstiegsanleitung (Pipeline leerfahren, Deploy, `vp-catalog rebuild`). Issues unter #53. Umstiegsanleitung: [`deploy/upgrade-v0.7/README.md`](../deploy/upgrade-v0.7/README.md). |
-| **Phase 2** | Download-Service; xav mit Zielqualität, falls eine unterstützte GPU verfügbar wird |
+| **M1 Foundation** | Monorepo, JSON schemas with code generation for Rust and Python, `crates/common`, NATS setup, catalog service with event log and schema, custom app on TrueNAS, datasets and SMB share |
+| **M2 Analyzer** | Analyzer (Rust): recursive watcher, ingest, probe, rejects, SHA-256; hash service (Python): worker with QSV decoding (`vainfo` test first), matcher with FAISS index and snapshot |
+| **M3 Calibration** | Build the test set, measure thresholds, measure index size and query time with simulated 10,000–20,000 videos on the N95; finalize sampling rate and thinning |
+| **M4 Encoder** | Profiles SVT-AV1-Essential, x265, VideoToolbox; decode check; benchmark on the M6: speed levels, `parallel_jobs`, xav in comparison (speed, file size, VMAF) |
+| **M5 Sorter** | Letter groups, naming rules, artist list with pre-run, _Unsortiert, re-sorting, collisions, Unicode, trash, replace flow |
+| **M6 Web UI** | Dashboard, Services, Videos with timeline, Duplikate, Rejects, _Unsortiert, Künstler, Papierkorb, Einstellungen, Anmeldung (login) |
+| **M7 Operations** | Backups, failure tests (crashes, network interruption, Mac sleep), documentation; start of the initial backlog |
+| **Umbau v0.7** (v0.7 rework) | Encoding optional at the end (6.8, 7.5, 7.6, 10): schemas first, then analyzer, sorter, encoder, catalog, web UI, end-to-end test and migration guide (drain the pipeline, deploy, `vp-catalog rebuild`). Issues under #53. Migration guide: [`deploy/upgrade-v0.7/README.md`](../deploy/upgrade-v0.7/README.md). |
+| **Phase 2** | Download service; xav with target quality, if a supported GPU becomes available |
 
-## 15. Testplan
+## 15. Test plan
 
-- **Duplikate:** Testset aus eigenen Videos plus Varianten (neu kodiert, skaliert, beschnitten, mit Logo, gekürzt, gespiegelt, andere Framerate). Precision und Recall je Schwellwert messen; Ergebnis legt die Standardwerte fest.
-- **Skalierung:** Index mit synthetischen Hashes auf 20 Mio. Frames füllen; Abfragezeit pro Video und RAM messen.
-- **Encoding:** je Profil und Maschine Geschwindigkeit, Dateigröße und VMAF an 10–20 repräsentativen Videos.
-- **Robustheit:** Jeden Service in jeder Phase beenden; Netzwerk zum Mac trennen; NATS neu starten. Erwartung: kein Datenverlust, keine doppelten Einträge, Wiederaufnahme ohne Eingriff.
-- **Inbox:** Dateien in mehreren Unterordner-Ebenen; Ordner, die während des Kopierens entstehen; macOS-Begleitdateien (`._*`, `.DS_Store`) werden ignoriert; leere Unterordner werden aufgeräumt.
-- **Dateinamen:** alle drei Namensformen; Titel mit weiteren Bindestrichen; Künstler, deren Name Präfix eines anderen ist („Lena“ / „Lena Muster“); Künstler mit Umlaut, Ziffer oder Sonderzeichen am Anfang (Buchstabengruppe); Sonderzeichen, Umlaute (NFC/NFD), sehr lange Namen, Kollisionen. Vorab mit einer Liste echter Dateinamen aus dem Bestand prüfen, wie viele in _Unsortiert landen würden.
-- **Remux (7.5):** je eine Quelle pro Fall (MP4, MKV mit H.264/AAC, MKV mit HEVC, MKV mit ASS-Untertitel, AVI/WMV, MKV mit DTS) → richtige Entscheidung zwischen Remux und Originalcontainer, Dauer und Streams unverändert.
-- **Optionales Encoding (6.8, 7.6):** Regeln greifen nur bei den erwarteten Videos; manuelles Kodieren/Ausschließen; Ergebnis größer als Original → Datei bleibt; Video wird während des Encodings umsortiert bzw. ersetzt → Ergebnis wird an den neuen Pfad gesetzt bzw. verworfen; Absturz zwischen den beiden `rename` in 7.6 → Wiederaufnahme ohne Datenverlust.
-- **Ende-zu-Ende:** Video ablegen → Zeitleiste in der UI zeigt alle Schritte mit Zeitstempeln und Host; das Video ist nach Sortierung abspielbar, bevor ein Encode beginnt.
+- **Duplicates:** test set of own videos plus variants (re-encoded, scaled, cropped, with logo, shortened, mirrored, different frame rate). Measure precision and recall per threshold; the result determines the default values.
+- **Scaling:** fill the index with synthetic hashes up to 20 M frames; measure query time per video and RAM.
+- **Encoding:** speed, file size and VMAF per profile and machine on 10–20 representative videos.
+- **Robustness:** kill every service in every phase; disconnect the network to the Mac; restart NATS. Expectation: no data loss, no duplicate entries, resumption without intervention.
+- **Inbox:** files in several subfolder levels; folders created during copying; macOS companion files (`._*`, `.DS_Store`) are ignored; empty subfolders are cleaned up.
+- **File names:** all three name forms; titles with further hyphens; artists whose name is a prefix of another one ("Lena" / "Lena Muster"); artists starting with an umlaut, digit or special character (letter group); special characters, umlauts (NFC/NFD), very long names, collisions. Check in advance with a list of real file names from the existing collection how many would end up in _Unsortiert.
+- **Remux (7.5):** one source per case (MP4, MKV with H.264/AAC, MKV with HEVC, MKV with ASS subtitles, AVI/WMV, MKV with DTS) → correct decision between remux and original container, duration and streams unchanged.
+- **Optional encoding (6.8, 7.6):** rules apply only to the expected videos; manual encode/exclude; result larger than the original → file stays; video is re-sorted or replaced during encoding → result is put at the new path or discarded; crash between the two `rename`s in 7.6 → resumption without data loss.
+- **End-to-end:** drop a video → the timeline in the UI shows all steps with timestamps and host; the video is playable after sorting, before any encode starts.
 
-## 16. Offene Fragen
+## 16. Open questions
 
-Derzeit keine. Weitere Entscheidungen fallen auf Basis der Messungen in M3 (Schwellwerte, Abtastrate) und M4 (Speed-Stufe, `parallel_jobs`, xav).
+None at present. Further decisions will be made based on the measurements in M3 (thresholds, sampling rate) and M4 (speed level, `parallel_jobs`, xav).
 
-Geklärt in v0.5: Buchstabengruppen (Telefontastatur plus `0-9`), Ordner `_Unsortiert` neben den Gruppen, Rust als Sprache.
-Geklärt in v0.4: Sprachen (Python nur für Hashing), Ordnerstruktur `Gruppe/Künstler/Video.mp4`, Künstlerliste startet leer, Import aus Unterordnern, NAS-Betriebssystem (TrueNAS Scale).
-Geklärt in v0.3: Namensschema, Mengengerüst, Originale (Papierkorb), Hardware, Abspielgeräte (AV1), UI-Zugriff (ein Benutzer, VPN außerhalb der Anwendung).
+Resolved in v0.5: letter groups (phone keypad plus `0-9`), folder `_Unsortiert` next to the groups, Rust as the language.
+Resolved in v0.4: languages (Python only for hashing), folder structure `group/artist/video.mp4`, artist list starts empty, import from subfolders, NAS operating system (TrueNAS Scale).
+Resolved in v0.3: naming scheme, sizing, originals (trash), hardware, playback devices (AV1), UI access (single user, VPN outside the application).
 
-## Quellen
+## Sources
 
-- ThreatExchange-Repository (PDQ, vPDQ, TMK+PDQF, HMA): https://github.com/facebook/ThreatExchange
-- vPDQ Python-Paket: https://pypi.org/project/vpdq/
+- ThreatExchange repository (PDQ, vPDQ, TMK+PDQF, HMA): https://github.com/facebook/ThreatExchange
+- vPDQ Python package: https://pypi.org/project/vpdq/
 - SVT-AV1-Essential: https://github.com/nekotrix/SVT-AV1-Essential
 - xav: https://github.com/emrakyz/xav
-- Jellyfin, Hardware-Beschleunigung auf Apple: https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/apple
-- Intel, Media Engine Hardware (AV1-Encoding ab Arc): https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2025-2/media-engine-hardware.html
-- HomeTechOps, Mac mini und VideoToolbox im Container: https://hometechops.com/mac/mac-mini-plex-jellyfin-transcoding
-- Apple, Vorstellung M6 (Media Engine: AV1 nur Dekodierung): https://www.apple.com/newsroom/2026/08/apple-introduces-m6-and-m5-ultra-for-a-big-leap-in-performance-and-ai-compute/
-- Notebookcheck, Intel N95 (Quick Sync, AV1-Dekodierung): https://www.notebookcheck.net/Intel-Processor-N95-CPU-Benchmarks-and-Specs.690317.0.html
-- TrueNAS, Custom Apps per YAML: https://www.truenas.com/docs/scale/apps/installcustomappscreens
-- Jellyfin auf TrueNAS Scale (Compose-Beispiel mit `/dev/dri`): https://jellyfin.org/docs/general/installation/advanced/truenas
+- Jellyfin, hardware acceleration on Apple: https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/apple
+- Intel, Media Engine Hardware (AV1 encoding from Arc): https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2025-2/media-engine-hardware.html
+- HomeTechOps, Mac mini and VideoToolbox in containers: https://hometechops.com/mac/mac-mini-plex-jellyfin-transcoding
+- Apple, M6 announcement (Media Engine: AV1 decoding only): https://www.apple.com/newsroom/2026/08/apple-introduces-m6-and-m5-ultra-for-a-big-leap-in-performance-and-ai-compute/
+- Notebookcheck, Intel N95 (Quick Sync, AV1 decoding): https://www.notebookcheck.net/Intel-Processor-N95-CPU-Benchmarks-and-Specs.690317.0.html
+- TrueNAS, custom apps via YAML: https://www.truenas.com/docs/scale/apps/installcustomappscreens
+- Jellyfin on TrueNAS Scale (compose example with `/dev/dri`): https://jellyfin.org/docs/general/installation/advanced/truenas

@@ -1,14 +1,14 @@
 # Video-Pipeline
 
-Modulare, eventgesteuerte Pipeline, die Videos automatisch übernimmt, Duplikate per vPDQ-Wahrnehmungs-Hash erkennt, platzsparend nach AV1 (bzw. H.265) kodiert, das Ergebnis per Dekodier-Durchlauf prüft und anhand des Dateinamens in eine Bibliothek einsortiert. Eine Web-UI überwacht und konfiguriert alles und dient zur Entscheidung über Duplikate.
+Modular, event-driven pipeline that automatically takes in videos, detects duplicates via vPDQ perceptual hashing, encodes space-efficiently to AV1 (or H.265), verifies the result with a decode pass, and files it into a library based on the file name. A web UI monitors and configures everything and is used to decide on duplicates.
 
 - **Design:** [`docs/design-doc.md`](docs/design-doc.md)
-- **Arbeitsregeln (Agenten & Menschen):** [`CLAUDE.md`](CLAUDE.md)
-- **Installation auf TrueNAS Scale:** [Betriebshandbuch, Abschnitt 2](docs/operations.md#2-installation-nas-truenas-scale) (Schritt für Schritt); Compose-Stack und Dateien: [`deploy/truenas/README.md`](deploy/truenas/README.md)
-- **Dateiberechtigungen auf TrueNAS (Datasets, Benutzer `apps`, SMB, ACLs):** [`docs/truenas-permissions.md`](docs/truenas-permissions.md)
-- **Aufgaben:** GitHub-Issues, gegliedert nach Meilensteinen M1–M7, Übersicht mit Parallelisierungs-Wellen im [Roadmap-Issue #53](https://github.com/Tree4Free/video-pipeline/issues/53)
+- **Working rules (agents & humans):** [`CLAUDE.md`](CLAUDE.md)
+- **Installation on TrueNAS Scale:** [operations manual, section 2](docs/operations.md#2-nas-installation-truenas-scale) (step by step); compose stack and files: [`deploy/truenas/README.md`](deploy/truenas/README.md)
+- **File permissions on TrueNAS (datasets, user `apps`, SMB, ACLs):** [`docs/truenas-permissions.md`](docs/truenas-permissions.md)
+- **Tasks:** GitHub issues, organized by milestones M1–M7, overview with parallelization waves in the [roadmap issue #53](https://github.com/Tree4Free/video-pipeline/issues/53)
 
-## Architektur in Kürze
+## Architecture at a glance
 
 ```
 Web-UI ──REST/WS──▶ Catalog (Rust, SQLite, Event-Log)
@@ -16,14 +16,14 @@ Web-UI ──REST/WS──▶ Catalog (Rust, SQLite, Event-Log)
 ═══════════════ NATS JetStream (Events, Work-Queues, Config-KV) ═══════════════
      │                │                    │                  │
  Analyzer (Rust)  Hash-Service (Py)   Encoder (Rust)     Sorter (Rust)
- Ingest/Probe/    Worker n× / Matcher  AV1/H.265 +        Bibliothek,
- Entscheidung     (FAISS)              Decode-Check       Künstler, Papierkorb
+ Ingest/Probe/    Worker n× / Matcher  AV1/H.265 +        Library,
+ Decision         (FAISS)              Decode-Check       Artists, Trash
 ```
 
-NAS (TrueNAS Scale, Intel N95): Broker, Catalog, Web-UI, Analyzer, Hash-Service, Sorter.
-Mac Mini (M6): Encoder nativ, beim Erstbestand zusätzlich Hash-Worker.
+NAS (TrueNAS Scale, Intel N95): broker, catalog, web UI, analyzer, hash service, sorter.
+Mac Mini (M6): encoder natively, plus hash workers during the initial backlog.
 
-## Entwicklung
+## Development
 
 ```bash
 cargo test --workspace

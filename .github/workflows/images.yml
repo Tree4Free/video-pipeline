@@ -11,7 +11,7 @@ name: Images
 # Runner-Auswahl (#413, #416): `inputs.runner` (nur manueller Start) -> Variable `IMAGES_RUNNER` -> `self-hosted`.
 # `github` = GitHub-gehostet, jeder andere Wert = self-hosted (amd64). arm64 läuft immer auf `ARM64_RUNNER`.
 # Der Ausdruck steht in `lint`, `build` und `merge` identisch (kein `env`-Kontext in `runs-on`): alle drei
-# Stellen gemeinsam ändern. Details: deploy/README.md, Abschnitt „Runner-Auswahl“.
+# Stellen gemeinsam ändern. Details: deploy/README.md, Abschnitt „Runner selection“.
 
 on:
   push:

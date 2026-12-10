@@ -1,154 +1,154 @@
 # NATS JetStream
 
-Broker der Pipeline: Events, Work-Queues und Konfiguration (Design-Doc 4.1, 4.3–4.5, 11.1).
+The pipeline's broker: events, work queues and configuration (design doc 4.1, 4.3–4.5, 11.1).
 
-| Datei | Inhalt |
+| File | Contents |
 |---|---|
-| `nats.conf` | Server-Konfiguration: JetStream mit Speicherlimits, ein Benutzer pro Service mit minimalen Rechten |
-| `nats-tls.conf` | wie `nats.conf`, zusätzlich TLS (bindet `nats.conf` ein) |
-| `jetstream/*.json` | Referenzdefinitionen der Streams und des KV-Buckets (JetStream-API-Format) |
-| `gen_permissions.py` | erzeugt die Consumer- und Broadcast-Rechte in `nats.conf` aus `schemas/catalog.json` (siehe unten) |
-| `tests/` | Integrationstests gegen einen echten `nats-server`, dazu serverlose Prüfungen der Rechte-Datei |
-| `../dev/compose.yml` | lokaler Dev-Stack (NATS + vorbereitetes `/data`) |
+| `nats.conf` | Server configuration: JetStream with storage limits, one user per service with minimal permissions |
+| `nats-tls.conf` | like `nats.conf`, plus TLS (includes `nats.conf`) |
+| `jetstream/*.json` | Reference definitions of the streams and the KV bucket (JetStream API format) |
+| `gen_permissions.py` | generates the consumer and broadcast permissions in `nats.conf` from `schemas/catalog.json` (see below) |
+| `tests/` | Integration tests against a real `nats-server`, plus serverless checks of the permissions file |
+| `../dev/compose.yml` | local dev stack (NATS + prepared `/data`) |
 
 ## Server
 
-- Ports: `4222` (Clients), `8222` (Monitoring, u. a. `/healthz`). Beide nur im lokalen Netz erreichbar machen; Zugriff von außen nur über VPN (Design-Doc 11.1).
-- JetStream: `store_dir` `/var/lib/nats` (auf TrueNAS im Dataset `apps/vp`), `max_memory_store` 64 MB, `max_file_store` 20 GB.
-- Container-Limit 256 MB RAM (Design-Doc 11.1), dazu `GOMEMLIMIT=200MiB`.
-- `max_payload` 4 MB, weil `vp.video.hashed` die Frame-Hashes eines Videos trägt. Größere Datenmengen werden paginiert (Hash-Export, #12).
-- Konten: `VP` (alle Services, JetStream) und `SYS` (Systemkonto für `nats server …`-Befehle).
+- Ports: `4222` (clients), `8222` (monitoring, including `/healthz`). Make both reachable only on the local network; external access only via VPN (design doc 11.1).
+- JetStream: `store_dir` `/var/lib/nats` (on TrueNAS in the dataset `apps/vp`), `max_memory_store` 64 MB, `max_file_store` 20 GB.
+- Container limit 256 MB RAM (design doc 11.1), plus `GOMEMLIMIT=200MiB`.
+- `max_payload` 4 MB, because `vp.video.hashed` carries the frame hashes of a video. Larger amounts of data are paginated (hash export, #12).
+- Accounts: `VP` (all services, JetStream) and `SYS` (system account for `nats server …` commands).
 
-## Benutzer und Rechte
+## Users and permissions
 
-Ein Benutzer pro Service. Die Rechte folgen dem Event-Katalog (Design-Doc 4.3, maschinenlesbar in `schemas/catalog.json`): Veröffentlichen darf ein Service nur die Subjects, deren **Erzeuger** er ist; lesen nur die, deren **Verbraucher** er ist. Die Web-UI spricht nie direkt mit NATS – ihre Commands setzt der Catalog ab.
+One user per service. The permissions follow the event catalog (design doc 4.3, machine-readable in `schemas/catalog.json`): a service may publish only the subjects for which it is the **producer**; it may read only those for which it is a **consumer**. The web UI never talks to NATS directly – its commands are sent by the catalog.
 
-| Benutzer | veröffentlicht | liest (JetStream-Consumer bzw. Core-Abo) |
+| User | publishes | reads (JetStream consumer or core subscription) |
 |---|---|---|
-| `analyzer` | `vp.file.available`, `vp.video.{ingested,probed,rejected,unique,duplicate_detected}`, `vp.hash.requested`, `vp.encode.requested.*`; fragt `vp.catalog.video.get` | `vp.file.available`, `vp.match.completed`, `vp.duplicate.resolve` |
-| `hash-worker` | `vp.video.hashed`, `vp.video.rejected` (`HASH_FAILED`) | Work-Queue `VP_HASH` (`vp.hash.requested`) |
-| `matcher` | `vp.match.completed`; fragt `vp.catalog.hashes.export` | `vp.video.hashed`, `vp.sort.{completed,unorganized}`, `vp.duplicate.resolve`; beantwortet `vp.matcher.recheck` |
-| `encoder` | `vp.encode.{started,progress,completed,failed,skipped}`, `vp.verify.{completed,failed}`; fragt `vp.catalog.video.get` | Work-Queue `VP_ENCODE` (`vp.encode.requested.<profil>`) |
-| `sorter` | `vp.sort.{completed,unorganized,failed,suggested}`, `vp.video.rejected` (`SORT_NO_RULE`), `vp.artist.{added,renamed,merged,prerun_completed}`, `vp.trash.{added,restored,purged}`; fragt `vp.catalog.{video.get,artists.list}` | `vp.verify.*`, `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed,prerun,import}`, `vp.sort.assign`, `vp.trash.{purge,restore}`, `vp.duplicate.resolve` |
-| `catalog` | `vp.encode.requested.*`, `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed,prerun,import}`, `vp.sort.assign`, `vp.trash.*`, `vp.duplicate.resolve`, `vp.job.{retry,cancel}`, `vp.config.changed`, `vp.service.{pause,resume}`; fragt `vp.matcher.recheck`; schreibt KV `vp-config` | gesamter Stream `VP_EVENTS`; Core: `vp.service.heartbeat`, `vp.encode.progress`; beantwortet `vp.catalog.>` |
-| `admin` | alles im Konto `VP` (nats-CLI, Backups #48, Fehlersuche) | alles |
-| `sys` | Systemkonto | – |
+| `analyzer` | `vp.file.available`, `vp.video.{ingested,probed,rejected,unique,duplicate_detected}`, `vp.hash.requested`, `vp.encode.requested.*`; queries `vp.catalog.video.get` | `vp.file.available`, `vp.match.completed`, `vp.duplicate.resolve` |
+| `hash-worker` | `vp.video.hashed`, `vp.video.rejected` (`HASH_FAILED`) | work queue `VP_HASH` (`vp.hash.requested`) |
+| `matcher` | `vp.match.completed`; queries `vp.catalog.hashes.export` | `vp.video.hashed`, `vp.sort.{completed,unorganized}`, `vp.duplicate.resolve`; answers `vp.matcher.recheck` |
+| `encoder` | `vp.encode.{started,progress,completed,failed,skipped}`, `vp.verify.{completed,failed}`; queries `vp.catalog.video.get` | work queue `VP_ENCODE` (`vp.encode.requested.<profil>`) |
+| `sorter` | `vp.sort.{completed,unorganized,failed,suggested}`, `vp.video.rejected` (`SORT_NO_RULE`), `vp.artist.{added,renamed,merged,prerun_completed}`, `vp.trash.{added,restored,purged}`; queries `vp.catalog.{video.get,artists.list}` | `vp.verify.*`, `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed,prerun,import}`, `vp.sort.assign`, `vp.trash.{purge,restore}`, `vp.duplicate.resolve` |
+| `catalog` | `vp.encode.requested.*`, `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed,prerun,import}`, `vp.sort.assign`, `vp.trash.*`, `vp.duplicate.resolve`, `vp.job.{retry,cancel}`, `vp.config.changed`, `vp.service.{pause,resume}`; queries `vp.matcher.recheck`; writes KV `vp-config` | entire stream `VP_EVENTS`; core: `vp.service.heartbeat`, `vp.encode.progress`; answers `vp.catalog.>` |
+| `admin` | everything in account `VP` (nats CLI, backups #48, troubleshooting) | everything |
+| `sys` | system account | – |
 
-Zusätzlich für alle Services: `vp.service.heartbeat` und das eigene `vp.log.batch.<service>` (Log-Weiterleitung, #366; der Catalog liest `vp.log.batch.>`) veröffentlichen; `vp.service.pause`/`resume` per Core-Abo lesen (Analyzer, Encoder und Sorter außerdem `vp.job.retry`, der Encoder `vp.job.cancel`, der Sorter die Künstler-Events `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed}`); KV `vp-config` lesen und beobachten; fehlende Pipeline-Streams anlegen (`INFO` → `CREATE`; nicht löschen oder leeren). `STREAM.UPDATE` (Limits ändern) dürfen nur `catalog` und `admin`.
+Additionally, for all services: publish `vp.service.heartbeat` and their own `vp.log.batch.<service>` (log forwarding, #366; the catalog reads `vp.log.batch.>`); read `vp.service.pause`/`resume` via core subscription (analyzer, encoder and sorter also `vp.job.retry`, the encoder `vp.job.cancel`, the sorter the artist events `vp.artist.{added,renamed,merged,removed,alias_added,alias_removed}`); read and watch KV `vp-config`; create missing pipeline streams (`INFO` → `CREATE`; do not delete or purge). Only `catalog` and `admin` may use `STREAM.UPDATE` (change limits).
 
-Den Download-Service (Phase 2) als Benutzer `download` erst mit dem Service aktivieren (auskommentierter Block in `nats.conf`).
+Enable the download service (phase 2) as user `download` only together with the service (commented-out block in `nats.conf`).
 
-### Feste Consumer-Namen (#76)
+### Fixed consumer names (#76)
 
-Jeder Service darf JetStream-Consumer nur unter **festen Namen** anlegen, lesen und bestätigen: `$JS.API.CONSUMER.{CREATE,INFO,MSG.NEXT}` und `$JS.ACK` gelten in `nats.conf` je Namen `<service>-<subject-slug>` (z. B. `analyzer-match-completed`). Fremde Consumer sind weder les- noch bestätigbar, und `CREATE` (create-or-update) kann keinen fremden Filter umstellen. Der Catalog hat genau einen Consumer, `catalog-all` (Filter `vp.>`).
+Each service may create, read and acknowledge JetStream consumers only under **fixed names**: in `nats.conf`, `$JS.API.CONSUMER.{CREATE,INFO,MSG.NEXT}` and `$JS.ACK` are granted per name `<service>-<subject-slug>` (e.g. `analyzer-match-completed`). Other services' consumers can be neither read nor acknowledged, and `CREATE` (create-or-update) cannot change another service's filter. The catalog has exactly one consumer, `catalog-all` (filter `vp.>`).
 
-Die Namensliste ist lang und wird deshalb **generiert**: `python3 deploy/nats/gen_permissions.py` schreibt die Blöcke zwischen `# BEGIN generated …` und `# END generated …` in `nats.conf` aus `schemas/catalog.json` plus Namensregel; `--check` meldet Abweichungen. Der Drift-Test (`tests/test_gen_permissions.py`) schlägt an, wenn jemand den Katalog ändert, ohne das Skript auszuführen. Die Namensregel steht dreifach (`consumer_name` in Rust und Python, `gen_permissions.py`); alle drei prüfen dieselben Beispiele.
+The list of names is long and is therefore **generated**: `python3 deploy/nats/gen_permissions.py` writes the blocks between `# BEGIN generated …` and `# END generated …` in `nats.conf` from `schemas/catalog.json` plus the naming rule; `--check` reports differences. The drift test (`tests/test_gen_permissions.py`) fails if someone changes the catalog without running the script. The naming rule exists in three places (`consumer_name` in Rust and Python, `gen_permissions.py`); all three check the same examples.
 
-**Restrisiken:**
-- `VP_ENCODE`: Der Consumer-Name enthält das Profil (`encoder-encode-requested-<profil>`), Profile sind Konfiguration und zur Deploy-Zeit unbekannt. Dort bleibt der Name `*`; Rechte auf `VP_ENCODE` hat nur der Encoder.
-- KV-Watch (`KV_vp-config`): Den Namen der (ephemeren) Watch-Consumer erzeugt der KV-Client selbst; die Rechte sind auf den Bucket beschränkt. Ein Service könnte so die Watch-Consumer eines anderen lesen – das ist dieselbe, ohnehin für alle lesbare Konfiguration.
-- Broadcasts per Core-Abo gehen verloren, wenn sie genau während eines Reconnects eintreffen (kein JetStream, keine Nachlieferung). Pause/Resume und Job-Commands wiederholt man dann; der Sorter lädt die Künstlerliste nach jedem Reconnect neu. Muss `vp.job.cancel` den Encoder zuverlässiger erreichen, wäre die Alternative ein Durable je Host über `VP_INSTANCE_ID` (Folge-Issue, falls im Betrieb nötig).
+**Residual risks:**
+- `VP_ENCODE`: the consumer name contains the profile (`encoder-encode-requested-<profil>`); profiles are configuration and unknown at deploy time. There the name remains `*`; only the encoder has permissions on `VP_ENCODE`.
+- KV watch (`KV_vp-config`): the name of the (ephemeral) watch consumers is generated by the KV client itself; the permissions are restricted to the bucket. A service could thus read another service's watch consumers – that is the same configuration, which is readable by everyone anyway.
+- Broadcasts via core subscription are lost if they arrive exactly during a reconnect (no JetStream, no redelivery). Pause/resume and job commands are then repeated; the sorter reloads the artist list after every reconnect. If `vp.job.cancel` must reach the encoder more reliably, the alternative would be one durable per host via `VP_INSTANCE_ID` (follow-up issue, if needed in operation).
 
-Die Tests leiten die erwartete Rechtematrix aus `schemas/catalog.json` ab (`tests/catalog.py`, ergänzt um die Request/Reply-Abfragen `vp.catalog.*` und `vp.matcher.recheck` aus dem Katalog-Schlüssel `queries`) und prüfen sie am laufenden Server. **Wer den Katalog ändert, passt `nats.conf` an** – sonst schlägt die CI fehl.
+The tests derive the expected permission matrix from `schemas/catalog.json` (`tests/catalog.py`, extended by the request/reply queries `vp.catalog.*` and `vp.matcher.recheck` from the catalog key `queries`) and check it against the running server. **Whoever changes the catalog adjusts `nats.conf`** – otherwise CI fails.
 
-### Vorgaben für die Client-Bibliotheken (#9, #23)
+### Requirements for the client libraries (#9, #23)
 
-Die Rechte setzen einige Konventionen voraus:
+The permissions assume a few conventions:
 
-- **Consumer immer mit Namen und genau einem `filter_subject` anlegen** (`name` = `durable_name`). Der Client nutzt dann das API-Subject `$JS.API.CONSUMER.CREATE.<stream>.<name>.<filter>`; die Rechte erlauben nur die Filter, die der Service verbrauchen darf, und der Server prüft, dass der Filter im Body dazu passt. Das alte `$JS.API.CONSUMER.DURABLE.CREATE.…` und unbenannte Consumer sind (außer beim Catalog) gesperrt. Braucht ein Service mehrere Subjects, legt er mehrere Consumer an.
-  - nats-py: `js.add_consumer(stream, name=…, durable_name=…, filter_subject=…)`, danach `js.pull_subscribe_bind(name, stream=…)`.
+- **Always create consumers with a name and exactly one `filter_subject`** (`name` = `durable_name`). The client then uses the API subject `$JS.API.CONSUMER.CREATE.<stream>.<name>.<filter>`; the permissions allow only the filters the service may consume, and the server checks that the filter in the body matches. The old `$JS.API.CONSUMER.DURABLE.CREATE.…` and unnamed consumers are blocked (except for the catalog). If a service needs several subjects, it creates several consumers.
+  - nats-py: `js.add_consumer(stream, name=…, durable_name=…, filter_subject=…)`, then `js.pull_subscribe_bind(name, stream=…)`.
   - async-nats: `consumer::pull::Config { name: Some(…), durable_name: Some(…), filter_subject: …, .. }`.
-- **Streams idempotent anlegen = `STREAM.INFO`, fehlt der Stream dann `CREATE`.** Ein zweites `CREATE` auf einen bestehenden Stream reserviert `max_bytes` erneut und scheitert an `max_file_store`. Abweichende Limits gleicht nur der Catalog per `STREAM.UPDATE` an; die übrigen Services loggen eine Warnung (`StreamSetup::CreateOnly`).
-- Antworten (JetStream-Acks, Request/Reply) kommen auf `_INBOX.>` – den Standard-Inbox-Präfix nicht ändern.
-- **Consumer-Namenskonvention** (`vp_common::nats::consumer_name`, verbindlich auch für Python, #23): `<service>-<subject ohne "vp.">`, wobei `.` und `_` zu `-`, `>` zu `all` und `*` zu `any` werden, z. B. `analyzer-match-completed`, `hash-worker-hash-requested`, `sorter-job-all`. Alle Instanzen eines Dienstes teilen sich diesen Consumer (Work-Queue-Verteilung). Es gibt keine weiteren Namen: `nats.conf` erlaubt nur diese.
-- **Broadcasts** (Pause/Resume, Job-Commands, Künstler-Events – jede Instanz muss sie sehen) laufen **nicht** über Consumer je Instanz (deren Namen kennt `nats.conf` nicht, und ohne `CONSUMER.DELETE` würden sie sich ansammeln), sondern über ein Core-Abo auf das Subject (`vp_common::nats::subscribe_broadcast`, Python `runtime.broadcast`): höchstens einmal, ab dem Abonnieren, Duplikate filtert ein In-Memory-Store über die Event-ID, ein fehlgeschlagener Handler wird nur geloggt. Welche Services welche Broadcast-Subjects abonnieren dürfen, steht in `BROADCAST` in `gen_permissions.py`.
-- Encoder: ein Consumer je Profil auf `VP_ENCODE` mit Filter `vp.encode.requested.<profil>`, Name `encoder-encode-requested-<profil>` (Unterstriche → Bindestriche); alle Encoder-Instanzen teilen ihn, JetStream verteilt die Jobs.
-- **`StreamSetup`:** Worker rufen `ensure_streams(…, StreamSetup::CreateOnly)` (fehlende Streams anlegen, Abweichungen nur loggen), der Catalog `StreamSetup::CreateOrUpdate` (gleicht per `STREAM.UPDATE` an die Referenz an). Die Sollwerte stehen in `crates/common/src/nats/streams.rs`; der Test `stream_configs_match_reference_json` hält sie mit `jetstream/*.json` synchron.
+- **Create streams idempotently = `STREAM.INFO`, then `CREATE` if the stream is missing.** A second `CREATE` on an existing stream reserves `max_bytes` again and fails on `max_file_store`. Only the catalog reconciles differing limits via `STREAM.UPDATE`; the other services log a warning (`StreamSetup::CreateOnly`).
+- Replies (JetStream acks, request/reply) arrive on `_INBOX.>` – do not change the default inbox prefix.
+- **Consumer naming convention** (`vp_common::nats::consumer_name`, also binding for Python, #23): `<service>-<subject without "vp.">`, where `.` and `_` become `-`, `>` becomes `all` and `*` becomes `any`, e.g. `analyzer-match-completed`, `hash-worker-hash-requested`, `sorter-job-all`. All instances of a service share this consumer (work-queue distribution). There are no other names: `nats.conf` allows only these.
+- **Broadcasts** (pause/resume, job commands, artist events – every instance must see them) do **not** run through per-instance consumers (`nats.conf` does not know their names, and without `CONSUMER.DELETE` they would accumulate), but through a core subscription on the subject (`vp_common::nats::subscribe_broadcast`, Python `runtime.broadcast`): at most once, from the moment of subscribing; an in-memory store filters duplicates by event ID; a failed handler is only logged. Which services may subscribe to which broadcast subjects is defined in `BROADCAST` in `gen_permissions.py`.
+- Encoder: one consumer per profile on `VP_ENCODE` with filter `vp.encode.requested.<profil>`, name `encoder-encode-requested-<profil>` (underscores → hyphens); all encoder instances share it, JetStream distributes the jobs.
+- **`StreamSetup`:** workers call `ensure_streams(…, StreamSetup::CreateOnly)` (create missing streams, only log differences), the catalog `StreamSetup::CreateOrUpdate` (reconciles to the reference via `STREAM.UPDATE`). The target values are in `crates/common/src/nats/streams.rs`; the test `stream_configs_match_reference_json` keeps them in sync with `jetstream/*.json`.
 
-## Streams und KV
+## Streams and KV
 
-Die Services legen fehlende Streams und ihre festen Consumer beim Start idempotent selbst an (`common`, #9; Python #23). Die Definitionen unter `jetstream/` sind die Referenz dafür; die Tests prüfen sie gegen den Event-Katalog. Den KV-Bucket legt nur der Catalog an (#15).
+The services create missing streams and their fixed consumers themselves, idempotently, at startup (`common`, #9; Python #23). The definitions under `jetstream/` are the reference for this; the tests check them against the event catalog. Only the catalog creates the KV bucket (#15).
 
-| Name | Subjects | Aufbewahrung | Limits |
+| Name | Subjects | Retention | Limits |
 |---|---|---|---|
-| `VP_EVENTS` | alle persistenten Events und Commands: `vp.file.>`, `vp.video.>`, `vp.match.>`, `vp.encode.{started,completed,failed}`, `vp.verify.>`, `vp.sort.>`, `vp.artist.>`, `vp.library.>`, `vp.reject.>`, `vp.trash.>`, `vp.duplicate.>`, `vp.job.>`, `vp.config.>`, `vp.service.{pause,resume}` | `limits`, ältestes verwerfen, Löschen einzelner Nachrichten gesperrt | 10 GiB, 4 MB je Nachricht |
-| `VP_HASH` | `vp.hash.requested` | `workqueue` (Nachricht weg nach Ack) | 1 GiB |
-| `VP_ENCODE` | `vp.encode.requested.*` (ein Subject je Profil) | `workqueue` | 1 GiB |
-| KV `vp-config` (Stream `KV_vp-config`) | `$KV.vp-config.<service>` | 64 Versionen je Schlüssel, `allow_direct` | 64 MiB |
+| `VP_EVENTS` | all persistent events and commands: `vp.file.>`, `vp.video.>`, `vp.match.>`, `vp.encode.{started,completed,failed}`, `vp.verify.>`, `vp.sort.>`, `vp.artist.>`, `vp.library.>`, `vp.reject.>`, `vp.trash.>`, `vp.duplicate.>`, `vp.job.>`, `vp.config.>`, `vp.service.{pause,resume}` | `limits`, discard oldest, deleting individual messages blocked | 10 GiB, 4 MB per message |
+| `VP_HASH` | `vp.hash.requested` | `workqueue` (message gone after ack) | 1 GiB |
+| `VP_ENCODE` | `vp.encode.requested.*` (one subject per profile) | `workqueue` | 1 GiB |
+| KV `vp-config` (stream `KV_vp-config`) | `$KV.vp-config.<service>` | 64 versions per key, `allow_direct` | 64 MiB |
 
-- Alle Streams: Dateispeicher, 1 Replikat, Duplikatfenster 2 min. Die Services setzen `Nats-Msg-Id` = Event-ID (#9), so werden doppelt gesendete Events verworfen.
-- **Nicht persistent** (Core-NATS, in keinem Stream): `vp.encode.progress`, `vp.service.heartbeat`, `vp.log.batch.<service>`, Request/Reply `vp.catalog.*` und `vp.matcher.recheck`.
-- `vp.service.pause`/`resume` sind persistent (Katalog, landen im Event-Log); jede Instanz liest sie per Core-Abo (siehe Broadcasts).
-- KV-Schlüssel: `analyzer`, `hash-service` (Worker und Matcher), `encoder`, `sorter`, `catalog` (#2). Konfiguration ist nicht geheim: Jeder Service darf den ganzen Bucket lesen, schreiben darf nur der Catalog.
+- All streams: file storage, 1 replica, duplicate window 2 min. The services set `Nats-Msg-Id` = event ID (#9), so events sent twice are discarded.
+- **Not persistent** (core NATS, in no stream): `vp.encode.progress`, `vp.service.heartbeat`, `vp.log.batch.<service>`, request/reply `vp.catalog.*` and `vp.matcher.recheck`.
+- `vp.service.pause`/`resume` are persistent (catalog, end up in the event log); each instance reads them via core subscription (see broadcasts).
+- KV keys: `analyzer`, `hash-service` (worker and matcher), `encoder`, `sorter`, `catalog` (#2). Configuration is not secret: every service may read the whole bucket; only the catalog may write.
 
-## Zugangsdaten
+## Credentials
 
-Passwörter stehen nie in der Konfiguration, sondern kommen aus Umgebungsvariablen: `VP_NATS_SYS_PASSWORD`, `VP_NATS_ADMIN_PASSWORD`, `VP_NATS_ANALYZER_PASSWORD`, `VP_NATS_HASH_WORKER_PASSWORD`, `VP_NATS_MATCHER_PASSWORD`, `VP_NATS_ENCODER_PASSWORD`, `VP_NATS_SORTER_PASSWORD`, `VP_NATS_CATALOG_PASSWORD`. Fehlt eine, startet der Server nicht.
+Passwords are never in the configuration; they come from environment variables: `VP_NATS_SYS_PASSWORD`, `VP_NATS_ADMIN_PASSWORD`, `VP_NATS_ANALYZER_PASSWORD`, `VP_NATS_HASH_WORKER_PASSWORD`, `VP_NATS_MATCHER_PASSWORD`, `VP_NATS_ENCODER_PASSWORD`, `VP_NATS_SORTER_PASSWORD`, `VP_NATS_CATALOG_PASSWORD`. If one is missing, the server does not start.
 
-- Entwicklung: Beispielwerte in `deploy/dev/.env.example`.
-- Produktion: zufällige Passwörter erzeugen (z. B. `openssl rand -base64 32`). Der Service bekommt das Passwort im Klartext; dem Server gibt man besser den **bcrypt-Hash**:
+- Development: example values in `deploy/dev/.env.example`.
+- Production: generate random passwords (e.g. `openssl rand -base64 32`). The service gets the password in plain text; the server should preferably get the **bcrypt hash**:
 
   ```bash
-  htpasswd -bnBC 11 "" 'GEHEIM' | tr -d ':\n'     # oder: nats server passwd
+  htpasswd -bnBC 11 "" 'GEHEIM' | tr -d ':\n'     # or: nats server passwd
   ```
 
-  Den Hash in der Umgebungsvariable **in doppelte Anführungszeichen** setzen, sonst liest NATS die `$` im Hash als Variablenverweis:
+  Put the hash in the environment variable **in double quotes**, otherwise NATS reads the `$` in the hash as a variable reference:
 
   ```bash
   VP_NATS_ANALYZER_PASSWORD='"$2a$11$…"'
   ```
 
-  In einer Compose-`.env`-Datei entsprechend `VP_NATS_ANALYZER_PASSWORD='"$2a$11$…"'` (einfache Anführungszeichen außen verhindern die Ersetzung durch Compose).
+  In a compose `.env` file accordingly `VP_NATS_ANALYZER_PASSWORD='"$2a$11$…"'` (the outer single quotes prevent substitution by Compose).
 
 ## TLS
 
-TLS ist optional und wird durch Starten mit `nats-tls.conf` statt `nats.conf` aktiviert. Dann sind nur noch TLS-Verbindungen möglich (mindestens TLS 1.2).
+TLS is optional and is enabled by starting with `nats-tls.conf` instead of `nats.conf`. Then only TLS connections are possible (at least TLS 1.2).
 
-1. **Zertifikat bereitstellen.** Am einfachsten eine eigene kleine CA, deren Zertifikat die Clients vertrauen:
+1. **Provide a certificate.** The easiest is your own small CA whose certificate the clients trust:
 
    ```bash
-   # CA (einmalig, ca-key.pem sicher aufbewahren)
+   # CA (once, keep ca-key.pem safe)
    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
      -days 3650 -subj "/CN=video-pipeline CA" -keyout ca-key.pem -out ca.pem
-   # Serverzertifikat für den Namen/die IP, unter der die Clients den NAS erreichen
+   # Server certificate for the name/IP under which the clients reach the NAS
    openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
      -subj "/CN=nas.local" -keyout server-key.pem -out server.csr
    openssl x509 -req -in server.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial -days 825 \
      -extfile <(printf "subjectAltName=DNS:nas.local,IP:192.168.1.10") -out server.pem
    ```
 
-2. **Server umstellen.** `server.pem` und `server-key.pem` in den Container einbinden und setzen:
-   - `VP_NATS_TLS_CERT` = Pfad zum Zertifikat im Container (z. B. `/etc/nats-tls/server.pem`)
-   - `VP_NATS_TLS_KEY` = Pfad zum Schlüssel (z. B. `/etc/nats-tls/server-key.pem`)
-   - Server mit `-c /etc/nats/nats-tls.conf` starten.
+2. **Switch the server.** Mount `server.pem` and `server-key.pem` into the container and set:
+   - `VP_NATS_TLS_CERT` = path to the certificate in the container (e.g. `/etc/nats-tls/server.pem`)
+   - `VP_NATS_TLS_KEY` = path to the key (e.g. `/etc/nats-tls/server-key.pem`)
+   - Start the server with `-c /etc/nats/nats-tls.conf`.
 
-   Im Dev-Stack: Dateien nach `deploy/dev/tls/` legen und `VP_NATS_CONFIG=nats-tls.conf docker compose -f deploy/dev/compose.yml up` (oder `VP_NATS_CONFIG` in `deploy/dev/.env` setzen). Auf TrueNAS (#16) analog im Compose-Eintrag von NATS.
+   In the dev stack: put the files in `deploy/dev/tls/` and run `VP_NATS_CONFIG=nats-tls.conf docker compose -f deploy/dev/compose.yml up` (or set `VP_NATS_CONFIG` in `deploy/dev/.env`). On TrueNAS (#16) likewise in the NATS compose entry.
 
-3. **Clients umstellen.** URL `tls://<host>:4222` und `ca.pem` als vertrauenswürdige CA (Rust: `async_nats::ConnectOptions::add_root_certificates`, Python: `ssl.create_default_context(cafile=…)`). Auf dem Mac genügt es, `ca.pem` mit dem Encoder auszuliefern.
+3. **Switch the clients.** URL `tls://<host>:4222` and `ca.pem` as trusted CA (Rust: `async_nats::ConnectOptions::add_root_certificates`, Python: `ssl.create_default_context(cafile=…)`). On the Mac it is sufficient to ship `ca.pem` with the encoder.
 
-4. Prüfen: `nats --server tls://nas.local:4222 --tlsca ca.pem --user admin --password … server check connection`.
+4. Verify: `nats --server tls://nas.local:4222 --tlsca ca.pem --user admin --password … server check connection`.
 
-Ohne TLS bleibt der Verkehr unverschlüsselt; das ist nur im vertrauenswürdigen lokalen Netz vertretbar.
+Without TLS the traffic remains unencrypted; this is acceptable only on a trusted local network.
 
-## Dev-Stack
+## Dev stack
 
 ```bash
-docker compose -f deploy/dev/compose.yml up            # NATS mit JetStream
-docker compose -f deploy/dev/compose.yml down -v       # alles inkl. Daten entfernen
+docker compose -f deploy/dev/compose.yml up            # NATS with JetStream
+docker compose -f deploy/dev/compose.yml down -v       # remove everything incl. data
 ```
 
-- NATS lauscht auf `127.0.0.1:4222` (Monitoring `127.0.0.1:8222`), Zugangsdaten aus `deploy/dev/.env.example`, eigene Werte in `deploy/dev/.env`.
-- `storage-init` legt unter `deploy/dev/data` (änderbar mit `VP_DATA_DIR`) die Ordner aus Design-Doc 3.2 an; dieses Verzeichnis wird später als `/data` in die Services eingebunden.
-- Beispiel: `nats --user admin --password dev-admin stream ls`
+- NATS listens on `127.0.0.1:4222` (monitoring `127.0.0.1:8222`), credentials from `deploy/dev/.env.example`, your own values in `deploy/dev/.env`.
+- `storage-init` creates the folders from design doc 3.2 under `deploy/dev/data` (changeable with `VP_DATA_DIR`); this directory is later mounted into the services as `/data`.
+- Example: `nats --user admin --password dev-admin stream ls`
 
 ## Tests
 
 ```bash
 pip install -r deploy/nats/tests/requirements.txt
-# eigener nats-server (Binary aus PATH oder NATS_SERVER_BIN)
+# own nats-server (binary from PATH or NATS_SERVER_BIN)
 pytest deploy/nats/tests
-# gegen einen frischen Dev-Stack
+# against a fresh dev stack
 VP_NATS_URL=nats://127.0.0.1:4222 pytest deploy/nats/tests
 ```
 
-Geprüft werden u. a.: Gültigkeit beider Konfigurationen (`nats-server -t`), Pflicht-Variablen, Veröffentlichen/Abonnieren/Consumer-Anlegen je Benutzer gegen den Event-Katalog, Work-Queues und Deduplizierung, KV-Rechte, TLS-Pflicht und bcrypt-Passwörter. Die CI (Job `nats`) führt beide Varianten aus.
+Checks include: validity of both configurations (`nats-server -t`), required variables, publishing/subscribing/consumer creation per user against the event catalog, work queues and deduplication, KV permissions, mandatory TLS and bcrypt passwords. CI (job `nats`) runs both variants.

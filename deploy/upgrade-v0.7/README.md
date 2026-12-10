@@ -1,44 +1,44 @@
-# Umstieg auf v0.7 (optionales Encoding)
+# Upgrading to v0.7 (optional encoding)
 
-Anleitung für ein laufendes System (v0.6 oder älter) auf den Ablauf ab v0.7: Ein neues Video wird nach Hashing und Duplikatprüfung **zuerst abgelegt** (`STORED`/`UNORGANIZED`, wo möglich verlustfrei nach MP4 umgepackt) und erst danach **optional kodiert** – per Regel oder manuell (Design-Doc 6.8, 7.5, 7.6, 10). Die Reihenfolge der Schritte ist wichtig: Die Pipeline wird leergefahren, dann werden die Dienste ausgetauscht, danach baut der Catalog seine Tabellen aus dem Event-Log neu auf.
+Guide for moving a running system (v0.6 or older) to the flow from v0.7 onwards: after hashing and the duplicate check, a new video is **stored first** (`STORED`/`UNORGANIZED`, losslessly repackaged to MP4 where possible) and only afterwards **optionally encoded** – by rule or manually (design doc 6.8, 7.5, 7.6, 10). The order of the steps matters: the pipeline is drained, then the services are replaced, and then the catalog rebuilds its tables from the event log.
 
-Maßgeblich sind [`docs/design-doc.md`](../../docs/design-doc.md) (Abschnitte 6.8, 10 und 14), [`docs/operations.md`](../../docs/operations.md) und [`docs/backup.md`](../../docs/backup.md). Kurzfassung: **Backup → Zulauf stoppen → leerlaufen lassen → Konfiguration prüfen → Images, NATS-Rechte und Mac-App ausrollen → `vp-catalog rebuild` → Prüfliste → Zulauf starten.**
+Authoritative are [`docs/design-doc.md`](../../docs/design-doc.md) (sections 6.8, 10 and 14), [`docs/operations.md`](../../docs/operations.md) and [`docs/backup.md`](../../docs/backup.md). Short version: **backup → stop intake → let it drain → check configuration → roll out images, NATS permissions and Mac app → `vp-catalog rebuild` → checklist → start intake.**
 
-> **Nicht auf echter Hardware erprobt.** Die Befehle folgen dem Stand auf `main` und den genannten Anleitungen. Sie sind weder auf dem NAS noch auf dem Mac ausgeführt worden; der Ende-zu-Ende-Lauf gegen den Dev-Stack steht aus (CI-Pause, #96). Schritte, die nur auf dem NAS oder Mac gehen, sind **[Nutzerschritt]**.
+> **Not tested on real hardware.** The commands follow the state on `main` and the guides mentioned. They have been run neither on the NAS nor on the Mac; the end-to-end run against the dev stack is still pending (CI pause, #96). Steps that only work on the NAS or Mac are marked **[user step]**.
 
-## Was sich ändert
+## What changes
 
-| Bis v0.6 | Ab v0.7 |
+| Up to v0.6 | From v0.7 |
 |---|---|
-| Jedes Video wird vor der Ablage kodiert (`ENCODE_QUEUED` → `ENCODING` → `VERIFIED` → `STORED`) | Ablage zuerst (`HASHED` → `SORT_QUEUED` → `STORED`/`UNORGANIZED`), Encoding danach |
-| Encode- oder Verify-Fehler → Video `REJECTED` | Fehler nur in `encode_status` (`FAILED`), die Bibliotheksdatei bleibt gültig |
-| Encoder-Optionen `skip_if_already_efficient`, `already_efficient` | ersetzt durch `analyzer.encode_policy` (Design-Doc 6.8) |
-| Sorter legt die kodierte Datei ab | Sorter packt verlustfrei nach MP4 um (7.5) und setzt kodierte Fassungen ein (7.6); er braucht `ffmpeg`/`ffprobe` |
-| Ein Statusfeld | `status` plus `encode_status` (`NONE`, `QUEUED`, `ENCODING`, `DONE`, `SKIPPED`, `FAILED`, `EXCLUDED`) |
+| Every video is encoded before being stored (`ENCODE_QUEUED` → `ENCODING` → `VERIFIED` → `STORED`) | Storing first (`HASHED` → `SORT_QUEUED` → `STORED`/`UNORGANIZED`), encoding afterwards |
+| Encode or verify error → video `REJECTED` | Error only in `encode_status` (`FAILED`), the library file remains valid |
+| Encoder options `skip_if_already_efficient`, `already_efficient` | replaced by `analyzer.encode_policy` (design doc 6.8) |
+| Sorter stores the encoded file | Sorter losslessly repackages to MP4 (7.5) and swaps in encoded versions (7.6); it needs `ffmpeg`/`ffprobe` |
+| One status field | `status` plus `encode_status` (`NONE`, `QUEUED`, `ENCODING`, `DONE`, `SKIPPED`, `FAILED`, `EXCLUDED`) |
 
-Neue Subjects (`vp.sort.requested`, `vp.encode.select`, `vp.encode.scheduled`, `vp.encode.skipped`, `vp.library.reencoded`) brauchen die NATS-Rechte der neuen `nats.conf`. Alte und neue Dienste dürfen nicht gemischt laufen.
+New subjects (`vp.sort.requested`, `vp.encode.select`, `vp.encode.scheduled`, `vp.encode.skipped`, `vp.library.reencoded`) need the NATS permissions of the new `nats.conf`. Old and new services must not run mixed.
 
 ## 1. Backup
 
-Vor allem anderen, mit den Befehlen aus [`docs/backup.md`](../../docs/backup.md):
+Before anything else, with the commands from [`docs/backup.md`](../../docs/backup.md):
 
 ```sh
 docker compose exec catalog vp-catalog backup --out /var/lib/vp/backups
 ```
 
-Zusätzlich einen ZFS-Snapshot von `apps/vp` (NATS-Daten, Catalog) und `videos` anlegen **[Nutzerschritt]**. Den Export des KV-Buckets `vp-config` (`vp-config-<ts>.json`) mitsichern; er enthält die aktuelle Konfiguration und wird für den Rückweg und für Schritt 6 gebraucht.
+Additionally create a ZFS snapshot of `apps/vp` (NATS data, catalog) and `videos` **[user step]**. Also keep the export of the KV bucket `vp-config` (`vp-config-<ts>.json`); it contains the current configuration and is needed for rolling back and for step 6.
 
-## 2. Zulauf in die Inbox stoppen
+## 2. Stop intake into the inbox
 
-Keine neuen Dateien mehr in die Inbox legen: SMB-Kopien und Automationen anhalten **[Nutzerschritt]**. Bereits liegende Dateien werden normal verarbeitet.
+Stop putting new files into the inbox: pause SMB copies and automations **[user step]**. Files already there are processed normally.
 
-**Den Analyzer nicht pausieren.** Er bringt die Videos bis zur Ablage; ein pausierter Analyzer lässt die Pipeline stehen, und der Schritt „Leerlaufen“ käme nie zum Ende. Auch die anderen Dienste laufen weiter.
+**Do not pause the analyzer.** It carries the videos through to storage; a paused analyzer stalls the pipeline, and the "drain" step would never finish. The other services keep running as well.
 
-## 3. Pipeline leerlaufen lassen
+## 3. Let the pipeline drain
 
-Ziel: Kein Video steht mehr in einem Zwischenzustand. Kernbedingung: **`ENCODE_QUEUED`, `ENCODING` und `VERIFIED` sind leer.** Diese Zustände durchläuft ab v0.7 kein Video mehr; ein dort hängendes Video würde nach dem Umstieg nicht weiterlaufen.
+Goal: no video is in an intermediate state any more. Core condition: **`ENCODE_QUEUED`, `ENCODING` and `VERIFIED` are empty.** From v0.7 on no video passes through these states any more; a video stuck there would not continue after the upgrade.
 
-In der Web-UI (Videoliste, Filter Status) oder per API (Cookie-Anmeldung wie in [`docs/api/openapi.yaml`](../../docs/api/openapi.yaml), `POST /auth/login`):
+In the web UI (video list, status filter) or via the API (cookie login as in [`docs/api/openapi.yaml`](../../docs/api/openapi.yaml), `POST /auth/login`):
 
 ```sh
 API=http://<LAN-IP>:8080/api/v1
@@ -51,64 +51,64 @@ for s in DISCOVERED INGESTED PROBED HASH_QUEUED HASHED ENCODE_QUEUED ENCODING VE
 done
 ```
 
-Alle acht Zeilen müssen `0` zeigen. Der Dashboard-Endpunkt `GET $API/dashboard` (`queues`) liefert dieselben Warteschlangen auf einen Blick. Dauert es lange, hilft ein Blick in die Seite **Services** (Heartbeats, Fortschritt) und in `docs/operations.md` Abschnitt 8 (Fehlerbehebung). Läuft ein Encode zu lange, kann er mit `POST /videos/{video_id}/jobs/cancel` abgebrochen werden; das Video wird dann nach dem Umstieg wie jedes andere über `POST /videos/encode` neu eingereiht.
+All eight lines must show `0`. The dashboard endpoint `GET $API/dashboard` (`queues`) shows the same queues at a glance. If it takes long, look at the **Services** page (heartbeats, progress) and at `docs/operations.md` section 8 (troubleshooting). If an encode runs too long, it can be cancelled with `POST /videos/{video_id}/jobs/cancel`; after the upgrade the video is then re-queued via `POST /videos/encode` like any other.
 
-Offene Duplikate (`DUPLICATE`) und offene Rejects (`REJECTED`) dürfen stehen bleiben: Sie warten auf eine Entscheidung und laufen nach dem Umstieg über `sort.requested` weiter (#338). `DUPLICATE`-Fälle mit erteilter Entscheidung (replace / not_duplicate) vorher abschließen lassen, bis das Video `STORED` ist.
+Open duplicates (`DUPLICATE`) and open rejects (`REJECTED`) may remain: they are waiting for a decision and continue via `sort.requested` after the upgrade (#338). Let `DUPLICATE` cases with a decision already made (replace / not_duplicate) complete beforehand, until the video is `STORED`.
 
-Erst wenn alles leer ist, mit Schritt 4 weitermachen.
+Only continue with step 4 once everything is empty.
 
-## 4. Konfiguration prüfen
+## 4. Check configuration
 
-Die Konfiguration liegt im KV-Bucket `vp-config` und wird über **Einstellungen** (API `PUT /settings/{key}`) geändert; Hintergrund in [`docs/operations.md`](../../docs/operations.md) Abschnitt 6.4.
+The configuration lives in the KV bucket `vp-config` and is changed via **Einstellungen** (settings; API `PUT /settings/{key}`); background in [`docs/operations.md`](../../docs/operations.md) section 6.4.
 
-1. **Veraltete Encoder-Optionen.** `skip_if_already_efficient` und `already_efficient` sind seit #340 aus dem Schema entfernt. Gespeicherte Werte schaden nicht: Die Dienste ignorieren die beiden Schlüssel beim Laden (`RETIRED_KEYS` in `crates/common/src/config.rs`), und der Catalog entfernt sie beim Lesen und Schreiben von `encoder` über die Einstellungen-API. Ein Eintrag im Bucket kann trotzdem stehen bleiben; er verschwindet beim nächsten Speichern der Encoder-Einstellungen. Prüfen mit `GET $API/settings/encoder`.
-2. **Encode-Regeln bewusst setzen.** `analyzer.encode_policy` gilt nur für neu abgelegte Videos. Ohne Eintrag gelten die Standardwerte: nur Dateien ab 1 GB (`min_size_mb: 1024`), nichts unter `min_bits_per_pixel: 0.05` („schon effizient“), `skip_codecs: [av1]`, `mode: rules`. Wer bisher alles kodiert hat und das beibehalten will, setzt z. B. `min_size_mb: 0` und `min_bits_per_pixel: 0`; wer nur manuell kodieren will, `mode: off`. Die Vorschau der Encode-Regeln (`GET /encode/preview`, auch in den **Einstellungen**) zeigt, wie viele Bestandsvideos die Regeln treffen würden. Beschreibung der Felder: Design-Doc 6.8 und [`schemas/config/analyzer.schema.json`](../../schemas/config/analyzer.schema.json).
-3. **Remux.** `sorter.remux_to_mp4` ist standardmäßig `true` (Design-Doc 7.5). Wer neue Videos im Originalcontainer behalten will, setzt es auf `false`.
-4. `encoder.min_saving_percent` (Standard 10, Design-Doc 6.1): Kodierte Fassungen, die weniger sparen, werden verworfen (`encode_status` `SKIPPED`, Grund `NOT_SMALLER`).
+1. **Obsolete encoder options.** `skip_if_already_efficient` and `already_efficient` were removed from the schema in #340. Stored values do no harm: the services ignore both keys when loading (`RETIRED_KEYS` in `crates/common/src/config.rs`), and the catalog removes them when reading and writing `encoder` via the settings API. An entry may still remain in the bucket; it disappears the next time the encoder settings are saved. Check with `GET $API/settings/encoder`.
+2. **Set encode rules deliberately.** `analyzer.encode_policy` applies only to newly stored videos. Without an entry the defaults apply: only files from 1 GB (`min_size_mb: 1024`), nothing below `min_bits_per_pixel: 0.05` ("already efficient"), `skip_codecs: [av1]`, `mode: rules`. Anyone who has encoded everything so far and wants to keep doing so sets e.g. `min_size_mb: 0` and `min_bits_per_pixel: 0`; anyone who only wants to encode manually sets `mode: off`. The encode rule preview (`GET /encode/preview`, also in **Einstellungen**) shows how many existing videos the rules would match. Description of the fields: design doc 6.8 and [`schemas/config/analyzer.schema.json`](../../schemas/config/analyzer.schema.json).
+3. **Remux.** `sorter.remux_to_mp4` is `true` by default (design doc 7.5). Anyone who wants to keep new videos in their original container sets it to `false`.
+4. `encoder.min_saving_percent` (default 10, design doc 6.1): encoded versions that save less are discarded (`encode_status` `SKIPPED`, reason `NOT_SMALLER`).
 
-Änderungen an der Konfiguration können vor oder nach dem Ausrollen gemacht werden; die Dienste übernehmen sie per `vp.config.changed`.
+Configuration changes can be made before or after the rollout; the services pick them up via `vp.config.changed`.
 
-## 5. Neue Version ausrollen
+## 5. Roll out the new version
 
-Alle Dienste auf dieselbe neue Version bringen. Reihenfolge wie in [`docs/operations.md`](../../docs/operations.md) Abschnitt 6.1: zuerst NATS und Catalog, dann Analyzer, Sorter, Matcher, zuletzt Hash-Worker und Encoder.
+Bring all services to the same new version. Order as in [`docs/operations.md`](../../docs/operations.md) section 6.1: first NATS and catalog, then analyzer, sorter, matcher, finally hash worker and encoder.
 
-**NAS (TrueNAS-Custom-App), siehe [`deploy/truenas/README.md`](../truenas/README.md) und [`deploy/README.md`](../README.md):**
+**NAS (TrueNAS Custom App), see [`deploy/truenas/README.md`](../truenas/README.md) and [`deploy/README.md`](../README.md):**
 
-1. **NATS-Rechte.** Die neuen Subjects stehen in [`deploy/nats/nats.conf`](../nats/nats.conf) (erzeugt von `deploy/nats/gen_permissions.py` aus `schemas/catalog.json`). In der Variante mit `custom-app.yml` steckt die NATS-Konfiguration in der Datei (`custom-app.yml` ist aus `nats.conf` generiert): die neue `custom-app.yml` verwenden und den eigenen Block `x-settings` (Pfade, LAN-IP, Passwörter, Passwort-Hash, GID) hineinkopieren. In der klassischen Variante `cp deploy/nats/*.conf /mnt/<pool>/apps/vp/nats-config/` (Abschnitt 7 der TrueNAS-Anleitung). Danach NATS neu starten, damit die Rechte gelten; die JetStream-Daten in `apps/vp/nats` bleiben erhalten. Ohne die neue Konfiguration kann der Sorter `vp.sort.requested` nicht lesen und der Analyzer nicht `vp.encode.scheduled` senden: Videos bleiben dann in `HASHED` bzw. `SORT_QUEUED`.
-2. **Images.** `VP_VERSION` auf den neuen Tag setzen und `docker compose pull && docker compose up -d` (bzw. die Custom App mit der neuen Datei aktualisieren). Der **Sorter braucht jetzt FFmpeg**: sein Image wird aus dem Ziel `runtime-ffmpeg` gebaut (`deploy/docker/rust.Dockerfile`), `ffmpeg` und `ffprobe` liegen im `PATH` des Containers. Wer den Sorter ohne dieses Image betreibt (eigener Build, anderes Basisimage), setzt `VP_FFMPEG` und `VP_FFPROBE` auf die Pfade der Programme; fehlen sie, wird die Ablage so lange erneut zugestellt, bis sie startbar sind (Design-Doc 7.5).
-3. Der Catalog gleicht beim Start die Streams an die Referenz an und migriert die Datenbank (Migration 6: Spalte `encode_status`, bereits kodierte Videos zählen als `DONE`).
+1. **NATS permissions.** The new subjects are in [`deploy/nats/nats.conf`](../nats/nats.conf) (generated by `deploy/nats/gen_permissions.py` from `schemas/catalog.json`). In the `custom-app.yml` variant, the NATS configuration is embedded in the file (`custom-app.yml` is generated from `nats.conf`): use the new `custom-app.yml` and copy your own `x-settings` block (paths, LAN IP, passwords, password hash, GID) into it. In the classic variant `cp deploy/nats/*.conf /mnt/<pool>/apps/vp/nats-config/` (section 7 of the TrueNAS guide). Then restart NATS so the permissions take effect; the JetStream data in `apps/vp/nats` is preserved. Without the new configuration the sorter cannot read `vp.sort.requested` and the analyzer cannot send `vp.encode.scheduled`: videos then stay in `HASHED` or `SORT_QUEUED`.
+2. **Images.** Set `VP_VERSION` to the new tag and run `docker compose pull && docker compose up -d` (or update the Custom App with the new file). The **sorter now needs FFmpeg**: its image is built from the target `runtime-ffmpeg` (`deploy/docker/rust.Dockerfile`), `ffmpeg` and `ffprobe` are in the container's `PATH`. Anyone running the sorter without this image (own build, different base image) sets `VP_FFMPEG` and `VP_FFPROBE` to the paths of the programs; if they are missing, storing is redelivered until they can be started (design doc 7.5).
+3. On startup the catalog reconciles the streams with the reference and migrates the database (migration 6: column `encode_status`, already encoded videos count as `DONE`).
 
-**Mac (Encoder, Hash-Worker), siehe [`deploy/macos/README.md`](../macos/README.md) Abschnitt 8 und `docs/operations.md` Abschnitt 6.2:** Die Mac-App **gleichzeitig** mit dem NAS aktualisieren: Der Encoder v0.7 kodiert Bibliotheksdateien und liest `vp.encode.requested.<profil>` mit anderem Inhalt. Ältere Encoder dürfen nicht weiterlaufen. Dazu vor dem Update den Encoder pausieren (Seite **Services**), die App beenden, die neue `VideoPipeline.app` nach `/Applications` kopieren und starten, danach in der Seite **Services** prüfen, dass nur noch Instanzen mit der neuen Version melden. Läuft der Encoder noch als launchd-Dienst, zuerst die Migration aus dem Mac-README durchführen **[Nutzerschritt]**.
+**Mac (encoder, hash worker), see [`deploy/macos/README.md`](../macos/README.md) section 8 and `docs/operations.md` section 6.2:** update the Mac app **at the same time** as the NAS: the v0.7 encoder encodes library files and reads `vp.encode.requested.<profil>` with different contents. Older encoders must not keep running. To do so, pause the encoder before the update (**Services** page), quit the app, copy the new `VideoPipeline.app` to `/Applications` and start it, then check on the **Services** page that only instances with the new version report. If the encoder still runs as a launchd service, first perform the migration from the Mac README **[user step]**.
 
-## 6. Catalog neu aufbauen (`vp-catalog rebuild`)
+## 6. Rebuild the catalog (`vp-catalog rebuild`)
 
-Der Rebuild baut `videos`, `rejects` und die übrigen Fachtabellen aus dem Event-Log neu auf. Nur so entsteht der Zustand ab v0.7 konsistent: Videos mit alter Event-Folge (`HASHED → ENCODE_QUEUED → ENCODING → VERIFIED → STORED/UNORGANIZED`) bekommen `encode_status` `DONE`, neue Videos durchlaufen diese Zustände nicht mehr (Design-Doc 10, „Alte Event-Folgen“).
+The rebuild rebuilds `videos`, `rejects` and the other domain tables from the event log. Only this produces a consistent v0.7 state: videos with the old event sequence (`HASHED → ENCODE_QUEUED → ENCODING → VERIFIED → STORED/UNORGANIZED`) get `encode_status` `DONE`, new videos no longer pass through these states (design doc 10, "Old event sequences").
 
 ```sh
-# Catalog stoppen
+# Stop the catalog
 docker compose stop catalog
 
-# Sorter-Konfiguration aus dem Export (Schritt 1) ziehen: sie bestimmt die Alias-Schlüssel
+# Extract the sorter configuration from the export (step 1): it determines the alias keys
 jq .sorter vp-config-<ts>.json > sorter.json
 
-# Fachtabellen aus dem Event-Log neu aufbauen (wie docs/backup.md Abschnitt 3 (c))
+# Rebuild the domain tables from the event log (as in docs/backup.md section 3 (c))
 docker compose run --rm --no-deps catalog rebuild --sorter-config /pfad/sorter.json
 
-# Catalog wieder starten
+# Start the catalog again
 docker compose start catalog
 ```
 
-Unter TrueNAS sind die Befehle gleich (Compose-Projekt der Custom App bzw. Shell des Catalog-Containers); die genaue Aufrufform auf dem NAS ist **[Nutzerschritt]** und nicht erprobt. Der Rebuild verändert keine Dateien, nur `catalog.db`. Eine zusätzliche Sicherung liegt aus Schritt 1 vor. Dauer: abhängig von der Zahl der Events; der Lauf meldet am Ende „rebuilt from N events“.
+On TrueNAS the commands are the same (compose project of the Custom App or shell of the catalog container); the exact invocation on the NAS is a **[user step]** and not tested. The rebuild changes no files, only `catalog.db`. An additional backup exists from step 1. Duration: depends on the number of events; at the end the run reports "rebuilt from N events".
 
-## 7. Prüfliste
+## 7. Checklist
 
-- [ ] Seite **Services**: alle Dienste (Catalog, Analyzer, Sorter, Matcher, Hash-Worker, Encoder) zeigen die neue Version und einen aktuellen Heartbeat, keiner `degraded`.
-- [ ] Stichprobe Altbestand: ein früher abgelegtes Video ist `STORED` mit `encode_status` `DONE` (Videoliste, Filter „Encode-Status“; `GET $API/videos?encode_status=DONE&limit=5`).
-- [ ] Anzahl der Videos im Dashboard entspricht dem Stand vor dem Umstieg (`GET $API/dashboard`).
-- [ ] Ein Testvideo in die Inbox legen: Es wird `STORED` **bevor** ein Encode beginnt (Zeitleiste: `sort.completed` vor `encode.scheduled`); ist es H.264 und unter den Regeln, bleibt `encode_status` `NONE`. Ein `.mkv` mit H.264/AAC liegt danach als `.mp4` in der Bibliothek, das Original im Papierkorb.
-- [ ] Die Vorschau der Encode-Regeln (`GET /encode/preview`) zeigt die erwarteten Treffer.
-- [ ] Danach den Zulauf in die Inbox wieder starten.
+- [ ] **Services** page: all services (catalog, analyzer, sorter, matcher, hash worker, encoder) show the new version and a current heartbeat, none `degraded`.
+- [ ] Spot check of existing videos: a video stored earlier is `STORED` with `encode_status` `DONE` (video list, filter „Encode-Status“; `GET $API/videos?encode_status=DONE&limit=5`).
+- [ ] The number of videos in the dashboard matches the state before the upgrade (`GET $API/dashboard`).
+- [ ] Put a test video into the inbox: it becomes `STORED` **before** an encode starts (timeline: `sort.completed` before `encode.scheduled`); if it is H.264 and below the rules, `encode_status` stays `NONE`. An `.mkv` with H.264/AAC then ends up as `.mp4` in the library, the original in the trash.
+- [ ] The encode rule preview (`GET /encode/preview`) shows the expected matches.
+- [ ] Then restart intake into the inbox.
 
-## 8. Rückweg
+## 8. Rollback
 
-Ein Mischbetrieb aus alten und neuen Diensten ist nicht vorgesehen. Wer zurück will: Dienste stoppen, die **alten Images** (vorherigen `VP_VERSION`-Tag und alte `nats.conf`/`custom-app.yml`) wieder ausrollen, `catalog.db` aus dem Backup aus Schritt 1 und bei Bedarf `vp-config` zurückspielen ([`docs/backup.md`](../../docs/backup.md) Abschnitt 3 (a) und (b)), Catalog starten. Videos, die seit dem Umstieg abgelegt oder kodiert wurden, kennt die alte Version nicht; Dateien werden dabei nie gelöscht, kodierte Fassungen und Originale liegen in der Bibliothek bzw. in `trash/`. Danach kann der Umstieg nach Klärung der Ursache wiederholt werden.
+Mixed operation of old and new services is not supported. To go back: stop the services, roll out the **old images** again (previous `VP_VERSION` tag and old `nats.conf`/`custom-app.yml`), restore `catalog.db` from the backup from step 1 and, if needed, `vp-config` ([`docs/backup.md`](../../docs/backup.md) section 3 (a) and (b)), start the catalog. The old version does not know about videos stored or encoded since the upgrade; files are never deleted in the process, encoded versions and originals are in the library or in `trash/`. After the cause has been clarified, the upgrade can be repeated.

@@ -1,73 +1,73 @@
 # vp-catalog
 
-Design-Doc Abschnitt 8: einziger Schreiber von `catalog.db` (SQLite, WAL), speichert alle Events, projiziert sie auf die Fachtabellen (Zustandsmaschine Abschnitt 10), stellt REST + WebSocket für die Web-UI bereit und liefert die gebaute UI aus (`axum`).
+Design doc section 8: sole writer of `catalog.db` (SQLite, WAL), stores all events, projects them onto the domain tables (state machine, section 10), provides REST + WebSocket for the web UI, and serves the built UI (`axum`).
 
-## Datenzugriffsschicht (`src/db/`)
+## Data access layer (`src/db/`)
 
-- `db::open(path, readers)` öffnet `catalog.db` (WAL, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout` 5 s), führt die Migrationen aus und liefert
-  - einen `Writer`: dedizierter Thread mit der einzigen Schreibverbindung; Aufträge kommen über einen Channel (`call`, `transaction`, `call_blocking`),
-  - einen `Readers`-Pool mit schreibgeschützten Verbindungen (`read`, `read_blocking`).
-- Migrationen: `src/db/migrations/NNNN_*.sql`, Version in `PRAGMA user_version`, jede Migration in einer eigenen Transaktion, idempotent. Migration 1 ist wörtlich das Schema aus Design-Doc 8.2; ein Test vergleicht beide.
-- Repository-Funktionen je Tabelle (`events`, `videos`, `frames`, `duplicates`, `rejects`, `artists`, `sort_info`, `trash`) nehmen `&Connection` und laufen so im Writer, in einem Leser, in einer Transaktion oder im Test gegen eine In-Memory-DB.
-- Paging/Filter: `videos::list` und `events::list` (Basis für Suche und Event-Log der UI), außerdem für Duplikate, Rejects, `sort_info` und Papierkorb. Zeitspalten sind RFC-3339-Text in UTC mit Millisekunden (`db::now_rfc3339`), damit Textvergleiche chronologisch sind.
+- `db::open(path, readers)` opens `catalog.db` (WAL, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout` 5 s), runs the migrations and returns
+  - a `Writer`: dedicated thread with the only write connection; jobs arrive via a channel (`call`, `transaction`, `call_blocking`),
+  - a `Readers` pool with read-only connections (`read`, `read_blocking`).
+- Migrations: `src/db/migrations/NNNN_*.sql`, version in `PRAGMA user_version`, each migration in its own transaction, idempotent. Migration 1 is verbatim the schema from design doc 8.2; a test compares the two.
+- Repository functions per table (`events`, `videos`, `frames`, `duplicates`, `rejects`, `artists`, `sort_info`, `trash`) take `&Connection` and thus run in the writer, in a reader, in a transaction, or in tests against an in-memory DB.
+- Paging/filters: `videos::list` and `events::list` (basis for search and the event log of the UI), also for duplicates, rejects, `sort_info` and trash. Time columns are RFC 3339 text in UTC with milliseconds (`db::now_rfc3339`), so that text comparisons are chronological.
 
-### Messung: 1 Mio. `vpdq_frames`-Zeilen
+### Measurement: 1 million `vpdq_frames` rows
 
-Test `db::frames::tests::one_million_frames` (läuft in CI mit): 1.000 Videos × 1.000 Frames, Datei-DB mit WAL, eine Transaktion je Video.
+Test `db::frames::tests::one_million_frames` (runs in CI): 1,000 videos × 1,000 frames, file DB with WAL, one transaction per video.
 
 ```bash
 cargo test -p vp-catalog --release --lib -- --nocapture one_million_frames
 ```
 
-| Build | Einfügen | Zeilen/s | Dateigröße | voller Scan (`frames::for_each`) |
+| Build | Insert | Rows/s | File size | Full scan (`frames::for_each`) |
 |---|---|---|---|---|
-| Release | 1,2 s | ≈ 820.000 | 59,1 MiB (≈ 62 B/Zeile) | 0,25 s |
-| Debug | 3,0 s | ≈ 340.000 | 59,1 MiB | 0,65 s |
+| Release | 1.2 s | ≈ 820,000 | 59.1 MiB (≈ 62 B/row) | 0.25 s |
+| Debug | 3.0 s | ≈ 340,000 | 59.1 MiB | 0.65 s |
 
-Gemessen in einem Cloud-Container mit 4 vCPUs (nicht auf dem N95). Hochgerechnet: 9 Mio. Zeilen ≈ 530 MiB, 18 Mio. ≈ 1,1 GiB.
+Measured in a cloud container with 4 vCPUs (not on the N95). Extrapolated: 9 million rows ≈ 530 MiB, 18 million ≈ 1.1 GiB.
 
-## HTTP-API und Web-UI (`src/api/`, `src/server/`)
+## HTTP API and web UI (`src/api/`, `src/server/`)
 
-Start: `vp-catalog` (Konfiguration über Flags oder Umgebungsvariablen).
+Start: `vp-catalog` (configuration via flags or environment variables).
 
-| Variable | Default | Bedeutung |
+| Variable | Default | Meaning |
 |---|---|---|
-| `VP_CATALOG_BIND` | `127.0.0.1:8080` | Listen-Adresse. Bewusst nur Loopback als sicherer Standard; im Container gibt das Compose (#16) Port und LAN-Adresse des NAS gezielt frei. |
-| `VP_CATALOG_DB` | `/data/catalog/catalog.db` | SQLite-Datei |
-| `VP_CATALOG_WEB_DIR` | `web/dist` | gebaute Web-UI (`index.html` + Assets) |
-| `VP_CATALOG_USER` | `admin` | Benutzername des einzigen Benutzers |
-| `VP_CATALOG_PASSWORD_HASH` | – (**Pflicht**) | argon2-PHC-String; ohne gültigen Wert startet der Server nicht |
-| `VP_CATALOG_SESSION_TTL_HOURS` | `12` | gleitende Sitzungsdauer |
-| `VP_CATALOG_SECURE_COOKIE` | aus | `Secure`-Attribut am Cookie (nur hinter HTTPS; sonst LAN/HTTP) |
+| `VP_CATALOG_BIND` | `127.0.0.1:8080` | Listen address. Deliberately loopback only as a safe default; in the container, the compose file (#16) explicitly exposes the port and LAN address of the NAS. |
+| `VP_CATALOG_DB` | `/data/catalog/catalog.db` | SQLite file |
+| `VP_CATALOG_WEB_DIR` | `web/dist` | built web UI (`index.html` + assets) |
+| `VP_CATALOG_USER` | `admin` | user name of the single user |
+| `VP_CATALOG_PASSWORD_HASH` | – (**required**) | argon2 PHC string; without a valid value the server does not start |
+| `VP_CATALOG_SESSION_TTL_HOURS` | `12` | sliding session duration |
+| `VP_CATALOG_SECURE_COOKIE` | off | `Secure` attribute on the cookie (only behind HTTPS; otherwise LAN/HTTP) |
 
-Passwort-Hash erzeugen: `printf '%s\n' 'mein Passwort' | vp-catalog hash-password`.
+Generate a password hash: `printf '%s\n' 'mein Passwort' | vp-catalog hash-password`.
 
-- Alle Pfade liegen unter `/api/v1` ([`docs/api/openapi.yaml`](../../docs/api/openapi.yaml)); nur `POST /auth/login` und `GET /health` sind öffentlich, alles andere (auch unbekannte Pfade) liefert ohne Sitzung `401`. Fehler sind `application/problem+json`.
-- Sitzungen leben **im Speicher** (nur der SHA-256 des Tokens wird gehalten) und sind nach einem Neustart weg – bei einem einzigen Benutzer bewusst so. Cookie `vp_session`: `HttpOnly; SameSite=Strict; Path=/`.
-- Login-Rate-Limit: 5 Fehlversuche je Client-IP in 60 s, danach `429` mit `Retry-After`.
-- Die UI wird ohne Anmeldung ausgeliefert (die Login-Seite ist Teil der SPA); unbekannte Nicht-`/api`-Pfade liefern `index.html` (SPA-Fallback). Fehlt `web/dist`, antwortet der Server für die UI mit `503`, die API läuft trotzdem.
-- Neue Bereiche: `fn routes() -> Router<AppState>` im eigenen Modul und in `api::router` einhängen. Contract-Tests nutzen `tests/support` (`OpenApi::validate_response`).
+- All paths are under `/api/v1` ([`docs/api/openapi.yaml`](../../docs/api/openapi.yaml)); only `POST /auth/login` and `GET /health` are public, everything else (including unknown paths) returns `401` without a session. Errors are `application/problem+json`.
+- Sessions live **in memory** (only the SHA-256 of the token is kept) and are gone after a restart – deliberately so with a single user. Cookie `vp_session`: `HttpOnly; SameSite=Strict; Path=/`.
+- Login rate limit: 5 failed attempts per client IP in 60 s, then `429` with `Retry-After`.
+- The UI is served without login (the login page is part of the SPA); unknown non-`/api` paths return `index.html` (SPA fallback). If `web/dist` is missing, the server answers `503` for the UI; the API still works.
+- New areas: `fn routes() -> Router<AppState>` in its own module, mounted in `api::router`. Contract tests use `tests/support` (`OpenApi::validate_response`).
 
 ## Logs (`src/logs/`, `src/db/logs.rs`, `src/api/logs.rs`)
 
-Der Catalog abonniert `vp.log.batch.>` (Core-NATS, #368) und speichert die weitergeleiteten Anwendungs-Logs aller Services in der Tabelle `logs` (Migration 7, keine Projektion).
+The catalog subscribes to `vp.log.batch.>` (core NATS, #368) and stores the forwarded application logs of all services in the `logs` table (migration 7, no projection).
 
-- **Ingest** (`logs::run`): Batches, deren Subject-Suffix nicht zu `batch.service` passt, werden verworfen; `dropped > 0` erzeugt einen synthetischen WARN-Eintrag. Geschrieben wird gebündelt (500 ms oder 2.000 Einträge, eine Transaktion über den Writer, Sammelpuffer höchstens 20.000). Danach geht jeder neue Eintrag (`StoredLog`, inkl. INTEGER-`video_id`) auf den `LogBus` (`AppState.logs`) für den Live-Kanal (#376).
-- **Keine Rückkopplung:** Die eigenen Logs des Catalog laufen über denselben Weg zurück. Der Pfad je Batch loggt deshalb nichts unterhalb von `warn`, Warnungen sind je Art auf eine pro Minute gedrosselt (Test `storing_batches_emits_no_log_records_itself`).
-- **Aufbewahrung** (`logs::spawn_retention`): nach `CatalogConfig.logs` (`retention_days`, `max_rows`; Änderungen wirken ohne Neustart), beim Start nach 30 s, dann alle 10 min und nach einem Schub von mehr als `max_rows / 10` Einträgen; gelöscht wird in Blöcken zu 5.000 Zeilen, jeder eine eigene kurze Transaktion.
-- **REST** `GET /api/v1/logs`: Filter und Keyset-Cursor (`ORDER BY ts DESC, id DESC`, kein `total`), siehe OpenAPI. `LogFilter::matches` bildet dieselbe Semantik im Speicher ab (für #376).
+- **Ingest** (`logs::run`): batches whose subject suffix does not match `batch.service` are discarded; `dropped > 0` produces a synthetic WARN entry. Writes are batched (500 ms or 2,000 entries, one transaction via the writer, collection buffer at most 20,000). After that, each new entry (`StoredLog`, incl. INTEGER `video_id`) goes onto the `LogBus` (`AppState.logs`) for the live channel (#376).
+- **No feedback loop:** The catalog's own logs travel back along the same path. The per-batch path therefore logs nothing below `warn`; warnings are throttled to one per minute per kind (test `storing_batches_emits_no_log_records_itself`).
+- **Retention** (`logs::spawn_retention`): according to `CatalogConfig.logs` (`retention_days`, `max_rows`; changes take effect without a restart), at startup after 30 s, then every 10 min and after a burst of more than `max_rows / 10` entries; deletion happens in blocks of 5,000 rows, each in its own short transaction.
+- **REST** `GET /api/v1/logs`: filters and keyset cursor (`ORDER BY ts DESC, id DESC`, no `total`), see OpenAPI. `LogFilter::matches` implements the same semantics in memory (for #376).
 
-## NATS-Abfragen
+## NATS queries
 
-Der Catalog beantwortet drei Core-NATS-Requests (Request/Reply ohne Umschlag, Schemas in `schemas/queries/`) über Queue-Group `catalog`, jeweils auf einer eigenen Leseverbindung (der Writer wird nicht blockiert):
+The catalog answers three core NATS requests (request/reply without envelope, schemas in `schemas/queries/`) via queue group `catalog`, each on its own read connection (the writer is not blocked):
 
-| Subject | Zweck |
+| Subject | Purpose |
 |---|---|
-| `vp.catalog.hashes.export` | Frame-Hashes aller aktiven Videos, seitenweise |
-| `vp.catalog.video.get` | Videozeile zu einer Video-ULID |
-| `vp.catalog.artists.list` | Künstlerliste mit Aliassen |
+| `vp.catalog.hashes.export` | Frame hashes of all active videos, paged |
+| `vp.catalog.video.get` | Video row for a video ULID |
+| `vp.catalog.artists.list` | Artist list with aliases |
 
-- **Paging** (`hashes.export`): Keyset über `(video_id, frame_number)`; `next_cursor` ist opak, `null` = letzte Seite. Eine Seite enthält höchstens `max_frames` Frames (Default 20000, max. 40000). Ein Video kann über Seiten geteilt sein (`complete: false`). `exceptions` und `total_videos` kommen nur auf der ersten Seite. Ohne `include_inactive` fehlen Videos mit Status `REPLACED`, `DISCARDED` und `REJECTED`. Jede Antwort bleibt unter `MAX_REPLY_BYTES` (3,5 MB); sonst wird die Seite halbiert.
-- **Konsistenz:** jede Seite ist eine eigene Lesetransaktion; Änderungen nach dem Export meldet `vp.video.hashed`.
-- **Fehler:** Header `Nats-Service-Error` (Text) und `Nats-Service-Error-Code` (`400` ungültige Anfrage/Cursor, `404` unbekanntes Video, `500` intern), Body leer.
-- Fachlogik als reine Funktionen auf `&Connection` in `vp_catalog::queries` (`hashes_export`, `video_get`, `artists_list`, `dispatch`).
+- **Paging** (`hashes.export`): keyset over `(video_id, frame_number)`; `next_cursor` is opaque, `null` = last page. A page contains at most `max_frames` frames (default 20000, max. 40000). A video can be split across pages (`complete: false`). `exceptions` and `total_videos` come only on the first page. Without `include_inactive`, videos with status `REPLACED`, `DISCARDED` and `REJECTED` are omitted. Every reply stays below `MAX_REPLY_BYTES` (3.5 MB); otherwise the page is halved.
+- **Consistency:** each page is its own read transaction; changes after the export are reported by `vp.video.hashed`.
+- **Errors:** header `Nats-Service-Error` (text) and `Nats-Service-Error-Code` (`400` invalid request/cursor, `404` unknown video, `500` internal), empty body.
+- Domain logic as pure functions on `&Connection` in `vp_catalog::queries` (`hashes_export`, `video_get`, `artists_list`, `dispatch`).

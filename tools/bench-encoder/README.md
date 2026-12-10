@@ -1,17 +1,17 @@
-# Encoder-Benchmark (`vp-encoder bench`)
+# Encoder benchmark (`vp-encoder bench`)
 
-Misst auf dem Mac Mini (M6), welche Profile, Speed-Stufen und `parallel_jobs` den
-besten Kompromiss aus Durchsatz, Dateigröße und Qualität liefern (Design-Doc 6.3, 6.7).
-Das Werkzeug ist Teil von `vp-encoder`; es braucht weder NATS noch die Medienablage.
+Measures on the Mac Mini (M6) which profiles, speed presets and `parallel_jobs` give the
+best trade-off between throughput, file size and quality (design doc 6.3, 6.7).
+The tool is part of `vp-encoder`; it needs neither NATS nor the media storage.
 
-## Ablauf
+## Procedure
 
-1. **Testset wählen:** 10–20 typische Videos in **ein** Verzeichnis (nur lokal, SSD),
-   gemischt nach Auflösung (SD/HD/UHD), Länge (kurz bis ca. 1 h), Quellcodec (H.264,
-   MPEG-4, HEVC …) und Inhalt (viel/wenig Bewegung). Das Werkzeug ändert die Quellen nie.
-2. **Matrix anpassen:** `tools/bench-encoder/matrix.example.toml` kopieren. Varianten, die
-   nicht gemessen werden sollen (z. B. `xav` ohne Installation), auskommentieren.
-3. **Bauen und starten:**
+1. **Choose a test set:** 10–20 typical videos in **one** directory (local only, SSD),
+   mixed by resolution (SD/HD/UHD), length (short to about 1 h), source codec (H.264,
+   MPEG-4, HEVC …) and content (much/little motion). The tool never modifies the sources.
+2. **Adjust the matrix:** copy `tools/bench-encoder/matrix.example.toml`. Comment out
+   variants that should not be measured (e.g. `xav` when not installed).
+3. **Build and run:**
 
    ```bash
    cargo build --release -p vp-encoder
@@ -22,28 +22,28 @@ Das Werkzeug ist Teil von `vp-encoder`; es braucht weder NATS noch die Medienabl
      --workdir ~/bench/work --storage /Volumes/media
    ```
 
-   Die Werkzeugpfade (`--ffmpeg`, `--ffprobe`, `--svtav1`, `--xav`, oder `VP_FFMPEG` usw.)
-   gehören **vor** `bench`. Optional `--config <encoder.json>` für eigene Profile.
-4. **Ergebnis ablegen:** `report.md` in `docs/measurements/encoder.md` einfügen, die
-   Entscheidung ausfüllen. `report.json` als Anhang am Issue aufbewahren.
+   The tool paths (`--ffmpeg`, `--ffprobe`, `--svtav1`, `--xav`, or `VP_FFMPEG` etc.)
+   go **before** `bench`. Optionally `--config <encoder.json>` for custom profiles.
+4. **Store the result:** paste `report.md` into `docs/measurements/encoder.md` and fill in
+   the decision. Keep `report.json` as an attachment on the issue.
 
-## Was gemessen wird
+## What is measured
 
-- Je Variante × `parallel_jobs`: alle Videos mit höchstens so vielen gleichzeitigen Encodes.
-  **Gesamt-fps** = Summe der Frames / Wandzeit, dazu das Vielfache der Echtzeit.
-- **Größe** je Lauf und im Verhältnis zur Quelle.
-- **VMAF** (min/Ø über drei Ausschnitte je Video, wie in der Verifikation) – einmal je
-  Variante, **nach** der Zeitmessung. Braucht ein ffmpeg mit `libvmaf`; sonst `n/a` und
-  ein Hinweis im Bericht.
-- **Hochrechnung** des Erstbestands (`[library]` in der Matrix) in Tagen.
-- Mit `--storage`: **SMB-Durchsatz** (Kopieren der Testvideos in die Freigabe und zurück,
-  MiB/s). Die Kopien liegen in einem eigenen Temp-Verzeichnis und verschwinden danach.
-- Nicht gemessen: CPU-Zeit je Prozess.
+- Per variant × `parallel_jobs`: all videos with at most that many concurrent encodes.
+  **Total fps** = sum of frames / wall time, plus the multiple of real time.
+- **Size** per run and relative to the source.
+- **VMAF** (min/avg over three excerpts per video, as in verification) – once per
+  variant, **after** the timing. Needs an ffmpeg with `libvmaf`; otherwise `n/a` and
+  a note in the report.
+- **Projection** of the initial backlog (`[library]` in the matrix) in days.
+- With `--storage`: **SMB throughput** (copying the test videos to the share and back,
+  MiB/s). The copies are placed in a separate temp directory and removed afterwards.
+- Not measured: CPU time per process.
 
-## Dauer und Hinweise
+## Duration and notes
 
-- Rechne mit Stunden: Varianten × `parallel_jobs`-Werte × Gesamtlänge des Testsets.
-  Zum Üben ein Set mit zwei kurzen Clips und `parallel_jobs = [1, 2]` nehmen.
-- Während des Laufs keine anderen schweren Jobs auf dem Mac starten (verfälscht fps).
-- Arbeitsverzeichnis und Quellen auf die lokale SSD; die Freigabe nur für `--storage`.
-- Fehlgeschlagene Videos stehen im Bericht unter „Fehler“ und zählen nicht in fps/Größe.
+- Expect hours: variants × `parallel_jobs` values × total length of the test set.
+  For practice, use a set with two short clips and `parallel_jobs = [1, 2]`.
+- Do not start other heavy jobs on the Mac during the run (skews fps).
+- Working directory and sources on the local SSD; use the share only for `--storage`.
+- Failed videos are listed in the report under "Fehler" (errors) and do not count towards fps/size.

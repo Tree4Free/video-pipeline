@@ -1,24 +1,24 @@
-# Video-Pipeline – Arbeitsregeln für Agenten
+# Video-Pipeline – working rules for agents
 
-Modulare, eventgesteuerte Video-Pipeline (Ingest → Hashing/Duplikate → AV1/H.265-Encoding → Einsortierung) mit Web-UI.
-**Maßgeblich ist [`docs/design-doc.md`](docs/design-doc.md).** Lies die im Issue genannten Abschnitte, bevor du anfängst.
+Modular, event-driven video pipeline (ingest → hashing/duplicates → AV1/H.265 encoding → sorting into the library) with a web UI.
+**[`docs/design-doc.md`](docs/design-doc.md) is authoritative.** Read the sections named in the issue before you start.
 
 ## Repository
 
-| Pfad | Inhalt | Sprache |
+| Path | Contents | Language |
 |---|---|---|
-| `schemas/` | JSON-Schemas für Events, Commands, Config – einzige Quelle der Wahrheit | JSON Schema |
-| `crates/common` | Event-Umschlag, NATS, Config-Watch, Heartbeat, Pfad-Mapping | Rust |
-| `crates/analyzer` | Inbox, Ingest, Probe, Rejects, Duplikat-Entscheidung | Rust |
-| `crates/encoder` | Encoding, Dekodier-Prüfung | Rust |
-| `crates/sorter` | Bibliothek, Künstlerliste, Papierkorb | Rust |
-| `crates/catalog` | SQLite, Event-Log, REST/WS-API, liefert Web-UI aus | Rust |
-| `python/hash-service` | vPDQ-Hash-Worker und FAISS-Matcher | Python |
-| `web/` | Web-UI (SPA) | TypeScript |
-| `macos-app/` | Native macOS-Menüleisten-App (SwiftUI), startet Encoder und Hash-Worker als Kindprozesse | Swift |
-| `deploy/` | Dockerfiles, TrueNAS-Compose, macOS-Anleitung/Build-Skripte, NATS-Config | – |
+| `schemas/` | JSON schemas for events, commands, config – single source of truth | JSON Schema |
+| `crates/common` | Event envelope, NATS, config watch, heartbeat, path mapping | Rust |
+| `crates/analyzer` | Inbox, ingest, probe, rejects, duplicate decision | Rust |
+| `crates/encoder` | Encoding, decode check | Rust |
+| `crates/sorter` | Library, artist list, trash | Rust |
+| `crates/catalog` | SQLite, event log, REST/WS API, serves the web UI | Rust |
+| `python/hash-service` | vPDQ hash worker and FAISS matcher | Python |
+| `web/` | Web UI (SPA) | TypeScript |
+| `macos-app/` | Native macOS menu bar app (SwiftUI), starts the encoder and hash worker as child processes | Swift |
+| `deploy/` | Dockerfiles, TrueNAS compose, macOS guide/build scripts, NATS config | – |
 
-## Befehle
+## Commands
 
 ```bash
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
@@ -33,51 +33,51 @@ cd web && npm ci && npm run lint && npm run check && npm test && npm run build
 ```
 
 ```bash
-# nur macOS (Xcode 15+/Swift 5.9+, brew install swift-format)
+# macOS only (Xcode 15+/Swift 5.9+, brew install swift-format)
 cd macos-app && swift-format lint --strict --recursive Package.swift Sources Tests && swift test && scripts/build-app.sh
-# Core-Modul + Tests auch unter Linux
+# Core module + tests also on Linux
 cd macos-app && docker run --rm -v "$PWD/..:/src" -w /src/macos-app swift:5.10 swift test
 ```
 
-Nach Änderungen an `docs/api/openapi.yaml` in `web/` zusätzlich `npm run gen:api` ausführen und `src/lib/api/schema.d.ts` mit einchecken.
+After changes to `docs/api/openapi.yaml`, additionally run `npm run gen:api` in `web/` and check in `src/lib/api/schema.d.ts`.
 
-Nach jeder Schema-Änderung den Codegen ausführen und den generierten Code mit einchecken (CI-Job `codegen` prüft auf Drift; Voraussetzung: `pip install -e 'python/hash-service[dev]'` und Node ≥ 22). Das Skript erzeugt auch `web/src/lib/events/types.gen.ts`; `npm run check` prüft diese Datei nur (`npm run gen:event-types` schreibt sie einzeln):
+After every schema change, run the codegen and check in the generated code (CI job `codegen` checks for drift; prerequisites: `pip install -e 'python/hash-service[dev]'` and Node ≥ 22). The script also generates `web/src/lib/events/types.gen.ts`; `npm run check` only checks this file (`npm run gen:event-types` writes it on its own):
 
 ```bash
 tools/codegen.sh
 ```
 
-## Workflow: Planen → Implementieren → Review & Merge
+## Workflow: plan → implement → review & merge
 
-Drei Rollen, jede mit festem Modell. Ein Issue durchläuft die Status-Labels in dieser Reihenfolge:
+Three roles, each with a fixed model. An issue moves through the status labels in this order:
 
 ```
-status:blocked → status:needs-plan → status:planned → status:in-progress → status:needs-review ⇄ status:changes-requested → (Merge, Issue geschlossen)
+status:blocked → status:needs-plan → status:planned → status:in-progress → status:needs-review ⇄ status:changes-requested → (merge, issue closed)
 ```
 
-| Label | Bedeutung | Wer setzt es |
+| Label | Meaning | Who sets it |
 |---|---|---|
-| `status:blocked` | Mindestens ein „Blockiert durch“-Issue ist noch offen | Anlage / Koordinator |
-| `status:needs-plan` | Alle Blocker geschlossen, es fehlt ein Plan | Reviewer nach dem Merge (Schritt R5), Koordinator |
-| `status:planned` | Plan steht im Issue – **erst jetzt** darf implementiert werden | Planer |
-| `status:in-progress` | Ein Implementierer arbeitet daran | Implementierer |
-| `status:needs-review` | PR offen, wartet auf Review | Implementierer |
-| `status:changes-requested` | Review verlangt Nacharbeit | Reviewer |
+| `status:blocked` | At least one "blocked by" issue is still open | Creation / coordinator |
+| `status:needs-plan` | All blockers closed, a plan is missing | Reviewer after the merge (step R5), coordinator |
+| `status:planned` | Plan is in the issue – **only now** may it be implemented | Planner |
+| `status:in-progress` | An implementer is working on it | Implementer |
+| `status:needs-review` | PR open, waiting for review | Implementer |
+| `status:changes-requested` | Review requires rework | Reviewer |
 
-### Rolle 1: Planer (Modell Opus, eine Instanz)
+### Role 1: Planner (model Opus, one instance)
 
-Bearbeitet Issues mit `status:needs-plan`, eines nach dem anderen. Schreibt **keinen Code**.
+Works on issues with `status:needs-plan`, one after another. Writes **no code**.
 
-- **Plan-Puffer:** Es dürfen höchstens **4** Issues gleichzeitig `status:planned` tragen (Issues in Arbeit zählen nicht mit). Ist der Puffer voll, beendet der Planer seine Runde. So bleiben Pläne nah am aktuellen Code auf `main`.
-- **Reihenfolge:** zuerst Issues auf dem kritischen Pfad, also die mit den meisten (direkt und indirekt) davon blockierten Issues; bei Gleichstand die niedrigere Welle aus #53.
+- **Plan buffer:** At most **4** issues may carry `status:planned` at the same time (issues in progress do not count). If the buffer is full, the planner ends its round. This keeps plans close to the current code on `main`.
+- **Order:** issues on the critical path first, i.e. those with the most issues (directly and indirectly) blocked by them; on a tie, the lower wave from #53.
 
-1. Issue, verlinkte Blocker-PRs, die genannten Abschnitte im Design-Doc und den **aktuellen Code auf `main`** lesen. Ein Plan, der vorhandene Typen und Module ignoriert, ist wertlos.
-2. Den Plan als **einen Kommentar** im Issue posten, beginnend mit `## Implementierungsplan` (Vorlage unten). Wird ein Plan später überarbeitet, diesen Kommentar bearbeiten, keinen zweiten anlegen.
+1. Read the issue, linked blocker PRs, the named sections in the design doc and the **current code on `main`**. A plan that ignores existing types and modules is worthless.
+2. Post the plan as **one comment** in the issue, starting with `## Implementierungsplan` (template below). If a plan is revised later, edit this comment; do not create a second one.
 3. `status:needs-plan` → `status:planned`.
-4. Sind Fragen offen, die nur der Nutzer entscheiden kann: Frage im Issue stellen, Label `needs-decision` setzen, Status bleibt `status:needs-plan`.
-5. Ist ein Issue zu groß für einen PR (Faustregel: mehr als ~600 geänderte Zeilen Produktivcode), in kleinere Issues aufteilen, statt einen Riesenplan zu schreiben.
+4. If there are open questions only the user can decide: ask the question in the issue, set the label `needs-decision`, the status stays `status:needs-plan`.
+5. If an issue is too large for one PR (rule of thumb: more than ~600 changed lines of production code), split it into smaller issues instead of writing a giant plan.
 
-**Vorlage für den Plan:**
+**Plan template** (stays German because issues are written in German):
 
 ```markdown
 ## Implementierungsplan
@@ -105,58 +105,58 @@ Welche Tests in welcher Datei, inkl. Fehlerfälle.
 …
 ```
 
-### Rolle 2: Implementierer (Modell Sonnet, höchstens 2 gleichzeitig)
+### Role 2: Implementer (model Sonnet, at most 2 at a time)
 
-Setzt einen Plan um. Nur Issues mit `status:planned`.
+Implements a plan. Only issues with `status:planned`.
 
-1. Kommentiere „Übernommen“, setze `status:in-progress`.
-2. **Branch:** `issue-<nr>-<kurzname>` von aktuellem `main`.
-3. **Plan umsetzen.** Weicht die Umsetzung vom Plan ab, im PR begründen. Ist der Plan nicht umsetzbar, im Issue kommentieren, `status:needs-plan` setzen und aufhören – nicht selbst neu planen.
-4. **Sub-Agenten:** höchstens **2** pro Implementierer, z. B. für Recherche oder Tests. Sub-Agenten dürfen **keine** weiteren Agenten starten (keine Rekursion); sag ihnen das im Auftrag ausdrücklich.
-5. Lokal alle Befehle aus „Befehle“ für den betroffenen Bereich ausführen. Vor dem PR aktuellen `main` mergen.
-6. **PR:** Titel `[#<nr>] <Titel>`, Body nach `.github/pull_request_template.md`, `Closes #<nr>`, Abnahmekriterien aus dem Plan abgehakt. `status:needs-review` setzen, PR abonnieren, Review-Anmerkungen und CI-Fehler nacharbeiten.
-7. Was außerhalb des Umfangs auffällt → neues Issue (mit `status:blocked` oder `status:needs-plan`), nicht miterledigen.
+1. Comment "Übernommen" ("taken over"), set `status:in-progress`.
+2. **Branch:** `issue-<nr>-<kurzname>` from current `main`.
+3. **Implement the plan.** If the implementation deviates from the plan, justify it in the PR. If the plan cannot be implemented, comment in the issue, set `status:needs-plan` and stop – do not re-plan yourself.
+4. **Sub-agents:** at most **2** per implementer, e.g. for research or tests. Sub-agents may **not** start further agents (no recursion); tell them so explicitly in their assignment.
+5. Run all commands from "Commands" for the affected area locally. Merge current `main` before the PR.
+6. **PR:** title `[#<nr>] <Titel>`, body following `.github/pull_request_template.md`, `Closes #<nr>`, acceptance criteria from the plan checked off. Set `status:needs-review`, subscribe to the PR, address review comments and CI failures.
+7. Anything noticed outside the scope → new issue (with `status:blocked` or `status:needs-plan`), do not fix it along the way.
 
-### Rolle 3: Reviewer & Merger (Modell Opus, eine Instanz)
+### Role 3: Reviewer & merger (model Opus, one instance)
 
-Reviewt PRs mit `status:needs-review`, einen nach dem anderen, und **merged selbstständig**, wenn alles passt.
+Reviews PRs with `status:needs-review`, one after another, and **merges on its own** when everything is in order.
 
-1. Prüfe gegen die **Abnahmekriterien des Plans**, die Akzeptanzkriterien des Issues und die Review-Checkliste im PR-Template. Lokale Prüfungen selbst ausführen.
-2. Befunde als GitHub-Review mit Kommentaren an Datei:Zeile. Echte Mängel → „Änderungen nötig“, `status:changes-requested`; Kleinigkeiten nicht blockierend.
-3. **Merge-Bedingungen (alle):** alle Abnahmekriterien erfüllt, alle CI-Checks am aktuellen PR-Head grün, keine Merge-Konflikte, keine offenen blockierenden Befunde.
-4. **Merge:** Squash-Merge (`gh api -X PUT repos/Tree4Free/video-pipeline/pulls/<nr>/merge -f merge_method=squash`). Hat sich `main` seit dem letzten CI-Lauf geändert, erst den Implementierer `main` mergen lassen und CI abwarten.
-5. **Nach dem Merge:** Das Issue wird über `Closes #…` geschlossen. Die Action `.github/workflows/unblock.yml` setzt danach abhängige Issues automatisch von `status:blocked` auf `status:needs-plan`. Kurz prüfen, ob das passiert ist; neue Issues brauchen dafür einen Abschnitt `## Blockiert durch` mit `#<nr>`-Verweisen.
-6. Nicht blockierende Hinweise, die Arbeit erzeugen → Folge-Issue anlegen.
+1. Check against the **acceptance criteria of the plan**, the acceptance criteria of the issue and the review checklist in the PR template. Run the local checks yourself.
+2. Findings as a GitHub review with comments at file:line. Real defects → "request changes", `status:changes-requested`; minor issues non-blocking.
+3. **Merge conditions (all):** all acceptance criteria met, all CI checks green on the current PR head, no merge conflicts, no open blocking findings.
+4. **Merge:** squash merge (`gh api -X PUT repos/Tree4Free/video-pipeline/pulls/<nr>/merge -f merge_method=squash`). If `main` has changed since the last CI run, first have the implementer merge `main` and wait for CI.
+5. **After the merge:** The issue is closed via `Closes #…`. The action `.github/workflows/unblock.yml` then automatically moves dependent issues from `status:blocked` to `status:needs-plan`. Briefly check that this happened; new issues need a section `## Blockiert durch` with `#<nr>` references for this.
+6. Non-blocking remarks that create work → create a follow-up issue.
 
-### Koordinator (Haupt-Session)
+### Coordinator (main session)
 
-Startet die Agenten nach diesen Grenzen: ein Planer, höchstens zwei Implementierer, ein Reviewer. Hält die Labels konsistent und meldet den Stand an den Nutzer.
+Starts the agents within these limits: one planner, at most two implementers, one reviewer. Keeps the labels consistent and reports the status to the user.
 
-**Watchdog-Check-in** (alle 30–60 Minuten, solange gearbeitet wird):
-1. Agenten, die am Nutzungslimit oder mit Fehler abgebrochen sind, fortsetzen.
-2. Issues mit `status:in-progress` oder `status:needs-review` ohne Aktivität seit mehr als 2 Stunden melden bzw. den zuständigen Agenten anstoßen.
-3. Freie Plätze füllen: Planer starten, wenn Issues `status:needs-plan` tragen und der Plan-Puffer nicht voll ist; Implementierer für `status:planned`-Issues (höchstens 2); Reviewer, wenn PRs `status:needs-review` tragen.
-4. Issues mit `needs-decision` an den Nutzer melden.
+**Watchdog check-in** (every 30–60 minutes while work is ongoing):
+1. Resume agents that stopped at the usage limit or with an error.
+2. Report issues with `status:in-progress` or `status:needs-review` without activity for more than 2 hours, or nudge the responsible agent.
+3. Fill free slots: start the planner if issues carry `status:needs-plan` and the plan buffer is not full; implementers for `status:planned` issues (at most 2); reviewer if PRs carry `status:needs-review`.
+4. Report issues with `needs-decision` to the user.
 
-### Schnittstellen ändern
+### Changing interfaces
 
-Muss ein Schema oder eine `common`-API geändert werden, die andere Issues nutzen, dafür ein eigenes kleines Issue/PR zuerst – nicht im Feature-PR verstecken.
+If a schema or a `common` API used by other issues has to be changed, create a separate small issue/PR for it first – do not hide it in the feature PR.
 
-### Neue Issues
+### New issues
 
-Vorlage `.github/ISSUE_TEMPLATE/task.yml`. Neue Issues bekommen `status:needs-plan`, oder `status:blocked`, wenn sie von offenen Issues abhängen. Abhängigkeiten immer als Abschnitt `## Blockiert durch` mit einer Liste `- #<nr>` in den Issue-Text schreiben – davon hängt die automatische Freigabe ab.
+Template `.github/ISSUE_TEMPLATE/task.yml`. New issues get `status:needs-plan`, or `status:blocked` if they depend on open issues. Always write dependencies into the issue text as a section `## Blockiert durch` with a list `- #<nr>` – automatic unblocking depends on it (the heading stays German because issues are written in German).
 
-Übersicht und Wellen: Tracking-Issue #53 (Roadmap).
+Overview and waves: tracking issue #53 (roadmap).
 
-## Konventionen
+## Conventions
 
-- **Events nur über die generierten Typen aus `schemas/`** – keine handgeschriebenen Nachrichtenstrukturen. Subjects und Event-Katalog: Design-Doc 4.3.
-- **Pfade in Events sind logisch** (relativ zu `storage_root`), nie absolut (Design-Doc 3.3).
-- **Jeder Handler ist idempotent** (Zustellung „mindestens einmal“), merkt sich verarbeitete Event-IDs.
-- **Die Pipeline löscht nie Dateien.** Verschieben nur per atomarem `rename` innerhalb von `/data`; „Löschen“ = nach `trash/`. Endgültig gelöscht wird nur über `vp.trash.purge`.
-- **Externe Werkzeuge** (ffmpeg, ffprobe, SvtAv1EncApp, xav) als Prozesse aufrufen, nicht als Bibliothek linken. In Tests hinter einem Trait/Interface mocken.
-- Rust-Abhängigkeiten nur über `[workspace.dependencies]` im Wurzel-`Cargo.toml`.
-- Fehler: `thiserror` in Bibliotheksmodulen, `anyhow` in `main`. Logs mit `tracing`, strukturiert.
-- Code, Bezeichner, Kommentare, Commit-Messages und Log-Meldungen Englisch; Doku, Issues und PRs Deutsch.
-- Agenten denken und arbeiten intern auf Englisch. Antworten und Statusmeldungen: präzise und kurz (Ergebnis, Blocker, nächster Schritt – keine Rückblicke).
-- Keine Secrets im Repo.
+- **Events only via the generated types from `schemas/`** – no hand-written message structures. Subjects and event catalog: design doc 4.3.
+- **Paths in events are logical** (relative to `storage_root`), never absolute (design doc 3.3).
+- **Every handler is idempotent** ("at least once" delivery) and remembers processed event IDs.
+- **The pipeline never deletes files.** Moving only via atomic `rename` within `/data`; "deleting" = moving to `trash/`. Final deletion happens only via `vp.trash.purge`.
+- **External tools** (ffmpeg, ffprobe, SvtAv1EncApp, xav) are invoked as processes, not linked as libraries. Mock them in tests behind a trait/interface.
+- Rust dependencies only via `[workspace.dependencies]` in the root `Cargo.toml`.
+- Errors: `thiserror` in library modules, `anyhow` in `main`. Logs with `tracing`, structured.
+- Code, identifiers, comments, commit messages, log messages and documentation in English; issues and PRs in German.
+- Agents think and work internally in English. Replies and status reports: precise and short (result, blockers, next step – no retrospectives).
+- No secrets in the repo.
