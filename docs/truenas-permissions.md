@@ -75,7 +75,7 @@ zfs get acltype,aclmode,aclinherit <pool>/videos
 
 3. Die UID/GID 568 ist in `custom-app.yml` fest eingetragen und in `compose.yml` über `VP_UID`/`VP_GID` einstellbar. Eine andere ID ist möglich, dann muss sie überall in dieser Anleitung statt 568 bzw. `apps` stehen. Empfehlung: bei 568 bleiben.
 
-## 5. Rechte auf dem Dataset `videos`
+## 5. Rechte auf dem Dataset videos
 
 Ziel: `apps:apps` ist Besitzer der Ordner aus Design-Doc 3.2, Modus `2775`, und alles, was neu entsteht (auch per SMB), ist für die Gruppe `apps` beschreibbar. Die Ordner selbst legt `storage-init` an (Abschnitt 9). Je nach ACL-Typ wird die Vererbung unterschiedlich eingerichtet; nur **eine** der beiden Varianten verwenden.
 
@@ -141,7 +141,7 @@ Einfachste Alternative für beide Typen: `force user = apps` (und `force group =
 
 Weitere SMB-Hinweise (Signing, Apple-Erweiterungen, Unicode) stehen in [`deploy/truenas/README.md`, Abschnitt 4](../deploy/truenas/README.md#4-smb-freigabe-für-den-mac).
 
-## 7. Rechte auf dem Dataset `apps/vp`
+## 7. Rechte auf dem Dataset apps/vp
 
 Unterordner und Besitz:
 
@@ -171,7 +171,7 @@ Unterordner und Besitz:
 
 - `apps/vp` **nicht** per SMB freigeben. Nach einem Restore aus einem Snapshot oder Backup den Besitz wieder auf `568:568` setzen ([`backup.md`](backup.md)).
 
-## 8. GPU-Zugriff (`/dev/dri`)
+## 8. GPU-Zugriff (/dev/dri)
 
 `hash-worker` (und optional `encoder-qsv`) bekommen `/dev/dri/renderD128` durchgereicht und treten zusätzlich der Gruppe `render` bei (`group_add`). Deren GID unterscheidet sich je nach System:
 
@@ -182,7 +182,7 @@ stat -c %g /dev/dri/renderD128    # GID -> render-gid (custom-app.yml) bzw. VP_R
 
 Nach TrueNAS-Updates kann sich die GID ändern; dann den Wert anpassen ([`deploy/truenas/README.md`, Abschnitt 10](../deploy/truenas/README.md#10-nach-truenas-updates)). Ohne passende GID fällt der Hash-Worker auf Software-Dekodierung zurück.
 
-## 9. Was `storage-init` automatisch erledigt
+## 9. Was storage-init automatisch erledigt
 
 Der Dienst `storage-init` ([`init-storage.sh`](../deploy/truenas/init-storage.sh)) läuft bei jedem Start der App einmal als root, bevor die anderen Dienste starten:
 

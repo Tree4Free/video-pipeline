@@ -26,7 +26,9 @@ jobs:
         env:
           COMPOSE_PROFILES: pipeline
         run: |
+          # Build contexts lie above deploy/dev (repository root); newer Buildx requires the grant.
           docker buildx bake -f compose.yml \
+            --allow=fs.read=${{ github.workspace }} \
             --set '*.cache-from=type=gha' \
             --set '*.cache-to=type=gha,mode=max' \
             --load
