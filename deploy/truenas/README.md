@@ -69,6 +69,8 @@ Optional: `apps/vp/catalog` als eigenes Dataset mit `16K` und den Rest (`nats`, 
 
 ## 3. Benutzer und Rechte
 
+Zusammenhängende Anleitung mit Prüfschritten und Checkliste: [`docs/truenas-permissions.md`](../../docs/truenas-permissions.md).
+
 - Container laufen als UID/GID **568:568** (TrueNAS-Benutzer `apps`), fest in `compose.yml` (`VP_UID`/`VP_GID`).
 - `videos` gehört `apps:apps`; der Init-Container setzt die Ordner auf Modus `2775` (setgid), damit per SMB geschriebene Dateien die Gruppe `apps` behalten, und repariert bei jedem Start die Inbox (siehe „Inbox-Reparatur beim Start“).
 - SMB-Benutzer des Mac (*Credentials → Local Users*): Mitglied der Gruppe `apps`. Auf dem Dataset `videos` (ACL-Typ POSIX oder NFSv4) braucht die Gruppe `apps` Schreibrechte, damit vom Mac geschriebene Dateien für die Container les- und verschiebbar bleiben.

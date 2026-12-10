@@ -5,6 +5,7 @@ Modulare, eventgesteuerte Pipeline, die Videos automatisch übernimmt, Duplikate
 - **Design:** [`docs/design-doc.md`](docs/design-doc.md)
 - **Arbeitsregeln (Agenten & Menschen):** [`CLAUDE.md`](CLAUDE.md)
 - **Installation auf TrueNAS Scale:** [Betriebshandbuch, Abschnitt 2](docs/operations.md#2-installation-nas-truenas-scale) (Schritt für Schritt); Compose-Stack und Dateien: [`deploy/truenas/README.md`](deploy/truenas/README.md)
+- **Dateiberechtigungen auf TrueNAS (Datasets, Benutzer `apps`, SMB, ACLs):** [`docs/truenas-permissions.md`](docs/truenas-permissions.md)
 - **Aufgaben:** GitHub-Issues, gegliedert nach Meilensteinen M1–M7, Übersicht mit Parallelisierungs-Wellen im [Roadmap-Issue #53](https://github.com/Tree4Free/video-pipeline/issues/53)
 
 ## Architektur in Kürze
