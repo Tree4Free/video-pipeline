@@ -40,6 +40,12 @@ jobs:
         run: pytest tests/e2e -m chaos -rs --durations=20
         env:
           VP_REQUIRE_DOCKER: "1"
+      - name: Service logs (warnings, errors, encoder)
+        if: failure()
+        run: |
+          f=tests/e2e/.logs/compose.log
+          [ -f "$f" ] || { echo "no $f"; exit 0; }
+          grep -E 'WARN|ERROR|panic|encoder-1' "$f" | tail -n 1500 || true
       - name: Logs hochladen
         if: failure()
         uses: actions/upload-artifact@v4
