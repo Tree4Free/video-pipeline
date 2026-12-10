@@ -66,7 +66,8 @@ pub async fn prune_now(
 
 /// Starts the retention task: first run after `timing.first`, then every `timing.every` and
 /// additionally when more than `max_rows / 10` records were stored since the last run (burst
-/// guard). Logs one `debug!` per run that deleted something, never per stored batch.
+/// guard). A failed run is retried after `timing.first`. Logs one `debug!` per run that deleted
+/// something, never per stored batch.
 pub fn spawn_retention(
     writer: Writer,
     settings: SharedLogsSettings,
@@ -95,7 +96,12 @@ pub fn spawn_retention(
             match prune_now(&writer, &cfg, clock()).await {
                 Ok(0) => {}
                 Ok(n) => tracing::debug!(deleted = n, "pruned log records"),
-                Err(e) => tracing::warn!(error = %e, "log retention failed"),
+                Err(e) => {
+                    // Retry soon instead of after `every`: a transient error (e.g. a locked
+                    // table) must not suspend pruning for a whole interval.
+                    next = tokio::time::Instant::now() + timing.first;
+                    tracing::warn!(error = %e, "log retention failed");
+                }
             }
         }
     })
