@@ -37,7 +37,9 @@ jobs:
       - run: ruff check tests/e2e && ruff format --check tests/e2e
       - name: Ende-zu-Ende-Tests
         timeout-minutes: 15 # Akzeptanzkriterium (#173): Testlauf ohne Image-Build
-        run: pytest tests/e2e -rs --durations=20
+        # SIGINT one minute before the step timeout: pytest still prints the failures and the
+        # stack fixture saves the compose logs (a step timeout kills without either).
+        run: timeout --signal=INT 14m pytest tests/e2e -rs --durations=20
         env:
           VP_REQUIRE_DOCKER: "1"
       - name: Logs hochladen
