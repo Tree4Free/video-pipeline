@@ -210,7 +210,7 @@ jobs:
       - run: pip install -r deploy/truenas/tests/requirements.txt ruff
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
       - run: shellcheck deploy/truenas/init-storage.sh
-      - run: shellcheck macos-app/scripts/*.sh macos-app/scripts/tests/*.sh
+      - run: shellcheck -x macos-app/scripts/*.sh macos-app/scripts/tests/*.sh
       - run: macos-app/scripts/check-bash32.sh
       - run: macos-app/scripts/tests/test-check-bash32.sh
       # The macOS runner's /bin/bash is 3.2; run the script tests under the real thing (digest-pinned).

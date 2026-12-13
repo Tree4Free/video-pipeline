@@ -59,7 +59,8 @@ def files_accounted(data_dir: Path, videos: list[dict[str, Any]]) -> list[str]:
                 problems.append(f"{name!r} ({status}): stored file missing: {stored}")
         elif status in ("DUPLICATE", "REJECTED"):
             folder = "duplicates" if status == "DUPLICATE" else "rejected"
-            found = _files(data_dir / folder / cid)
+            # the ingest marker (`ingest.json`) moves along with the folder by design
+            found = [p for p in _files(data_dir / folder / cid) if p.suffix != ".json"]
             if len(found) != 1:
                 problems.append(f"{name!r} ({status}): {len(found)} files in {folder}/{cid}")
         for folder in ("work", "staging"):

@@ -983,7 +983,6 @@ NONE ──(rule or „Kodieren“: encode.scheduled)──→ QUEUED → ENCODI
 
 - **Build commit (#365, #367):** All images (and `macos-app/scripts/build-app.sh` for the Mac app) get the commit via the build arg or the environment variable `VP_GIT_COMMIT`; it appears in the heartbeat (`commit`), in the image label `org.opencontainers.image.revision` and, for the catalog, additionally in `GET /health`.
 - One container image per service, multi-arch (`linux/amd64`, `linux/arm64`). Rust services as a statically linked binary in a minimal image plus FFmpeg where needed.
-- **Images CI (#413, #416):** The default is the self-hosted runner (amd64); selectable when started manually (`self-hosted`/`github`), switchable for push/tags via the variable `IMAGES_RUNNER`; details in `deploy/README.md`.
 - **Mac Mini:** Encoder and hash worker (Python, embedded runtime) run natively as child processes of the menu bar app (11.2); connection to NATS on the NAS; NAS share mounted via SMB by the user (see 3.3). The launchd services remain only as a deprecated fallback under `deploy/macos/legacy/` (11.2).
 
 ### 11.1 NAS with TrueNAS Scale

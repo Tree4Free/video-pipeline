@@ -16,6 +16,7 @@ Ergänzt werden nur Regeln, die nicht im Katalog stehen:
 
 from __future__ import annotations
 
+import importlib
 import json
 import sys
 from dataclasses import dataclass
@@ -24,7 +25,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "deploy" / "nats"))
 
-import gen_permissions
+# Imported after the sys.path entry above.
+gen_permissions = importlib.import_module("gen_permissions")
 
 CATALOG_JSON = REPO_ROOT / "schemas" / "catalog.json"
 

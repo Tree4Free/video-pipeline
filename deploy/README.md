@@ -61,36 +61,6 @@ deploy/docker/test-image.sh hash-service vp-hash-service:test "$sha"
 **Versions:** Base images and SVT-AV1-Essential are pinned via build args
 (`RUST_IMAGE`, `ALPINE_IMAGE`, `STATIC_IMAGE`, `PYTHON_IMAGE`, `SVT_AV1_ESSENTIAL_VERSION`).
 
-### Runner selection (#413, #416)
-
-`images.yml` runs `lint`, `build` and `merge` on the self-hosted runner by default (amd64, labels
-`self-hosted`, `Linux`, `X64`). There is no preliminary job and no token.
-
-- **Manual start** (*Actions → Images → Run workflow*): input `runner` = `self-hosted` (default)
-  or `github` (GitHub-hosted); applies to all three jobs.
-- **Push to `main` / tags `v*`:** default `self-hosted`. The repository variable `IMAGES_RUNNER=github`
-  switches to GitHub runners without a code change, as soon as cloud runs are possible again. Any other
-  value (including a typo) results in self-hosted. On a manual start the input takes precedence.
-
-| Name | Kind | Default | Meaning |
-|---|---|---|---|
-| `IMAGES_RUNNER` | variable, optional | `self-hosted` | `github` = GitHub-hosted for push/tags |
-| `ARM64_RUNNER` | variable, optional | `ubuntu-24.04-arm` | runner for arm64, only with an active arm64 matrix; always GitHub-hosted (the self-hosted runner is amd64 only) |
-
-**Limits:** If the self-hosted runner is offline, the jobs wait in the queue for up to 24 hours: cancel the
-run and restart it with `runner=github` (or set `IMAGES_RUNNER=github`). One runner
-processes the matrix sequentially.
-
-**Requirements for the self-hosted runner:** registered as a **repository runner**, labels as above,
-Docker with Buildx, plus `jq`, `git`, `curl`, `tar`. The runner is persistent: at the end the workflow
-removes only the test image `vp-<service>:test`, never via `docker system prune`, `-a` or
-`--volumes`, because the Docker daemon may be shared with the host. QEMU (only for arm64 emulation)
-registers binfmt permanently in the host kernel.
-
-**Security:** The workflow has no `pull_request` trigger; keep fork pull request workflows disabled for the
-private repository. The input `runner` is evaluated only in `runs-on`, never
-in `run:` blocks. No secret other than `GITHUB_TOKEN` is used.
-
 ### License notice (design doc 13)
 
 The project's code is under MIT. However, the images `analyzer`, `encoder` and `hash-service`
