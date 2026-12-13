@@ -26,7 +26,9 @@ jobs:
         env:
           COMPOSE_PROFILES: pipeline
         run: |
+          # Build contexts lie above deploy/dev (repository root); newer Buildx requires the grant.
           docker buildx bake -f compose.yml \
+            --allow=fs.read=${{ github.workspace }} \
             --set '*.cache-from=type=gha' \
             --set '*.cache-to=type=gha,mode=max' \
             --load
@@ -35,9 +37,17 @@ jobs:
       - run: ruff check tests/e2e && ruff format --check tests/e2e
       - name: Ende-zu-Ende-Tests
         timeout-minutes: 15 # Akzeptanzkriterium (#173): Testlauf ohne Image-Build
-        run: pytest tests/e2e -rs --durations=20
+        # SIGINT one minute before the step timeout: pytest still prints the failures and the
+        # stack fixture saves the compose logs (a step timeout kills without either).
+        run: timeout --signal=INT 14m pytest tests/e2e -rs --durations=20
         env:
           VP_REQUIRE_DOCKER: "1"
+      - name: Service logs (warnings, errors, encoder)
+        if: failure()
+        run: |
+          f=tests/e2e/.logs/compose.log
+          [ -f "$f" ] || { echo "no $f"; exit 0; }
+          grep -E 'WARN|ERROR|panic|encoder-1' "$f" | tail -n 1500 || true
       - name: Logs hochladen
         if: failure()
         uses: actions/upload-artifact@v4
@@ -45,3 +55,4 @@ jobs:
           name: e2e-logs
           path: tests/e2e/.logs/
           if-no-files-found: warn
+          include-hidden-files: true # .logs is a dot directory

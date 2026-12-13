@@ -16,13 +16,15 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX-Signale")
-def test_sigterm_exits_cleanly(nats_server):
+def test_sigterm_exits_cleanly(nats_server, tmp_path):
     env = {
         **os.environ,
         "PYTHONPATH": str(SRC),
         "VP_NATS_URL": nats_server.url,
         "VP_HEARTBEAT_INTERVAL_S": "0.3",
         "VP_INSTANCE": "sub",
+        # Matcher lock lives in the state dir; the default /state is not writable on CI runners.
+        "VP_STATE_DIR": str(tmp_path / "state"),
     }
     p = subprocess.Popen(
         [sys.executable, "-m", "hash_service", "matcher"],
@@ -57,6 +59,8 @@ def test_exits_when_parent_is_killed(nats_server, tmp_path):
         "VP_NATS_URL": nats_server.url,
         "VP_HEARTBEAT_INTERVAL_S": "0.3",
         "VP_INSTANCE": "sub",
+        # Matcher lock lives in the state dir; the default /state is not writable on CI runners.
+        "VP_STATE_DIR": str(tmp_path / "state"),
         "VP_EXIT_WITH_PARENT": "1",
     }
     log = tmp_path / "stderr.log"

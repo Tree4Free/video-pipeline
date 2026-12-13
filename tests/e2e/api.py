@@ -26,6 +26,7 @@ T = TypeVar("T")
 class Api:
     def __init__(self, base_url: str, *, timeout: float = 15.0) -> None:
         self.client = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout)
+        self._credentials: tuple[str, str] | None = None
 
     def close(self) -> None:
         self.client.close()
@@ -39,21 +40,32 @@ class Api:
     def login(self, user: str = DEFAULT_USER, password: str = DEFAULT_PASSWORD) -> None:
         r = self.client.post("/auth/login", json={"username": user, "password": password})
         r.raise_for_status()
+        self._credentials = (user, password)
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        """Send; on 401 log in again once and retry.
+
+        Sessions live in the catalog's memory, so a catalog restart (chaos scenario
+        `kill-catalog`, a recreated container) ends them.
+        """
+        r = self.client.request(method, path, **kwargs)
+        if r.status_code == 401 and self._credentials is not None:
+            self.login(*self._credentials)
+            r = self.client.request(method, path, **kwargs)
+        r.raise_for_status()
+        return r
 
     def get(self, path: str, **params: Any) -> Any:
-        r = self.client.get(path, params={k: v for k, v in params.items() if v is not None})
-        r.raise_for_status()
-        return r.json()
+        query = {k: v for k, v in params.items() if v is not None}
+        return self._request("GET", path, params=query).json()
 
     def post(self, path: str, body: dict[str, Any]) -> Any:
-        r = self.client.post(path, json=body, headers={"Idempotency-Key": uuid.uuid4().hex})
-        r.raise_for_status()
+        headers = {"Idempotency-Key": uuid.uuid4().hex}
+        r = self._request("POST", path, json=body, headers=headers)
         return r.json() if r.content else None
 
     def put(self, path: str, body: dict[str, Any], *, if_match: str) -> Any:
-        r = self.client.put(path, json=body, headers={"If-Match": if_match})
-        r.raise_for_status()
-        return r.json()
+        return self._request("PUT", path, json=body, headers={"If-Match": if_match}).json()
 
     # -- domain -------------------------------------------------------------------------
     def create_artist(self, name: str, aliases: list[str] | None = None) -> dict[str, Any]:
@@ -241,8 +253,7 @@ class Api:
 
     def get_setting(self, key: str) -> tuple[dict[str, Any], str]:
         """Entry and its ETag (the revision to send as ``If-Match``)."""
-        r = self.client.get(f"/settings/{key}")
-        r.raise_for_status()
+        r = self._request("GET", f"/settings/{key}")
         entry = r.json()
         return entry, r.headers.get("ETag") or str(entry["revision"])
 

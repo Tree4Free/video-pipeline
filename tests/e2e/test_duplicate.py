@@ -60,7 +60,7 @@ def test_replace_stores_new_and_trashes_old(api: Api, data_dir: Path, batch: Bat
 def test_discard_moves_new_file_to_trash(api: Api, data_dir: Path, batch: Batch) -> None:
     original = batch.originals[DUP_DISCARD[0]]
     variant, case = _open_case(api, original, DUP_DISCARD[1], "perceptual")
-    dup_dir = data_dir / "duplicates" / str(variant["id"])
+    dup_dir = data_dir / "duplicates" / variant["correlation_id"]
     assert any(dup_dir.iterdir()), f"duplicate file missing in {dup_dir}"
 
     api.resolve_duplicate(case["id"], "discard")

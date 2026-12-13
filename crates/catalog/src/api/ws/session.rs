@@ -66,23 +66,22 @@ pub async fn upgrade(
     Extension(SessionToken(token)): Extension<SessionToken>,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
-) -> Result<Response, Response> {
+) -> Response {
     if !origin_allowed(&headers) {
         tracing::warn!("websocket upgrade rejected: foreign origin");
-        return Err(ApiError::Forbidden("origin not allowed".into()).into_response());
+        return ApiError::Forbidden("origin not allowed".into()).into_response();
     }
-    let ws = ws.map_err(|_| {
+    let Ok(ws) = ws else {
         let mut r = ApiError::UpgradeRequired.into_response();
         r.headers_mut().insert(
             header::UPGRADE,
             axum::http::HeaderValue::from_static("websocket"),
         );
-        r
-    })?;
-    Ok(ws
-        .max_message_size(MAX_MESSAGE_BYTES)
+        return r;
+    };
+    ws.max_message_size(MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| run(socket, state, token))
-        .into_response())
+        .into_response()
 }
 
 /// Why a connection ends.

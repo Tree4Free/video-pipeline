@@ -22,7 +22,7 @@ DESIGN_DOC = REPO / "docs" / "design-doc.md"
 HTTP_METHODS = {"get", "put", "post", "delete", "patch"}
 MUTATING = {"put", "post", "delete", "patch"}
 # Areas that are not part of the design-doc 9 table but still valid.
-EXTRA_AREAS = {"Anmeldung", "Logs", "System"}
+EXTRA_AREAS = {"Anmeldung", "System"}
 # Operations that change state in the catalog only (no pipeline effect).
 LOCAL_MUTATIONS = {"login", "logout", "testSortRules"}
 
@@ -79,7 +79,7 @@ def test_operation_ids_unique(spec: dict) -> None:
 
 
 def test_design_doc_table_found() -> None:
-    assert len(ui_areas_from_design_doc()) == 10
+    assert len(ui_areas_from_design_doc()) == 11
 
 
 def test_every_operation_has_known_ui_area(spec: dict) -> None:

@@ -17,7 +17,10 @@ use async_nats::jetstream::{
 use futures::StreamExt;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{
+    sync::{oneshot, watch},
+    task::JoinHandle,
+};
 
 use crate::generated::{
     AnalyzerConfig, CatalogConfig, EncoderConfig, HashServiceConfig, SorterConfig,
@@ -27,6 +30,8 @@ use crate::generated::{
 pub const BUCKET: &str = "vp-config";
 const BUCKET_RETRY: Duration = Duration::from_secs(30);
 const WATCH_RETRY: Duration = Duration::from_secs(1);
+/// How long `ConfigWatch::start` waits for the stored value before it goes on with defaults.
+const INITIAL_LOAD_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -197,9 +202,24 @@ fn defaults_snapshot<C: ServiceConfig>() -> ConfigSnapshot<C> {
 impl<C: ServiceConfig> ConfigWatch<C> {
     /// Startet die Beobachtung. Fehlt der Bucket oder der Schlüssel, gelten die Defaults
     /// (der Bucket wird im Hintergrund weiter gesucht).
+    ///
+    /// Waits until the stored value is loaded (at most `INITIAL_LOAD_TIMEOUT`), so that
+    /// `current()` right after `start` is the stored config, not the defaults: services read
+    /// settings once at startup (e.g. the encoder's profiles and work queues).
     pub async fn start(js: jetstream::Context) -> Result<Self, ConfigError> {
         let (tx, rx) = watch::channel(defaults_snapshot::<C>());
-        let task = tokio::spawn(run::<C>(js, tx));
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let task = tokio::spawn(run::<C>(js, tx, Some(ready_tx)));
+        if tokio::time::timeout(INITIAL_LOAD_TIMEOUT, ready_rx)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                key = C::KEY,
+                timeout_s = INITIAL_LOAD_TIMEOUT.as_secs(),
+                "stored config not loaded in time, starting with defaults until it arrives"
+            );
+        }
         Ok(Self { rx, task })
     }
 
@@ -273,7 +293,19 @@ fn is_bucket_missing(e: &KeyValueError) -> bool {
         })
 }
 
-async fn run<C: ServiceConfig>(js: jetstream::Context, tx: watch::Sender<ConfigSnapshot<C>>) {
+/// Signals `ready` (once) after the initial load: stored value applied, key absent, or bucket
+/// verifiably missing (defaults).
+fn signal_ready(ready: &mut Option<oneshot::Sender<()>>) {
+    if let Some(r) = ready.take() {
+        let _ = r.send(());
+    }
+}
+
+async fn run<C: ServiceConfig>(
+    js: jetstream::Context,
+    tx: watch::Sender<ConfigSnapshot<C>>,
+    mut ready: Option<oneshot::Sender<()>>,
+) {
     loop {
         let store = match js.get_key_value(BUCKET).await {
             Ok(s) => s,
@@ -284,6 +316,7 @@ async fn run<C: ServiceConfig>(js: jetstream::Context, tx: watch::Sender<ConfigS
                     (FallbackAction::UseDefaults, _) => {
                         tracing::warn!(bucket = BUCKET, key = C::KEY, error = %e, "KV bucket missing, using defaults");
                         tx.send_replace(defaults_snapshot::<C>());
+                        signal_ready(&mut ready);
                     }
                     (FallbackAction::Keep, true) => {
                         tracing::warn!(bucket = BUCKET, key = C::KEY, error = %e, "KV bucket missing, keeping last config");
@@ -297,6 +330,17 @@ async fn run<C: ServiceConfig>(js: jetstream::Context, tx: watch::Sender<ConfigS
                 continue;
             }
         };
+        if ready.is_some() {
+            // Initial load before the watch; its replay of the same revision is skipped in `apply`.
+            match store.entry(C::KEY).await {
+                Ok(Some(entry)) => {
+                    apply::<C>(&tx, entry.operation, &entry.value, entry.revision);
+                    signal_ready(&mut ready);
+                }
+                Ok(None) => signal_ready(&mut ready),
+                Err(e) => tracing::warn!(key = C::KEY, error = %e, "initial config read failed"),
+            }
+        }
         // `watch_with_history` liefert zuerst den letzten Wert des Schlüssels (falls vorhanden),
         // danach alle Änderungen.
         let mut watcher = match store.watch_with_history(C::KEY).await {
@@ -309,7 +353,10 @@ async fn run<C: ServiceConfig>(js: jetstream::Context, tx: watch::Sender<ConfigS
         };
         while let Some(item) = watcher.next().await {
             match item {
-                Ok(entry) => apply::<C>(&tx, entry.operation, &entry.value, entry.revision),
+                Ok(entry) => {
+                    apply::<C>(&tx, entry.operation, &entry.value, entry.revision);
+                    signal_ready(&mut ready);
+                }
                 Err(e) => {
                     tracing::warn!(key = C::KEY, error = %e, "config watch error");
                     break;

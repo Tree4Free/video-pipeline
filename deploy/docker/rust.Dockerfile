@@ -45,7 +45,9 @@ ARG VP_GIT_COMMIT=unknown
 ENV VP_GIT_COMMIT=${VP_GIT_COMMIT}
 # rust-toolchain.toml ist per .dockerignore ausgeschlossen: Im Image wird die Toolchain
 # des Basis-Images verwendet, ohne dass rustup zur Build-Zeit nachlädt.
-RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+# sharing=locked: cargo's package-cache lock lives in /usr/local/cargo, outside this mount, so
+# parallel bake targets would otherwise unpack the same crates concurrently (EEXIST).
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=cargo-target-${TARGETPLATFORM},target=/src/target \
     test -n "${CRATE}" || { echo "Build-Arg CRATE fehlt (analyzer|encoder|sorter|catalog)" >&2; exit 1; } \
     && cargo build --release --locked -p "vp-${CRATE}" ${CARGO_FEATURES:+--features "${CARGO_FEATURES}"} \
