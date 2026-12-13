@@ -209,7 +209,7 @@ def test_readme_table_matches_catalog() -> None:
         assert schema == f"[`{e['schema']}`]({e['schema']})", e["subject"]
         assert producers == ", ".join(e["producers"]), e["subject"]
         assert consumers == ", ".join(e["consumers"]), e["subject"]
-        expected = f"ja ({e['stream']})" if e["persistent"] else "nein"
+        expected = f"yes ({e['stream']})" if e["persistent"] else "no"
         assert persistent == expected, e["subject"]
 
 

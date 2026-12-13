@@ -1,20 +1,20 @@
-# Live-Stream (WebSocket)
+# Live stream (WebSocket)
 
-Endpunkt: `GET /api/v1/ws` (WebSocket-Upgrade, gleicher Ursprung wie die UI). Siehe Design-Doc 4.3 und 9.
+Endpoint: `GET /api/v1/ws` (WebSocket upgrade, same origin as the UI). See design doc 4.3 and 9.
 
-## Verbindung und Anmeldung
+## Connection and login
 
-- Die Sitzung wird beim Upgrade über das Cookie `vp_session` geprüft; ohne gültige Sitzung antwortet der Server mit `401` und es findet kein Upgrade statt.
-- Läuft die Sitzung während der Verbindung ab, sendet der Server eine `error`-Nachricht mit `code: "session_expired"` und schließt mit Close-Code `4401`.
-- Der Server prüft den `Origin`-Header gegen den eigenen Ursprung, also gegen den `Host`-Header der Anfrage (Schutz gegen Cross-Site-WebSocket-Hijacking); ein fremder `Origin` wird mit `403` abgelehnt. Anfragen ohne `Origin` (kein Browser) sind erlaubt. Ist die Anfrage kein WebSocket-Handshake, antwortet der Server mit `426`.
-- Alle Nachrichten sind JSON-Textframes, UTF-8. Jede Nachricht hat ein Feld `type`.
+- The session is checked during the upgrade via the `vp_session` cookie; without a valid session the server responds with `401` and no upgrade takes place.
+- If the session expires during the connection, the server sends an `error` message with `code: "session_expired"` and closes with close code `4401`.
+- The server checks the `Origin` header against its own origin, i.e. against the request's `Host` header (protection against cross-site WebSocket hijacking); a foreign `Origin` is rejected with `403`. Requests without `Origin` (not a browser) are allowed. If the request is not a WebSocket handshake, the server responds with `426`.
+- All messages are JSON text frames, UTF-8. Every message has a `type` field.
 
-## Ablauf
+## Flow
 
-1. Client verbindet sich. Der Server sendet `hello`.
-2. Client sendet ein oder mehrere `subscribe` mit Filtern. Ohne Abo erhält der Client nichts außer `hello`, `pong` und `error`.
-3. Der Server bestätigt jedes Abo mit `subscribed` und sendet danach passende `event`-, `heartbeat`-, `progress`- und `log`-Nachrichten.
-4. Nach einem Reconnect abonniert der Client neu und kann mit `since` verpasste persistente Events nachholen.
+1. The client connects. The server sends `hello`.
+2. The client sends one or more `subscribe` messages with filters. Without a subscription the client receives nothing except `hello`, `pong` and `error`.
+3. The server confirms each subscription with `subscribed` and then sends matching `event`, `heartbeat`, `progress` and `log` messages.
+4. After a reconnect the client subscribes again and can catch up on missed persistent events with `since`.
 
 ## Client → Server
 
@@ -35,20 +35,20 @@ Endpunkt: `GET /api/v1/ws` (WebSocket-Upgrade, gleicher Ursprung wie die UI). Si
 }
 ```
 
-| Feld | Pflicht | Bedeutung |
+| Field | Required | Meaning |
 |---|---|---|
-| `id` | ja | Vom Client vergebene Abo-ID (1–64 Zeichen); erscheint in jeder zugestellten Nachricht unter `subscription`. Gleiche ID ersetzt ein bestehendes Abo. |
-| `channels` | ja | Teilmenge von `events`, `heartbeats`, `progress`, `logs`. |
-| `filter.event_types` | nein | Event-Typen ohne `vp.`-Präfix; `*` am Ende als Präfix-Platzhalter (`encode.*`). Wirkt auf `events` und `progress`, nicht auf `logs`. |
-| `filter.video_ids` | nein | Nur Nachrichten zu diesen Videos. Wirkt auf `events`, `progress` und `logs` (dort gegen `log.video_id`; ist `null`, wenn das Video beim Speichern des Eintrags noch nicht bekannt war). |
-| `filter.correlation_ids` | nein | Nur Nachrichten mit diesen Korrelations-IDs (z. B. Detailseite). Wirkt auf `events`, `progress` und `logs` (dort gegen `log.correlation_id`, die Video-ULID). Die Video-Detailseite sollte für Logs `correlation_ids` statt `video_ids` verwenden. |
-| `filter.services` | nein | Nur Nachrichten von diesen Services (Teil von `source` vor dem `@`; bei `logs` der Service-Name des Eintrags). Wirkt auf alle Kanäle. |
-| `filter.instance` | nein | Nur Logs dieser Instanz, genau `<service>@<host>` (1–128 Zeichen). Wirkt nur auf `logs`. |
-| `filter.level` | nein | Mindestschwere eines Logs: `error`, `warn`, `info`, `debug` oder `trace`, Groß-/Kleinschreibung egal (`warn` lässt `ERROR` und `WARN` durch). Wirkt nur auf `logs`. |
-| `filter.q` | nein | Text in Nachricht und Feldern eines Logs, Groß-/Kleinschreibung egal (höchstens 256 Zeichen; leer = kein Filter). Wirkt nur auf `logs`. |
-| `since` | nein | ULID des zuletzt gesehenen Events. Der Server sendet zuerst alle passenden persistenten Events danach aus der Tabelle `events` (höchstens 1000, danach `error` mit `code: "replay_truncated"` – die UI lädt dann per REST nach) und anschließend live weiter. Gilt nur für den Kanal `events`; für `logs` gibt es kein Nachholen (per `GET /logs` nachladen). |
+| `id` | yes | Subscription ID assigned by the client (1–64 characters); appears in every delivered message under `subscription`. The same ID replaces an existing subscription. |
+| `channels` | yes | Subset of `events`, `heartbeats`, `progress`, `logs`. |
+| `filter.event_types` | no | Event types without the `vp.` prefix; `*` at the end as a prefix wildcard (`encode.*`). Applies to `events` and `progress`, not to `logs`. |
+| `filter.video_ids` | no | Only messages for these videos. Applies to `events`, `progress` and `logs` (there against `log.video_id`; this is `null` if the video was not yet known when the entry was stored). |
+| `filter.correlation_ids` | no | Only messages with these correlation IDs (e.g. detail page). Applies to `events`, `progress` and `logs` (there against `log.correlation_id`, the video ULID). The video detail page should use `correlation_ids` instead of `video_ids` for logs. |
+| `filter.services` | no | Only messages from these services (part of `source` before the `@`; for `logs` the entry's service name). Applies to all channels. |
+| `filter.instance` | no | Only logs of this instance, exactly `<service>@<host>` (1–128 characters). Applies only to `logs`. |
+| `filter.level` | no | Minimum severity of a log: `error`, `warn`, `info`, `debug` or `trace`, case-insensitive (`warn` lets `ERROR` and `WARN` through). Applies only to `logs`. |
+| `filter.q` | no | Text in a log's message and fields, case-insensitive (at most 256 characters; empty = no filter). Applies only to `logs`. |
+| `since` | no | ULID of the last event seen. The server first sends all matching persistent events after it from the `events` table (at most 1000, then `error` with `code: "replay_truncated"` – the UI then loads the rest via REST) and then continues live. Applies only to the `events` channel; there is no catch-up for `logs` (load via `GET /logs`). |
 
-Mehrere Filterfelder werden UND-verknüpft, Werte innerhalb eines Feldes ODER-verknüpft. Fehlt `filter`, gilt alles im Kanal. Felder, die auf einen Kanal nicht wirken (z. B. `level` bei `events`), werden akzeptiert und dort ignoriert.
+Multiple filter fields are combined with AND, values within a field with OR. If `filter` is missing, everything in the channel applies. Fields that do not apply to a channel (e.g. `level` for `events`) are accepted and ignored there.
 
 ### `"unsubscribe"`
 
@@ -62,7 +62,7 @@ Mehrere Filterfelder werden UND-verknüpft, Werte innerhalb eines Feldes ODER-ve
 { "type": "ping", "nonce": "42" }
 ```
 
-Der Server antwortet mit `{"type": "pong", "nonce": "42"}`. Zusätzlich sendet der Server alle 30 s WebSocket-Ping-Frames; antwortet der Client 60 s lang nicht, wird die Verbindung geschlossen.
+The server responds with `{"type": "pong", "nonce": "42"}`. In addition, the server sends WebSocket ping frames every 30 s; if the client does not respond for 60 s, the connection is closed.
 
 ## Server → Client
 
@@ -72,7 +72,7 @@ Der Server antwortet mit `{"type": "pong", "nonce": "42"}`. Zusätzlich sendet d
 { "type": "hello", "server_time": "2026-11-23T19:44:12.381Z", "api_version": "0.1.0", "last_event_id": "01JD7X3K9V5T2M8Q4R6W0YBNCE" }
 ```
 
-`last_event_id` ist das neueste persistierte Event; die UI kann es als Startpunkt für `since` merken.
+`last_event_id` is the newest persisted event; the UI can remember it as the starting point for `since`.
 
 ### `"subscribed"`
 
@@ -80,9 +80,9 @@ Der Server antwortet mit `{"type": "pong", "nonce": "42"}`. Zusätzlich sendet d
 { "type": "subscribed", "id": "sub-videos", "channels": ["events", "progress"] }
 ```
 
-### `"event"` (Kanal `events`)
+### `"event"` (channel `events`)
 
-Jedes persistente Event aus dem Stream `VP_EVENTS`, nachdem der Catalog es gespeichert und projiziert hat. `event` ist der unveränderte Umschlag (Design-Doc 4.2, `schemas/envelope.schema.json`; in der OpenAPI-Datei `EventEnvelope`).
+Every persistent event from the `VP_EVENTS` stream, after the catalog has stored and projected it. `event` is the unchanged envelope (design doc 4.2, `schemas/envelope.schema.json`; `EventEnvelope` in the OpenAPI file).
 
 ```json
 {
@@ -110,14 +110,14 @@ Jedes persistente Event aus dem Stream `VP_EVENTS`, nachdem der Catalog es gespe
 }
 ```
 
-- `replay: true` kennzeichnet nachgeholte Events (`since`).
-- `video` ist eine kleine Projektion, damit Listen ohne zusätzlichen REST-Aufruf aktualisiert werden können; fehlt, wenn das Event kein Video betrifft. `status` und `encode_status` (optionales Encoding, `NONE`, `QUEUED`, `ENCODING`, `DONE`, `SKIPPED`, `FAILED`, `EXCLUDED`) sind der Stand nach dem Event; `status_changed` und `encode_status_changed` sagen, ob dieses Event den jeweiligen Wert geändert hat (beim Nachholen mit `replay: true` immer `false`).
-- Ergebnisse von Commands erkennt die UI daran, dass `event.causation_id` gleich der `command_id` aus der `202`-Antwort ist.
-- Die Reihenfolge entspricht der Speicherreihenfolge (ULIDs aufsteigend). Zustellung ist „mindestens einmal“: die UI ignoriert bereits gesehene `event.id`.
+- `replay: true` marks caught-up events (`since`).
+- `video` is a small projection so that lists can be updated without an additional REST call; missing if the event does not concern a video. `status` and `encode_status` (optional encoding, `NONE`, `QUEUED`, `ENCODING`, `DONE`, `SKIPPED`, `FAILED`, `EXCLUDED`) are the state after the event; `status_changed` and `encode_status_changed` indicate whether this event changed the respective value (always `false` when catching up with `replay: true`).
+- The UI recognizes command results by `event.causation_id` being equal to the `command_id` from the `202` response.
+- The order matches the storage order (ascending ULIDs). Delivery is "at least once": the UI ignores `event.id` values it has already seen.
 
-### `"heartbeat"` (Kanal `heartbeats`)
+### `"heartbeat"` (channel `heartbeats`)
 
-Nicht persistent (`vp.service.heartbeat`, Design-Doc 4.3). Der Catalog reicht jeden Heartbeat durch; `instance` hat dieselbe Form wie `ServiceInstance` in der OpenAPI-Datei.
+Not persistent (`vp.service.heartbeat`, design doc 4.3). The catalog passes every heartbeat through; `instance` has the same shape as `ServiceInstance` in the OpenAPI file.
 
 ```json
 {
@@ -140,11 +140,11 @@ Nicht persistent (`vp.service.heartbeat`, Design-Doc 4.3). Der Catalog reicht je
 }
 ```
 
-Bleiben Heartbeats einer Instanz länger als das eingestellte Zeitlimit aus, sendet der Server einmalig eine `heartbeat`-Nachricht mit `status: "offline"`.
+If an instance's heartbeats are absent for longer than the configured timeout, the server sends a single `heartbeat` message with `status: "offline"`.
 
-### `"progress"` (Kanal `progress`)
+### `"progress"` (channel `progress`)
 
-Nicht persistent (`vp.encode.progress`). Der Server drosselt auf höchstens eine Nachricht pro Video und Sekunde. `progress` hat dieselbe Form wie `EncodeProgress` in der OpenAPI-Datei.
+Not persistent (`vp.encode.progress`). The server throttles to at most one message per video per second. `progress` has the same shape as `EncodeProgress` in the OpenAPI file.
 
 ```json
 {
@@ -165,9 +165,9 @@ Nicht persistent (`vp.encode.progress`). Der Server drosselt auf höchstens eine
 }
 ```
 
-### `"log"` (Kanal `logs`)
+### `"log"` (channel `logs`)
 
-Jeder Anwendungs-Log-Eintrag (Design-Doc 4.3, Log-Weiterleitung), nachdem der Catalog ihn gespeichert hat. `log` hat dieselbe Form wie `LogEntry` in der OpenAPI-Datei (`GET /logs`). Die Zustellung ist nur live und verlustbehaftet; es gibt kein Nachholen. Die Reihenfolge entspricht der Speicherreihenfolge, nicht zwingend `ts`.
+Every application log entry (design doc 4.3, log forwarding), after the catalog has stored it. `log` has the same shape as `LogEntry` in the OpenAPI file (`GET /logs`). Delivery is live-only and lossy; there is no catch-up. The order matches the storage order, not necessarily `ts`.
 
 ```json
 {
@@ -188,19 +188,19 @@ Jeder Anwendungs-Log-Eintrag (Design-Doc 4.3, Log-Weiterleitung), nachdem der Ca
 }
 ```
 
-### `"logs_dropped"` (Kanal `logs`)
+### `"logs_dropped"` (channel `logs`)
 
-Der Client hat Log-Einträge nicht schnell genug abgeholt; der Server hat sie übersprungen, statt die Verbindung zu schließen. Je Abo mit Kanal `logs` kommt eine Nachricht, danach geht es mit `log` weiter.
+The client did not fetch log entries fast enough; the server skipped them instead of closing the connection. One message arrives per subscription with channel `logs`, after which `log` messages continue.
 
 ```json
 { "type": "logs_dropped", "subscription": "sub-logs", "count": 123 }
 ```
 
-`count` ist die Zahl der übersprungenen Einträge vor dem Anwenden der Filter, also eine Obergrenze dessen, was dem Abo fehlt. Die UI zeigt einen Hinweis und kann die Lücke per `GET /logs` nachladen.
+`count` is the number of skipped entries before filters are applied, i.e. an upper bound on what the subscription is missing. The UI shows a notice and can fill the gap via `GET /logs`.
 
 ### `"pong"`
 
-Antwort auf `ping`.
+Response to `ping`.
 
 ### `"error"`
 
@@ -208,31 +208,31 @@ Antwort auf `ping`.
 { "type": "error", "code": "invalid_filter", "message": "unknown channel 'foo'", "ref": "sub-videos" }
 ```
 
-| `code` | Bedeutung |
+| `code` | Meaning |
 |---|---|
-| `invalid_message` | Kein gültiges JSON oder unbekannter `type` |
-| `invalid_filter` | Abo-Filter ungültig; `ref` = Abo-ID |
-| `replay_truncated` | Nachholen per `since` abgebrochen; per REST (`GET /events`) nachladen |
-| `slow_consumer` | Client liest zu langsam; der Server schließt danach mit Close-Code `4408` |
-| `session_expired` | Sitzung abgelaufen; Close-Code `4401` |
+| `invalid_message` | Not valid JSON or unknown `type` |
+| `invalid_filter` | Subscription filter invalid; `ref` = subscription ID |
+| `replay_truncated` | Catch-up via `since` aborted; load the rest via REST (`GET /events`) |
+| `slow_consumer` | Client reads too slowly; the server then closes with close code `4408` |
+| `session_expired` | Session expired; close code `4401` |
 
-## Close-Codes
+## Close codes
 
-| Code | Bedeutung | Verhalten der UI |
+| Code | Meaning | UI behavior |
 |---|---|---|
 | `1000` | Normal | – |
-| `1001` | Server fährt herunter | Reconnect mit Backoff |
-| `4401` | Sitzung abgelaufen | zur Anmeldung |
-| `4408` | Zu langsam | Reconnect mit Backoff, `since` verwenden |
+| `1001` | Server shutting down | Reconnect with backoff |
+| `4401` | Session expired | to the login page (**Anmeldung**) |
+| `4408` | Too slow | Reconnect with backoff, use `since` |
 
-## Empfohlene Abos je UI-Bereich
+## Recommended subscriptions per UI area
 
-| Bereich | Kanäle | Filter |
+| Area | Channels | Filter |
 |---|---|---|
 | Dashboard | `events`, `progress` | – |
 | Services | `heartbeats` | – |
-| Videos (Liste) | `events` | `event_types: ["video.*"]` |
-| Video-Detail | `events`, `progress` | `correlation_ids: [<id>]` |
+| Videos (list) | `events` | `event_types: ["video.*"]` |
+| Video detail | `events`, `progress` | `correlation_ids: [<id>]` |
 | Duplikate | `events` | `event_types: ["video.duplicate_detected", "duplicate.*"]` |
-| Event-Log (live) | `events` | wie die Suchfilter |
-| Logs | `logs` | wie die Suchfilter (`services`, `instance`, `level`, `q`, `video_ids`, `correlation_ids`; ohne Zeitraum) |
+| Event-Log (live) | `events` | same as the search filters |
+| Logs | `logs` | same as the search filters (`services`, `instance`, `level`, `q`, `video_ids`, `correlation_ids`; without time range) |

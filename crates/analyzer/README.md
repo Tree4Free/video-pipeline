@@ -1,74 +1,74 @@
 # vp-analyzer
 
-Design-Doc Abschnitt 5 (Rust-Teil): rekursiver Inbox-Watcher, Ingest nach `work/<id>/`, `ffprobe`, SHA-256, Rejects, nach `vp.match.completed` Entscheidung *neu / Duplikat* inkl. Qualitätsvergleich (5.7) und Verschieben der Datei. Läuft in genau einer Instanz auf dem NAS.
+Design doc section 5 (Rust part): recursive inbox watcher, ingest into `work/<id>/`, `ffprobe`, SHA-256, rejects, and after `vp.match.completed` the *new / duplicate* decision including quality comparison (5.7) and moving the file. Runs as exactly one instance on the NAS.
 
-## Ingest-Ablauf (`ingest`, #20)
+## Ingest flow (`ingest`, #20)
 
-Quellen: stabile Dateien aus dem Inbox-Watcher (Herkunft `manual`) und `vp.file.available` (z. B. Download-Service).
-Je Datei, strikt nacheinander:
+Sources: stable files from the inbox watcher (origin `manual`) and `vp.file.available` (e.g. download service).
+Per file, strictly one after another:
 
-1. neue Video-ID (ULID) vergeben, Marker `work/<id>/ingest.json` anlegen,
-2. atomares `rename` nach `work/<id>/original.<ext>` (Endung klein) – nie Kopieren+Löschen; liegt die Quelle auf einem anderen Dateisystem, ist das ein Fehler und der Heartbeat wird `degraded`,
-3. Endungsprüfung: unbekannt → `rejected/<id>/`, `vp.video.rejected` (`UNSUPPORTED_EXTENSION`), **kein** `video.ingested`,
-4. SHA-256 streamend → `vp.video.ingested`,
-5. `ffprobe` → `vp.video.probed` und `vp.hash.requested`, oder Reject (`TOO_SHORT`, `NO_VIDEO_STREAM`, `PROBE_FAILED`) mit Verschieben nach `rejected/<id>/`. Ist `ffprobe` nicht startbar (Defer), bleibt die Datei in `work/`, der Heartbeat ist `degraded`, und die Probe wird nach 30 s, 2 min, dann alle 10 min wiederholt.
+1. assign a new video ID (ULID), create the marker `work/<id>/ingest.json`,
+2. atomic `rename` to `work/<id>/original.<ext>` (extension lowercased) – never copy+delete; if the source is on a different file system, that is an error and the heartbeat becomes `degraded`,
+3. extension check: unknown → `rejected/<id>/`, `vp.video.rejected` (`UNSUPPORTED_EXTENSION`), **no** `video.ingested`,
+4. streaming SHA-256 → `vp.video.ingested`,
+5. `ffprobe` → `vp.video.probed` and `vp.hash.requested`, or reject (`TOO_SHORT`, `NO_VIDEO_STREAM`, `PROBE_FAILED`) with a move to `rejected/<id>/`. If `ffprobe` cannot be started (defer), the file stays in `work/`, the heartbeat is `degraded`, and the probe is retried after 30 s, 2 min, then every 10 min.
 
-`correlation_id` ist die Video-ID, `causation_id` verkettet `file.available → ingested → probed → hash.requested` (bzw. `→ rejected`). Alle Pfade in Events sind logisch.
+`correlation_id` is the video ID, `causation_id` chains `file.available → ingested → probed → hash.requested` (or `→ rejected`). All paths in events are logical.
 
-### Marker und Wiederanlauf
+### Marker and restart
 
-`ingest.json` hält Stufe (`created → moved → ingested → probed → done`, bzw. `rejecting → rejected`) und den **vorab gebauten Umschlag** des nächsten Events (`pending`). Reihenfolge: Umschlag speichern → senden → Stufe weiterschalten. Beim Start setzt `resume_all` alle unfertigen Ingests fort (vor Watcher und Consumer) und sendet `pending` mit **derselben Event-ID** erneut (JetStream-Dedupe, Catalog dedupliziert über die Event-ID). Ein erneutes `file.available` mit bekannter Event-ID legt kein zweites Video an. Dateien werden nie gelöscht; bei Rejects bleibt der Marker in `work/<id>/` liegen.
+`ingest.json` holds the stage (`created → moved → ingested → probed → done`, or `rejecting → rejected`) and the **prebuilt envelope** of the next event (`pending`). Order: store envelope → send → advance stage. On startup, `resume_all` resumes all unfinished ingests (before watcher and consumer) and resends `pending` with **the same event ID** (JetStream dedupe; the catalog deduplicates by event ID). A repeated `file.available` with a known event ID does not create a second video. Files are never deleted; on rejects the marker stays in `work/<id>/`.
 
-### Inbox: NFD-Namen, Wiederholung, Diagnose (#362)
+### Inbox: NFD names, retry, diagnostics (#362)
 
-- macOS liefert Dateinamen über SMB zerlegt (NFD). Der Ingest normalisiert den logischen Pfad
-  (`source_path`, `original_name`, `inbox_relpath`) nach NFC, merkt sich den Pfad auf der Platte
-  aber in `source_fs_relpath` und benutzt ihn für das `rename`. Die Datei wird nicht umbenannt.
-- Die Inbox-Schleife (`inbox::run_inbox_loop`) wiederholt fehlgeschlagene Übernahmen mit
-  `DEFER_BACKOFF` (30 s, 120 s, 600 s, danach 600 s), statt die Datei bis zum Neustart liegen
-  zu lassen. Wartende Dateien stehen im Heartbeat (`degraded`).
-- Logs: Vollscan-Zusammenfassung (`inbox full scan`, `info` bei Änderungen, sonst `debug`),
-  ignorierte Dateien mit Grund (`debug`), nicht lesbare Ordner (`warn`), Ausfall des Watchers
-  (`error` und `degraded`).
+- macOS delivers file names over SMB decomposed (NFD). The ingest normalizes the logical path
+  (`source_path`, `original_name`, `inbox_relpath`) to NFC, but remembers the on-disk path
+  in `source_fs_relpath` and uses it for the `rename`. The file is not renamed.
+- The inbox loop (`inbox::run_inbox_loop`) retries failed ingests with
+  `DEFER_BACKOFF` (30 s, 120 s, 600 s, then 600 s) instead of leaving the file untouched until
+  the next restart. Waiting files are listed in the heartbeat (`degraded`).
+- Logs: full-scan summary (`inbox full scan`, `info` on changes, otherwise `debug`),
+  ignored files with reason (`debug`), unreadable folders (`warn`), watcher failure
+  (`error` and `degraded`).
 
-### Große Inbox-Stapel (#412)
+### Large inbox batches (#412)
 
-Der Ingest läuft bewusst seriell (SHA-256 und `rename` sind I/O-gebunden); gedrosselt wird über den
-begrenzten Zulauf (Kanal mit Gegendruck auf den Watcher), höchstens einen Wiederholungsversuch je
-Schleifendurchlauf und Backoff mit Jitter (±20 %).
+The ingest deliberately runs serially (SHA-256 and `rename` are I/O-bound); throttling comes from the
+bounded intake (channel with backpressure on the watcher), at most one retry per
+loop iteration, and backoff with jitter (±20 %).
 
-- Je fehlgeschlagenem Versuch eine Zeile `inbox ingest failed, will retry` mit `kind` und `error`
-  (Ursachenkette); höchstens 5 je 60-s-Fenster (plus die erste je neuer `kind`), danach nur Zähler.
-- Pro Fenster eine Zusammenfassung `inbox ingest failures in the last window`
-  (`failed`, `suppressed`, `top_kind`, `top_cause`, `example`) und, solange Arbeit ansteht,
+- Per failed attempt one line `inbox ingest failed, will retry` with `kind` and `error`
+  (cause chain); at most 5 per 60 s window (plus the first per new `kind`), after that only counters.
+- Per window one summary `inbox ingest failures in the last window`
+  (`failed`, `suppressed`, `top_kind`, `top_cause`, `example`) and, while work is pending,
   `inbox progress` (`done`, `rejected`, `deferred`, `pending_retry`, `failed_permanent`).
-- NATS-Ausfall (`kind = nats`): Die Inbox pausiert (`inbox paused: NATS publish failing`), nimmt
-  keine neuen Dateien und macht keine Versuche; nach Ablauf der Wartezeit genau ein Probeversuch.
-- `degraded`: `inbox_retry` nennt die letzte Ursache; dauerhafte Fehler (ungültiger Name/Pfad,
-  zu große Nachricht) werden nicht wiederholt und stehen unter `inbox_failed`.
-- Meldet der Watcher eine Datei erneut, deren Marker noch in `Created` steht, wird dieser Marker
-  wiederverwendet (kein zweiter Marker).
+- NATS outage (`kind = nats`): the inbox pauses (`inbox paused: NATS publish failing`), takes
+  no new files and makes no attempts; after the wait time exactly one probe attempt.
+- `degraded`: `inbox_retry` names the last cause; permanent errors (invalid name/path,
+  message too large) are not retried and are listed under `inbox_failed`.
+- If the watcher reports a file again whose marker is still in `Created`, that marker
+  is reused (no second marker).
 
-### Rechtefehler in der Inbox (#418)
+### Permission errors in the inbox (#418)
 
-`EPERM`/`EACCES` bei `rename`/`create_dir_all` (typisch: ein vom Mac per SMB angelegter Inbox-Unterordner, in dem
-die Gruppe des Dienstes nichts verschieben darf; OpenZFS meldet das als `EPERM`) sind eine eigene Fehlerklasse
-(`IngestError::Permission`, `kind = permission`) mit Diagnose in `ingest::perm`.
+`EPERM`/`EACCES` on `rename`/`create_dir_all` (typically: an inbox subfolder created by the Mac via SMB in which
+the service's group may not move anything; OpenZFS reports this as `EPERM`) are a separate error class
+(`IngestError::Permission`, `kind = permission`) with diagnostics in `ingest::perm`.
 
-- Je Operation/Ordner/Errno genau eine Zeile `inbox ingest blocked by file permissions` (Erinnerung frühestens nach 1 h) mit
+- Per operation/folder/errno exactly one line `inbox ingest blocked by file permissions` (reminder after 1 h at the earliest) with
   `op`, `from`, `to`, `errno`, `file_*`, `parent`, `parent_uid/gid/mode/acl`, `target_parent_mode`, `process_uid/gid/groups`, `hint`,
-  `retry_in_s`; keine `will retry`-Zeilen.
-- `degraded`-Grund `inbox_permission` (Anzahl Dateien/Ordner, Beispiel mit Besitzer, Modus und Hinweis); `inbox_retry`
-  zählt nur die übrigen Einträge. Nach Erfolg verschwindet der Grund (`inbox permission problem resolved`).
-- Wiederholung mit `permission_backoff` (Produktion 60 s, 300 s, 600 s, ±20 % Jitter) **ohne Versuchsgrenze**: gedeckelt wird das
-  Intervall, nicht die Zahl, damit eine Rechtekorrektur ohne Neustart greift. Geht eine Datei durch, werden die übrigen Dateien
-  desselben Ordners vorgezogen.
-- Abhilfe: `deploy/truenas/README.md`, Abschnitt „Inbox-Rechte (SMB)“.
+  `retry_in_s`; no `will retry` lines.
+- `degraded` reason `inbox_permission` (number of files/folders, example with owner, mode and hint); `inbox_retry`
+  counts only the remaining entries. After success the reason disappears (`inbox permission problem resolved`).
+- Retry with `permission_backoff` (production 60 s, 300 s, 600 s, ±20 % jitter) **without an attempt limit**: the interval is capped,
+  not the count, so that a permission fix takes effect without a restart. When one file goes through, the remaining files
+  of the same folder are moved to the front.
+- Remedy: `deploy/truenas/README.md`, section "Inbox permissions (SMB)".
 
-### Eine Instanz
+### Single instance
 
-Beim Start wird `work/.analyzer.lock` exklusiv per `flock` gesperrt; ist sie belegt, bricht der Analyzer mit Fehlermeldung ab. Nur lokales Dateisystem (NAS), nicht SMB/NFS.
+On startup, `work/.analyzer.lock` is locked exclusively via `flock`; if it is taken, the analyzer aborts with an error message. Local file system only (NAS), not SMB/NFS.
 
-### Konfiguration
+### Configuration
 
-`inbox.extensions` und `probe.min_duration_s` wirken sofort für neue Dateien; `inbox.stability_period_s`, `full_scan_interval_s` und `cleanup_empty_dirs_after_s` erst nach einem Neustart.
+`inbox.extensions` and `probe.min_duration_s` take effect immediately for new files; `inbox.stability_period_s`, `full_scan_interval_s` and `cleanup_empty_dirs_after_s` only after a restart.

@@ -1,193 +1,193 @@
-# Mac Mini: Video-Pipeline-App
+# Mac Mini: Video Pipeline app
 
-Design-Doc 3.3 (SMB), 6.2 (Encoder nativ, VideoToolbox-Erkennung), 11.2 (Mac-App), 13 (Risiken).
+Design doc 3.3 (SMB), 6.2 (native encoder, VideoToolbox detection), 11.2 (Mac app), 13 (risks).
 
-> **Stand:** Die App ist noch **nicht auf einem echten Mac gebaut oder getestet**. Alle Angaben beschreiben
-> das Verhalten laut Implementierung; die erste Prüfung auf dem Mac Mini läuft in
-> [#286](https://github.com/Tree4Free/video-pipeline/issues/286), danach wird diese Anleitung korrigiert.
+> **Status:** The app has **not yet been built or tested on a real Mac**. Everything here describes
+> the behavior according to the implementation; the first check on the Mac Mini is tracked in
+> [#286](https://github.com/Tree4Free/video-pipeline/issues/286), after which this guide will be corrected.
 
-## 1. Überblick
+## 1. Overview
 
-Die **Video-Pipeline-App** (`VideoPipeline.app`, Quellcode in [`../../macos-app/`](../../macos-app/README.md)) lebt in der
-Menüleiste und startet Encoder (`vp-encoder`) und Hash-Worker (`vp-hash-service worker`) als **Kindprozesse**. Beide
-laufen nur, solange die App läuft; beim Beenden oder Absturz der App enden sie ebenfalls. Es gibt keinen
-launchd-Dienst und nichts, was unsichtbar im Hintergrund läuft (Design-Doc 11.2).
+The **Video Pipeline app** (`VideoPipeline.app`, source code in [`../../macos-app/`](../../macos-app/README.md)) lives in the
+menu bar and starts the encoder (`vp-encoder`) and the hash worker (`vp-hash-service worker`) as **child processes**. Both
+run only while the app is running; when the app quits or crashes, they end too. There is no
+launchd service and nothing running invisibly in the background (design doc 11.2).
 
-Alles Nötige steckt im `.app`-Bundle: `vp-encoder`, `SvtAv1EncApp`, LGPL-`ffmpeg`/`ffprobe` (mit VideoToolbox) und eine
-eingebettete Python-Laufzeit mit `hash-service`. Homebrew, Rust oder Python müssen auf dem Mac nicht installiert sein.
-NATS, Catalog und die übrigen Dienste laufen auf dem NAS ([`../truenas/README.md`](../truenas/README.md)).
+Everything needed is inside the `.app` bundle: `vp-encoder`, `SvtAv1EncApp`, LGPL `ffmpeg`/`ffprobe` (with VideoToolbox) and an
+embedded Python runtime with `hash-service`. Homebrew, Rust or Python do not need to be installed on the Mac.
+NATS, the catalog and the other services run on the NAS ([`../truenas/README.md`](../truenas/README.md)).
 
-| Datei | Zweck |
+| File | Purpose |
 |---|---|
-| `build-svtav1-essential.sh` | baut `SvtAv1EncApp` (gleiche Version und gleicher Commit wie `docker/rust.Dockerfile`, geprüft nach dem Klonen); genutzt von `macos-app/scripts/build-tools.sh` |
-| `build-xav.sh` | baut optional `xav`; die App nutzt es nur über die Werkzeug-Überschreibung in den Einstellungen |
-| `uninstall-launchd.sh` | Migrationshelfer: entfernt die alten launchd-Dienste, zeigt die zu übernehmenden Einstellungen |
-| `tests/test-uninstall-launchd.sh` | Test des Migrationshelfers mit Stubs (läuft auch unter Linux) |
-| [`legacy/`](legacy/README.md) | **veralteter** launchd-Fallback, bis die App geprüft ist (#286); wird in #308 entfernt |
+| `build-svtav1-essential.sh` | builds `SvtAv1EncApp` (same version and same commit as `docker/rust.Dockerfile`, verified after cloning); used by `macos-app/scripts/build-tools.sh` |
+| `build-xav.sh` | optionally builds `xav`; the app uses it only via the tool override in the settings |
+| `uninstall-launchd.sh` | migration helper: removes the old launchd services, shows the settings to carry over |
+| `tests/test-uninstall-launchd.sh` | test of the migration helper with stubs (also runs on Linux) |
+| [`legacy/`](legacy/README.md) | **deprecated** launchd fallback until the app has been verified (#286); removed in #308 |
 
-## 2. Voraussetzungen
+## 2. Requirements
 
-- Apple Silicon, macOS 14 oder neuer.
-- Auf dem NAS: NATS mit TLS erreichbar, Benutzer `encoder` und `hash-worker` angelegt (Passwörter zum bcrypt-Hash der
-  NATS-Konfiguration passend), CA-Zertifikat `nats-ca.pem` auf den Mac kopiert. Der Ablageort ist frei, solange die
-  Datei lesbar ist, z. B. `~/Library/Application Support/VideoPipeline/nats-ca.pem`; er wird in den Einstellungen gewählt.
+- Apple Silicon, macOS 14 or newer.
+- On the NAS: NATS reachable with TLS, users `encoder` and `hash-worker` created (passwords matching the bcrypt hash in the
+  NATS configuration), CA certificate `nats-ca.pem` copied to the Mac. The location is up to you as long as the
+  file is readable, e.g. `~/Library/Application Support/VideoPipeline/nats-ca.pem`; it is selected in the settings.
 
-## 3. Installation aus dem CI-Artefakt
+## 3. Installation from the CI artifact
 
-1. Im GitHub-Workflow **macOS App** (`macos-app`) das Artefakt `VideoPipeline-macos-arm64` herunterladen und entpacken.
-2. `VideoPipeline.app` nach `/Applications` verschieben.
-3. Erster Start: Die App ist nur **ad hoc signiert** und nicht notarisiert, Gatekeeper blockiert sie deshalb.
-   Rechtsklick auf die App → **Öffnen** → Öffnen bestätigen, oder in einem Terminal:
+1. In the GitHub workflow **macOS App** (`macos-app`), download and unpack the artifact `VideoPipeline-macos-arm64`.
+2. Move `VideoPipeline.app` to `/Applications`.
+3. First start: the app is only **ad hoc signed** and not notarized, so Gatekeeper blocks it.
+   Right-click the app → **Open** → confirm Open, or in a terminal:
 
    ```bash
    xattr -dr com.apple.quarantine /Applications/VideoPipeline.app
    ```
 
-4. Die App erscheint als Symbol in der Menüleiste (kein Dock-Symbol). Weiter mit Abschnitt 4 und 5.
+4. The app appears as an icon in the menu bar (no Dock icon). Continue with sections 4 and 5.
 
-## 4. SMB-Freigabe einhängen
+## 4. Mounting the SMB share
 
-Die Freigabe hängt der **Nutzer selbst** ein; die App prüft nur, ob `storage_root` erreichbar ist, und zeigt den Zustand
-(Abschnitt 6). Der Encoder liest und schreibt über `storage_root`. **Empfohlen: autofs**, weil es nach Ruhezustand und
-Netzwechsel neu einhängt.
+The **user mounts the share themselves**; the app only checks whether `storage_root` is reachable and shows the state
+(section 6). The encoder reads and writes via `storage_root`. **Recommended: autofs**, because it remounts after sleep and
+network changes.
 
-Ab v0.7 kodiert der Encoder die **Bibliotheksdatei** unter `library/` und liest sie dafür über diesen SMB-Mount; der Mount
-muss daher lesbar sein. Der Encoder weist nichts mehr ab: Fehlschläge enden als `encode.failed`/`verify.failed`, ein nicht
-kleineres Ergebnis als `encode.skipped`, und die Bibliotheksdatei bleibt unverändert.
+From v0.7 on, the encoder encodes the **library file** under `library/` and reads it via this SMB mount; the mount
+must therefore be readable. The encoder no longer rejects anything: failures end as `encode.failed`/`verify.failed`, a result that is not
+smaller as `encode.skipped`, and the library file remains unchanged.
 
-Hinweis: Mount-Optionen wie `noowners`, `-d`/`-f` betreffen nur die Sicht auf dem Mac. Besitz und Rechte der vom Mac
-angelegten Ordner auf dem NAS bestimmt die SMB-Freigabe; damit der Analyzer Dateien aus Inbox-Unterordnern übernehmen kann,
-siehe `deploy/truenas/README.md`, Abschnitt „Inbox-Rechte (SMB)“.
+Note: mount options such as `noowners`, `-d`/`-f` only affect the view on the Mac. Ownership and permissions of folders
+created by the Mac on the NAS are determined by the SMB share; for the analyzer to be able to take over files from inbox subfolders,
+see `deploy/truenas/README.md`, section "Inbox permissions (SMB)".
 
-**a) `/etc/nsmb.conf`: SMB-Signing aus (Durchsatz, Design-Doc 3.3)** – nur, wenn das NAS es zulässt:
+**a) `/etc/nsmb.conf`: SMB signing off (throughput, design doc 3.3)** – only if the NAS allows it:
 
 ```ini
 [default]
 signing_required=no
 ```
 
-**b) autofs.** Zugangsdaten **nicht** in Dateien im Repo; `auto_smb` ist nur für root lesbar.
+**b) autofs.** Credentials **not** in files in the repo; `auto_smb` is readable by root only.
 
 ```bash
-# /etc/auto_master: Zeile VOR "+auto_master" ergänzen, mit Tabulator getrennt:
+# /etc/auto_master: add line BEFORE "+auto_master", separated by tabs:
 /System/Volumes/Data/mnt/vp   auto_smb   -nobrowse,nosuid
 
 # /etc/auto_smb (sudo; chmod 600 root:wheel):
 videos   -fstype=smbfs,soft,noowners,nosuid,-d=0750,-f=0640   ://VP_USER:VP_PASSWORD@nas.local/videos
 ```
 
-`VP_USER`/`VP_PASSWORD` im URL-Format kodieren (`@` = `%40`). Dann:
+URL-encode `VP_USER`/`VP_PASSWORD` (`@` = `%40`). Then:
 
 ```bash
 sudo chmod 600 /etc/auto_smb && sudo automount -cv
 ls /System/Volumes/Data/mnt/vp/videos
 ```
 
-`/Volumes` wird von macOS verwaltet; deshalb ist der **Storage root** in den Einstellungen
-`/System/Volumes/Data/mnt/vp/videos` (Einhängepunkt aus `auto_master` plus Name aus `auto_smb`).
+`/Volumes` is managed by macOS; therefore the **Storage root** in the settings is
+`/System/Volumes/Data/mnt/vp/videos` (mount point from `auto_master` plus name from `auto_smb`).
 
-**Einfachere Variante:** Im Finder **Gehe zu → Mit Server verbinden…** (`smb://nas.local/videos`), Zugangsdaten im Schlüsselbund
-sichern und die Freigabe unter **Systemeinstellungen → Allgemein → Anmeldeobjekte** hinzufügen. Der Storage root ist dann
-`/Volumes/videos`. Nach dem Ruhezustand hängt das nicht zuverlässig neu ein; die App zeigt dann „Storage: Not mounted / missing“.
+**Simpler variant:** in the Finder, **Go → Connect to Server…** (`smb://nas.local/videos`), save the credentials in the keychain
+and add the share under **System Settings → General → Login Items**. The storage root is then
+`/Volumes/videos`. After sleep this does not remount reliably; the app then shows "Storage: Not mounted / missing".
 
-**Namen (NFD/NFC):** macOS kann Dateinamen über SMB zerlegt (NFD) liefern. Der Encoder schreibt nur eigene
-Namen (`out.mp4`); Pfade in Events sind logisch (relativ zu `storage_root`) und werden von `vp-common`
-normalisiert, Originalnamen normalisiert der Sorter auf dem NAS. `storage_root` zeigt auf den Einhängepunkt, nichts weiter.
+**Names (NFD/NFC):** macOS may deliver file names over SMB in decomposed form (NFD). The encoder writes only its own
+names (`out.mp4`); paths in events are logical (relative to `storage_root`) and are normalized by `vp-common`;
+original names are normalized by the sorter on the NAS. `storage_root` points to the mount point, nothing more.
 
-## 5. Einstellungen
+## 5. Settings
 
-Menüleisten-Symbol → **Settings…**. Die Dienste starten erst, wenn die Einstellungen vollständig sind.
+Menu bar icon → **Settings…**. The services start only once the settings are complete.
 
-| Einstellung | Bedeutung |
+| Setting | Meaning |
 |---|---|
-| NATS URL | z. B. `tls://nas.local:4222` |
-| CA file | `nats-ca.pem` des NAS (Abschnitt 2) |
-| Benutzer und Passwort je Rolle | Encoder (`encoder`) und Hash-Worker (`hash-worker`); die **Passwörter liegen im Schlüsselbund** (Dienst `com.tree4free.videopipeline.nats`), nie in Dateien |
-| Instance | Instanzname; der Encoder erscheint als `encoder@<Host>` in der Web-UI |
-| Storage root | Einhängepunkt der Freigabe (Abschnitt 4) |
-| Work directory | lokales Arbeitsverzeichnis des Encoders, Standard `~/Library/Application Support/VideoPipeline/encoder-work` (**lokale SSD**, nie auf der Freigabe) |
-| Log level | Detailgrad der Dienst-Logs |
-| Tool overrides | nur für Entwicklung; leer = gebündeltes Werkzeug (z. B. eigenes `xav` über `build-xav.sh`) |
-| Prevent sleep while a service runs, Open at login | **System**-Optionen, wirken sofort und gehören nicht zu *Save* |
+| NATS URL | e.g. `tls://nas.local:4222` |
+| CA file | the NAS's `nats-ca.pem` (section 2) |
+| User and password per role | encoder (`encoder`) and hash worker (`hash-worker`); the **passwords are stored in the keychain** (service `com.tree4free.videopipeline.nats`), never in files |
+| Instance | instance name; the encoder appears as `encoder@<Host>` in the web UI |
+| Storage root | mount point of the share (section 4) |
+| Work directory | local working directory of the encoder, default `~/Library/Application Support/VideoPipeline/encoder-work` (**local SSD**, never on the share) |
+| Log level | verbosity of the service logs |
+| Tool overrides | for development only; empty = bundled tool (e.g. own `xav` via `build-xav.sh`) |
+| Prevent sleep while a service runs, Open at login | **system** options, take effect immediately and are not part of *Save* |
 
-**Check NATS** prüft Erreichbarkeit, TLS und CA; **Check storage** prüft den Storage root. **Save** speichert die
-Einstellungen. Ändert man sie bei laufendem Dienst, zeigt die App „Settings changed – restart“; erst ein Neustart des Dienstes übernimmt sie.
+**Check NATS** checks reachability, TLS and CA; **Check storage** checks the storage root. **Save** saves the
+settings. If they are changed while a service is running, the app shows "Settings changed – restart"; only a restart of the service applies them.
 
-## 6. Betrieb
+## 6. Operation
 
-- **Schalter** im Menüleistenfenster starten und stoppen Encoder und Hash-Worker einzeln. Ein Dienst, der abstürzt,
-  wird mit Wartezeit (Backoff) neu gestartet; nach mehreren Fehlversuchen steht dort „Error – start manually“ mit der letzten Logzeile.
-- **Live-Status** je Dienst: Alter des letzten Heartbeats, „Paused via web UI – resume there“ (Pause über die Web-UI),
-  `degraded` mit Grund (z. B. Freigabe nicht erreichbar), laufende Jobs mit Fortschritt und ETA, beim Hash-Worker die Zahl
-  der gehashten Videos seit dem Start.
-- **Symbol:** aus, aktiv, Warnung (z. B. Freigabe nicht erreichbar), Fehler.
-- **Logs:** „Show Logs…“ zeigt die Ausgabe live; Dateien unter `~/Library/Logs/VideoPipeline/{encoder,hash-worker}.log`
-  (rotiert bei 10 MB, drei Generationen). Zusätzlich leiten die Dienste ihre Logs (ab Level `info`, Zugangsdaten
-  maskiert) über NATS an den Catalog weiter (`vp.log.batch.<service>`, #366); die Dateien bleiben unverändert.
-  Die Mac-App setzt `VP_LOG_FORWARD_LEVEL` nicht, es gilt der Standard `info`; die Variable (`off` schaltet die Weiterleitung ab) steuert das Level bei den NAS-Diensten bzw. beim manuellen Start.
-- **Beenden:** „Quit Video Pipeline“ fragt nach und stoppt beide Dienste geordnet. Bei Absturz der App beenden sich die
-  Kindprozesse nach wenigen Sekunden von selbst (`VP_EXIT_WITH_PARENT`); die App setzt außerdem `VP_STATUS_PIPE` für
-  den internen Statuskanal. Beides ist Teil der Implementierung, ein Eingriff ist nicht nötig.
-- Die Instanzen erscheinen über `vp.service.heartbeat` in der Service-Registry des Catalog und in der Web-UI.
+- **Toggles** in the menu bar window start and stop the encoder and hash worker individually. A service that crashes
+  is restarted with a delay (backoff); after several failed attempts it shows "Error – start manually" with the last log line.
+- **Live status** per service: age of the last heartbeat, "Paused via web UI – resume there" (paused via the web UI),
+  `degraded` with reason (e.g. share not reachable), running jobs with progress and ETA, for the hash worker the number
+  of videos hashed since startup.
+- **Icon:** off, active, warning (e.g. share not reachable), error.
+- **Logs:** "Show Logs…" shows the output live; files under `~/Library/Logs/VideoPipeline/{encoder,hash-worker}.log`
+  (rotated at 10 MB, three generations). In addition, the services forward their logs (from level `info`, credentials
+  masked) via NATS to the catalog (`vp.log.batch.<service>`, #366); the files remain unchanged.
+  The Mac app does not set `VP_LOG_FORWARD_LEVEL`, so the default `info` applies; the variable (`off` disables forwarding) controls the level for the NAS services or when started manually.
+- **Quit:** "Quit Video Pipeline" asks for confirmation and stops both services cleanly. If the app crashes, the
+  child processes exit by themselves after a few seconds (`VP_EXIT_WITH_PARENT`); the app also sets `VP_STATUS_PIPE` for
+  the internal status channel. Both are part of the implementation; no intervention is needed.
+- The instances appear via `vp.service.heartbeat` in the catalog's service registry and in the web UI.
 
-## 7. Ruhezustand und Neustart
+## 7. Sleep and restart
 
-- Solange ein Dienst läuft und **Prevent sleep while a service runs** (Standard: an) gesetzt ist, hält die App den Mac wach
-  (Power-Assertion, prüfbar mit `pmset -g assertions`). Das Display darf schlafen.
-- Der Encoder prüft vor jedem Job, ob `storage_root` erreichbar ist. Ist die Freigabe nach dem Aufwachen noch nicht wieder
-  da, meldet er sich per Heartbeat als `degraded`, nimmt keine Jobs an (der Job bleibt in der Queue) und macht von selbst
-  weiter, sobald die Freigabe zurück ist (#107).
-- Nach einem Stromausfall: `sudo pmset -a autorestart 1 womp 1`.
-- **Betrieb ohne Aufsicht:** Die App braucht eine **angemeldete Sitzung**. Dafür **automatische Anmeldung** des Benutzers einrichten
-  (nicht möglich bei eingeschaltetem FileVault; dann ist nach einem Neustart eine manuelle Anmeldung nötig) und in den Einstellungen
-  **Open at login** einschalten (macOS verlangt ggf. eine Freigabe unter Systemeinstellungen → Allgemein → Anmeldeobjekte).
-  Dienste, die beim Beenden an waren, starten dann wieder automatisch.
-- Ein Start ganz ohne Anmeldung (früher LaunchDaemon, `install.sh --system`) gibt es mit der App bewusst nicht mehr.
+- As long as a service is running and **Prevent sleep while a service runs** (default: on) is set, the app keeps the Mac awake
+  (power assertion, check with `pmset -g assertions`). The display may sleep.
+- Before each job, the encoder checks whether `storage_root` is reachable. If the share is not back yet after waking up,
+  it reports itself as `degraded` via heartbeat, accepts no jobs (the job stays in the queue) and continues
+  by itself as soon as the share is back (#107).
+- After a power outage: `sudo pmset -a autorestart 1 womp 1`.
+- **Unattended operation:** the app needs a **logged-in session**. For this, set up **automatic login** for the user
+  (not possible with FileVault enabled; then a manual login is required after a restart) and enable
+  **Open at login** in the settings (macOS may require approval under System Settings → General → Login Items).
+  Services that were on when quitting then start again automatically.
+- Starting entirely without login (formerly LaunchDaemon, `install.sh --system`) is deliberately no longer available with the app.
 
 ## 8. Update
 
-App beenden (die Dienste stoppen geordnet), neue `VideoPipeline.app` nach `/Applications` kopieren, starten. Optional vorher den
-Encoder über die Web-UI pausieren. Da jeder Build neu ad hoc signiert wird, fragt macOS nach einem Update eventuell erneut nach
-Zugriff auf die Schlüsselbund-Einträge: **Immer erlauben** wählen.
+Quit the app (the services stop cleanly), copy the new `VideoPipeline.app` to `/Applications`, start it. Optionally pause the
+encoder via the web UI beforehand. Since every build is newly ad hoc signed, macOS may ask again after an update for
+access to the keychain entries: choose **Always Allow**.
 
-## Migration von launchd
+## Migration from launchd
 
-Für Mac Minis, auf denen Encoder und/oder Hash-Worker bisher per `install.sh` als launchd-Dienste laufen. **Nie beides gleichzeitig
-betreiben:** gleiche Instanz, doppelte Consumer, konkurrierende CPU-Last. Die App zeigt „Old launchd services installed“, solange alte Plists existieren.
+For Mac Minis on which the encoder and/or hash worker have so far been running as launchd services via `install.sh`. **Never run both
+at the same time:** same instance, duplicate consumers, competing CPU load. The app shows "Old launchd services installed" as long as old plists exist.
 
-1. **Encoder pausieren** (Web-UI) und laufende Jobs abwarten oder abbrechen ([`../../docs/operations.md`](../../docs/operations.md) 4.5).
-2. **Alte Dienste entfernen:**
-
-   ```bash
-   deploy/macos/uninstall-launchd.sh --dry-run       # zeigt nur, was passieren würde
-   deploy/macos/uninstall-launchd.sh                 # LaunchAgents (Standard)
-   sudo deploy/macos/uninstall-launchd.sh --system   # nur falls mit --system installiert (LaunchDaemons)
-   ```
-
-   Das Skript stoppt (`launchctl bootout`) und entfernt die Plists von `com.tree4free.vp.encoder` und `com.tree4free.vp.hash-worker`
-   und gibt die **nicht geheimen** Einstellungen aus `/opt/vp/etc/vp.env` und `vp-hash.env` aus (`VP_NATS_URL`, `VP_NATS_CA_FILE`,
-   `VP_NATS_USER`, `VP_STORAGE_ROOT`, `VP_WORKDIR`, `VP_INSTANCE`, Log-Level). Das Passwort wird nie angezeigt, nur ob es gesetzt ist. Ausgabe notieren.
-3. **Prüfen, dass nichts mehr läuft:**
+1. **Pause the encoder** (web UI) and wait for running jobs to finish or cancel them ([`../../docs/operations.md`](../../docs/operations.md) 4.5).
+2. **Remove the old services:**
 
    ```bash
-   launchctl print gui/$(id -u)/com.tree4free.vp.encoder   # erwartet: Could not find service
-   pgrep -fl vp-encoder                                    # erwartet: keine Ausgabe
+   deploy/macos/uninstall-launchd.sh --dry-run       # only shows what would happen
+   deploy/macos/uninstall-launchd.sh                 # LaunchAgents (default)
+   sudo deploy/macos/uninstall-launchd.sh --system   # only if installed with --system (LaunchDaemons)
    ```
 
-4. **App installieren** (Abschnitt 3) und die notierten Einstellungen eintragen. Die **Passwörter** aus `/opt/vp/etc/vp.env`
-   und `vp-hash.env` in den Einstellungen eingeben (sie landen im Schlüsselbund). Das CA-Zertifikat kann bleiben, wo es liegt
-   (`/opt/vp/etc/nats-ca.pem`), solange `/opt/vp` nicht gelöscht wird. Das Arbeitsverzeichnis darf `/var/lib/vp/encoder` bleiben oder auf den Standard wechseln.
-5. **Starten:** Schalter an; `encoder@<Host>` erscheint mit Heartbeat in der Web-UI.
-6. **Aufräumen (optional):** `deploy/macos/uninstall-launchd.sh --purge` entfernt nach Bestätigung (`yes`) zusätzlich `/opt/vp` (**mit den
-   alten Env-Dateien samt Passwörtern**, also erst nach Schritt 4) und `/var/lib/vp`. Logs unter `~/Library/Logs/vp` und `/var/log/vp` bleiben und werden nur aufgelistet.
-   Liegt das CA-Zertifikat noch unter `/opt/vp/etc`, vorher an einen anderen Ort kopieren und in den Einstellungen neu wählen.
-7. Das alte Homebrew-FFmpeg nur entfernen, wenn nichts anderes es nutzt; die App braucht es nicht.
+   The script stops (`launchctl bootout`) and removes the plists of `com.tree4free.vp.encoder` and `com.tree4free.vp.hash-worker`
+   and prints the **non-secret** settings from `/opt/vp/etc/vp.env` and `vp-hash.env` (`VP_NATS_URL`, `VP_NATS_CA_FILE`,
+   `VP_NATS_USER`, `VP_STORAGE_ROOT`, `VP_WORKDIR`, `VP_INSTANCE`, log level). The password is never shown, only whether it is set. Note down the output.
+3. **Check that nothing is running any more:**
 
-## Deinstallation der App
+   ```bash
+   launchctl print gui/$(id -u)/com.tree4free.vp.encoder   # expected: Could not find service
+   pgrep -fl vp-encoder                                    # expected: no output
+   ```
 
-1. In den Einstellungen **Open at login** ausschalten (oder unter Systemeinstellungen → Allgemein → Anmeldeobjekte entfernen), App beenden.
-2. `/Applications/VideoPipeline.app` löschen.
-3. Reste entfernen:
+4. **Install the app** (section 3) and enter the noted settings. Enter the **passwords** from `/opt/vp/etc/vp.env`
+   and `vp-hash.env` in the settings (they end up in the keychain). The CA certificate can stay where it is
+   (`/opt/vp/etc/nats-ca.pem`) as long as `/opt/vp` is not deleted. The working directory may remain `/var/lib/vp/encoder` or switch to the default.
+5. **Start:** toggle on; `encoder@<Host>` appears with a heartbeat in the web UI.
+6. **Clean up (optional):** after confirmation (`yes`), `deploy/macos/uninstall-launchd.sh --purge` additionally removes `/opt/vp` (**including the
+   old env files with passwords**, so only after step 4) and `/var/lib/vp`. Logs under `~/Library/Logs/vp` and `/var/log/vp` remain and are only listed.
+   If the CA certificate is still under `/opt/vp/etc`, copy it to another location beforehand and select it again in the settings.
+7. Only remove the old Homebrew FFmpeg if nothing else uses it; the app does not need it.
+
+## Uninstalling the app
+
+1. Disable **Open at login** in the settings (or remove it under System Settings → General → Login Items), quit the app.
+2. Delete `/Applications/VideoPipeline.app`.
+3. Remove leftovers:
 
    ```bash
    rm -rf ~/Library/Application\ Support/VideoPipeline ~/Library/Logs/VideoPipeline
@@ -196,28 +196,28 @@ betreiben:** gleiche Instanz, doppelte Consumer, konkurrierende CPU-Last. Die Ap
    security delete-generic-password -s com.tree4free.videopipeline.nats -a hash-worker
    ```
 
-## Fehlersuche
+## Troubleshooting
 
-| Symptom | Ursache / Lösung |
+| Symptom | Cause / solution |
 |---|---|
-| Kein Heartbeat in der Web-UI | NATS-URL, CA-Datei oder Passwort falsch: **Check NATS** in den Einstellungen, danach das Log-Fenster („Show Logs…“) ansehen |
-| „Error – start manually“ | Die Meldung enthält die letzte Logzeile; Ursache beheben, Schalter erneut einschalten |
-| „Storage: Not mounted / missing“ oder „Not responding“ | Freigabe nicht eingehängt bzw. NAS nicht erreichbar: Mount prüfen (`ls <Storage root>`), `sudo automount -cv`; der Encoder macht danach von selbst weiter |
-| Schlüsselbund fragt nach einem Update erneut | neue ad-hoc-Signatur: **Immer erlauben** |
-| macOS blockiert die App | Quarantäne entfernen (Abschnitt 3) |
-| „Old launchd services installed“ | alte Plists vorhanden: Migration von launchd (oben) |
-| „Settings changed – restart“ | Dienst aus- und wieder einschalten |
+| No heartbeat in the web UI | NATS URL, CA file or password wrong: **Check NATS** in the settings, then look at the log window ("Show Logs…") |
+| "Error – start manually" | The message contains the last log line; fix the cause, switch the toggle on again |
+| "Storage: Not mounted / missing" or "Not responding" | Share not mounted or NAS not reachable: check the mount (`ls <Storage root>`), `sudo automount -cv`; the encoder then continues by itself |
+| Keychain asks again after an update | new ad hoc signature: **Always Allow** |
+| macOS blocks the app | remove quarantine (section 3) |
+| "Old launchd services installed" | old plists present: migration from launchd (above) |
+| "Settings changed – restart" | switch the service off and on again |
 
 ## Fallback
 
-Läuft die App auf einem Mac noch nicht (bis zur Prüfung in #286 nicht ausgeschlossen), gibt es den **veralteten** launchd-Weg in
-[`legacy/README.md`](legacy/README.md). Nie zusammen mit der App betreiben.
+If the app does not yet run on a Mac (not ruled out until the check in #286), there is the **deprecated** launchd path in
+[`legacy/README.md`](legacy/README.md). Never run it together with the app.
 
-## Einschränkungen / Stand
+## Limitations / status
 
-- Kein `hevc-x265` auf dem Mac: das gebündelte FFmpeg ist ein LGPL-Build ohne libx265 (Design-Doc 11.2, 13); verfügbar sind `hevc-videotoolbox` und `av1-svt-essential`.
-- Im Bundle fehlen `vpdq` und `faiss-cpu`; der Hash-Worker braucht sie nicht (Design-Doc 11.2).
-- `xav` nur über die Werkzeug-Überschreibung (`build-xav.sh`, laut [`../../docs/encoder/xav.md`](../../docs/encoder/xav.md) ungeprüft).
-- Die gepinnten Werkzeugversionen und SHA-256-Prüfsummen in `macos-app/scripts/versions.env` sind teilweise noch `UNVERIFIED`.
-- **Die gesamte App ist noch nicht auf macOS gebaut oder getestet**: [#286](https://github.com/Tree4Free/video-pipeline/issues/286).
-  Das betrifft auch Installation, autofs, Ruhezustand und diese Anleitung selbst.
+- No `hevc-x265` on the Mac: the bundled FFmpeg is an LGPL build without libx265 (design doc 11.2, 13); available are `hevc-videotoolbox` and `av1-svt-essential`.
+- `vpdq` and `faiss-cpu` are missing from the bundle; the hash worker does not need them (design doc 11.2).
+- `xav` only via the tool override (`build-xav.sh`, unverified according to [`../../docs/encoder/xav.md`](../../docs/encoder/xav.md)).
+- The pinned tool versions and SHA-256 checksums in `macos-app/scripts/versions.env` are partly still `UNVERIFIED`.
+- **The entire app has not yet been built or tested on macOS**: [#286](https://github.com/Tree4Free/video-pipeline/issues/286).
+  This also applies to installation, autofs, sleep and this guide itself.

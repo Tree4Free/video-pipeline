@@ -1,50 +1,50 @@
-# Messprotokoll: Encoder (M4)
+# Measurement log: encoder (M4)
 
-Referenz: Issue #35, Design-Doc 6.3, 6.7. Messung mit `vp-encoder bench`, Anleitung in
+Reference: issue #35, design doc 6.3, 6.7. Measured with `vp-encoder bench`, instructions in
 [`tools/bench-encoder/README.md`](../../tools/bench-encoder/README.md).
 
-**Status:** Messung steht aus (vom Nutzer auf dem Mac Mini M6 durchzuführen).
+**Status:** measurement pending (to be carried out by the user on the Mac Mini M6).
 
-## Umgebung
+## Environment
 
 | | |
 |---|---|
-| Datum | (vom Nutzer nach der Messung) |
-| Rechner / CPU / Kerne | (vom Nutzer nach der Messung) |
-| macOS-Version | (vom Nutzer nach der Messung) |
-| ffmpeg (mit `libvmaf`?) | (vom Nutzer nach der Messung) |
-| SvtAv1EncApp (Essential) | (vom Nutzer nach der Messung) |
-| xav | (vom Nutzer nach der Messung) |
-| Git-Stand von `video-pipeline` | (vom Nutzer nach der Messung) |
+| Date | (by the user after the measurement) |
+| Machine / CPU / cores | (by the user after the measurement) |
+| macOS version | (by the user after the measurement) |
+| ffmpeg (with `libvmaf`?) | (by the user after the measurement) |
+| SvtAv1EncApp (Essential) | (by the user after the measurement) |
+| xav | (by the user after the measurement) |
+| Git revision of `video-pipeline` | (by the user after the measurement) |
 
-## Testset
+## Test set
 
-| Datei (anonymisiert) | Auflösung | Dauer | Quellcodec | Größe |
+| File (anonymized) | Resolution | Duration | Source codec | Size |
 |---|---|---|---|---|
-| (vom Nutzer nach der Messung) | | | | |
+| (by the user after the measurement) | | | | |
 
-Auswahlkriterien: 10–20 Videos, gemischt nach Auflösung, Länge, Codec und Bewegung.
+Selection criteria: 10–20 videos, mixed by resolution, length, codec and motion.
 
-## Rohergebnisse
+## Raw results
 
-(Bericht von `vp-encoder bench` hier einfügen; die JSON-Datei am Issue anhängen.)
+(Paste the report from `vp-encoder bench` here; attach the JSON file to the issue.)
 
-## Auswertung
+## Evaluation
 
-- Durchsatz je `parallel_jobs`: (vom Nutzer nach der Messung)
-- Abwägung Geschwindigkeit ↔ Dateigröße ↔ VMAF je Speed-Stufe: (vom Nutzer nach der Messung)
-- SMB-Durchsatz im Vergleich zur Encoder-Geschwindigkeit (Engpass?): (vom Nutzer nach der Messung)
-- Erstbestand (Design-Doc 6.7): erwartete Dauer in Tagen: (vom Nutzer nach der Messung)
+- Throughput per `parallel_jobs`: (by the user after the measurement)
+- Trade-off speed ↔ file size ↔ VMAF per speed level: (by the user after the measurement)
+- SMB throughput compared to encoder speed (bottleneck?): (by the user after the measurement)
+- Initial backlog (design doc 6.7): expected duration in days: (by the user after the measurement)
 
-## Entscheidung
+## Decision
 
-| Punkt | Wert | Begründung |
+| Item | Value | Rationale |
 |---|---|---|
-| Standard-Speed Erstbestand | (vom Nutzer nach der Messung) | |
-| Standard-Speed laufender Betrieb | (vom Nutzer nach der Messung) | |
-| `parallel_jobs` (Default in `encoder.schema.json`, derzeit 3) | (vom Nutzer nach der Messung) | |
-| xav einsetzen? | (vom Nutzer nach der Messung) | |
-| `analyzer.encode_policy.min_bits_per_pixel` (Default in `analyzer.schema.json`, derzeit 0.05) | (vom Nutzer nach der Messung) | |
+| Default speed for initial backlog | (by the user after the measurement) | |
+| Default speed for ongoing operation | (by the user after the measurement) | |
+| `parallel_jobs` (default in `encoder.schema.json`, currently 3) | (by the user after the measurement) | |
+| Use xav? | (by the user after the measurement) | |
+| `analyzer.encode_policy.min_bits_per_pixel` (default in `analyzer.schema.json`, currently 0.05) | (by the user after the measurement) | |
 
-Nach der Entscheidung: Defaults in `schemas/config/encoder.schema.json` anpassen
-(`tools/codegen.sh` ausführen, generierten Code einchecken) und Design-Doc 6.3/6.7 nachziehen.
+After the decision: adjust the defaults in `schemas/config/encoder.schema.json`
+(run `tools/codegen.sh`, check in the generated code) and update design doc 6.3/6.7 accordingly.

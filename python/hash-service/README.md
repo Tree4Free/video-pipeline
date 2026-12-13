@@ -1,54 +1,54 @@
 # vp-hash-service
 
-Design-Doc 5.3/5.4. Ein Image, zwei Rollen:
+Design doc 5.3/5.4. One image, two roles:
 
-- `worker`: zustandslos, holt Jobs aus `vp.hash.requested`, dekodiert (QSV / VideoToolbox / Software), berechnet PDQ-Frame-Hashes mit Ausdünnung und meldet `vp.video.hashed`.
-- `matcher`: genau eine Instanz, hält den FAISS-Binärindex, sucht Kandidaten, berechnet vPDQ-Match-Werte, meldet `vp.match.completed`.
+- `worker`: stateless, takes jobs from `vp.hash.requested`, decodes (QSV / VideoToolbox / software), computes PDQ frame hashes with thinning and reports `vp.video.hashed`.
+- `matcher`: exactly one instance, holds the FAISS binary index, searches candidates, computes vPDQ match values, reports `vp.match.completed`.
 
 ```bash
 cd python/hash-service && pip install -e '.[dev]' && pytest
 ```
 
-Die Mac-App (`macos-app/`, #281) bündelt den Worker mit eingebettetem Python, aber ohne `vpdq` und `faiss-cpu` (nur `pdqhash`; Referenzwerkzeug und Matcher laufen nicht auf dem Mac).
+The Mac app (`macos-app/`, #281) bundles the worker with embedded Python, but without `vpdq` and `faiss-cpu` (only `pdqhash`; the reference tool and the matcher do not run on the Mac).
 
 ## Hashing (`hash_service.hashing`)
 
-`compute_frame_hashes(path, config, hwaccel)` dekodiert per `ffmpeg` (QSV, VideoToolbox oder Software, `auto` wählt nach Plattform), wählt Frames exakt wie `vpdq` aus, hasht sie mit `pdqhash` und wendet Qualitätsfilter und Ausdünnung an. Scheitert die Hardware-Dekodierung, fällt es mit Warnung auf Software zurück. Der Datentyp `FrameHash` liegt in `hash_service.types`.
+`compute_frame_hashes(path, config, hwaccel)` decodes via `ffmpeg` (QSV, VideoToolbox or software; `auto` chooses by platform), selects frames exactly like `vpdq`, hashes them with `pdqhash` and applies quality filters and thinning. If hardware decoding fails, it falls back to software with a warning. The `FrameHash` data type lives in `hash_service.types`.
 
-Abweichung zu `vpdq.computeHash` messen (benötigt das Extra `hashing`):
+Measure the deviation from `vpdq.computeHash` (requires the `hashing` extra):
 
 ```bash
 python -m hash_service.reference VIDEO [VIDEO ...] --hwaccel qsv
 ```
 
-Messbericht über einen Ordner (Abweichung und Durchsatz je Verfahren, Markdown und JSON; für den Quick-Sync-Test #26, Anleitung in [`docs/measurements/hashing.md`](../../docs/measurements/hashing.md)):
+Measurement report over a folder (deviation and throughput per method, Markdown and JSON; for the Quick Sync test #26, instructions in [`docs/measurements/hashing.md`](../../docs/measurements/hashing.md)):
 
 ```bash
 python -m hash_service.measure VIDEOS_DIR --methods qsv,none --out report.md --json report.json
 ```
 
-Tests mit echtem FFmpeg tragen den Marker `native` und werden ohne `ffmpeg` bzw. ohne `pip install -e '.[hashing]'` übersprungen (`vpdq` braucht zum Bauen die libav-Header, siehe CI-Job `python-native`).
+Tests with real FFmpeg carry the marker `native` and are skipped without `ffmpeg` or without `pip install -e '.[hashing]'` (`vpdq` needs the libav headers to build, see CI job `python-native`).
 
-## Worker (`hash_service.worker`, Issue #25)
+## Worker (`hash_service.worker`, issue #25)
 
-`python -m hash_service worker` (Env `VP_NATS_URL`, `VP_STORAGE_ROOT`) zieht je Instanz einen Job aus `vp.hash.requested` (Work-Queue `VP_HASH`, gemeinsamer Consumer `hash-worker-hash-requested`; skaliert wird über mehrere Instanzen), hasht im Thread (Event-Loop bleibt frei für `in_progress` und Heartbeat) und sendet `vp.video.hashed`. Passt die Frame-Liste nicht in eine Nachricht (`min(4 MiB, max_payload)`, 10 % Reserve), wird sie gleichmäßig in Teile mit `chunk {index, count}` aufgeteilt. `hash_method` nennt das tatsächlich genutzte Dekodierverfahren (z. B. `pdqhash-ffmpeg/0.2.9+none` nach Fallback). Datei fehlt → `vp.video.rejected` (`HASH_FAILED`) und `term`; Dekodierfehler → Retry, beim letzten Versuch `HASH_FAILED`. Nach teilweiser Zustellung werden alle Teile erneut gesendet; die Zusammenführung je `(video_id, chunk.index)` macht der Matcher (#136).
+`python -m hash_service worker` (env `VP_NATS_URL`, `VP_STORAGE_ROOT`) pulls one job per instance from `vp.hash.requested` (work queue `VP_HASH`, shared consumer `hash-worker-hash-requested`; scaling is done via multiple instances), hashes in a thread (the event loop stays free for `in_progress` and heartbeat) and sends `vp.video.hashed`. If the frame list does not fit into one message (`min(4 MiB, max_payload)`, 10 % reserve), it is split evenly into parts with `chunk {index, count}`. `hash_method` names the decoding method actually used (e.g. `pdqhash-ffmpeg/0.2.9+none` after fallback). File missing → `vp.video.rejected` (`HASH_FAILED`) and `term`; decoding error → retry, on the last attempt `HASH_FAILED`. After partial delivery all parts are sent again; the matcher merges them per `(video_id, chunk.index)` (#136).
 
-## Runtime (`hash_service.runtime`, Issue #23)
+## Runtime (`hash_service.runtime`, issue #23)
 
-NATS-Grundlagen, die Hash-Worker und Matcher gemeinsam nutzen und die sich wie das Rust-Gegenstück (`vp-common`) verhalten: `connect` (Env `VP_NATS_URL`, `VP_NATS_USER`, `VP_NATS_PASSWORD`, `VP_NATS_CA_FILE`), `build_envelope`/`Publisher` (generierte Modelle, `Nats-Msg-Id` = Event-ID), `decode`, `ensure_streams` (nur anlegen, nie ändern), `ConsumerSpec`/`ensure_consumer`/`run_consumer` (Ack/Nak/`in_progress`, Doppel-Schutz über `ProcessedStore`), `StorageRoot` (logische ↔ physische Pfade), `ConfigWatch` (KV `vp-config` → `hash-service`). Heartbeat, Pause/Resume, Shutdown und CLI folgen in #86.
+NATS basics shared by the hash worker and matcher that behave like the Rust counterpart (`vp-common`): `connect` (env `VP_NATS_URL`, `VP_NATS_USER`, `VP_NATS_PASSWORD`, `VP_NATS_CA_FILE`), `build_envelope`/`Publisher` (generated models, `Nats-Msg-Id` = event ID), `decode`, `ensure_streams` (create only, never modify), `ConsumerSpec`/`ensure_consumer`/`run_consumer` (ack/nak/`in_progress`, duplicate protection via `ProcessedStore`), `StorageRoot` (logical ↔ physical paths), `ConfigWatch` (KV `vp-config` → `hash-service`). Heartbeat, pause/resume, shutdown and CLI follow in #86.
 
-`VP_EXIT_WITH_PARENT=1` (auch `true`/`yes`/`on`; Standard aus, ungültige Werte brechen den Start ab) aktiviert die Überwachung des Elternprozesses (Mac-App, #277): Die Eltern-PID wird jede Sekunde geprüft, und sobald sie sich ändert (Elternprozess beendet, Prozess wurde an `init`/`launchd` übergeben), startet derselbe geordnete Shutdown wie bei SIGTERM (Log `parent process exited, shutting down`). Der Elternprozess muss den Dienst direkt oder per `exec` starten, nicht über eine weiterlaufende Shell; Start mit PPID 1 beendet sofort. Rust-Gegenstück: `vp_common::parent`.
+`VP_EXIT_WITH_PARENT=1` (also `true`/`yes`/`on`; off by default, invalid values abort startup) enables monitoring of the parent process (Mac app, #277): the parent PID is checked every second, and as soon as it changes (parent process exited, process was handed over to `init`/`launchd`), the same orderly shutdown as on SIGTERM starts (log `parent process exited, shutting down`). The parent process must start the service directly or via `exec`, not through a shell that keeps running; starting with PPID 1 exits immediately. Rust counterpart: `vp_common::parent`.
 
-**Log-Weiterleitung (`hash_service.runtime.logs`, #369):** Ein `logging.Handler` am Root-Logger maskiert jeden Eintrag (Feldnamen mit `password`/`token`/…, URL-Zugangsdaten, `Bearer`; Regeln wie `crates/common/src/telemetry/redact.rs`, gemeinsamer Testvektor `crates/common/tests/data/redact_cases.json`) und legt ihn in einen Ringpuffer (10 000 Einträge, bei Überlauf fällt der älteste weg und wird als `dropped` gezählt). `ServiceRuntime` sendet den Puffer höchstens einmal pro Sekunde als `log.batch` (höchstens 500 Einträge bzw. 256 KiB je Batch) auf `vp.log.batch.<service>`, solange NATS verbunden ist, mit eigenem Publisher ohne Status-Pipe. Ein Sendefehler verwirft den Batch und erzeugt je Ausfall genau eine Warnung; Logs von `nats*` und `hash_service.runtime.logs` werden nie weitergeleitet. Beim Beenden folgt ein begrenzter letzter Flush. `VP_LOG_FORWARD_LEVEL` (`off|error|warn|info|debug|trace`, Standard `info`) steuert das Mindestlevel unabhängig von `VP_LOG_LEVEL` (stderr); `off` schaltet die Weiterleitung ab. Logging blockiert nie.
+**Log forwarding (`hash_service.runtime.logs`, #369):** A `logging.Handler` on the root logger masks every entry (field names with `password`/`token`/…, URL credentials, `Bearer`; rules as in `crates/common/src/telemetry/redact.rs`, shared test vector `crates/common/tests/data/redact_cases.json`) and puts it into a ring buffer (10,000 entries; on overflow the oldest is dropped and counted as `dropped`). `ServiceRuntime` sends the buffer at most once per second as `log.batch` (at most 500 entries or 256 KiB per batch) on `vp.log.batch.<service>` while NATS is connected, using its own publisher without status pipe. A send error discards the batch and produces exactly one warning per outage; logs from `nats*` and `hash_service.runtime.logs` are never forwarded. On exit a bounded final flush follows. `VP_LOG_FORWARD_LEVEL` (`off|error|warn|info|debug|trace`, default `info`) controls the minimum level independently of `VP_LOG_LEVEL` (stderr); `off` disables forwarding. Logging never blocks.
 
-Die Integrationstests (Marker `nats`) starten einen echten `nats-server` (`NATS_SERVER_BIN` oder `PATH`; ohne Binary übersprungen, mit `VP_REQUIRE_NATS_SERVER=1` Fehler).
+The integration tests (marker `nats`) start a real `nats-server` (`NATS_SERVER_BIN` or `PATH`; skipped without the binary, an error with `VP_REQUIRE_NATS_SERVER=1`).
 
-## Matcher: Snapshot und Neuaufbau
+## Matcher: snapshot and rebuild
 
-- Snapshot (Verzeichnis `matcher/` mit `meta.json` und `.npy`-Dateien, Format v2, + `idmap.json`) liegt in `VP_STATE_DIR` (Standard `/state`), wird alle `VP_MATCHER_SNAPSHOT_INTERVAL_S` Sekunden (Standard 300, nur bei Änderung) und beim Shutdown geschrieben (atomar über temporäres Verzeichnis und Rename). Beim Laden wird `codes.npy` blockweise gelesen und in den Index eingefügt, damit keine zweite vollständige Kopie im RAM entsteht. Ein v1-Snapshot (`matcher.snapshot`) gilt als veraltet und führt zum Neuaufbau.
-- Indextyp: `VP_MATCHER_INDEX` (Standard `multihash:16x16`, Alternative `hash:20`, siehe `hash_service.index`). Weicht der Snapshot vom konfigurierten Typ ab, wird neu aufgebaut. Ungültige Werte brechen den Start ab.
-- Beim Start wird der Snapshot geladen und **immer** mit dem Catalog abgeglichen (`vp.catalog.hashes.export`, seitenweise). Fehlender oder defekter Snapshot = vollständiger Neuaufbau. Bis dahin meldet der Heartbeat `degraded`, und `vp.video.hashed` wird nicht verarbeitet.
+- The snapshot (directory `matcher/` with `meta.json` and `.npy` files, format v2, + `idmap.json`) lives in `VP_STATE_DIR` (default `/state`) and is written every `VP_MATCHER_SNAPSHOT_INTERVAL_S` seconds (default 300, only on change) and on shutdown (atomically via a temporary directory and rename). On load, `codes.npy` is read block by block and inserted into the index so that no second full copy is created in RAM. A v1 snapshot (`matcher.snapshot`) is considered outdated and leads to a rebuild.
+- Index type: `VP_MATCHER_INDEX` (default `multihash:16x16`, alternative `hash:20`, see `hash_service.index`). If the snapshot differs from the configured type, it is rebuilt. Invalid values abort startup.
+- At startup the snapshot is loaded and **always** reconciled with the catalog (`vp.catalog.hashes.export`, page by page). Missing or corrupt snapshot = full rebuild. Until then the heartbeat reports `degraded`, and `vp.video.hashed` is not processed.
 
-**Build-Commit (#367):** `hash_service.build_info.commit()` liefert den Commit für das Heartbeat-Feld `commit`: zuerst die Datei `hash_service/BUILD_COMMIT` (schreibt das Dockerfile aus dem Build-Arg `VP_GIT_COMMIT` bzw. `macos-app/scripts/build-python.sh`; per `.gitignore` ausgeschlossen, per `artifacts` im Wheel), sonst `git` im Paketverzeichnis (Entwicklung), sonst `unknown`.
+**Build commit (#367):** `hash_service.build_info.commit()` returns the commit for the heartbeat field `commit`: first the file `hash_service/BUILD_COMMIT` (written by the Dockerfile from the build arg `VP_GIT_COMMIT` or by `macos-app/scripts/build-python.sh`; excluded via `.gitignore`, included in the wheel via `artifacts`), otherwise `git` in the package directory (development), otherwise `unknown`.
 
-**Heartbeat-Status:** Priorität `stopping` > `starting` > `paused` > `degraded` > `running`, identisch zu Rust (`crates/common/README.md`). Ausgefallene Hintergrund-Tasks setzen sofort `degraded`.
+**Heartbeat status:** priority `stopping` > `starting` > `paused` > `degraded` > `running`, identical to Rust (`crates/common/README.md`). Failed background tasks set `degraded` immediately.

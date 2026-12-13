@@ -1,130 +1,130 @@
-# Messprotokoll: Matcher-Index (Skalierung)
+# Measurement log: matcher index (scaling)
 
-Referenz: Issue #28, Design-Doc 5.4 (RAM-Budget 1,5 GB) und 15. Werkzeug:
+Reference: issue #28, design doc 5.4 (RAM budget 1.5 GB) and 15. Tool:
 [`tools/bench-index/`](../../tools/bench-index/README.md).
 
-**Status:** Lauf auf einem Entwicklerrechner (Cloud-Container) vorhanden; Lauf auf dem N95 steht aus
-(Mensch, Issue #29).
+**Status:** a run on a developer machine (cloud container) is available; the run on the N95 is pending
+(human, issue #29).
 
-## Umgebung
+## Environment
 
 | | |
 |---|---|
-| CPU | Intel Xeon @ 2,1 GHz, 4 Threads |
-| RAM | 15,7 GiB (kein Docker-Limit, siehe „Nicht verifiziert“) |
+| CPU | Intel Xeon @ 2.1 GHz, 4 threads |
+| RAM | 15.7 GiB (no Docker limit, see "Not verified") |
 | OS / Python | Linux 6.18, Python 3.13 |
 | numpy / faiss | 2.5.3 / 1.16.0 |
-| Aufruf | `python -m bench_index --out out/` (Größen 5/10/20 Mio., 200 Abfragen, Seed 1) |
-| Indexparameter | `multihash`: `Matcher()`-Standard (16 × 16 Bit); `hash`: `IndexBinaryHash(256, 20)` |
+| Invocation | `python -m bench_index --out out/` (sizes 5/10/20 M, 200 queries, seed 1) |
+| Index parameters | `multihash`: `Matcher()` default (16 × 16 bits); `hash`: `IndexBinaryHash(256, 20)` |
 
-Synthetische Daten: Videos Ø 540 Hashes (log-normal), Szenen mit 2–12 gekippten Bits zwischen
-Folgeframes. 10.000 Videos entsprechen laut Design-Doc rund 5,4 Mio. Frames, die Reserve von 20.000
-Videos rund 10,8 Mio.
+Synthetic data: videos avg. 540 hashes (log-normal), scenes with 2–12 flipped bits between
+consecutive frames. According to the design doc, 10,000 videos correspond to roughly 5.4 M frames, the reserve of 20,000
+videos to roughly 10.8 M.
 
-## Ergebnisse
+## Results
 
-RSS in MB. „Geladen“ ist ein frischer Prozess nach dem Laden des Snapshots; Abfragezeiten in ms
-(p50 / p95 / max) je Video über 200 Abfragen (100 gestörte Kopien, 100 neue Videos).
+RSS in MB. "Loaded" is a fresh process after loading the snapshot; query times in ms
+(p50 / p95 / max) per video over 200 queries (100 perturbed copies, 100 new videos).
 
-| Frames | Typ | Aufbau [s] | RSS Aufbau (Spitze) | Snapshot | Laden [s] | RSS geladen | Kandidatenstufe | Volle Abfrage | Treffer / Fehltreffer |
+| Frames | Type | Build [s] | RSS build (peak) | Snapshot | Load [s] | RSS loaded | Candidate stage | Full query | Hits / false hits |
 |---|---|---|---|---|---|---|---|---|---|
-| 5 Mio. | multihash | 15,6 | 1395 (1457) | 421 | 1,9 | 1230 (Spitze 1985) | 9,3 / 15,5 / 30,0 | 10,4 / 60,5 / 85,0 | 100 % / 0 % |
-| 5 Mio. | hash | 2,8 | 454 (454) | 229 | 0,6 | 371 | 0,2 / 0,4 / 7,3 | – | 100 % / 0 % |
-| 10 Mio. | multihash | 31,6 | 2696 (2824) | 856 | 4,7 | 2408 (Spitze 3948) | 19,8 / 26,0 / 70,8 | 18,3 / 23,5 / 98,9 | 100 % / 0 % |
-| 10 Mio. | hash | 5,3 | 790 (790) | 439 | 0,8 | 582 | 0,3 / 0,3 / 8,2 | – | 100 % / 0 % |
-| 20 Mio. | multihash | 72,7 | 5346 (5620) | 1745 | 10,9 | 4801 (Spitze 7985) | 37,2 / 60,9 / 202,3 | 35,0 / 46,0 / 164,0 | 100 % / 0 % |
-| 20 Mio. | hash | 11,3 | 1510 (1510) | 858 | 0,9 | 1002 | 0,3 / 0,4 / 9,5 | – | 100 % / 0 % |
+| 5 M | multihash | 15.6 | 1395 (1457) | 421 | 1.9 | 1230 (peak 1985) | 9.3 / 15.5 / 30.0 | 10.4 / 60.5 / 85.0 | 100 % / 0 % |
+| 5 M | hash | 2.8 | 454 (454) | 229 | 0.6 | 371 | 0.2 / 0.4 / 7.3 | – | 100 % / 0 % |
+| 10 M | multihash | 31.6 | 2696 (2824) | 856 | 4.7 | 2408 (peak 3948) | 19.8 / 26.0 / 70.8 | 18.3 / 23.5 / 98.9 | 100 % / 0 % |
+| 10 M | hash | 5.3 | 790 (790) | 439 | 0.8 | 582 | 0.3 / 0.3 / 8.2 | – | 100 % / 0 % |
+| 20 M | multihash | 72.7 | 5346 (5620) | 1745 | 10.9 | 4801 (peak 7985) | 37.2 / 60.9 / 202.3 | 35.0 / 46.0 / 164.0 | 100 % / 0 % |
+| 20 M | hash | 11.3 | 1510 (1510) | 858 | 0.9 | 1002 | 0.3 / 0.4 / 9.5 | – | 100 % / 0 % |
 
-Snapshot in MB (Datei bzw. Verzeichnis). „Volle Abfrage“ = echte `Matcher.query` inklusive exaktem
-Vergleich; nur für `multihash` gemessen.
+Snapshot in MB (file or directory). "Full query" = real `Matcher.query` including exact
+comparison; measured only for `multihash`.
 
-## Bewertung gegen das Budget von 1,5 GB
+## Assessment against the 1.5 GB budget
 
-- **`multihash` mit den Standardparametern (16 × 16 Bit) überschreitet das Budget deutlich:** schon
-  bei 5 Mio. Frames (≈ 10.000 Videos) liegt der RSS bei ≈ 1,2–1,4 GB, bei 10 Mio. (Reserve) bei
-  ≈ 2,4 GB. Das ist ein Vielfaches der Rohdaten (160 MB bzw. 320 MB) und widerspricht der Annahme
-  „unter 1 GB bei 10.000 Videos“ in Design-Doc 5.4. Beim Laden entsteht eine Spitze von ≈ 2 GB
-  (5 Mio.), also über dem Docker-Limit.
-- **`hash` (`IndexBinaryHash`, 20 Bit) bleibt im Budget:** 371 MB bei 5 Mio., 582 MB bei 10 Mio.,
-  1,0 GB bei 20 Mio. Frames; Aufbau und Abfrage sind um ein Vielfaches schneller. Die Trefferquote
-  gestörter Kopien liegt bei diesen synthetischen Daten ebenfalls bei 100 %.
-- Vorbehalte: Die Daten sind synthetisch (Fehlalarme und Treffer auf echtem Material kann erst die
-  Kalibrierung #27 beurteilen). Beim `hash`-Typ wurde nur die Kandidatenstufe gemessen, nicht der
-  exakte Vergleich. `multihash` wurde nicht mit kleineren `nhash`/`bits_per_hash` gemessen.
-- **Empfehlung für #29:** `IndexBinaryHash` als Standard erwägen oder `multihash` mit weniger
-  Teil-Hashes messen; Entscheidung mit den N95-Werten treffen.
+- **`multihash` with the default parameters (16 × 16 bits) clearly exceeds the budget:** already
+  at 5 M frames (≈ 10,000 videos) the RSS is ≈ 1.2–1.4 GB, at 10 M (reserve)
+  ≈ 2.4 GB. That is a multiple of the raw data (160 MB and 320 MB respectively) and contradicts the assumption
+  "below 1 GB for 10,000 videos" in design doc 5.4. Loading produces a peak of ≈ 2 GB
+  (5 M), i.e. above the Docker limit.
+- **`hash` (`IndexBinaryHash`, 20 bits) stays within budget:** 371 MB at 5 M, 582 MB at 10 M,
+  1.0 GB at 20 M frames; build and query are many times faster. The hit rate for
+  perturbed copies is also 100 % with this synthetic data.
+- Caveats: the data is synthetic (false alarms and hits on real material can only be assessed by
+  calibration #27). For the `hash` type only the candidate stage was measured, not the
+  exact comparison. `multihash` was not measured with smaller `nhash`/`bits_per_hash`.
+- **Recommendation for #29:** consider `IndexBinaryHash` as the default or measure `multihash` with fewer
+  sub-hashes; decide based on the N95 values.
 
-## Lauf mit Snapshot v2 und austauschbarem Index (#189)
+## Run with snapshot v2 and pluggable index (#189)
 
-Umgebung wie oben (Cloud-Container, **nicht** der N95), 5 Mio. Frames, 100 Abfragen, Seed 1. Der
-Benchmark nutzt jetzt für alle Typen den echten `Matcher` mit `IndexSpec` (`--types multihash,hash,
-multihash:8x16,multihash:8x24`) und damit das echte Snapshot-Laden (Format v2: Verzeichnis mit `.npy`-
-Dateien, `codes.npy` blockweise zu je 1 Mio. Frames in den Index eingefügt). Die Typen `hash` und
-`multihash:*` laufen durch dieselbe Abfrage; „Volle Abfrage“ ist daher auch für `hash` gemessen.
+Environment as above (cloud container, **not** the N95), 5 M frames, 100 queries, seed 1. The
+benchmark now uses the real `Matcher` with `IndexSpec` for all types (`--types multihash,hash,
+multihash:8x16,multihash:8x24`) and thus the real snapshot loading (format v2: directory with `.npy`
+files, `codes.npy` inserted into the index in blocks of 1 M frames each). The types `hash` and
+`multihash:*` go through the same query; "Full query" is therefore also measured for `hash`.
 RSS in MB.
 
-| Typ | Aufbau [s] | RSS Aufbau (Spitze) | Snapshot | Laden [s] | RSS geladen (Spitze) | Spitze / geladen | Kandidatenstufe p50/p95/max [ms] | Volle Abfrage p50/p95/max [ms] | Treffer / Fehltreffer |
+| Type | Build [s] | RSS build (peak) | Snapshot | Load [s] | RSS loaded (peak) | Peak / loaded | Candidate stage p50/p95/max [ms] | Full query p50/p95/max [ms] | Hits / false hits |
 |---|---|---|---|---|---|---|---|---|---|
-| multihash:16x16 (Standard) | 8,3 | 1457 (1523) | 206 | 7,3 | 1476 (1521) | 1,03 | 17,0 / 20,7 / 27,4 | 17,8 / 22,2 / 24,2 | 100 % / 0 % |
-| hash:20 | 2,6 | 671 (716) | 206 | 2,3 | 693 (738) | 1,06 | 0,3 / 0,4 / 7,0 | 1,0 / 2,2 / 4,3 | 100 % / 0 % |
-| multihash:8x16 | 4,5 | 877 (975) | 206 | 3,5 | 896 (941) | 1,05 | 6,8 / 8,4 / 16,2 | 7,5 / 10,2 / 12,7 | 100 % / 0 % |
-| multihash:8x24 | 19,4 | 2470 (2474) | 206 | 19,2 | 2495 (2540) | 1,02 | 0,6 / 0,7 / 7,1 | 1,0 / 2,5 / 4,0 | 100 % / 0 % |
+| multihash:16x16 (default) | 8.3 | 1457 (1523) | 206 | 7.3 | 1476 (1521) | 1.03 | 17.0 / 20.7 / 27.4 | 17.8 / 22.2 / 24.2 | 100 % / 0 % |
+| hash:20 | 2.6 | 671 (716) | 206 | 2.3 | 693 (738) | 1.06 | 0.3 / 0.4 / 7.0 | 1.0 / 2.2 / 4.3 | 100 % / 0 % |
+| multihash:8x16 | 4.5 | 877 (975) | 206 | 3.5 | 896 (941) | 1.05 | 6.8 / 8.4 / 16.2 | 7.5 / 10.2 / 12.7 | 100 % / 0 % |
+| multihash:8x24 | 19.4 | 2470 (2474) | 206 | 19.2 | 2495 (2540) | 1.02 | 0.6 / 0.7 / 7.1 | 1.0 / 2.5 / 4.0 | 100 % / 0 % |
 
-- **Spitze beim Laden:** höchstens 6 % über dem RSS danach (vorher ≈ 60 % bei `multihash` 16 × 16:
-  1230 → 1985 MB laut Tabelle oben). Das Kriterium aus #189 (≤ 10 %) ist im Cloud-Container erfüllt.
-  Eine erste Variante mit `mmap` lag bei 14 %, weil gemappte Seiten in `ru_maxrss` zählen; darum wird
-  blockweise gelesen.
-- **RSS insgesamt:** bei `hash:20` hier 693 MB statt 371 MB in der Messung oben; der Unterschied
-  dürfte von der eigenen Code-Ablage (`uint8[n, 32]`, 160 MB) und dem ID-Array kommen, das
-  `HashIndex` jetzt wie im Betrieb führt (vorher nur Index und `int32`-Labels); die Ursache ist nicht einzeln gemessen. Alle
-  Werte dieses Abschnitts sind unter denselben Bedingungen mit dem echten Matcher gemessen; die Werte
-  oben bleiben Vergleichsgrößen für die Kandidatenstufe allein.
-- **Snapshot-Größe:** 206 MB für alle Typen (Codes, IDs, Qualitäten); vorher 421 MB (`multihash`),
-  weil der FAISS-Index mit gespeichert wurde.
-- Der Index (Typ und Parameter) ist nicht mehr fest. **Welcher Typ Standard wird, entscheidet #29**
-  mit den N95-Werten und der Kalibrierung (#27); dieser Lauf ändert die Vorgabe nicht
-  (`multihash:16x16`) und zeigt nur, wie die Alternativen im Cloud-Container abschneiden. Auf echtem
-  Material kann die Trefferquote anders ausfallen als bei den synthetischen Daten.
-- Nicht gemessen: 10 und 20 Mio. Frames, Lauf unter Docker-Limit (`--memory=1536m`), N95.
+- **Peak during loading:** at most 6 % above the RSS afterwards (previously ≈ 60 % for `multihash` 16 × 16:
+  1230 → 1985 MB according to the table above). The criterion from #189 (≤ 10 %) is met in the cloud container.
+  A first variant with `mmap` was at 14 % because mapped pages count towards `ru_maxrss`; that is why
+  data is read in blocks.
+- **Overall RSS:** for `hash:20` 693 MB here instead of 371 MB in the measurement above; the difference
+  is probably due to the own code storage (`uint8[n, 32]`, 160 MB) and the ID array that
+  `HashIndex` now keeps as in production (previously only index and `int32` labels); the cause was not measured separately. All
+  values in this section were measured under the same conditions with the real matcher; the values
+  above remain reference values for the candidate stage alone.
+- **Snapshot size:** 206 MB for all types (codes, IDs, qualities); previously 421 MB (`multihash`),
+  because the FAISS index was stored as well.
+- The index (type and parameters) is no longer fixed. **Which type becomes the default is decided by #29**
+  with the N95 values and the calibration (#27); this run does not change the default
+  (`multihash:16x16`) and only shows how the alternatives perform in the cloud container. On real
+  material the hit rate may turn out differently than with the synthetic data.
+- Not measured: 10 and 20 M frames, run under a Docker limit (`--memory=1536m`), N95.
 
-## Skalierte Stichprobe (#75)
+## Scaled sample (#75)
 
-Umgebung wie oben (Cloud-Container mit 4 Threads, **nicht** der N95), 5 Mio. Frames, 100 Abfragen mit
-je **3600 Frames**, Seed 1. Befehl: `python -m bench_index --sizes 5e6 --queries 100 --types
-multihash,hash --query-frames 3600` (Basislinie zusätzlich mit `--fixed-sample`). Die Hälfte der
-Abfragen enthält einen gestörten Ausschnitt eines Bestandsvideos (höchstens 360 Frames = 10 %, an
-zufälliger Position), die andere Hälfte besteht aus neuen Frames. Stichprobe neu: `max(64, min(⌈n/4⌉,
-1024))` = 900 Frames bei 3600; Basislinie: fest 64.
+Environment as above (cloud container with 4 threads, **not** the N95), 5 M frames, 100 queries with
+**3600 frames** each, seed 1. Command: `python -m bench_index --sizes 5e6 --queries 100 --types
+multihash,hash --query-frames 3600` (baseline additionally with `--fixed-sample`). Half of the
+queries contain a perturbed excerpt of an existing video (at most 360 frames = 10 %, at a
+random position), the other half consists of new frames. New sample: `max(64, min(⌈n/4⌉,
+1024))` = 900 frames at 3600; baseline: fixed 64.
 
-| Typ | Stichprobe | Kandidatenstufe p50/p95/max [ms] | Volle Abfrage p50/p95/max [ms] | Ausschnitt gefunden / Fehltreffer |
+| Type | Sample | Candidate stage p50/p95/max [ms] | Full query p50/p95/max [ms] | Excerpt found / false hits |
 |---|---|---|---|---|
-| multihash:16x16 | skaliert | 136,1 / 174,5 / 194,1 | 156,9 / 233,5 / 299,5 | 100 % / 0 % |
-| multihash:16x16 | fest 64 (Basislinie) | 18,8 / 23,5 / 34,4 | (siehe Hinweis) | 0 % / 0 % |
-| hash:20 | skaliert | 3,2 / 4,9 / 14,7 | 7,8 / 12,9 / 22,1 | 100 % / 0 % |
-| hash:20 | fest 64 (Basislinie) | 0,4 / 0,5 / 7,4 | (siehe Hinweis) | 0 % / 0 % |
+| multihash:16x16 | scaled | 136.1 / 174.5 / 194.1 | 156.9 / 233.5 / 299.5 | 100 % / 0 % |
+| multihash:16x16 | fixed 64 (baseline) | 18.8 / 23.5 / 34.4 | (see note) | 0 % / 0 % |
+| hash:20 | scaled | 3.2 / 4.9 / 14.7 | 7.8 / 12.9 / 22.1 | 100 % / 0 % |
+| hash:20 | fixed 64 (baseline) | 0.4 / 0.5 / 7.4 | (see note) | 0 % / 0 % |
 
-- **Budget** (volle Abfrage p95 ≤ 1 s bei 5 Mio. Frames, sequenzieller Matcher): im Cloud-Container
-  erfüllt, `multihash` 233,5 ms, `hash` 12,9 ms. `SAMPLE_MAX` bleibt bei 1024. Bei der Standard-Abfrage
-  (Ø 540 Frames) ändert sich nichts, weil die Stichprobe dort ≤ 135 Frames hat.
-- **Wirkung:** Mit fester Stichprobe wird ein Ausschnitt von höchstens 10 % in 3600 Frames in dieser
-  Messung nie als Kandidat gefunden (0 %), mit skalierter immer (100 %). Die Kandidatenstufe kostet
-  bei `multihash` etwa das 7-Fache (136 statt 19 ms p50), bei `hash` bleibt sie im einstelligen
-  Millisekundenbereich.
-- **Hinweis zur Basislinie:** `--fixed-sample` ändert nur die Kandidatenstufe des Benchmarks. Die
-  Spalte „Volle Abfrage“ nutzt weiterhin den echten (skalierenden) Matcher und ist daher für die
-  Basislinie nicht aussagekräftig und hier weggelassen.
-- **Fehltreffer:** 0 % bei 50 rein neuen 3600-Frame-Abfragen auf synthetischen, zufälligen Hashes.
-  Das sagt nichts über echtes Material; die Fehlalarm-Bewertung gehört zu #29.
-- **Grenzen der Messung:** nur dieser Cloud-Container, nicht der N95; synthetische Daten; ein Lauf
-  je Zeile (keine Streuung über mehrere Läufe); 10 und 20 Mio. Frames und Abfragen mit mehr als
-  3600 Frames nicht gemessen. Es werden **keine** N95-Werte behauptet.
+- **Budget** (full query p95 ≤ 1 s at 5 M frames, sequential matcher): met in the cloud container,
+  `multihash` 233.5 ms, `hash` 12.9 ms. `SAMPLE_MAX` stays at 1024. For the default query
+  (avg. 540 frames) nothing changes, because the sample there has ≤ 135 frames.
+- **Effect:** with a fixed sample, an excerpt of at most 10 % in 3600 frames is never found as a candidate
+  in this measurement (0 %), with a scaled one always (100 %). The candidate stage costs
+  about 7 times as much for `multihash` (136 instead of 19 ms p50); for `hash` it stays in the single-digit
+  millisecond range.
+- **Note on the baseline:** `--fixed-sample` only changes the benchmark's candidate stage. The
+  "Full query" column still uses the real (scaling) matcher and is therefore not meaningful for the
+  baseline and omitted here.
+- **False hits:** 0 % for 50 purely new 3600-frame queries on synthetic, random hashes.
+  This says nothing about real material; the false-alarm assessment belongs to #29.
+- **Limits of the measurement:** only this cloud container, not the N95; synthetic data; one run
+  per row (no spread over multiple runs); 10 and 20 M frames and queries with more than
+  3600 frames not measured. **No** N95 values are claimed.
 
-## Offene Punkte
+## Open items
 
-- [ ] **Lauf auf dem N95** (Mensch, #29): `python -m bench_index` wie in der README, dazu mit
-  `docker run --memory=1536m` (Befehl in `tools/bench-index/README.md`).
-- [ ] Der Lauf unter Docker mit Speicherlimit wurde hier nicht ausgeführt (kein Docker im
-  Container); das Limit-Verhalten (`OOM`-Eintrag) ist nur per Test mit simuliertem Kindprozess
-  abgedeckt.
-- [x] `Matcher.add_arrays` als Bulk-Pfad ohne `FrameHash`-Objekte (#187). Messungen ab dieser
-  Version laufen ohne Objekt-Erzeugung; vorhandene Werte stammen noch aus `Matcher.add`.
+- [ ] **Run on the N95** (human, #29): `python -m bench_index` as in the README, plus with
+  `docker run --memory=1536m` (command in `tools/bench-index/README.md`).
+- [ ] The run under Docker with a memory limit was not carried out here (no Docker in the
+  container); the limit behavior (`OOM` entry) is only covered by a test with a simulated child
+  process.
+- [x] `Matcher.add_arrays` as a bulk path without `FrameHash` objects (#187). Measurements from this
+  version on run without object creation; existing values still come from `Matcher.add`.

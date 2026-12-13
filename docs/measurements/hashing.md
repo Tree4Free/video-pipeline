@@ -1,40 +1,40 @@
-# Messprotokoll: Hashing (Quick Sync gegen `vpdq.computeHash`)
+# Measurement log: hashing (Quick Sync vs. `vpdq.computeHash`)
 
-Referenz: Issue #26 (Messung, Nutzer) und #208 (Werkzeug), Design-Doc 5.3, 11.1 und 13. Werkzeug:
+Reference: issue #26 (measurement, user) and #208 (tool), design doc 5.3, 11.1 and 13. Tool:
 `python -m hash_service.measure` ([`measure.py`](../../python/hash-service/src/hash_service/measure.py)).
 
-**Status:** Messung steht aus (#26, Nutzer auf dem NAS). Alle Felder „(vom Nutzer nach der Messung)“
-sind **nicht gemessen**; im Repository liegen keine Messwerte.
+**Status:** measurement pending (#26, user on the NAS). All fields "(by the user after the measurement)"
+are **not measured**; the repository contains no measured values.
 
-## Zweck
+## Purpose
 
-Zwei Fragen für Design-Doc 5.3:
+Two questions for design doc 5.3:
 
-1. **Funktioniert Quick Sync im Hash-Worker-Container** (HEVC- und AV1-Dekodierung per `vainfo`), und wie viel
-   schneller ist es als Software-Dekodierung?
-2. **Wie weit weichen die Hashes des QSV-Pfads von `vpdq.computeHash` ab?** Alle Videos müssen mit
-   demselben Verfahren gehasht werden; die Abweichung muss klar unter der Hamming-Toleranz des Matchers
-   liegen (Startwert 31, Design-Doc 5.5).
+1. **Does Quick Sync work in the hash-worker container** (HEVC and AV1 decoding via `vainfo`), and how much
+   faster is it than software decoding?
+2. **How far do the hashes of the QSV path deviate from `vpdq.computeHash`?** All videos must be hashed with
+   the same method; the deviation must be clearly below the matcher's Hamming tolerance
+   (initial value 31, design doc 5.5).
 
-## Ablauf auf TrueNAS (Nutzerschritte)
+## Procedure on TrueNAS (user steps)
 
-Alle Befehle auf dem NAS, im Verzeichnis mit `deploy/truenas/compose.yml` und der `.env`:
+All commands on the NAS, in the directory containing `deploy/truenas/compose.yml` and the `.env`:
 
-1. **`vainfo` prüfen:**
+1. **Check `vainfo`:**
 
    ```bash
    docker compose -f deploy/truenas/compose.yml exec hash-worker vainfo
    ```
 
-   Erwartet: Treiberzeile (`Driver version: Intel iHD …`) und Profile mit `VAEntrypointVLD`, mindestens
-   `VAProfileHEVCMain` (HEVC) und `VAProfileAV1Profile0` (AV1). Fehlt etwas, den Befehl samt Ausgabe unten
-   eintragen und nicht weiter messen.
+   Expected: a driver line (`Driver version: Intel iHD …`) and profiles with `VAEntrypointVLD`, at least
+   `VAProfileHEVCMain` (HEVC) and `VAProfileAV1Profile0` (AV1). If anything is missing, enter the command and its output
+   below and do not continue measuring.
 
-2. **Testset bereitstellen:** 10 oder mehr Videos, gemischt nach Codec (H.264, HEVC, AV1, VP9), Auflösung und
-   Länge, in einem Ordner unter `/data` (im Container nur lesbar gemountet), z. B. einem Unterordner der
-   Inbox oder einem eigenen Ordner `/data/measure-hashing/`. Kurze Videos (1–5 Minuten) genügen.
+2. **Provide a test set:** 10 or more videos, mixed by codec (H.264, HEVC, AV1, VP9), resolution and
+   length, in a folder under `/data` (mounted read-only in the container), e.g. a subfolder of the
+   inbox or a dedicated folder `/data/measure-hashing/`. Short videos (1–5 minutes) are enough.
 
-3. **Messlauf** (Dauer: grob die Summe der Videolaufzeiten ÷ Echtzeitfaktor, bei 10 Videos meist Minuten):
+3. **Measurement run** (duration: roughly the sum of the video durations ÷ realtime factor, usually minutes for 10 videos):
 
    ```bash
    docker compose -f deploy/truenas/compose.yml exec hash-worker \
@@ -43,68 +43,68 @@ Alle Befehle auf dem NAS, im Verzeichnis mit `deploy/truenas/compose.yml` und de
      --out /tmp/report.md --json /tmp/report.json
    ```
 
-   Der Hash-Worker läuft dabei weiter; Ergebnisse sind sauberer, wenn die Inbox währenddessen leer ist.
-   `qsv` ohne Gerät erscheint als „fehlgeschlagen“ und wird **nicht** durch Software ersetzt.
+   The hash worker keeps running meanwhile; results are cleaner if the inbox is empty during the run.
+   `qsv` without a device appears as „fehlgeschlagen“ (failed) and is **not** replaced by software.
 
-4. **Ergebnis holen** (Container-ID mit `docker compose … ps -q hash-worker`):
+4. **Fetch the results** (container ID via `docker compose … ps -q hash-worker`):
 
    ```bash
    docker compose -f deploy/truenas/compose.yml cp hash-worker:/tmp/report.md ./report.md
    docker compose -f deploy/truenas/compose.yml cp hash-worker:/tmp/report.json ./report.json
    ```
 
-5. **Eintragen:** `report.md` unten unter „Rohergebnisse“ einfügen, `report.json` an Issue #26 anhängen,
-   Umgebung und Entscheidung ausfüllen, danach Design-Doc 5.3 nachtragen (siehe „Entscheidung“).
+5. **Record:** paste `report.md` below under "Raw results", attach `report.json` to issue #26,
+   fill in environment and decision, then update design doc 5.3 (see "Decision").
 
-Optionen: `--interval` (Abtastintervall, Standard 1,0 s), `--tolerance` (Standard 31), `--runs N` (Mittel
-über N Läufe), `--warmup` (ein verworfener Lauf je Verfahren, z. B. gegen Cache-Effekte).
-Das Werkzeug beendet sich auch bei gefundenen Abweichungen mit Exit-Code 0.
+Options: `--interval` (sampling interval, default 1.0 s), `--tolerance` (default 31), `--runs N` (mean
+over N runs), `--warmup` (one discarded run per method, e.g. against cache effects).
+The tool also exits with exit code 0 when deviations are found.
 
-## Lesehilfe zum Bericht
+## Reading the report
 
-- **≈ fps** ist aus Dauer × Bildrate (ffprobe) geschätzt, nicht gezählt; verglichen werden Verfahren
-  untereinander. **× Echtzeit** = Videodauer ÷ Wandzeit.
-- **Wandzeit** enthält den Prozessstart von `ffmpeg` und das Hashing (`pdqhash`), nicht nur die
-  Dekodierung. Die Zeile `vpdq` ist die Referenz (Software, ein Lauf je Video).
-- **Einstufung:** „bitgleich“ (alle Hashes identisch), „unter Toleranz“ (max. Distanz ≤ Toleranz),
-  „über Toleranz“, „Frame-Menge abweichend“ (andere Frame-Nummern als die Referenz).
+- **≈ fps** is estimated from duration × frame rate (ffprobe), not counted; methods are compared
+  with each other. **× Echtzeit** (× realtime) = video duration ÷ wall-clock time.
+- **Wandzeit** (wall-clock time) includes the `ffmpeg` process start and the hashing (`pdqhash`), not just
+  decoding. The `vpdq` row is the reference (software, one run per video).
+- **Classification:** „bitgleich“ (bit-identical: all hashes identical), „unter Toleranz“ (below tolerance: max. distance ≤ tolerance),
+  „über Toleranz“ (above tolerance), „Frame-Menge abweichend“ (frame set differs: different frame numbers than the reference).
 
-## Umgebung
+## Environment
 
 | | |
 |---|---|
-| Datum | (vom Nutzer nach der Messung) |
-| NAS / CPU | (vom Nutzer nach der Messung) |
-| TrueNAS-Version / Kernel | (vom Nutzer nach der Messung) |
-| VA-API-Treiber (`vainfo`) | (vom Nutzer nach der Messung) |
-| ffmpeg im Image | (vom Nutzer nach der Messung) |
-| Git-Stand / Image-Version | (vom Nutzer nach der Messung) |
+| Date | (by the user after the measurement) |
+| NAS / CPU | (by the user after the measurement) |
+| TrueNAS version / kernel | (by the user after the measurement) |
+| VA-API driver (`vainfo`) | (by the user after the measurement) |
+| ffmpeg in the image | (by the user after the measurement) |
+| Git revision / image version | (by the user after the measurement) |
 
-`vainfo`-Ausgabe: (vom Nutzer nach der Messung)
+`vainfo` output: (by the user after the measurement)
 
-## Testset
+## Test set
 
-| Datei (anonymisiert) | Codec | Auflösung | Dauer | Größe |
+| File (anonymized) | Codec | Resolution | Duration | Size |
 |---|---|---|---|---|
-| (vom Nutzer nach der Messung) | | | | |
+| (by the user after the measurement) | | | | |
 
-## Rohergebnisse
+## Raw results
 
-(Bericht von `hash_service.measure` hier einfügen; die JSON-Datei an Issue #26 anhängen.)
+(Paste the report from `hash_service.measure` here; attach the JSON file to issue #26.)
 
-## Auswertung
+## Evaluation
 
-- Durchsatz `qsv` gegenüber `none` (× Echtzeit): (vom Nutzer nach der Messung)
-- Abweichung `qsv` und `none` zu `vpdq`: (vom Nutzer nach der Messung)
-- Auffälligkeiten (Codecs mit Fehlern, `qsv` fehlgeschlagen): (vom Nutzer nach der Messung)
+- Throughput of `qsv` compared to `none` (× realtime): (by the user after the measurement)
+- Deviation of `qsv` and `none` from `vpdq`: (by the user after the measurement)
+- Anomalies (codecs with errors, `qsv` failed): (by the user after the measurement)
 
-## Entscheidung
+## Decision
 
-| Punkt | Wert | Begründung |
+| Item | Value | Rationale |
 |---|---|---|
-| Verfahren für alle Videos (Design-Doc 5.3) | (vom Nutzer nach der Messung) | |
-| Hardware-Dekodierung im Betrieb (`qsv` oder `none`) | (vom Nutzer nach der Messung) | |
-| Mac-Worker: gleiches Verfahren? | (vom Nutzer nach der Messung) | |
+| Method for all videos (design doc 5.3) | (by the user after the measurement) | |
+| Hardware decoding in operation (`qsv` or `none`) | (by the user after the measurement) | |
+| Mac worker: same method? | (by the user after the measurement) | |
 
-Nach der Entscheidung: Design-Doc 5.3 („Ob die Ergebnisse bitgleich zu `vpdq.computeHash` sind …“) mit
-dem Ergebnis nachtragen und Issue #26 schließen.
+After the decision: update design doc 5.3 ("Whether the results are bit-identical to `vpdq.computeHash` …") with
+the result and close issue #26.

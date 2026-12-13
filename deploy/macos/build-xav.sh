@@ -2,7 +2,7 @@
 # Tries to build xav on macOS/ARM at a pinned commit. NOT VERIFIED (see docs/encoder/xav.md):
 # upstream's build.sh is Linux-only and src/platform/ has implementations for Linux and Windows
 # only, so a compile error in `platform` is expected. Run it on the Mac Mini and record the
-# result in docs/encoder/xav.md ("Ergebnis auf dem Mac Mini").
+# result in docs/encoder/xav.md ("Result on the Mac Mini / Linux").
 # Usage: PREFIX="$HOME/.local" deploy/macos/build-xav.sh
 set -euo pipefail
 

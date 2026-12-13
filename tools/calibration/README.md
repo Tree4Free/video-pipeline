@@ -1,84 +1,84 @@
-# Kalibrierung: Testset-Generator und Precision/Recall-Auswertung
+# Calibration: test set generator and precision/recall evaluation
 
-Werkzeug zur Kalibrierung der Duplikat-Schwellwerte (Design-Doc 5.5, 13, 15). Es erzeugt aus
-Quellvideos Varianten (neu kodiert, skaliert, beschnitten, mit Logo, gekürzt, gespiegelt,
-andere Framerate) und Negativpaare, hasht alles mit dem **echten** Hashing-Pfad
-(`hash_service.hashing.compute_frame_hashes`) und wertet es mit dem **echten** Matcher-Kern
-(`hash_service.matcher.Matcher.query`) über ein Raster von Schwellwerten aus. Ergebnis sind
-`results.csv` und `report.md`. Grundlage für #29 (Kalibrierung mit dem Bestand).
+Tool for calibrating the duplicate thresholds (design doc 5.5, 13, 15). From source
+videos it generates variants (re-encoded, scaled, cropped, with logo, trimmed, mirrored,
+different frame rate) and negative pairs, hashes everything with the **real** hashing path
+(`hash_service.hashing.compute_frame_hashes`) and evaluates it with the **real** matcher core
+(`hash_service.matcher.Matcher.query`) over a grid of thresholds. The result is
+`results.csv` and `report.md`. Basis for #29 (calibration with the existing collection).
 
-## Voraussetzungen
+## Prerequisites
 
-- `ffmpeg` und `ffprobe` im `PATH`
-- Aus dem Repo-Wurzelverzeichnis: `pip install -e 'python/hash-service[dev]' pdqhash`
-  (oder vollständig `pip install -e 'python/hash-service[dev,hashing]'`; `vpdq` wird für dieses
-  Werkzeug nicht benötigt, es braucht `pdqhash` und `faiss-cpu`)
+- `ffmpeg` and `ffprobe` in `PATH`
+- From the repo root directory: `pip install -e 'python/hash-service[dev]' pdqhash`
+  (or the full `pip install -e 'python/hash-service[dev,hashing]'`; `vpdq` is not needed for this
+  tool, it needs `pdqhash` and `faiss-cpu`)
 
-## Schnelltest (CI-Smoke)
+## Quick test (CI smoke)
 
 ```bash
 cd tools/calibration
 python -m calibration run --smoke --out /tmp/calib
 ```
 
-Erzeugt 3 synthetische Quellen (je 20 s, `lavfi`) und 3 „Hard Negatives“ (gleicher Generator,
-andere Parameter), 7 Varianten je Quelle, wertet ein kleines Raster (8 Kombinationen) aus.
-Laufzeit: ca. 20 s. Die synthetischen Videos sind kein Maßstab für die Werte, sie prüfen nur,
-dass die Kette funktioniert.
+Generates 3 synthetic sources (20 s each, `lavfi`) and 3 "hard negatives" (same generator,
+different parameters), 7 variants per source, and evaluates a small grid (8 combinations).
+Runtime: about 20 s. The synthetic videos are no benchmark for the values; they only check
+that the chain works.
 
-## Ablauf mit dem echten Bestand (für #29)
+## Procedure with the real collection (for #29)
 
-1. 20–50 repräsentative Videos in ein Verzeichnis **kopieren oder verlinken** (nur lokal
-   verwenden, nichts davon einchecken oder hochladen). Dateinamen (ohne Endung) müssen eindeutig sein.
-2. Optional ein Verzeichnis mit Hard Negatives: ähnlich aussehende, aber verschiedene Videos
-   (gleiche Serie/Szene, anderes Material). Sie kommen in den Index, ohne Varianten.
-3. Ausführen:
+1. **Copy or link** 20–50 representative videos into a directory (use locally
+   only, do not check in or upload any of them). File names (without extension) must be unique.
+2. Optionally a directory with hard negatives: similar-looking but different videos
+   (same series/scene, different material). They go into the index, without variants.
+3. Run:
 
    ```bash
-   python -m calibration run --sources /pfad/quellen --negatives /pfad/negative \
-       --out /pfad/ergebnis --grid grid.example.toml
+   python -m calibration run --sources /path/sources --negatives /path/negatives \
+       --out /path/result --grid grid.example.toml
    ```
 
-Die Schritte gibt es auch einzeln: `synth` (synthetische Quellen), `generate` (Varianten +
-`manifest.json`), `hash` (Hashes cachen), `evaluate` (Raster auswerten). `evaluate` mit einem
-anderen `--grid` hasht nicht neu: der Cache (`<out>/hashes/`) ist über SHA-256 der Datei und
-die `HashingConfig` (`--sample-interval`) geschlüsselt.
+The steps are also available individually: `synth` (synthetic sources), `generate` (variants +
+`manifest.json`), `hash` (cache hashes), `evaluate` (evaluate grid). `evaluate` with a
+different `--grid` does not rehash: the cache (`<out>/hashes/`) is keyed by the file's SHA-256 and
+the `HashingConfig` (`--sample-interval`).
 
-| Option | Bedeutung |
+| Option | Meaning |
 |---|---|
-| `--sources`, `--negatives` | Verzeichnisse mit Quellvideos / Hard Negatives |
-| `--out` | Arbeits- und Ausgabeverzeichnis |
-| `--grid` | TOML mit Wertelisten, siehe `grid.example.toml` (Startwert wird immer ergänzt) |
-| `--variants` | TOML mit `[[variant]]` (`name`, `ffmpeg_args`, `expected`) statt der Standardvarianten |
-| `--sample-interval` | Abtastintervall des Hashings in Sekunden (Vorgabe 1.0) |
-| `--hwaccel` | Dekodierung, Vorgabe `none` (reproduzierbar) |
+| `--sources`, `--negatives` | Directories with source videos / hard negatives |
+| `--out` | Working and output directory |
+| `--grid` | TOML with value lists, see `grid.example.toml` (the start value is always added) |
+| `--variants` | TOML with `[[variant]]` (`name`, `ffmpeg_args`, `expected`) instead of the default variants |
+| `--sample-interval` | Sampling interval of the hashing in seconds (default 1.0) |
+| `--hwaccel` | Decoding, default `none` (reproducible) |
 
-## Ausgaben
+## Outputs
 
-- `manifest.json`: alle Dateien mit ID, Pfad, Quelle, Variante, SHA-256, Erwartung
-- `hashes/*.json`: Frame-Hashes (Cache)
-- `results.csv`: eine Zeile je Kombination (Parameter, TP/FP/FN, P/R/F1, typisierte P/R, Recall je Variante)
-- `report.md`: Umgebung, P/R-Tabelle je Parameter (übrige Parameter auf Startwert), Top 10 nach F1,
-  Erkennungsrate je Variante beim Startwert, falsch-positive Paare der besten Kombination
+- `manifest.json`: all files with ID, path, source, variant, SHA-256, expectation
+- `hashes/*.json`: frame hashes (cache)
+- `results.csv`: one row per combination (parameters, TP/FP/FN, P/R/F1, typed P/R, recall per variant)
+- `report.md`: environment, P/R table per parameter (other parameters at start value), top 10 by F1,
+  detection rate per variant at the start value, false-positive pairs of the best combination
 
 ## Interpretation
 
-- **Erkannt** = eine Variante wird ihrer Quelle zugeordnet (egal welcher Typ). **Typisiert** =
-  zusätzlich stimmt der Typ (`perceptual` / `partial`).
-- Falsch positiv = Variante wird einem anderen Video zugeordnet (andere Quelle, Hard Negative)
-  oder einer Variante mit Erwartung `none` wird ihre Quelle zugeordnet.
-- Für ein Duplikat-System sind falsch-positive Treffer schlimmer als verpasste: zuerst
-  Precision nahe 1.0 sicherstellen, dann den Recall maximieren.
-- `0/0` wird als `n/a` ausgewiesen, nicht als 0.
-- **`hflip` wird als `none` erwartet**: vPDQ/PDQ ist nicht spiegelinvariant. Die Zeile steht im
-  Bericht bewusst separat; eine Erkennung zählt als falsch positiv. Die Erwartung lässt sich
-  über `--variants` ändern.
-- Ob `crop80`/`logo` erkannt werden, ist Teil der Messung.
+- **Detected** = a variant is matched to its source (regardless of type). **Typed** =
+  the type (`perceptual` / `partial`) is also correct.
+- False positive = a variant is matched to another video (different source, hard negative)
+  or a variant with expectation `none` is matched to its source.
+- For a duplicate system, false-positive matches are worse than missed ones: first
+  ensure precision close to 1.0, then maximize recall.
+- `0/0` is reported as `n/a`, not as 0.
+- **`hflip` is expected as `none`**: vPDQ/PDQ is not mirror-invariant. The row is deliberately
+  listed separately in the report; a detection counts as a false positive. The expectation can be
+  changed via `--variants`.
+- Whether `crop80`/`logo` are detected is part of the measurement.
 
-## Laufzeit
+## Runtime
 
-Hashing dominiert (ca. 1–2 s je 20-s-Video bei 1 s Abtastung, Software-Dekodierung); die Auswertung
-selbst dauert bei kleinen Rastern Sekunden. Mit Cache kostet ein neues Raster kaum Zeit.
+Hashing dominates (about 1–2 s per 20 s video at 1 s sampling, software decoding); the evaluation
+itself takes seconds for small grids. With the cache, a new grid costs hardly any time.
 
 ## Tests
 
@@ -86,4 +86,4 @@ selbst dauert bei kleinen Rastern Sekunden. Mit Cache kostet ein neues Raster ka
 cd tools/calibration && ruff check . && ruff format --check . && pytest -rs
 ```
 
-Tests mit Marker `native` brauchen ffmpeg und `pdqhash`/`faiss` und werden sonst übersprungen.
+Tests with marker `native` need ffmpeg and `pdqhash`/`faiss` and are skipped otherwise.

@@ -1,82 +1,82 @@
-# Encoder-Profil `av1-xav`
+# Encoder profile `av1-xav`
 
-Stand: Issue #33. Quelle der Angaben: Quelltext von xav (Commit `b4664ed3487e5df178ed4fd939d471c028b45232`,
-„More film-grain params“), gelesen in `src/main.rs`, `src/guide.txt`, `build.sh`, `build.rs`. **Nichts davon wurde mit einem
-laufenden xav geprüft** (siehe „Was geprüft wurde“).
+Status: issue #33. Source of this information: xav source code (commit `b4664ed3487e5df178ed4fd939d471c028b45232`,
+"More film-grain params"), read in `src/main.rs`, `src/guide.txt`, `build.sh`, `build.rs`. **None of this was verified with a
+running xav** (see "What was verified").
 
-## Festgelegte Version
+## Pinned version
 
-xav hat keine Release-Tags. Skripte und Doku sind auf den Commit oben festgelegt. Ein Wechsel ist eine bewusste Änderung
-mit neuen Snapshots (`UPDATE_SNAPSHOTS=1 cargo test -p vp-encoder --test snapshots`).
+xav has no release tags. Scripts and docs are pinned to the commit above. Switching is a deliberate change
+with new snapshots (`UPDATE_SNAPSHOTS=1 cargo test -p vp-encoder --test snapshots`).
 
-## Kommandozeile
+## Command line
 
 ```
 xav [options] <INPUT> [<OUTPUT>]
 ```
 
-| Option | Bedeutung | Verwendung im Backend |
+| Option | Meaning | Use in the backend |
 |---|---|---|
-| `-w N` | Anzahl paralleler Encoder-Instanzen, Standard 1 | nur, wenn `workers` im Profil eine Zahl ist; `auto` lässt `-w` weg (= xav-Standard 1) |
-| `-t MIN-MAX` | Zielqualität als Bereich; Metrik ergibt sich aus dem Wert (< 8 Butteraugli, 8–10 CVVDP, > 10 SSIMULACRA2) | nur, wenn `target_quality` gesetzt ist; Fenster um `target`: Butteraugli ±0,04, CVVDP ±0,0005, SSIMULACRA2 ±1 |
-| `-p`, `-e`, `-b`, `-a`, `-s`, `-r`, `--hwdec`, `--scale` | Encoder-Parameter, Encoder, Puffer, Audio, Szenenliste, Bereich, GPU-Dekodierung, Skalierung | nicht verwendet (xav-Standardwerte) |
+| `-w N` | Number of parallel encoder instances, default 1 | only if `workers` in the profile is a number; `auto` omits `-w` (= xav default 1) |
+| `-t MIN-MAX` | Target quality as a range; the metric follows from the value (< 8 Butteraugli, 8–10 CVVDP, > 10 SSIMULACRA2) | only if `target_quality` is set; window around `target`: Butteraugli ±0.04, CVVDP ±0.0005, SSIMULACRA2 ±1 |
+| `-p`, `-e`, `-b`, `-a`, `-s`, `-r`, `--hwdec`, `--scale` | Encoder parameters, encoder, buffer, audio, scene list, range, GPU decoding, scaling | not used (xav defaults) |
 
-- Eingabe nur `yuv420p` (8 Bit) oder `yuv420p10le`; xav kodiert intern immer 10 Bit. RGB, 4:2:2, 4:4:4 und 12 Bit werden nicht
-  unterstützt. **Offen:** Quellen in diesen Formaten scheitern im Schritt `encode`; eine Vorab-Konvertierung gehört nicht zu #33.
-- Ausgabe: **MKV** (`video.mkv` im Arbeitsverzeichnis; xav akzeptiert nur `.mkv`, mit SVT-AV1 auch `.webm`). Audio und Untertitel
-  lässt der Schritt weg; sie kommen im Schritt `mux` über `crate::mapping` aus dem Original (`-c:v copy`, danach MP4 oder MKV).
-- Ist `target_quality` gesetzt und die Metrik CVVDP, verlangt xav zusätzlich eine Display-Datei (`-d`). Das Weiterreichen
-  gehört nicht zu #33; CVVDP-Profile scheitern deshalb vorerst im Lauf. Zielqualität braucht einen xav-Build mit vship (GPU).
-- Das Ziel muss im Wertebereich der Metrik liegen (z. B. CVVDP 8–10); sonst weist `plan()` das Profil mit `InvalidProfile` ab,
-  weil xav sonst stillschweigend eine andere Metrik wählt.
+- Input only `yuv420p` (8 bit) or `yuv420p10le`; xav always encodes internally at 10 bit. RGB, 4:2:2, 4:4:4 and 12 bit are not
+  supported. **Open:** sources in these formats fail in the `encode` step; a prior conversion is not part of #33.
+- Output: **MKV** (`video.mkv` in the working directory; xav only accepts `.mkv`, with SVT-AV1 also `.webm`). Audio and subtitles
+  are omitted by the step; they come from the original in the `mux` step via `crate::mapping` (`-c:v copy`, then MP4 or MKV).
+- If `target_quality` is set and the metric is CVVDP, xav additionally requires a display file (`-d`). Passing it through
+  is not part of #33; CVVDP profiles therefore fail at runtime for now. Target quality requires an xav build with vship (GPU).
+- The target must lie within the metric's value range (e.g. CVVDP 8–10); otherwise `plan()` rejects the profile with `InvalidProfile`,
+  because xav would otherwise silently choose a different metric.
 
-## Fortschritt
+## Progress
 
-xav zeichnet eine interaktive Fortschrittsanzeige mit Cursorbewegungen (`src/progs.rs`), kein stabiles Zeilenformat. Der Schritt
-`encode` hat deshalb `ProgressSource::None` (nur Ende); `mux` meldet Fortschritt über `-progress pipe:1` wie bei den anderen Backends.
-Der Gesamtfortschritt springt nach dem Encode von 0 auf 95 %.
+xav draws an interactive progress display with cursor movements (`src/progs.rs`), not a stable line format. The
+`encode` step therefore has `ProgressSource::None` (end only); `mux` reports progress via `-progress pipe:1` as with the other backends.
+Overall progress jumps from 0 to 95 % after the encode.
 
-## Version erkennen
+## Detecting the version
 
-xav hat kein `--version`. `xav -h` endet mit Zeilen `XAV:  <version>  <datum>`, `SVT-AV1:  …` (farbig). `capabilities::detect`
-liest die `XAV:`-Zeile ohne Farbcodes in `Capabilities.xav_version`. Das genaue Format hängt vom Build ab (`build.rs` füllt
-`XAV_V_XAV` aus dem Git-Stand); der Parser nimmt den Rest der Zeile. Fehlt `xav` oder die Zeile, meldet `supports_profile`
-`Werkzeug xav fehlt`.
+xav has no `--version`. `xav -h` ends with lines `XAV:  <version>  <date>`, `SVT-AV1:  …` (colored). `capabilities::detect`
+reads the `XAV:` line without color codes into `Capabilities.xav_version`. The exact format depends on the build (`build.rs` fills
+`XAV_V_XAV` from the Git state); the parser takes the rest of the line. If `xav` or the line is missing, `supports_profile` reports
+`Werkzeug xav fehlt` (tool xav missing).
 
 ## Build
 
-| Plattform | Skript | Stand |
+| Platform | Script | Status |
 |---|---|---|
-| Linux x86-64 (AVX2) | `deploy/linux/build-xav.sh` (ruft den upstream-`build.sh` mit Preset `static_notq essential`) | **nicht ausgeführt** |
-| macOS/ARM | `deploy/macos/build-xav.sh` | **nicht ausgeführt, Fehlschlag zu erwarten** |
+| Linux x86-64 (AVX2) | `deploy/linux/build-xav.sh` (calls the upstream `build.sh` with preset `static_notq essential`) | **not executed** |
+| macOS/ARM | `deploy/macos/build-xav.sh` | **not executed, failure expected** |
 
-**Linux:** Der upstream-`build.sh` installiert Pakete mit pacman/dnf (sudo), Rust nightly mit `rust-src` und klont Abhängigkeiten
-nach `~/.local/src` (SVT-AV1-Essential, FFMS2, dav1d …). In der Agent-Umgebung wurde der Aufruf von der Rechteprüfung abgelehnt
-(unbekanntes Fremdskript mit Paketinstallation); er wurde nicht umgangen. Voraussetzung nach dem Skript: Linux x86-64 mit AVX2,
+**Linux:** The upstream `build.sh` installs packages with pacman/dnf (sudo), Rust nightly with `rust-src`, and clones dependencies
+into `~/.local/src` (SVT-AV1-Essential, FFMS2, dav1d …). In the agent environment the call was rejected by the permission check
+(unknown third-party script with package installation); this was not circumvented. Prerequisites according to the script: Linux x86-64 with AVX2,
 Bash 5, `nasm`, `clang`/`lld`/`compiler-rt`, `cmake`, `ninja`, `meson`, `pkgconf`, `ffmpeg`.
-**Prüfschritt für den Nutzer:** `PREFIX=$HOME/.local deploy/linux/build-xav.sh`, danach `xav -h` und eine kurze Datei kodieren
-(`xav in.mkv out.mkv`); Ergebnis unten eintragen.
+**Verification step for the user:** `PREFIX=$HOME/.local deploy/linux/build-xav.sh`, then `xav -h` and encode a short file
+(`xav in.mkv out.mkv`); enter the result below.
 
-**macOS/ARM:** Aus dem Quelltext erwartbar gescheitert: `build.sh` ist Linux-only (`/proc/cpuinfo`, pacman/dnf, Ziel
-`x86_64-unknown-linux-gnu`), `build.rs` kennt x86-64-Assembler (`asm/`, NASM) und `src/platform/` enthält nur `linux.rs` und
-`windows.rs`. Das Skript `deploy/macos/build-xav.sh` versucht trotzdem einen `cargo +nightly build` ohne vship/CUDA mit
-Homebrew-Paketen; es ist ungeprüft. In der Agent-Umgebung (Linux) nicht ausführbar.
-**Prüfschritt für den Nutzer (Mac Mini):** `deploy/macos/build-xav.sh` ausführen; bei Fehlschlag das erste Fehlerbild aus
-`build.log` hier eintragen. Ist der Build nicht ohne Fork machbar, bleibt `av1-xav` auf Linux/x86-64 (NAS) oder fällt aus dem
-Benchmark (#35) heraus.
+**macOS/ARM:** Expected to fail based on the source code: `build.sh` is Linux-only (`/proc/cpuinfo`, pacman/dnf, target
+`x86_64-unknown-linux-gnu`), `build.rs` knows x86-64 assembly (`asm/`, NASM) and `src/platform/` only contains `linux.rs` and
+`windows.rs`. The script `deploy/macos/build-xav.sh` nevertheless attempts a `cargo +nightly build` without vship/CUDA using
+Homebrew packages; it is unverified. Not executable in the agent environment (Linux).
+**Verification step for the user (Mac Mini):** run `deploy/macos/build-xav.sh`; on failure, enter the first error from
+`build.log` here. If the build is not feasible without a fork, `av1-xav` stays on Linux/x86-64 (NAS) or drops out of the
+benchmark (#35).
 
-### Ergebnis auf dem Mac Mini / Linux
+### Result on the Mac Mini / Linux
 
-_Noch nicht eingetragen._
+_Not yet entered._
 
-## Was geprüft wurde
+## What was verified
 
-- Geprüft (Tests, lokal): Kommandozeilen- und Plan-Snapshots mit Attrappen (kein xav nötig), Versions-Parser mit einer
-  nachgebauten Hilfeausgabe, Anforderungen (`xav` + `ffmpeg`), Ablehnung von Zielwerten außerhalb des Metrik-Bereichs.
-- Nicht geprüft: Aufruf eines echten xav, Form der Versionszeile, Fortschritt, MKV-Ausgabe → `mux`, beide Builds.
+- Verified (tests, locally): command-line and plan snapshots with fakes (no xav needed), version parser with a
+  reconstructed help output, requirements (`xav` + `ffmpeg`), rejection of target values outside the metric range.
+- Not verified: invoking a real xav, shape of the version line, progress, MKV output → `mux`, both builds.
 
-## Offen
+## Open
 
-- Ob `-w` ohne `-p "--lp N"` (SVT-interne Parallelität) auf dem M6 sinnvoll ist, ist Sache des Benchmarks (#35); xav empfiehlt
-  `-w 2..3` mit `--lp 4..5`. Das Profil kennt `-p` nicht.
-- Dekodier-Prüfung und VMAF laufen wie bei den anderen Backends über das Ergebnis nach dem Mux (`verify`).
+- Whether `-w` without `-p "--lp N"` (SVT-internal parallelism) makes sense on the M6 is for the benchmark (#35) to determine; xav recommends
+  `-w 2..3` with `--lp 4..5`. The profile does not know `-p`.
+- Decode verification and VMAF run, as with the other backends, on the result after the mux (`verify`).

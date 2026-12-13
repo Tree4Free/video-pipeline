@@ -1,17 +1,17 @@
 # vp-encoder
 
-Design-Doc Abschnitt 6: holt Jobs aus `vp.encode.requested.<profil>`, kodiert im lokalen Arbeitsverzeichnis (SvtAv1EncApp, FFmpeg, xav als externe Prozesse), prüft per Dekodier-Durchlauf und legt das Ergebnis atomar in `staging/<id>/` ab. Läuft nativ auf dem Mac Mini (launchd), optional auf dem NAS.
+Design doc section 6: fetches jobs from `vp.encode.requested.<profil>`, encodes in the local working directory (SvtAv1EncApp, FFmpeg, xav as external processes), verifies with a decode pass, and places the result atomically in `staging/<id>/`. Runs natively on the Mac Mini (launchd), optionally on the NAS.
 
-## Aufbau (Issue #30)
+## Structure (issue #30)
 
-| Modul | Inhalt |
+| Module | Contents |
 |---|---|
-| `profile` | Profile (`tool`: `svtav1-essential`, `ffmpeg`, `xav`) und Encoder-Einstellungen (6.4/6.5) – vorläufig, wird auf die Typen aus #2 umgestellt |
-| `probe` | Probe-Daten der Quelle – vorläufig, wird auf `ProbeInfo` aus #6 umgestellt |
-| `plan` | reine Funktion `plan(profile, probe, config, io) -> EncodePlan` (Prozessliste, Stream-Mapping, Warnungen) |
-| `mapping` | MP4-Regeln: `faststart`, `hvc1`, Audio (AAC/Opus kopieren, sonst umwandeln), Untertitel (`mov_text`, Bild-Untertitel verwerfen/Begleitdatei), MKV-Ausweichregel |
-| `backend` | Trait `EncoderBackend` mit `svtav1-essential` (ffmpeg \| SvtAv1EncApp → IVF → Remux), `ffmpeg`, `xav` |
-| `runner` | Ausführung: Pipes, Fortschritt (`-progress pipe:1`, SvtAv1EncApp-stderr), Abbruch, stderr-Auszug |
-| `capabilities` | Erkennung über `ffmpeg -encoders` und `SvtAv1EncApp --version` |
+| `profile` | Profiles (`tool`: `svtav1-essential`, `ffmpeg`, `xav`) and encoder settings (6.4/6.5) – provisional, will be switched to the types from #2 |
+| `probe` | Probe data of the source – provisional, will be switched to `ProbeInfo` from #6 |
+| `plan` | pure function `plan(profile, probe, config, io) -> EncodePlan` (process list, stream mapping, warnings) |
+| `mapping` | MP4 rules: `faststart`, `hvc1`, audio (copy AAC/Opus, otherwise convert), subtitles (`mov_text`, drop image subtitles/sidecar file), MKV fallback rule |
+| `backend` | trait `EncoderBackend` with `svtav1-essential` (ffmpeg \| SvtAv1EncApp → IVF → remux), `ffmpeg`, `xav` |
+| `runner` | execution: pipes, progress (`-progress pipe:1`, SvtAv1EncApp stderr), cancellation, stderr excerpt |
+| `capabilities` | detection via `ffmpeg -encoders` and `SvtAv1EncApp --version` |
 
-Tests: `cargo test -p vp-encoder`. Kommandozeilen-Snapshots unter `tests/snapshots/`, nach gewollter Änderung mit `UPDATE_SNAPSHOTS=1` neu schreiben. Die Integrationstests mit echtem ffmpeg werden übersprungen, wenn ffmpeg fehlt – außer `VP_REQUIRE_FFMPEG` ist gesetzt (CI).
+Tests: `cargo test -p vp-encoder`. Command-line snapshots under `tests/snapshots/`; after an intended change, rewrite them with `UPDATE_SNAPSHOTS=1`. The integration tests with real ffmpeg are skipped if ffmpeg is missing – unless `VP_REQUIRE_FFMPEG` is set (CI).
