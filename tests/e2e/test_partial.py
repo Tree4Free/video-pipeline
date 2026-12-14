@@ -19,7 +19,8 @@ def test_partial_match_is_discarded(api: Api, data_dir: Path, batch: Batch) -> N
     assert case["existing_video"]["id"] == original["id"]
 
     api.resolve_duplicate(case["id"], "discard")
-    api.wait_for_status(PARTIAL[1], {"DISCARDED"}, 120)
+    # the status may still read DUPLICATE right after the command
+    api.wait_for_status(PARTIAL[1], {"DISCARDED"}, 120, tolerate={"DUPLICATE"})
 
     assert (data_dir / original["stored_path"]).is_file()
     assert api.get_video(original["id"])["status"] == "STORED"

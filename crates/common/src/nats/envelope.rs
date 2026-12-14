@@ -95,9 +95,21 @@ impl EventContext {
     }
 }
 
-/// Neue ULID im Schema-Typ.
+/// New ULID in the schema type.
+///
+/// Monotonic within the process: two events a service emits in the same millisecond (e.g.
+/// `video.unique` and `sort.requested`) keep their emission order in the catalog timeline,
+/// which sorts by `time, id`. Random ULIDs would order them arbitrarily.
 pub(crate) fn new_ulid() -> Ulid {
-    Ulid::try_from(ulid::Ulid::generate().to_string().as_str()).expect("ulid::Ulid ist gültig")
+    static GENERATOR: std::sync::Mutex<ulid::Generator> =
+        std::sync::Mutex::new(ulid::Generator::new());
+    let id = GENERATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .generate()
+        // overflow of the 80 random bits within one millisecond: practically impossible
+        .unwrap_or_else(|_| ulid::Ulid::generate());
+    Ulid::try_from(id.to_string().as_str()).expect("ulid::Ulid ist gültig")
 }
 
 fn now_millis() -> DateTime<Utc> {
@@ -145,6 +157,15 @@ pub fn build_envelope<M: Message>(
 mod tests {
     use super::*;
     use crate::generated::VideoProbedV1;
+
+    #[test]
+    fn new_ulid_is_monotonic_within_the_process() {
+        let ids: Vec<String> = (0..1000).map(|_| new_ulid().to_string()).collect();
+        assert!(
+            ids.windows(2).all(|w| w[0] < w[1]),
+            "ULIDs not strictly increasing"
+        );
+    }
 
     fn probed() -> VideoProbedV1 {
         let v: serde_json::Value = serde_json::from_str(include_str!(

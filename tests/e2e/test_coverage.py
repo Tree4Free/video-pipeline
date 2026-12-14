@@ -42,8 +42,14 @@ TRANSITIONS: dict[str, tuple[set[str], set[str]]] = {
     "UNORGANIZED -> STORED (assigned)": ({"UNORGANIZED"}, {"STORED"}),
     "STORED -> REPLACED": ({"STORED"}, {"REPLACED"}),
     "probe stage -> REJECTED": ({"INGESTED", "PROBED"}, {"REJECTED"}),
-    "REJECTED -> retry": ({"REJECTED"}, {"INGESTED", "PROBED", "HASH_QUEUED", "SORT_QUEUED"}),
-    "hash stage -> REJECTED": ({"HASH_QUEUED"}, {"REJECTED"}),
+    # the sort retry (#212) sorts directly: REJECTED -> STORED / UNORGANIZED
+    "REJECTED -> retry": (
+        {"REJECTED"},
+        {"INGESTED", "PROBED", "HASH_QUEUED", "SORT_QUEUED", "STORED", "UNORGANIZED"},
+    ),
+    # `hash.requested` does not reach the catalog (Design-Doc 10): the hash worker rejects a
+    # PROBED video
+    "hash stage -> REJECTED": ({"PROBED", "HASH_QUEUED"}, {"REJECTED"}),
     "sort stage -> REJECTED": ({"SORT_QUEUED"}, {"REJECTED"}),
 }
 
@@ -69,7 +75,16 @@ ENCODE_TRANSITIONS: dict[str, tuple[set[str], set[str]]] = {
 }
 
 # Transitions that the dev stack cannot provoke; each needs a reason and a follow-up issue.
-KNOWN_GAPS: dict[str, str] = {}
+KNOWN_GAPS: dict[str, str] = {
+    "DISCOVERED -> INGESTED": (
+        "an inbox drop starts at INGESTED (Design-Doc 5.1); DISCOVERED comes only from "
+        "`vp.file.available` of the download service (phase 2, #52)"
+    ),
+    "PROBED -> HASH_QUEUED": (
+        "`vp.hash.requested` lives in VP_HASH and does not reach the catalog (Design-Doc 10)"
+    ),
+    "HASH_QUEUED -> HASHED": "HASH_QUEUED is not reached in operation (Design-Doc 10)",
+}
 
 
 def derive_path(events: list[dict], final_status: str) -> list[str]:

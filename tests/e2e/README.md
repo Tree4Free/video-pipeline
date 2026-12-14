@@ -40,7 +40,7 @@ Since v0.7 encode and verify errors **no longer** lead to `REJECTED`: the librar
 
 ### KNOWN_GAPS
 
-Transitions that the dev stack cannot trigger are listed with a justification in `KNOWN_GAPS` (`test_coverage.py`): currently empty.
+Transitions that the dev stack cannot trigger are listed with a justification in `KNOWN_GAPS` (`test_coverage.py`): `DISCOVERED -> INGESTED` (only the download service sends `vp.file.available`, #52) and the two `HASH_QUEUED` transitions (`vp.hash.requested` does not reach the catalog, design doc 10).
 
 ### Runtime and CI
 

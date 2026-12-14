@@ -12,16 +12,15 @@ ARTIST = "Künstler A"
 NAME = f"{ARTIST} - Titel.mp4"
 
 # Event types (schemas/catalog.json, without the `vp.` prefix) in the order the pipeline
-# emits them for a unique video that is encoded and sorted.
+# emits them for a unique video dropped into the inbox. Since v0.7 the sort comes first and
+# an H.264 video is not encoded by the dev seed's encode rules.
 EXPECTED_ORDER = [
-    "file.available",
     "video.ingested",
     "video.probed",
     "video.hashed",
     "match.completed",
     "video.unique",
-    "encode.completed",
-    "verify.completed",
+    "sort.requested",
     "sort.completed",
 ]
 

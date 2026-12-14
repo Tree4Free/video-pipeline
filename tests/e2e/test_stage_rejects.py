@@ -18,4 +18,5 @@ def test_hash_failed(api: Api, data_dir: Path, batch: Batch) -> None:
     reject = _reject(api, data_dir, REJECT_HASH, "HASH_FAILED")
     assert reject["video_id"] is not None, reject
     assert reject["file_path"].startswith(f"rejected/{reject['video_id']}/"), reject["file_path"]
-    check_timeline(api, reject["video_id"], ["video.probed", "hash.requested", "video.rejected"])
+    # `hash.requested` lives in VP_HASH and does not reach the catalog (Design-Doc 10)
+    check_timeline(api, reject["video_id"], ["video.probed", "video.rejected"])

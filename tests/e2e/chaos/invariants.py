@@ -95,7 +95,10 @@ def no_duplicate_events(timeline: list[dict[str, Any]], *, label: str = "") -> l
     """Event ids are unique; at most one ``sort.completed``; ``encode.completed`` per attempt.
 
     An attempt is an ``encode.scheduled`` or a retry (``encode.failed`` / ``verify.failed``
-    with ``will_retry``); ``encode.requested`` does not reach the catalog.
+    with ``will_retry``); ``encode.requested`` does not reach the catalog. A JetStream
+    redelivery after a lost ack (e.g. the encoder lost its connection after publishing
+    ``encode.completed``) starts the job again without a failure event: every
+    ``encode.started`` therefore counts as an attempt as well (at-least-once delivery).
     """
     prefix = f"{label}: " if label else ""
     problems = []
@@ -109,7 +112,7 @@ def no_duplicate_events(timeline: list[dict[str, Any]], *, label: str = "") -> l
         for e in timeline
         if e["type"] in ("encode.failed", "verify.failed") and e.get("data", {}).get("will_retry")
     )
-    attempts = types["encode.scheduled"] + retries
+    attempts = max(types["encode.scheduled"] + retries, types["encode.started"])
     if types["encode.completed"] > attempts:
         problems.append(
             f"{prefix}{types['encode.completed']}x encode.completed for {attempts} attempt(s) "

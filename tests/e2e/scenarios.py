@@ -202,9 +202,10 @@ def check_timeline(api: Api, video_id: int, expected: list[str]) -> list[dict[st
 
 
 # Event types of a video that is sorted into the library (see test_stored.py). Since v0.7
-# the sort comes first; encoding is optional and follows later (`REENCODE_PATH`).
+# the sort comes first; encoding is optional and follows later (`REENCODE_PATH`). An inbox
+# drop starts with `video.ingested`: the analyzer takes the file over directly (design doc
+# 5.1); `file.available` comes only from the download service (phase 2).
 STORED_PATH = [
-    "file.available",
     "video.ingested",
     "video.probed",
     "video.hashed",
