@@ -33,6 +33,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+      # `type=gha` needs the Actions runtime token and cache URL, which plain `run` steps do
+      # not see; without them buildx silently skips the cache (it never worked before).
+      - name: Expose GitHub runtime for the buildx cache
+        uses: crazy-max/ghaction-github-runtime@v3
       - name: Build images (GHA cache)
         working-directory: deploy/dev # env_file paths of the compose file are relative to it
         env:
