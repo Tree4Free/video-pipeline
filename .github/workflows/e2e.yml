@@ -93,7 +93,10 @@ jobs:
           name: e2e-images
           path: ${{ runner.temp }}
       - name: Load images
-        run: zstd -dc "$RUNNER_TEMP/images.tar.zst" | docker load
+        run: |
+          zstd -dc "$RUNNER_TEMP/images.tar.zst" | docker load
+          docker image ls
+          docker compose version
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: pip install -r tests/e2e/requirements.txt
       - run: ruff check tests/e2e && ruff format --check tests/e2e
@@ -140,7 +143,10 @@ jobs:
           name: e2e-images
           path: ${{ runner.temp }}
       - name: Load images
-        run: zstd -dc "$RUNNER_TEMP/images.tar.zst" | docker load
+        run: |
+          zstd -dc "$RUNNER_TEMP/images.tar.zst" | docker load
+          docker image ls
+          docker compose version
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: pip install -r tests/e2e/requirements.txt
       - name: Chaos tests
