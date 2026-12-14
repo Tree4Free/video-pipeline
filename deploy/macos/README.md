@@ -32,10 +32,13 @@ NATS, the catalog and the other services run on the NAS ([`../truenas/README.md`
   NATS configuration), CA certificate `nats-ca.pem` copied to the Mac. The location is up to you as long as the
   file is readable, e.g. `~/Library/Application Support/VideoPipeline/nats-ca.pem`; it is selected in the settings.
 
-## 3. Installation from the CI artifact
+## 3. Installation
 
-1. In the GitHub workflow **macOS App** (`macos-app`), download and unpack the artifact `VideoPipeline-macos-arm64`.
-2. Move `VideoPipeline.app` to `/Applications`.
+1. Download `VideoPipeline-macos-arm64.dmg` from the newest `macos-app-v…` entry under
+   [GitHub Releases](https://github.com/Tree4Free/video-pipeline/releases). Every push to `main` that changes the app
+   publishes one. Builds of pull requests are only available as artifacts of the workflow **macOS App** (`macos-app`):
+   `VideoPipeline-macos-arm64-dmg` (disk image) and `VideoPipeline-macos-arm64` (zip).
+2. Open the disk image and drag `VideoPipeline.app` onto the `Applications` link.
 3. First start: the app is only **ad hoc signed** and not notarized, so Gatekeeper blocks it.
    Right-click the app → **Open** → confirm Open, or in a terminal:
 
@@ -146,9 +149,24 @@ settings. If they are changed while a service is running, the app shows "Setting
 
 ## 8. Update
 
-Quit the app (the services stop cleanly), copy the new `VideoPipeline.app` to `/Applications`, start it. Optionally pause the
-encoder via the web UI beforehand. Since every build is newly ad hoc signed, macOS may ask again after an update for
-access to the keychain entries: choose **Always Allow**.
+The app updates itself from GitHub Releases:
+
+- It checks the releases 15 seconds after launch and then every 6 hours (setting **Check for updates automatically**
+  in the System section; **Check for Updates…** in the menu checks right away). Only releases tagged
+  `macos-app-v<version>-build.<n>` with a higher build number than the running app count.
+- A newer build is downloaded in the background and verified before it is offered: file size and SHA-256 against the
+  digest GitHub reports for the release asset, bundle identifier, build number and code signature
+  (`codesign --verify --strict --deep`).
+- The menu then shows "Update … is ready". **Restart to Update** quits the app (with the usual confirmation if a
+  service runs; running encodes are redelivered later), swaps the bundle and opens the new version. A plain quit
+  installs the update too, without reopening the app.
+- Updates need write access to the folder containing the app. They are disabled when the app runs from the disk image
+  or from a quarantined download (App Translocation): move it to `/Applications` and open it from there.
+- The previous version is kept in a temporary folder until macOS cleans it up.
+
+Manual update: quit the app, copy the new `VideoPipeline.app` to `/Applications`, start it. Optionally pause the encoder via
+the web UI beforehand. Since every build is newly ad hoc signed, macOS may ask again after an update for access to the
+keychain entries: choose **Always Allow**.
 
 ## Migration from launchd
 

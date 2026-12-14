@@ -99,6 +99,15 @@ extension SettingsView {
             if let message = system.loginItemError {
                 Text(message).font(.caption).foregroundStyle(.red)
             }
+            Toggle("Check for updates automatically", isOn: $updates.autoCheck)
+                .disabled(!updates.isEnabled)
+            if let blocker = updates.blocker {
+                Text(blocker.message).font(.caption).foregroundStyle(.secondary)
+            } else if let checked = updates.lastChecked {
+                Text("Last checked \(checked.formatted(date: .abbreviated, time: .shortened)).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         } header: {
             Text("System")
         } footer: {

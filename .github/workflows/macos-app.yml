@@ -2,6 +2,8 @@ name: macOS App
 
 # Menu-bar app (#276): lint, test, build and ad-hoc-sign VideoPipeline.app.
 # #280 bundles vp-encoder, SvtAv1EncApp, ffmpeg, ffprobe; #281 adds the embedded Python with the hash worker.
+# Every run uploads the app as .dmg and .zip artifacts; on main the `release` job also publishes them as a
+# GitHub release (tag macos-app-v<version>-build.<run number>), which is the feed of the in-app updater.
 on:
   pull_request:
     paths:
@@ -32,9 +34,14 @@ concurrency:
   group: macos-app-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   macos-app:
     runs-on: macos-26 # arm64
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
@@ -138,8 +145,63 @@ jobs:
           sleep 5
           kill -0 "$pid"
           kill "$pid"
+      - name: Disk image check
+        run: |
+          set -euo pipefail
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" macos-app/build/VideoPipeline-macos-arm64.dmg
+          test -L "$mnt/Applications"
+          codesign --verify --strict --deep "$mnt/VideoPipeline.app"
+          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$mnt/VideoPipeline.app/Contents/Info.plist")"
+          test "$build" = "$GITHUB_RUN_NUMBER"
+          hdiutil detach "$mnt"
+      - name: Version
+        id: version
+        run: |
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos-app/build/VideoPipeline.app/Contents/Info.plist)"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: VideoPipeline-macos-arm64
           path: macos-app/build/VideoPipeline-macos-arm64.zip
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VideoPipeline-macos-arm64-dmg
+          path: macos-app/build/VideoPipeline-macos-arm64.dmg
+          if-no-files-found: error
+
+  # Publishes the build for the in-app updater (UpdateFeed in VideoPipelineCore). Only main, never PRs.
+  release:
+    needs: macos-app
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: macos-app-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: VideoPipeline-macos-arm64*
+          merge-multiple: true
+          path: dist
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.macos-app.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="macos-app-v${VERSION}-build.${GITHUB_RUN_NUMBER}"
+          ls -l dist
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Re-run of the same run number: replace the assets, keep the release.
+            gh release upload "$tag" dist/VideoPipeline-macos-arm64.zip dist/VideoPipeline-macos-arm64.dmg \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" dist/VideoPipeline-macos-arm64.zip dist/VideoPipeline-macos-arm64.dmg \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "macOS app ${VERSION} (build ${GITHUB_RUN_NUMBER})" \
+              --notes "Video Pipeline menu bar app, built from ${GITHUB_SHA} by run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Install: open the .dmg and drag the app to Applications. Installed apps update themselves from these releases."
+          fi

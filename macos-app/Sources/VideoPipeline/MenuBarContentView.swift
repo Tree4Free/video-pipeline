@@ -5,6 +5,7 @@ struct MenuBarContentView: View {
     @EnvironmentObject var model: SettingsModel
     @EnvironmentObject var supervisor: SupervisorModel
     @EnvironmentObject var system: SystemModel
+    @EnvironmentObject var updates: UpdateModel
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
 
@@ -32,11 +33,14 @@ struct MenuBarContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            updateSection
             Divider()
             Button("Show Logs…") {
                 NSApp.activate()
                 openWindow(id: "logs")
             }
+            Button("Check for Updates…") { updates.checkNow() }
+                .disabled(!updates.isEnabled || updates.isBusy)
             Button("Settings…", action: showSettings)
                 .keyboardShortcut(",")
             Button("Quit Video Pipeline") {
@@ -72,6 +76,35 @@ struct MenuBarContentView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var updateSection: some View {
+        switch updates.phase {
+        case .idle, .upToDate:
+            EmptyView()
+        case .checking:
+            Text("Checking for updates…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .downloading(let release):
+            Text("Downloading update \(release.displayVersion)…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .ready(let release):
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Update \(release.displayVersion) is ready – installs when the app quits.")
+                    .font(.caption)
+                    .foregroundStyle(.blue)
+                Button("Restart to Update") { updates.restartToInstall(supervisor: supervisor) }
+                    .disabled(supervisor.isQuitting)
+            }
+        case .failed(let message):
+            Text("Update failed: \(message)")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .lineLimit(3)
         }
     }
 

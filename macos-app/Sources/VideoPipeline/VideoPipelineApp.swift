@@ -11,6 +11,7 @@ struct VideoPipelineApp: App {
                 .environmentObject(appDelegate.settingsModel)
                 .environmentObject(appDelegate.supervisorModel)
                 .environmentObject(appDelegate.systemModel)
+                .environmentObject(appDelegate.updateModel)
         } label: {
             StatusIcon(model: appDelegate.supervisorModel, system: appDelegate.systemModel)
         }
@@ -20,6 +21,7 @@ struct VideoPipelineApp: App {
             SettingsView()
                 .environmentObject(appDelegate.settingsModel)
                 .environmentObject(appDelegate.systemModel)
+                .environmentObject(appDelegate.updateModel)
         }
 
         Window("Logs", id: "logs") {
