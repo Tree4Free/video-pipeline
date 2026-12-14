@@ -15,6 +15,7 @@ enum PickTarget {
 struct SettingsView: View {
     @EnvironmentObject var model: SettingsModel
     @EnvironmentObject var system: SystemModel
+    @EnvironmentObject var updates: UpdateModel
 
     @State var draft: AppSettings = AppSettings.defaults(hostName: "", homeDirectory: "")
     @State var newPasswords: [ServiceRole: String] = [:]

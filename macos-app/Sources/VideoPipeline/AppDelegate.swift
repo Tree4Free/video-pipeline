@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let settingsModel: SettingsModel
     let supervisorModel: SupervisorModel
     let systemModel: SystemModel
+    let updateModel: UpdateModel
 
     override init() {
         let settings = SettingsModel()
@@ -14,16 +15,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let supervisor = SupervisorModel(settings: settings)
         supervisorModel = supervisor
         systemModel = SystemModel(settings: settings, supervisor: supervisor)
+        updateModel = UpdateModel()
         super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         systemModel.start()
         supervisorModel.restoreAtLaunch()
+        updateModel.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         systemModel.shutdown()
+        // After the services have stopped: swaps in a downloaded update once this process has exited.
+        updateModel.installOnQuit()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
