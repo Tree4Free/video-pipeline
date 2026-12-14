@@ -61,7 +61,7 @@ RUN cargo chef cook --release --locked --recipe-path recipe.json \
 # builds it once.
 FROM deps AS build
 # Optional Cargo features; empty in release images. Only deploy/dev/compose.yml sets it
-# (`vp-encoder/dev-faults`, dev-only test hook of the encoder, Issue #181).
+# (dev-only test hook of the encoder, Issue #181).
 ARG CARGO_FEATURES=""
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
