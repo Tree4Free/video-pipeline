@@ -53,6 +53,10 @@ pub enum Stage {
     /// `sort.requested` (bis v0.6: `encode.requested.<profil>`) nach der Auflösung gesendet;
     /// Datei liegt unter `work/<id>/`.
     Resolved,
+    /// Retry of a probe or hash reject (`vp.job.retry`, #427): the file moves back from
+    /// `rejected/<id>/` to `work/<id>/`, then the ingest continues at
+    /// [`IngestMarker::restore_to`].
+    Restoring,
 }
 
 impl Stage {
@@ -288,6 +292,13 @@ pub struct IngestMarker {
     /// Permanently rejected duplicate resolution (`video.rejected` envelope).
     #[serde(default)]
     pub resolve_rejection: Option<ResolveRejection>,
+    /// Stage to continue at once [`Stage::Restoring`] has moved the file back to `work/`.
+    #[serde(default)]
+    pub restore_to: Option<Stage>,
+    /// IDs of handled `vp.job.retry` commands (stage `probe`/`hash`) and hash-worker
+    /// `vp.video.rejected` events (#427, #428); a redelivery changes nothing.
+    #[serde(default)]
+    pub handled: Vec<String>,
     pub size_bytes: Option<u64>,
     pub duration_s: Option<f64>,
     /// ID des zuletzt gebauten Events (Verursacher des nächsten).
@@ -349,6 +360,8 @@ mod tests {
             selections: Vec::new(),
             retry_rejections: Vec::new(),
             resolve_rejection: None,
+            restore_to: None,
+            handled: Vec::new(),
             size_bytes: None,
             duration_s: None,
             last_event_id: None,
@@ -384,6 +397,8 @@ mod tests {
         obj.remove("encode_excluded");
         obj.remove("last_scheduled_event_id");
         obj.remove("selections");
+        obj.remove("restore_to");
+        obj.remove("handled");
         std::fs::write(
             dir.path().join(MARKER_FILE),
             serde_json::to_vec(&v).unwrap(),
@@ -401,6 +416,8 @@ mod tests {
                 && m.encode_excluded.is_none()
                 && m.last_scheduled_event_id.is_none()
                 && m.selections.is_empty()
+                && m.restore_to.is_none()
+                && m.handled.is_empty()
         );
     }
 
@@ -451,5 +468,6 @@ mod tests {
         assert!(Stage::Ingested < Stage::Probed && Stage::Probed < Stage::Done);
         assert!(Stage::Done.is_final() && Stage::Rejected.is_final());
         assert!(!Stage::Rejecting.is_final() && !Stage::Created.is_final());
+        assert!(!Stage::Restoring.is_final());
     }
 }

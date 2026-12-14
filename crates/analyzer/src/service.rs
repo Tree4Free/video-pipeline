@@ -8,8 +8,8 @@ use anyhow::Context as _;
 use tokio_util::sync::CancellationToken;
 use vp_common::generated::{
     AnalyzerConfig, CatalogConfig, DuplicateResolveV1, EncodeSelectV1, EncoderConfig,
-    FileAvailableV1, JobRetryV1, MatchCompletedV1, SortCompletedV1, SortUnorganizedV1,
-    StuckJobsWatchdogConfig,
+    FileAvailableV1, JobRetryV1, JobStage, MatchCompletedV1, ServiceName, SortCompletedV1,
+    SortUnorganizedV1, StuckJobsWatchdogConfig, VideoRejectedV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{
@@ -24,7 +24,9 @@ use crate::encode::Sorted;
 use crate::inbox::{
     DegradedReasons, InboxLoop, REASON_CROSS_DEVICE, REASON_PROBE_DEFER, run_inbox_loop,
 };
-use crate::ingest::{IngestError, IngestInput, IngestOutcome, Ingestor, NatsEmit, error_chain};
+use crate::ingest::{
+    IngestError, IngestInput, IngestOutcome, Ingestor, NatsEmit, RetryRejectOutcome, error_chain,
+};
 use crate::quality::QualityConfig;
 use crate::rejects::RejectRules;
 use crate::watcher::{self, WatcherConfig};
@@ -398,12 +400,14 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     spawn_sorted_consumer::<SortUnorganizedV1>(&runtime, "vp.sort.unorganized", &ctx).await?;
     spawn_encode_select_consumer(&runtime, &ctx).await?;
 
-    // 6. vp.job.retry (stage encode): re-request encoding of rejected videos (#127). Broadcast
-    // like the other services (Core subscription, at most once; no per-instance consumer).
+    // 6. vp.job.retry: `encode` re-requests encoding (#127); `ingest`/`probe`/`hash` retry a
+    // probe or hash reject (#427). Broadcast like the other services (Core subscription, at
+    // most once; no per-instance consumer).
     let retry_sub = subscribe_broadcast::<JobRetryV1>(&runtime.client, "vp.job.retry").await?;
     let gate = runtime.pause_gate();
     let store = MemoryProcessedStore::default();
     let sd = shutdown.clone();
+    let (ing, trk, defer_sd) = (ingestor.clone(), tracker.clone(), shutdown.clone());
     tokio::spawn(async move {
         let handler = |incoming: vp_common::nats::Incoming<JobRetryV1>| {
             let cfg = decide_config(
@@ -412,8 +416,32 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
                 &retry_catalog.current().value,
             );
             let decider = retry_decider.clone();
+            let (ing, trk, sd) = (ing.clone(), trk.clone(), defer_sd.clone());
             async move {
                 let id = incoming.payload.video_id.0.to_string();
+                if matches!(
+                    incoming.payload.stage,
+                    JobStage::Ingest | JobStage::Probe | JobStage::Hash
+                ) {
+                    return match ing
+                        .retry_reject(&incoming.envelope.id, &id, incoming.payload.stage)
+                        .await
+                    {
+                        Ok(RetryRejectOutcome::Retried(outcome)) => {
+                            tracing::info!(video_id = %id, ?outcome, "job.retry handled");
+                            handle_outcome(outcome, &ing, &trk, &sd);
+                            Ok(())
+                        }
+                        Ok(outcome) => {
+                            tracing::info!(video_id = %id, ?outcome, "job.retry handled");
+                            Ok(())
+                        }
+                        Err(e) if e.is_permanent() => {
+                            Err(HandlerError::Permanent(format!("{id}: {e}")))
+                        }
+                        Err(e) => Err(HandlerError::Retry(format!("{id}: {e}"))),
+                    };
+                }
                 match decider
                     .on_job_retry(&incoming.envelope, &incoming.payload, &cfg)
                     .await
@@ -430,6 +458,45 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
             }
         };
         retry_sub.run(&store, handler, sd, Some(gate)).await;
+    });
+
+    // 7. vp.video.rejected from the hash worker: move the file to `rejected/<id>/` (#428).
+    let consumer = get_or_create_consumer(
+        &runtime.js,
+        &ConsumerSpec::durable("analyzer", "vp.video.rejected"),
+    )
+    .await?;
+    let gate = runtime.pause_gate();
+    let store = MemoryProcessedStore::default();
+    let (ing, sd) = (ingestor.clone(), shutdown.clone());
+    tokio::spawn(async move {
+        let handler = |incoming: vp_common::nats::Incoming<VideoRejectedV1>, _d| {
+            let ing = ing.clone();
+            async move {
+                let p = &incoming.payload;
+                if p.service != ServiceName::HashWorker {
+                    return Ok(());
+                }
+                let id = p.video_id.0.to_string();
+                let detail = p.detail.as_deref().unwrap_or_default();
+                match ing
+                    .on_hash_rejected(&incoming.envelope.id, &id, detail)
+                    .await
+                {
+                    Ok(outcome) => {
+                        tracing::info!(video_id = %id, ?outcome, "hash reject handled");
+                        Ok(())
+                    }
+                    Err(e) if e.is_permanent() => {
+                        Err(HandlerError::Permanent(format!("{id}: {e}")))
+                    }
+                    Err(e) => Err(HandlerError::Retry(format!("{id}: {e}"))),
+                }
+            }
+        };
+        if let Err(e) = run_consumer_gated(consumer, &store, handler, sd, 1, gate).await {
+            tracing::error!(error = %e, "video.rejected consumer ended");
+        }
     });
 
     runtime.run_until_shutdown().await?;

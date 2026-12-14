@@ -588,6 +588,84 @@ fn retry_rejected_by_analyzer_returns_to_rejected() {
     assert_eq!(transition_warnings(&fx), before);
 }
 
+fn count_rejects(fx: &Fx, f: rejects::ResolvedFilter) -> u64 {
+    let filter = rejects::RejectFilter {
+        resolved: f,
+        ..Default::default()
+    };
+    rejects::list(&fx.conn, &filter, PageRequest::default())
+        .unwrap()
+        .total as u64
+}
+
+#[test]
+fn probe_retry_after_analyzer_reject_runs_to_stored_without_warnings() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.send("video.rejected", |d| {
+        d["service"] = json!("analyzer");
+        d["reason"] = json!("TOO_SHORT");
+    });
+    assert_eq!(fx.status(VID), S::Rejected);
+    fx.send("job.retry", |d| d["stage"] = json!("probe"));
+    assert_eq!(fx.status(VID), S::Ingested);
+    assert_eq!(count_rejects(&fx, rejects::ResolvedFilter::Open), 0);
+    assert_eq!(count_rejects(&fx, rejects::ResolvedFilter::Retried), 1);
+    for t in [
+        "video.probed",
+        "video.hashed",
+        "video.unique",
+        "sort.requested",
+    ] {
+        fx.put(t);
+    }
+    fx.put("sort.completed");
+    assert_eq!(fx.status(VID), S::Stored);
+    assert_no_transition_warning(&fx);
+}
+
+#[test]
+fn probe_retry_with_unchanged_rule_rejects_again() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    let reject = |fx: &mut Fx| {
+        fx.send("video.rejected", |d| {
+            d["service"] = json!("analyzer");
+            d["reason"] = json!("TOO_SHORT");
+        });
+    };
+    reject(&mut fx);
+    fx.send("job.retry", |d| d["stage"] = json!("probe"));
+    reject(&mut fx);
+    assert_eq!(fx.status(VID), S::Rejected);
+    assert_eq!(count_rejects(&fx, rejects::ResolvedFilter::Open), 1);
+    assert_eq!(count_rejects(&fx, rejects::ResolvedFilter::Retried), 1);
+    assert_no_transition_warning(&fx);
+}
+
+#[test]
+fn hash_retry_after_hash_reject_goes_back_to_probed() {
+    let mut fx = Fx::new();
+    fx.put("video.ingested");
+    fx.put("video.probed");
+    fx.send("video.rejected", |d| {
+        d["service"] = json!("hash-worker");
+        d["reason"] = json!("HASH_FAILED");
+    });
+    let retry = fx.env("job.retry", |d| d["stage"] = json!("hash"));
+    apply(&fx.conn, &retry, &Naming::default()).unwrap();
+    assert_eq!(fx.status(VID), S::Probed);
+    assert_eq!(count_rejects(&fx, rejects::ResolvedFilter::Retried), 1);
+    // Redelivery changes nothing.
+    assert!(matches!(
+        apply(&fx.conn, &retry, &Naming::default()).unwrap(),
+        Outcome::Duplicate
+    ));
+    fx.put("video.hashed");
+    assert_eq!(fx.status(VID), S::Hashed);
+    assert_no_transition_warning(&fx);
+}
+
 #[test]
 fn resolve_rejected_by_analyzer() {
     let mut fx = Fx::new();

@@ -226,7 +226,11 @@ impl<E: Emit, Q: QueryClient, P: ProbeRunner> Decider<E, Q, P> {
         let (mut dir, mut m) = self.load_marker(&id)?;
         loop {
             match m.stage {
-                Stage::Created | Stage::Moved | Stage::Ingested | Stage::Probed => {
+                Stage::Created
+                | Stage::Moved
+                | Stage::Ingested
+                | Stage::Probed
+                | Stage::Restoring => {
                     return Err(DecideError::Retry(format!(
                         "Ingest von {id} noch nicht abgeschlossen"
                     )));

@@ -167,11 +167,19 @@ pub fn transition(event_type: &str, data: &Value, from: Option<VideoStatus>) -> 
         // ENCODE_QUEUED with `status_event_id` == this command's id, since the catalog may project
         // the retry before the analyzer queries the status; #249).
         // Any other retry is not an invalid transition and must not warn.
+        // A probe or hash retry of a rejected video (#427) goes back to the state before that
+        // stage: the analyzer probes again (`video.probed` from INGESTED) or queues the hash job
+        // again (`video.hashed` from PROBED); a repeated reject returns to REJECTED.
         "job.retry" => {
-            let encode = data.get("stage").and_then(Value::as_str) == Some("encode");
+            let stage = data.get("stage").and_then(Value::as_str);
+            let encode = stage == Some("encode");
             let orphaned = data.get("orphaned").and_then(Value::as_bool) == Some(true);
             match from {
                 Some(S::Rejected) if encode => Transition::To(S::EncodeQueued),
+                Some(S::Rejected) if matches!(stage, Some("ingest" | "probe")) => {
+                    Transition::To(S::Ingested)
+                }
+                Some(S::Rejected) if stage == Some("hash") => Transition::To(S::Probed),
                 // Watchdog / orphan-aware manual retry: the analyzer re-queues the encode.
                 Some(S::Encoding | S::EncodeQueued) if encode && orphaned => {
                     Transition::To(S::EncodeQueued)
@@ -404,8 +412,29 @@ mod tests {
     }
 
     #[test]
+    fn job_retry_probe_and_hash_from_rejected() {
+        for stage in ["ingest", "probe"] {
+            assert_eq!(
+                retry(stage, Some(S::Rejected)),
+                Transition::To(S::Ingested),
+                "{stage}"
+            );
+        }
+        assert_eq!(retry("hash", Some(S::Rejected)), Transition::To(S::Probed));
+        for from in [Some(S::Ingested), Some(S::Probed), Some(S::Stored), None] {
+            for stage in ["probe", "hash"] {
+                assert_eq!(
+                    retry(stage, from),
+                    Transition::Keep,
+                    "{stage} from {from:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn job_retry_other_cases_keep() {
-        for stage in ["hash", "sort", "verify"] {
+        for stage in ["sort", "verify"] {
             assert_eq!(retry(stage, Some(S::Rejected)), Transition::Keep, "{stage}");
         }
         for from in [

@@ -232,7 +232,21 @@ async def test_missing_file_rejects_and_is_permanent(storage: StorageRoot) -> No
     assert rejected.reason.value == "HASH_FAILED"
     assert rejected.service.value == "hash-worker"
     assert rejected.original_name == "original.mkv"
-    assert rejected.path.root == "work/other/original.mkv"
+    # the analyzer moves the file there (#428)
+    assert rejected.path.root == "rejected/other/original.mkv"
+
+
+async def test_reject_names_rejected_path_and_original_name(storage: StorageRoot) -> None:
+    """#428: the analyzer moves the file to rejected/<id>/; the name comes from ingest.json."""
+    (storage.root / "work/vid/ingest.json").write_text(
+        json.dumps({"original_name": "Konzert 2024.mkv"}), encoding="utf-8"
+    )
+    worker, pub = make_worker(storage, FakeSource(error=DecodeError("boom")))
+    d = FakeDelivery(last=True)
+    await worker.handle(incoming(d), d)  # type: ignore[arg-type]
+    rejected = pub.sent[0][0]
+    assert rejected.path.root == "rejected/vid/original.mkv"
+    assert rejected.original_name == "Konzert 2024.mkv"
 
 
 @pytest.mark.parametrize("error", [DecodeError("boom"), ProbeError("no stream")])

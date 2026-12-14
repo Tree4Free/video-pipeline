@@ -33,6 +33,7 @@ from hash_service.models import (
     Chunk,
     HashRequestedV1,
     HashServiceConfig,
+    LogicalPath,
     RejectReason,
     ServiceName,
     VideoHashedV1,
@@ -66,6 +67,7 @@ from hash_service.runtime.publish import MAX_MESSAGE_BYTES, Publisher
 from hash_service.runtime.service import ServiceRuntime
 from hash_service.runtime.state import ServiceState
 from hash_service.types import FrameHash
+from hash_service.workdir import original_name, rejected_path
 
 logger = logging.getLogger(__name__)
 
@@ -223,16 +225,26 @@ class HashWorker:
             )
 
     async def _reject(self, req: HashRequestedV1, ctx: EventContext, detail: str) -> None:
+        """Publishes `video.rejected` (`HASH_FAILED`).
+
+        The path names `rejected/<id>/`: the analyzer owns `work/<id>/` and moves the file there
+        when it sees this event (Issue #428).
+        """
+        logical = req.path.root
+        try:
+            name = original_name(self._storage.to_physical(logical))
+        except PathError:
+            name = PurePosixPath(logical).name
         rejected = VideoRejectedV1(
             video_id=req.video_id,
             reason=RejectReason.HASH_FAILED,
             service=ServiceName.hash_worker,
-            original_name=PurePosixPath(req.path.root).name,
-            path=req.path,
+            original_name=name,
+            path=LogicalPath(rejected_path(logical)),
             detail=detail[:2000],
         )
         await self._publisher.publish(rejected, ctx)
-        logger.error("hashing failed, rejected", extra={"path": req.path.root, "detail": detail})
+        logger.error("hashing failed, rejected", extra={"path": logical, "detail": detail})
 
 
 async def run_worker(rt: ServiceRuntime, *, config_watch: ConfigWatch | None = None) -> None:

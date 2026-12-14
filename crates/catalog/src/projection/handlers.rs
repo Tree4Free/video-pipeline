@@ -510,14 +510,17 @@ fn encode_requested(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
     Ok(true)
 }
 
-/// `job.retry` with stage `encode` on a rejected video: the open rejects are done and the
-/// state machine queues the video (`ENCODE_QUEUED`). Other retries change nothing here.
+/// `job.retry` with stage `encode`, `ingest`, `probe` or `hash` on a rejected video: the open
+/// rejects are done and the state machine moves the video back (`ENCODE_QUEUED`, `INGESTED`,
+/// `PROBED`; #427). Other retries change nothing here.
 fn job_retry(c: &Ctx<'_>) -> Result<bool, ProjectionError> {
     let Some(p) = c.parse::<JobRetryV1>() else {
         return Ok(false);
     };
-    if p.stage == JobStage::Encode
-        && let Some(v) = c.video
+    if matches!(
+        p.stage,
+        JobStage::Encode | JobStage::Ingest | JobStage::Probe | JobStage::Hash
+    ) && let Some(v) = c.video
         && v.status == VideoStatus::Rejected
     {
         rejects::resolve_open_for_video(c.tx, v.id, RejectResolution::Retried)?;
