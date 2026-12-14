@@ -145,7 +145,8 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
     }
     try:
         no_build = os.environ.get("VP_E2E_NO_BUILD") == "1"
-        build = [] if no_build else ["--build"]
+        # --no-build: never fall back to a (slow, uncached) build when an image is missing
+        build = ["--no-build", "--pull", "never"] if no_build else ["--build"]
         up_timeout = UP_TIMEOUT_NO_BUILD_S if no_build else UP_TIMEOUT_S
         up = _compose(
             env,
