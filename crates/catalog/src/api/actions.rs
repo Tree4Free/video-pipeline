@@ -135,6 +135,8 @@ pub fn stage_for(
 fn stage_for_service(service: &str, reason_code: &str) -> Option<JobStage> {
     match service {
         "analyzer" if reason_code == "ENCODE_FAILED" => Some(JobStage::Encode),
+        // A hash retry whose file was gone is reported by the analyzer (#427).
+        "analyzer" if reason_code == "HASH_FAILED" => Some(JobStage::Hash),
         "analyzer" => Some(JobStage::Probe),
         "hash-worker" => Some(JobStage::Hash),
         "matcher" => Some(JobStage::Match),
@@ -955,6 +957,16 @@ mod tests {
                 Rejected,
                 Some(("analyzer", "ENCODE_FAILED")),
                 Some(JobStage::Encode),
+            ),
+            (
+                Rejected,
+                Some(("analyzer", "HASH_FAILED")),
+                Some(JobStage::Hash),
+            ),
+            (
+                Rejected,
+                Some(("hash-worker", "HASH_FAILED")),
+                Some(JobStage::Hash),
             ),
             (Rejected, Some(("catalog", "ENCODE_FAILED")), None),
             (Rejected, None, None),

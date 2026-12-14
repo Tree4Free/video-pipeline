@@ -220,7 +220,7 @@ A uniform envelope modeled on CloudEvents:
 | `vp.file.available` | Event | Analyzer (inbox watcher), Download | Analyzer |
 | `vp.video.ingested` | Event | Analyzer | Catalog |
 | `vp.video.probed` | Event | Analyzer | Catalog |
-| `vp.video.rejected` | Event | Analyzer, hash worker (`HASH_FAILED`), Sorter (`SORT_NO_RULE`); the catalog still processes encoder events `ENCODE_FAILED`/`VERIFY_FAILED` from v0.6 in the event log (rebuild) | Catalog |
+| `vp.video.rejected` | Event | Analyzer, hash worker (`HASH_FAILED`), Sorter (`SORT_NO_RULE`); the catalog still processes encoder events `ENCODE_FAILED`/`VERIFY_FAILED` from v0.6 in the event log (rebuild) | Catalog, Analyzer (hash-worker rejects only, #428) |
 | `vp.hash.requested` | Command (work queue) | Analyzer | Hash worker |
 | `vp.video.hashed` | Event | Hash worker | Matcher, Catalog |
 | `vp.match.completed` | Event | Matcher | Analyzer, Catalog |
@@ -319,6 +319,9 @@ Every rejected file is moved to `rejected/<id>/` **and** recorded with its reaso
 | `MANUAL` | rejected manually in the UI |
 
 Additionally stored are the detail message (e.g. stderr excerpt), the service and the triggering event. The UI has a dedicated view for this with „Erneut versuchen“ (retry) and „Endgültig löschen“ (delete permanently).
+
+- **Hash rejects (#428):** The hash worker mounts `/data` read-only. Its `vp.video.rejected` (`HASH_FAILED`) already names the target path `rejected/<id>/<file>` and the original name from the analyzer's ingest marker; the analyzer, which owns `work/<id>/`, moves the file there when it receives the event (durable consumer on `vp.video.rejected`, only `service: hash-worker`) and records the reject in its marker. It sends no event of its own.
+- **Retrying probe and hash rejects (#427):** „Erneut versuchen“ sends `vp.job.retry` with `stage: probe` (analyzer reject) or `stage: hash` (hash-worker reject). The analyzer moves the file from `rejected/<id>/` back to `work/<id>/` (crash-safe via the marker stage `restoring`) and continues the ingest: a probe retry probes again with the **current** rules (`vp.video.probed` + `vp.hash.requested`, or a new `vp.video.rejected` if the rule still applies), a hash retry queues `vp.hash.requested` again. The catalog marks the open rejects `RETRIED` on `vp.job.retry` and moves the video from `REJECTED` to `INGESTED` (probe) or `PROBED` (hash). If the file is missing in both places, the analyzer answers with a new `vp.video.rejected`. A redelivered command (same ID) changes nothing.
 
 ### 5.3 Hashing
 

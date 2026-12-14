@@ -6,15 +6,10 @@ import copy
 from collections.abc import Callable
 from pathlib import Path
 
-import pytest
-
 from api import Api
 from scenarios import REJECT_SHORT, RETRY_SHORT, Batch, check_timeline
 
 
-# Not run: no service handles `vp.job.retry` with `stage: probe` yet, so the test would only
-# wait into its 600 s timeout and use up the E2E time budget. Remove the marker with #427.
-@pytest.mark.xfail(reason="#427: retry of analyzer rejects is not implemented", run=False)
 def test_retry_after_lowering_min_duration(
     api: Api,
     data_dir: Path,

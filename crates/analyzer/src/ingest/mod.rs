@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use vp_common::generated::{
-    Envelope, FileAvailableV1, HashRequestedV1, Origin, ServiceName, Ulid, VideoId,
-    VideoIngestedV1, VideoProbedV1, VideoRejectedV1,
+    Envelope, FileAvailableV1, HashRequestedV1, JobStage, Origin, RejectReason, ServiceName, Ulid,
+    VideoId, VideoIngestedV1, VideoProbedV1, VideoRejectedV1,
 };
 use vp_common::message::Message;
 use vp_common::nats::{EventContext, NatsError, Publisher, Source, build_envelope};
@@ -292,6 +292,26 @@ pub enum IngestOutcome {
     Ignored,
 }
 
+/// Result of [`Ingestor::retry_reject`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum RetryRejectOutcome {
+    /// No probe/hash reject of this video to retry (no marker, other stage or reason).
+    NotApplicable { video_id: String },
+    /// The ingest continued from the rejected stage; carries its result.
+    Retried(IngestOutcome),
+}
+
+/// Result of [`Ingestor::on_hash_rejected`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HashRejectOutcome {
+    /// The file now lies under `rejected/<id>/`; the marker says `Rejected` (`HASH_FAILED`).
+    Moved { video_id: String },
+    /// This event was handled before.
+    AlreadyHandled { video_id: String },
+    /// No marker, or the video is not waiting for its hash; nothing moved.
+    Ignored { video_id: String },
+}
+
 /// Der Ingest-Ablauf.
 pub struct Ingestor<E: Emit, P: ProbeRunner> {
     root: StorageRoot,
@@ -522,6 +542,8 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
             selections: Vec::new(),
             retry_rejections: Vec::new(),
             resolve_rejection: None,
+            restore_to: None,
+            handled: Vec::new(),
             size_bytes: None,
             duration_s: None,
             last_event_id: None,
@@ -585,6 +607,113 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
         self.drive(marker).await
     }
 
+    /// Handles `vp.job.retry` with `stage: ingest`/`probe` (analyzer reject) or `stage: hash`
+    /// (hash-worker reject, #427): moves the file from `rejected/<id>/` back to `work/<id>/` and
+    /// continues the ingest with the current rules: a probe retry probes again (`video.probed`
+    /// and `hash.requested`, or a new `video.rejected`), a hash retry queues `hash.requested`
+    /// again. A redelivered command only continues an unfinished retry.
+    pub async fn retry_reject(
+        &self,
+        command_id: &str,
+        video_id: &str,
+        stage: JobStage,
+    ) -> Result<RetryRejectOutcome, IngestError> {
+        let not_applicable = || {
+            Ok(RetryRejectOutcome::NotApplicable {
+                video_id: video_id.to_owned(),
+            })
+        };
+        let hash = match stage {
+            JobStage::Ingest | JobStage::Probe => false,
+            JobStage::Hash => true,
+            _ => return not_applicable(),
+        };
+        let _serial = self.serial.lock().await;
+        let dir = self.work_dir(video_id);
+        let mut m = match IngestMarker::load(&dir) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return not_applicable(),
+            Err(e) => return Err(io_err(&dir)(e)),
+        };
+        if m.handled.iter().any(|h| h == command_id) {
+            return Ok(RetryRejectOutcome::Retried(self.drive(m).await?));
+        }
+        let reason = m.reject.as_ref().map(|r| r.reason);
+        let rejected = m.stage == Stage::Rejected && m.pending.is_none();
+        let applicable = rejected
+            && if hash {
+                reason == Some(RejectReason::HashFailed)
+            } else {
+                matches!(
+                    reason,
+                    Some(
+                        RejectReason::UnsupportedExtension
+                            | RejectReason::ProbeFailed
+                            | RejectReason::NoVideoStream
+                            | RejectReason::TooShort
+                    )
+                )
+            };
+        if !applicable {
+            tracing::info!(%video_id, stage = ?m.stage, ?reason, ?stage, "job.retry: no matching reject, ignored");
+            return not_applicable();
+        }
+        let target = if hash {
+            Stage::Probed
+        } else if m.sha256.is_some() {
+            Stage::Ingested
+        } else {
+            Stage::Moved
+        };
+        m.handled.push(command_id.to_owned());
+        m.restore_to = Some(target);
+        m.stage = Stage::Restoring;
+        // The retried events are caused by the command.
+        m.last_event_id = Some(command_id.to_owned());
+        m.save(&dir).map_err(io_err(&dir))?;
+        tracing::info!(%video_id, ?stage, "job.retry: reject is retried");
+        Ok(RetryRejectOutcome::Retried(self.drive(m).await?))
+    }
+
+    /// Handles `vp.video.rejected` from the hash worker (#428): the hash worker mounts `/data`
+    /// read-only, so the analyzer, which owns `work/<id>/`, moves the file to `rejected/<id>/`
+    /// (the path the reject already names) and records the reject in the marker, so that a
+    /// later `job.retry` (`stage: hash`) finds it. Sends nothing.
+    pub async fn on_hash_rejected(
+        &self,
+        event_id: &str,
+        video_id: &str,
+        detail: &str,
+    ) -> Result<HashRejectOutcome, IngestError> {
+        let _serial = self.serial.lock().await;
+        let dir = self.work_dir(video_id);
+        let video_id = video_id.to_owned();
+        let mut m = match IngestMarker::load(&dir) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(HashRejectOutcome::Ignored { video_id });
+            }
+            Err(e) => return Err(io_err(&dir)(e)),
+        };
+        if m.handled.iter().any(|h| h == event_id) {
+            return Ok(HashRejectOutcome::AlreadyHandled { video_id });
+        }
+        if m.stage != Stage::Done || m.pending.is_some() {
+            tracing::warn!(%video_id, stage = ?m.stage, "hash reject for a video not waiting for its hash; nothing moved");
+            return Ok(HashRejectOutcome::Ignored { video_id });
+        }
+        self.move_to_rejected(&m)?;
+        m.reject = Some(RejectInfo {
+            reason: RejectReason::HashFailed,
+            detail: detail.to_owned(),
+        });
+        m.stage = Stage::Rejected;
+        m.handled.push(event_id.to_owned());
+        m.last_event_id = Some(event_id.to_owned());
+        m.save(&dir).map_err(io_err(&dir))?;
+        Ok(HashRejectOutcome::Moved { video_id })
+    }
+
     async fn drive(&self, mut m: IngestMarker) -> Result<IngestOutcome, IngestError> {
         let dir = self.work_dir(&m.video_id);
         loop {
@@ -635,6 +764,7 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
                     )?;
                 }
                 Stage::Rejecting => self.reject_step(&mut m)?,
+                Stage::Restoring => self.restore_step(&mut m)?,
                 Stage::Done
                 | Stage::Deciding
                 | Stage::EncodeRequested
@@ -753,11 +883,8 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
         }
     }
 
-    fn reject_step(&self, m: &mut IngestMarker) -> Result<(), IngestError> {
-        let info = m
-            .reject
-            .clone()
-            .ok_or_else(|| IngestError::Invalid("Rejecting ohne Grund".into()))?;
+    /// Moves `work/<id>/<file>` to `rejected/<id>/<file>` if it is still in `work/`.
+    fn move_to_rejected(&self, m: &IngestMarker) -> Result<(), IngestError> {
         let from = self.root.to_physical(&self.work_logical(m))?;
         let to = self.root.to_physical(&self.rejected_logical(m))?;
         if from.exists() {
@@ -768,6 +895,43 @@ impl<E: Emit, P: ProbeRunner> Ingestor<E, P> {
             }
             self.rename(FsOp::MoveToRejected, &from, &to)?;
         }
+        Ok(())
+    }
+
+    /// [`Stage::Restoring`]: moves the file back to `work/` and continues at `restore_to`. If
+    /// the file is gone from both places, the retry ends in a new `video.rejected`.
+    fn restore_step(&self, m: &mut IngestMarker) -> Result<(), IngestError> {
+        let dir = self.work_dir(&m.video_id);
+        let from = self.root.to_physical(&self.rejected_logical(m))?;
+        let to = self.root.to_physical(&self.work_logical(m))?;
+        let target = m.restore_to.take();
+        if from.exists() {
+            self.rename(FsOp::MoveToWork, &from, &to)?;
+        } else if !to.exists() {
+            let reason = m
+                .reject
+                .as_ref()
+                .map_or(RejectReason::ProbeFailed, |r| r.reason);
+            tracing::warn!(video_id = %m.video_id, "retry: file missing under rejected/ and work/");
+            m.reject = Some(RejectInfo {
+                reason,
+                detail: "Wiederholung nicht möglich: Datei fehlt unter rejected/ und work/"
+                    .to_owned(),
+            });
+            m.stage = Stage::Rejecting;
+            return m.save(&dir).map_err(io_err(&dir));
+        }
+        m.reject = None;
+        m.stage = target.unwrap_or(Stage::Ingested);
+        m.save(&dir).map_err(io_err(&dir))
+    }
+
+    fn reject_step(&self, m: &mut IngestMarker) -> Result<(), IngestError> {
+        let info = m
+            .reject
+            .clone()
+            .ok_or_else(|| IngestError::Invalid("Rejecting ohne Grund".into()))?;
+        self.move_to_rejected(m)?;
         let payload: VideoRejectedV1 = payload(json!({
             "video_id": m.video_id,
             "reason": info.reason,

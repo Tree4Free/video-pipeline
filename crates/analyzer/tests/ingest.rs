@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use vp_analyzer::ingest::{
-    Begun, IngestInput, IngestMarker, IngestOutcome, Ingestor, MemoryEmit, Stage,
+    Begun, HashRejectOutcome, IngestInput, IngestMarker, IngestOutcome, Ingestor, MemoryEmit,
+    RetryRejectOutcome, Stage,
 };
 use vp_analyzer::rejects::RejectRules;
 use vp_analyzer::watcher::StableFile;
-use vp_common::generated::{Envelope, FileAvailableV1};
+use vp_common::generated::{Envelope, FileAvailableV1, JobStage, RejectReason};
 use vp_common::nats::{EventContext, Source, build_envelope};
 use vp_common::paths::StorageRoot;
 use vp_common::probe::{ProbeError, ProbeRunner, Prober, RawProbeOutput};
@@ -767,4 +768,322 @@ async fn rename_eperm_keeps_marker_created_and_file_in_inbox() {
     assert_eq!(done(ing.resume_one(&video_id).await.unwrap()), video_id);
     assert_eq!(work_dirs(&f).len(), 1, "no second marker");
     assert!(!file.path.exists());
+}
+
+// ───────────── Retry of probe/hash rejects (#427) and hash rejects (#428) ─────────────
+
+const CMD: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T2W";
+const CMD2: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T3X";
+const HASH_REJECT: &str = "01JD7W3K5Q8Z9X2M4N6P8R0T4Y";
+
+fn relaxed() -> RejectRules {
+    RejectRules {
+        min_duration_s: 0.5,
+        ..RejectRules::default()
+    }
+}
+
+fn file_in(f: &Fixture, area: &str, id: &str) -> bool {
+    f.dir
+        .path()
+        .join(format!("{area}/{id}/original.mp4"))
+        .exists()
+}
+
+/// Ingests `a.mp4` (3 s long) and returns the id of the `TOO_SHORT` reject.
+async fn too_short(f: &Fixture) -> String {
+    let file = put_inbox(f, "a.mp4");
+    match f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap() {
+        IngestOutcome::Rejected { video_id, reason } if reason == "TOO_SHORT" => video_id,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn probe_retry_with_relaxed_rule_continues_the_ingest() {
+    let f = fixture([Mode::Duration(3.0)]);
+    let id = too_short(&f).await;
+    f.ingestor.set_rules(relaxed());
+
+    let out = f
+        .ingestor
+        .retry_reject(CMD, &id, JobStage::Probe)
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        RetryRejectOutcome::Retried(IngestOutcome::Done {
+            video_id: id.clone()
+        })
+    );
+    assert_eq!(
+        types(&f),
+        [
+            "video.ingested",
+            "video.rejected",
+            "video.probed",
+            "hash.requested"
+        ]
+    );
+    let sent = f.emit.sent();
+    assert_eq!(sent[2].1.causation_id.as_ref().unwrap().as_str(), CMD);
+    assert_eq!(sent[3].1.data["path"], format!("work/{id}/original.mp4"));
+    assert!(file_in(&f, "work", &id) && !file_in(&f, "rejected", &id));
+    let marker = IngestMarker::load(&work_dirs(&f)[0]).unwrap();
+    assert_eq!(marker.stage, Stage::Done);
+    assert!(marker.reject.is_none() && marker.restore_to.is_none());
+
+    // Redelivery of the same command sends nothing.
+    let again = f
+        .ingestor
+        .retry_reject(CMD, &id, JobStage::Probe)
+        .await
+        .unwrap();
+    assert!(matches!(
+        again,
+        RetryRejectOutcome::Retried(IngestOutcome::Done { .. })
+    ));
+    assert_eq!(f.emit.sent().len(), 4);
+}
+
+#[tokio::test]
+async fn probe_retry_with_unchanged_rule_rejects_again() {
+    let f = fixture([Mode::Duration(3.0)]);
+    let id = too_short(&f).await;
+
+    let out = f
+        .ingestor
+        .retry_reject(CMD, &id, JobStage::Probe)
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        RetryRejectOutcome::Retried(IngestOutcome::Rejected {
+            video_id: id.clone(),
+            reason: "TOO_SHORT".into()
+        })
+    );
+    assert_eq!(
+        types(&f),
+        ["video.ingested", "video.rejected", "video.rejected"]
+    );
+    let sent = f.emit.sent();
+    assert_ne!(sent[1].1.id, sent[2].1.id);
+    assert_eq!(sent[2].1.causation_id.as_ref().unwrap().as_str(), CMD);
+    assert_eq!(
+        sent[2].1.data["path"],
+        format!("rejected/{id}/original.mp4")
+    );
+    assert!(file_in(&f, "rejected", &id) && !file_in(&f, "work", &id));
+
+    // A second retry (new command) is possible again; a redelivery of the first is not.
+    let redelivered = f
+        .ingestor
+        .retry_reject(CMD, &id, JobStage::Probe)
+        .await
+        .unwrap();
+    assert!(matches!(
+        redelivered,
+        RetryRejectOutcome::Retried(IngestOutcome::Rejected { .. })
+    ));
+    assert_eq!(f.emit.sent().len(), 3);
+    f.ingestor.set_rules(relaxed());
+    let second = f
+        .ingestor
+        .retry_reject(CMD2, &id, JobStage::Probe)
+        .await
+        .unwrap();
+    assert!(matches!(
+        second,
+        RetryRejectOutcome::Retried(IngestOutcome::Done { .. })
+    ));
+}
+
+#[tokio::test]
+async fn probe_retry_resumes_after_a_crash_while_restoring() {
+    let f = fixture([Mode::Duration(3.0)]);
+    let id = too_short(&f).await;
+    // Crash right after the marker said `Restoring`: the file is still under rejected/.
+    let dir = work_dirs(&f)[0].clone();
+    let mut m = IngestMarker::load(&dir).unwrap();
+    m.stage = Stage::Restoring;
+    m.restore_to = Some(Stage::Ingested);
+    m.handled.push(CMD.into());
+    m.save(&dir).unwrap();
+
+    let again = ingestor(&f.root, f.emit.clone(), [Mode::Duration(60.0)]);
+    let out = again.resume_all().await.unwrap();
+    assert_eq!(
+        out,
+        [IngestOutcome::Done {
+            video_id: id.clone()
+        }]
+    );
+    assert!(file_in(&f, "work", &id) && !file_in(&f, "rejected", &id));
+    assert_eq!(
+        types(&f),
+        [
+            "video.ingested",
+            "video.rejected",
+            "video.probed",
+            "hash.requested"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn probe_retry_without_file_rejects_again() {
+    let f = fixture([Mode::Duration(3.0)]);
+    let id = too_short(&f).await;
+    fs::remove_file(f.dir.path().join(format!("rejected/{id}/original.mp4"))).unwrap();
+    f.ingestor.set_rules(relaxed());
+
+    let out = f
+        .ingestor
+        .retry_reject(CMD, &id, JobStage::Probe)
+        .await
+        .unwrap();
+    assert!(matches!(
+        out,
+        RetryRejectOutcome::Retried(IngestOutcome::Rejected { .. })
+    ));
+    let sent = f.emit.sent();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2].1.data["reason"], "TOO_SHORT");
+    assert!(
+        sent[2].1.data["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Datei fehlt")
+    );
+}
+
+#[tokio::test]
+async fn retry_of_other_stages_or_videos_is_not_applicable() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let file = put_inbox(&f, "a.mp4");
+    let id = done(f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap());
+    for (video, stage) in [
+        (id.as_str(), JobStage::Probe),
+        // Done but no hash reject recorded: the hash job may still be queued.
+        (id.as_str(), JobStage::Hash),
+        (id.as_str(), JobStage::Sort),
+        ("01JD7W3K5Q8Z9X2M4N6P8R0T9Z", JobStage::Probe),
+    ] {
+        let out = f.ingestor.retry_reject(CMD, video, stage).await.unwrap();
+        assert!(
+            matches!(out, RetryRejectOutcome::NotApplicable { .. }),
+            "{video} {stage:?}: {out:?}"
+        );
+    }
+    assert_eq!(f.emit.sent().len(), 3);
+}
+
+#[tokio::test]
+async fn hash_reject_moves_file_and_hash_retry_requeues_the_hash_job() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let file = put_inbox(&f, "a.mp4");
+    let id = done(f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap());
+
+    let out = f
+        .ingestor
+        .on_hash_rejected(HASH_REJECT, &id, "decode error")
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        HashRejectOutcome::Moved {
+            video_id: id.clone()
+        }
+    );
+    assert!(file_in(&f, "rejected", &id) && !file_in(&f, "work", &id));
+    let m = IngestMarker::load(&work_dirs(&f)[0]).unwrap();
+    assert_eq!(m.stage, Stage::Rejected);
+    let reject = m.reject.unwrap();
+    assert_eq!(reject.reason, RejectReason::HashFailed);
+    assert_eq!(reject.detail, "decode error");
+    // Redelivery: nothing happens; nothing was sent at all.
+    assert_eq!(
+        f.ingestor
+            .on_hash_rejected(HASH_REJECT, &id, "decode error")
+            .await
+            .unwrap(),
+        HashRejectOutcome::AlreadyHandled {
+            video_id: id.clone()
+        }
+    );
+    assert_eq!(f.emit.sent().len(), 3);
+
+    // A probe retry does not apply to a hash reject.
+    let probe = f
+        .ingestor
+        .retry_reject(CMD, &id, JobStage::Probe)
+        .await
+        .unwrap();
+    assert!(matches!(probe, RetryRejectOutcome::NotApplicable { .. }));
+
+    let out = f
+        .ingestor
+        .retry_reject(CMD2, &id, JobStage::Hash)
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        RetryRejectOutcome::Retried(IngestOutcome::Done {
+            video_id: id.clone()
+        })
+    );
+    assert!(file_in(&f, "work", &id) && !file_in(&f, "rejected", &id));
+    let sent = f.emit.sent();
+    assert_eq!(
+        types(&f),
+        [
+            "video.ingested",
+            "video.probed",
+            "hash.requested",
+            "hash.requested"
+        ]
+    );
+    assert_ne!(sent[2].1.id, sent[3].1.id);
+    assert_eq!(sent[3].1.causation_id.as_ref().unwrap().as_str(), CMD2);
+    assert_eq!(sent[3].1.data["path"], format!("work/{id}/original.mp4"));
+}
+
+#[tokio::test]
+async fn hash_reject_crash_after_move_is_completed_on_redelivery() {
+    let f = fixture([Mode::Duration(60.0)]);
+    let file = put_inbox(&f, "a.mp4");
+    let id = done(f.ingestor.ingest(IngestInput::Inbox(file)).await.unwrap());
+    // The file was moved, but the marker was not saved yet.
+    fs::create_dir_all(f.dir.path().join(format!("rejected/{id}"))).unwrap();
+    fs::rename(
+        f.dir.path().join(format!("work/{id}/original.mp4")),
+        f.dir.path().join(format!("rejected/{id}/original.mp4")),
+    )
+    .unwrap();
+    let out = f
+        .ingestor
+        .on_hash_rejected(HASH_REJECT, &id, "x")
+        .await
+        .unwrap();
+    assert!(matches!(out, HashRejectOutcome::Moved { .. }));
+    assert_eq!(
+        IngestMarker::load(&work_dirs(&f)[0]).unwrap().stage,
+        Stage::Rejected
+    );
+}
+
+#[tokio::test]
+async fn hash_reject_for_unknown_or_decided_video_is_ignored() {
+    let f = fixture([Mode::Duration(3.0)]);
+    let id = too_short(&f).await;
+    for video in [id.as_str(), "01JD7W3K5Q8Z9X2M4N6P8R0T9Z"] {
+        let out = f
+            .ingestor
+            .on_hash_rejected(HASH_REJECT, video, "x")
+            .await
+            .unwrap();
+        assert!(matches!(out, HashRejectOutcome::Ignored { .. }), "{out:?}");
+    }
+    assert!(file_in(&f, "rejected", &id));
 }
