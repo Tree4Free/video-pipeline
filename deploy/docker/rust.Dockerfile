@@ -40,6 +40,12 @@ ARG CARGO_CHEF_VERSION=0.1.78
 RUN cargo install cargo-chef --locked --version "${CARGO_CHEF_VERSION}" \
     && rm -rf /usr/local/cargo/registry
 WORKDIR /src
+# Build arg `FAST_RELEASE=1` (only deploy/dev/compose.yml): release build without LTO and with
+# parallel codegen units. Much faster to compile, slightly larger and slower binaries; fine for
+# the test stack, never used for release images. Applies to `cook` and `build` alike, so the
+# dependency layer stays valid.
+ARG FAST_RELEASE=""
+ENV FAST_RELEASE=${FAST_RELEASE}
 
 FROM chef AS planner
 COPY Cargo.toml Cargo.lock ./
@@ -52,8 +58,11 @@ FROM chef AS deps
 COPY --from=planner /src/recipe.json recipe.json
 # Dependencies of all service crates (not of tools/codegen). rust-toolchain.toml is excluded
 # by .dockerignore: the toolchain of the base image is used, without rustup downloads.
-RUN cargo chef cook --release --locked --recipe-path recipe.json \
-    -p vp-analyzer -p vp-encoder -p vp-sorter -p vp-catalog
+RUN if [ -n "${FAST_RELEASE}" ]; then \
+        export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16; \
+    fi \
+    && cargo chef cook --release --locked --recipe-path recipe.json \
+        -p vp-analyzer -p vp-encoder -p vp-sorter -p vp-catalog
 
 # All four binaries in one cargo invocation: the same package set as `cook` keeps the feature
 # resolution identical (building a single package would re-resolve features and recompile
@@ -70,7 +79,10 @@ COPY tools/ tools/
 # Declared late so a new commit does not invalidate the layers above; read by the build.rs of all service crates (vp-build-info).
 ARG VP_GIT_COMMIT=unknown
 ENV VP_GIT_COMMIT=${VP_GIT_COMMIT}
-RUN cargo build --release --locked -p vp-analyzer -p vp-encoder -p vp-sorter -p vp-catalog \
+RUN if [ -n "${FAST_RELEASE}" ]; then \
+        export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16; \
+    fi \
+    && cargo build --release --locked -p vp-analyzer -p vp-encoder -p vp-sorter -p vp-catalog \
         ${CARGO_FEATURES:+--features "${CARGO_FEATURES}"} \
     && for crate in analyzer encoder sorter catalog; do \
          install -D -m 0755 "target/release/vp-${crate}" "/out/vp-${crate}" \
