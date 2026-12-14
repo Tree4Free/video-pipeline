@@ -64,7 +64,8 @@ def test_discard_moves_new_file_to_trash(api: Api, data_dir: Path, batch: Batch)
     assert any(dup_dir.iterdir()), f"duplicate file missing in {dup_dir}"
 
     api.resolve_duplicate(case["id"], "discard")
-    api.wait_for_status(DUP_DISCARD[1], {"DISCARDED"}, 120)
+    # the status may still read DUPLICATE right after the command
+    api.wait_for_status(DUP_DISCARD[1], {"DISCARDED"}, 120, tolerate={"DUPLICATE"})
 
     entry = _trash_entry(api, variant["id"], "discarded_duplicate")
     assert (data_dir / entry["path"]).exists()

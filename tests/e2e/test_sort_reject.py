@@ -42,11 +42,15 @@ def test_sort_no_rule_reject(
     assert reject["resolved"] is None
     video_id = reject["video_id"]
     assert video_id is not None, reject
-    assert reject["file_path"].startswith(f"rejected/{video_id}/"), reject["file_path"]
+    video = api.get_video(video_id)
+    # directories are named after the video ULID (correlation id), not the catalog row id
+    assert reject["file_path"].startswith(f"rejected/{video['correlation_id']}/"), reject[
+        "file_path"
+    ]
     assert (data_dir / reject["file_path"]).is_file()
-    assert api.get_video(video_id)["status"] == "REJECTED"
+    assert video["status"] == "REJECTED"
 
-    # nothing in _Unsortiert (the original staying in work/ is covered by the sorter tests)
+    # nothing in _Unsortiert
     unsorted = [p.name for p in (data_dir / "library" / "_Unsortiert").glob("*")]
     assert not any(n.startswith("E2E Sort Reject") for n in unsorted), unsorted
 
@@ -60,7 +64,10 @@ def test_sort_no_rule_reject(
     old_reject_id = reject["id"]
     api.retry_reject(old_reject_id)
     new_reject = api.wait_for(
-        lambda: next(iter(api.rejects_for(SORT_REJECT, resolved="open")), None),
+        lambda: next(
+            (r for r in api.rejects_for(SORT_REJECT, resolved="open") if r["id"] != old_reject_id),
+            None,
+        ),
         120,
         "new open reject after retry",
     )
@@ -71,19 +78,17 @@ def test_sort_no_rule_reject(
         "RETRIED"
     ]
 
-    # Trash: the original travels along as its own entry.
-    original = next(iter((data_dir / "work" / str(video_id)).glob("*")), None)
-    assert original is not None, "original should still be in work/"
+    # Trash: the rejected file is the original itself (design doc 7.3: the sorter moves it
+    # from work/<id>/ to rejected/<id>/), so it lands in the trash as the reject entry.
     api.trash_reject(new_reject["id"])
     api.wait_for(
-        lambda: (
-            {t["kind"] for t in api.trash() if t["video_id"] == video_id} >= {"reject", "original"}
-        ),
+        lambda: "reject" in {t["kind"] for t in api.trash() if t["video_id"] == video_id},
         60,
-        "trash entries kind reject and original",
+        "trash entry kind reject",
     )
     assert not (data_dir / new_reject["file_path"]).exists()
-    assert not original.exists(), "original must have left work/"
+    leftovers = [p.name for p in (data_dir / "work" / video["correlation_id"]).glob("original*")]
+    assert leftovers == [], leftovers
 
 
 def test_sort_reject_retry_sorts_when_fallback_is_enabled(
@@ -113,7 +118,8 @@ def test_sort_reject_retry_sorts_when_fallback_is_enabled(
     value["unorganized_fallback"] = True
     restore_settings("sorter", value)
     api.retry_reject(reject["id"])
-    api.wait_for_status(SORT_REJECT_RETRY, {"UNORGANIZED"}, 120)
+    # the status may still read REJECTED right after the command
+    api.wait_for_status(SORT_REJECT_RETRY, {"UNORGANIZED"}, 120, tolerate={"REJECTED"})
     assert not (data_dir / reject["file_path"]).exists(), "file must have left rejected/"
     assert api.rejects_for(SORT_REJECT_RETRY)[0]["resolved"] == "RETRIED"
     check_timeline(api, video_id, ["sort.requested", "video.rejected", "sort.unorganized"])

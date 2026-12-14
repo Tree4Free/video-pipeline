@@ -15,9 +15,10 @@
     },
     "test-bloat": {
       "tool": "ffmpeg",
-      "vcodec": "libsvtav1",
-      "crf": 1,
-      "preset": 12
+      "vcodec": "libx265",
+      "crf": 0,
+      "preset": "ultrafast",
+      "tag": "hvc1"
     }
   },
   "max_retries": 1

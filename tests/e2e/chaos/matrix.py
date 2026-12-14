@@ -18,6 +18,10 @@ class Scenario:
     seconds: int = 0  # duration of disconnect / block_data
     videos: int = 3  # inputs per scenario: unique (MPEG-4, gets encoded), unique, duplicate
     axis: str = "status"
+    # The fault outlasts the encoder's redelivery window, so the encode ends FAILED by design
+    # (design doc 6.6, #267: unreachable storage on the last delivery). Recovery is then a
+    # ``vp.job.retry`` after the fault, which must reach DONE.
+    retry_failed_encode: bool = False
 
 
 SCENARIOS: tuple[Scenario, ...] = (
@@ -34,7 +38,15 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("restart-nats-encoding", "restart", "nats", ("ENCODING",), axis="encode"),
     Scenario("restart-nats-hash-queued", "restart", "nats", ("PROBED", "HASH_QUEUED")),
     Scenario("disconnect-encoder", "disconnect", "encoder", ("ENCODING",), 30, axis="encode"),
-    Scenario("block-staging", "block_data", "staging", ("ENCODING",), 30, axis="encode"),
+    Scenario(
+        "block-staging",
+        "block_data",
+        "staging",
+        ("ENCODING",),
+        30,
+        axis="encode",
+        retry_failed_encode=True,
+    ),
 )
 
 HEADER = "| ID | Fault | Target | Phase | Duration |\n|---|---|---|---|---|\n"

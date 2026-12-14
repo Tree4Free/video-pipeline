@@ -63,6 +63,20 @@ def _inject(ctl: Control, s: Scenario) -> None:
         raise ValueError(s.fault)
 
 
+def _retry_encode(api: Api, video_id: int) -> None:
+    """Re-queue a FAILED encode after the fault and wait until the retry is scheduled."""
+    api.retry_job(video_id)
+
+    def retry_scheduled() -> bool:
+        return any(
+            e["type"] == "encode.scheduled" and e["data"].get("reason") == "retry"
+            for e in api.timeline(video_id)
+        )
+
+    # the status may still read FAILED for a moment: wait for the event first
+    api.wait_for(retry_scheduled, 120, "encode.scheduled with reason retry")
+
+
 @pytest.mark.parametrize("s", SCENARIOS, ids=lambda s: s.id)
 def test_chaos(s: Scenario, api: Api, data_dir: Path, ctl: Control, tmp_path: Path) -> None:
     index = SCENARIOS.index(s)
@@ -95,6 +109,9 @@ def test_chaos(s: Scenario, api: Api, data_dir: Path, ctl: Control, tmp_path: Pa
 
     encoded = {names[0]}
     videos = wait_all_ended(api, names, END_TIMEOUT_S, encode_names=encoded)
+    if s.retry_failed_encode and videos[0]["encode_status"] == "FAILED":
+        _retry_encode(api, videos[0]["id"])
+        videos = wait_all_ended(api, names, END_TIMEOUT_S, encode_names=encoded)
     videos.append(api.get_video(base["id"]))
     timelines = {v["id"]: api.timeline(v["id"]) for v in videos}
     check_all(s.id, api, data_dir, videos, timelines, encode_names=encoded, decode=decodes)

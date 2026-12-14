@@ -110,6 +110,16 @@ def test_no_duplicate_events() -> None:
     assert inv.no_duplicate_events([*again, retry]) == []
     final = {**ev("4", "encode.failed"), "data": {"will_retry": False}}
     assert inv.no_duplicate_events([*again, final]) != []
+    # redelivery after a lost ack: two starts, two completions, no failure event in between
+    redelivered = [
+        ev("1", "encode.scheduled"),
+        ev("2", "encode.started"),
+        ev("3", "encode.completed"),
+        ev("4", "encode.started"),
+        ev("5", "encode.completed"),
+    ]
+    assert inv.no_duplicate_events(redelivered) == []
+    assert inv.no_duplicate_events([*redelivered, ev("6", "encode.completed")]) != []
 
 
 def sched(i: str) -> dict:

@@ -36,11 +36,11 @@ Since v0.7 encode and verify errors **no longer** lead to `REJECTED`: the librar
 
 ### Encode rules in the dev seed
 
-`deploy/dev/config/analyzer.json` sets `encode_policy` to `mode: rules`, `min_size_mb: 0`, `min_bits_per_pixel: 0` and `skip_codecs: ["av1", "h264"]`. This way the codec alone decides: the normal H.264 test videos are not encoded automatically (little encoder load, no races with the duplicate and re-sorting scenarios), MPEG-4 videos (`make_video(..., vcodec="mpeg4")`) are. With the default values (`min_size_mb: 1024`) no test video would ever be encoded automatically. The profile `test-bloat` (`crf: 1`) produces a result that is larger than the source: it triggers `NOT_SMALLER` (`encode_status` `SKIPPED`) and is only requested manually via `profile`.
+`deploy/dev/config/analyzer.json` sets `encode_policy` to `mode: rules`, `min_size_mb: 0`, `min_bits_per_pixel: 0` and `skip_codecs: ["av1", "h264"]`. This way the codec alone decides: the normal H.264 test videos are not encoded automatically (little encoder load, no races with the duplicate and re-sorting scenarios), MPEG-4 videos (`make_video(..., vcodec="mpeg4")`) are. With the default values (`min_size_mb: 1024`) no test video would ever be encoded automatically. The profile `test-bloat` (`libx265`, `crf: 0`) produces a result that is larger than the source (it used SVT-AV1 with `crf: 1` before, but SVT-AV1 4.1 at `preset: 12` writes streams dav1d rejects as invalid): it triggers `NOT_SMALLER` (`encode_status` `SKIPPED`) and is only requested manually via `profile`.
 
 ### KNOWN_GAPS
 
-Transitions that the dev stack cannot trigger are listed with a justification in `KNOWN_GAPS` (`test_coverage.py`): currently empty.
+Transitions that the dev stack cannot trigger are listed with a justification in `KNOWN_GAPS` (`test_coverage.py`): `DISCOVERED -> INGESTED` (only the download service sends `vp.file.available`, #52) and the two `HASH_QUEUED` transitions (`vp.hash.requested` does not reach the catalog, design doc 10).
 
 ### Runtime and CI
 
