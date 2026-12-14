@@ -56,6 +56,8 @@ jobs:
             --allow=fs.read=${{ github.workspace }} \
             "${sets[@]}" \
             --load
+      - name: AV1 round trip in the encoder image (temporary diagnosis)
+        run: docker run --rm --entrypoint sh -v "$PWD/debug:/diag:ro" vp-dev-encoder /diag/av1-diag.sh
       - name: Save images
         working-directory: deploy/dev
         env:
