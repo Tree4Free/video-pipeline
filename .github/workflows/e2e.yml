@@ -50,6 +50,8 @@ jobs:
             IFS=';' read -ra froms <<< "$from"
             for f in "${froms[@]}"; do sets+=(--set "$t.cache-from+=$f"); done
             sets+=(--set "$t.cache-to=type=gha,mode=max,scope=e2e-$t")
+            # bake does not name compose images: use the names `compose up` looks for
+            sets+=(--set "$t.tags=vp-dev-$t")
           done
           # Build contexts lie above deploy/dev (repository root); newer Buildx requires the grant.
           docker buildx bake -f compose.yml \
