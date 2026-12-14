@@ -27,15 +27,42 @@ ARG STATIC_IMAGE=gcr.io/distroless/static-debian13
 ARG NODE_IMAGE=node:22-alpine
 
 # ---------------------------------------------------------------------------
-# Build der Service-Binärdatei (musl, statisch gelinkt)
+# Build of the service binary (musl, statically linked)
+#
+# Dependencies are compiled in their own layer with cargo-chef: the layer depends only on
+# Cargo.toml/Cargo.lock (the recipe), not on CRATE or the sources. All four crates therefore
+# share it (one dependency build per bake instead of four competing for the same target dir),
+# and the CI layer cache (type=gha) can restore it, so a source change only recompiles
+# the workspace crates.
 # ---------------------------------------------------------------------------
-FROM ${RUST_IMAGE} AS builder
-ARG CRATE
-ARG TARGETPLATFORM
-# Optional Cargo features; empty in release images. Only deploy/dev/compose.yml sets it
-# (dev-only test hook of the encoder, Issue #181).
-ARG CARGO_FEATURES=""
+FROM ${RUST_IMAGE} AS chef
+ARG CARGO_CHEF_VERSION=0.1.78
+RUN cargo install cargo-chef --locked --version "${CARGO_CHEF_VERSION}" \
+    && rm -rf /usr/local/cargo/registry
 WORKDIR /src
+
+FROM chef AS planner
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ crates/
+COPY schemas/ schemas/
+COPY tools/ tools/
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS deps
+COPY --from=planner /src/recipe.json recipe.json
+# Dependencies of all service crates (not of tools/codegen). rust-toolchain.toml is excluded
+# by .dockerignore: the toolchain of the base image is used, without rustup downloads.
+RUN cargo chef cook --release --locked --recipe-path recipe.json \
+    -p vp-analyzer -p vp-encoder -p vp-sorter -p vp-catalog
+
+# All four binaries in one cargo invocation: the same package set as `cook` keeps the feature
+# resolution identical (building a single package would re-resolve features and recompile
+# shared dependencies), and the stage does not depend on CRATE, so a bake of all services
+# builds it once.
+FROM deps AS build
+# Optional Cargo features; empty in release images. Only deploy/dev/compose.yml sets it
+# (`vp-encoder/dev-faults`, dev-only test hook of the encoder, Issue #181).
+ARG CARGO_FEATURES=""
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 COPY schemas/ schemas/
@@ -43,19 +70,22 @@ COPY tools/ tools/
 # Declared late so a new commit does not invalidate the layers above; read by the build.rs of all service crates (vp-build-info).
 ARG VP_GIT_COMMIT=unknown
 ENV VP_GIT_COMMIT=${VP_GIT_COMMIT}
-# rust-toolchain.toml ist per .dockerignore ausgeschlossen: Im Image wird die Toolchain
-# des Basis-Images verwendet, ohne dass rustup zur Build-Zeit nachlädt.
-# sharing=locked: cargo's package-cache lock lives in /usr/local/cargo, outside this mount, so
-# parallel bake targets would otherwise unpack the same crates concurrently (EEXIST).
-RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=cargo-target-${TARGETPLATFORM},target=/src/target \
-    test -n "${CRATE}" || { echo "Build-Arg CRATE fehlt (analyzer|encoder|sorter|catalog)" >&2; exit 1; } \
-    && cargo build --release --locked -p "vp-${CRATE}" ${CARGO_FEATURES:+--features "${CARGO_FEATURES}"} \
-    && install -D -m 0755 "target/release/vp-${CRATE}" /out/vp-service \
-    && readelf -l -d /out/vp-service > /tmp/elf.txt \
-    && if grep -q -e 'interpreter' -e 'NEEDED' /tmp/elf.txt; then \
-         echo "vp-${CRATE} ist nicht statisch gelinkt" >&2; exit 1; \
-       fi
+RUN cargo build --release --locked -p vp-analyzer -p vp-encoder -p vp-sorter -p vp-catalog \
+        ${CARGO_FEATURES:+--features "${CARGO_FEATURES}"} \
+    && for crate in analyzer encoder sorter catalog; do \
+         install -D -m 0755 "target/release/vp-${crate}" "/out/vp-${crate}" \
+         && readelf -l -d "/out/vp-${crate}" > /tmp/elf.txt \
+         && if grep -q -e 'interpreter' -e 'NEEDED' /tmp/elf.txt; then \
+              echo "vp-${crate} ist nicht statisch gelinkt" >&2; exit 1; \
+            fi; \
+       done
+
+# Selects the binary of one service.
+FROM ${ALPINE_IMAGE} AS builder
+ARG CRATE
+COPY --from=build /out/ /build/
+RUN test -n "${CRATE}" || { echo "Build-Arg CRATE fehlt (analyzer|encoder|sorter|catalog)" >&2; exit 1; } \
+    && install -D -m 0755 "/build/vp-${CRATE}" /out/vp-service
 
 # ---------------------------------------------------------------------------
 # Web-UI (SvelteKit, adapter-static): Ausgabe web/dist. Das Ergebnis ist plattformunabhängig,

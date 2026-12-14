@@ -30,7 +30,7 @@ The `batch` fixture (`scenarios.py`) puts all independent inputs into the inbox 
 | Encode (`encode.failed`, `encode_status` `FAILED`) | MPEG-4 video exactly 322 px wide (`ENCODE_FAIL`; `ENCODE_RETRY` uses the same hook) | no code hook: a profile rule in the analyzer seed selects the profile `test-broken` (invalid `preset`) in the encoder seed |
 | Verify (`verify.failed`, `encode_status` `FAILED`) | MPEG-4 video, file name contains `__vpfault-verify__` | The encoder truncates its result to half before verification; only with Cargo feature `dev-faults` **and** `VP_DEV_FAULTS=1` (`crates/encoder/src/devfaults.rs`) |
 
-`VP_DEV_FAULTS` and the build arg `CARGO_FEATURES: dev-faults` are set only by `deploy/dev/compose.yml`; TrueNAS/macOS/Linux deployments and release images do not know them (guard tests in `test_config_seed.py`). Without the feature, the encoder binary does not contain the hook.
+`VP_DEV_FAULTS` and the build arg `CARGO_FEATURES: vp-encoder/dev-faults` are set only by `deploy/dev/compose.yml`; TrueNAS/macOS/Linux deployments and release images do not know them (guard tests in `test_config_seed.py`). Without the feature, the encoder binary does not contain the hook.
 
 Since v0.7 encode and verify errors **no longer** lead to `REJECTED`: the library file stays valid, only `encode_status` becomes `FAILED` (design doc 10). The two fault hooks therefore need a video that the seed's encode rules want to encode at all (MPEG-4, see below); H.264 videos would never be encoded.
 
@@ -44,7 +44,7 @@ Transitions that the dev stack cannot trigger are listed with a justification in
 
 ### Runtime and CI
 
-Goal: test run under 15 minutes (without image build). `.github/workflows/e2e.yml` runs on push to `main`, on tags `v*` and manually (`workflow_dispatch`), deliberately **not** on pull requests. On failure, `tests/e2e/.logs/` is uploaded as an artifact. The runtime of the full stack run has not been measured yet (no Docker daemon in the development environment).
+Goal: test run under 15 minutes (without image build). `.github/workflows/e2e.yml` runs on push to `main`, on tags `v*` and manually (`workflow_dispatch`), deliberately **not** on pull requests. Its job `images` builds the stack once and hands the images to the jobs `e2e` and `chaos` (`VP_E2E_NO_BUILD=1`). On failure, `tests/e2e/.logs/` is uploaded as an artifact.
 
 Robustness tests (disruptions such as `kill -9`, NATS restart, network disconnect) live in `chaos/` and run only with `-m chaos`: [chaos/README.md](chaos/README.md).
 

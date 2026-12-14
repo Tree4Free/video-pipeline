@@ -7,6 +7,9 @@ Two modes:
 - ``VP_E2E_URL`` set (e.g. ``http://127.0.0.1:8080/api/v1``): test against a running stack.
   ``VP_E2E_DATA_DIR`` must then point to the stack's data directory (``/data``).
 
+``VP_E2E_NO_BUILD=1`` starts the stack from images that are already present (CI builds them
+once in a separate job) instead of ``up --build``.
+
 Without docker (or ffmpeg) the stack tests are skipped; with ``VP_REQUIRE_DOCKER=1``
 they fail instead. On failures the service logs end up in ``tests/e2e/.logs/``.
 """
@@ -140,11 +143,12 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
         "VP_GID": str(os.getgid()),
     }
     try:
+        build = [] if os.environ.get("VP_E2E_NO_BUILD") == "1" else ["--build"]
         up = _compose(
             env,
             "up",
             "-d",
-            "--build",
+            *build,
             "--wait",
             "--wait-timeout",
             str(UP_TIMEOUT_S),
