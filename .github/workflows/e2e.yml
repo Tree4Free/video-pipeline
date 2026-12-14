@@ -54,8 +54,9 @@ jobs:
             IFS=';' read -ra froms <<< "$from"
             for f in "${froms[@]}"; do sets+=(--set "$t.cache-from+=$f"); done
             sets+=(--set "$t.cache-to=type=gha,mode=max,scope=e2e-$t")
-            # bake does not name compose images: use the names `compose up` looks for
-            sets+=(--set "$t.tags=vp-dev-$t")
+            # bake does not name compose images: use the names `compose up` of the test
+            # fixture looks for (project `vp-e2e`, tests/e2e/conftest.py)
+            sets+=(--set "$t.tags=vp-e2e-$t")
           done
           # Build contexts lie above deploy/dev (repository root); newer Buildx requires the grant.
           docker buildx bake -f compose.yml \
@@ -67,7 +68,7 @@ jobs:
         env:
           COMPOSE_PROFILES: pipeline
         run: |
-          mapfile -t images < <(docker compose -f compose.yml config --images | grep '^vp-dev-')
+          mapfile -t images < <(docker compose -p vp-e2e -f compose.yml config --images | grep '^vp-e2e-')
           docker save "${images[@]}" | zstd -T0 -3 -o "$RUNNER_TEMP/images.tar.zst"
           ls -lh "$RUNNER_TEMP/images.tar.zst"
       - uses: actions/upload-artifact@v4
