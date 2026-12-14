@@ -98,7 +98,12 @@ jobs:
           zstd -dc "$RUNNER_TEMP/images.tar.zst" | docker load
           docker image ls
           docker compose version
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install ffmpeg
+        # A failing third-party apt source (e.g. packages.microsoft.com) must not fail the job:
+        # ffmpeg comes from the Ubuntu archive.
+        run: |
+          sudo apt-get update || sudo apt-get update || true
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - run: pip install -r tests/e2e/requirements.txt
       - run: ruff check tests/e2e && ruff format --check tests/e2e
       - name: End-to-end tests
@@ -148,7 +153,12 @@ jobs:
           zstd -dc "$RUNNER_TEMP/images.tar.zst" | docker load
           docker image ls
           docker compose version
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install ffmpeg
+        # A failing third-party apt source (e.g. packages.microsoft.com) must not fail the job:
+        # ffmpeg comes from the Ubuntu archive.
+        run: |
+          sudo apt-get update || sudo apt-get update || true
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - run: pip install -r tests/e2e/requirements.txt
       - name: Chaos tests
         # SIGINT before the job timeout: pytest still prints the failures and the stack fixture
