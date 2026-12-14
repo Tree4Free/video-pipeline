@@ -38,6 +38,7 @@ COMPOSE_FILE = REPO_ROOT / "deploy" / "dev" / "compose.yml"
 LOG_DIR = E2E_DIR / ".logs"
 PROJECT = "vp-e2e"
 UP_TIMEOUT_S = 900  # includes the image builds on a cold cache
+UP_TIMEOUT_NO_BUILD_S = 180  # images are already there: only the start itself
 
 _failed = False
 
@@ -143,7 +144,9 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
         "VP_GID": str(os.getgid()),
     }
     try:
-        build = [] if os.environ.get("VP_E2E_NO_BUILD") == "1" else ["--build"]
+        no_build = os.environ.get("VP_E2E_NO_BUILD") == "1"
+        build = [] if no_build else ["--build"]
+        up_timeout = UP_TIMEOUT_NO_BUILD_S if no_build else UP_TIMEOUT_S
         up = _compose(
             env,
             "up",
@@ -151,7 +154,7 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
             *build,
             "--wait",
             "--wait-timeout",
-            str(UP_TIMEOUT_S),
+            str(up_timeout),
             check=False,
         )
         if up.returncode != 0:

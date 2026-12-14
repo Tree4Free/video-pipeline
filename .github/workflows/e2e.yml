@@ -111,6 +111,9 @@ jobs:
           f=tests/e2e/.logs/compose.log
           [ -f "$f" ] || { echo "no $f"; exit 0; }
           grep -E 'WARN|ERROR|panic|encoder-1' "$f" | tail -n 1500 || true
+          echo "::group::last 300 lines of $f"
+          tail -n 300 "$f"
+          echo "::endgroup::"
       - name: Upload logs
         if: failure()
         uses: actions/upload-artifact@v4
@@ -153,6 +156,9 @@ jobs:
           f=tests/e2e/.logs/compose.log
           [ -f "$f" ] || { echo "no $f"; exit 0; }
           grep -E 'WARN|ERROR|panic|encoder-1' "$f" | tail -n 1500 || true
+          echo "::group::last 300 lines of $f"
+          tail -n 300 "$f"
+          echo "::endgroup::"
       - name: Upload logs
         if: failure()
         uses: actions/upload-artifact@v4
