@@ -6,7 +6,7 @@ Robustness tests (issue #50, design doc 13 and 15): a service is killed hard in 
 pytest tests/e2e -m chaos -rs --durations=20
 ```
 
-A normal `pytest tests/e2e` skips them. In CI: `.github/workflows/chaos.yml` (push to `main`, tags `v*`, manual – not on pull requests).
+A normal `pytest tests/e2e` skips them. In CI: job `chaos` in `.github/workflows/e2e.yml` (push to `main`, tags `v*`, manual – not on pull requests); it uses the images built once by the job `images`.
 
 ## Scenario matrix
 
@@ -61,7 +61,6 @@ On a violation, the message names the scenario ID and the timelines; service log
 - **Phase missed:** If the test sees the video already past the target phase, the scenario is skipped with `skip` ("phase missed") and not counted as passed (`-rs` shows the list). Very short phases (`QUEUED` with `parallel_jobs: 1`, the window after `verify.completed`) can vanish between two polls (0.2 s). If a scenario is practically never hit when catching up, it stays with this justification: skip is not passed.
 - **`kill-sorter-apply`** hits the window between the two `rename` calls during insertion only by chance. The unit test `crates/sorter/src/library/tests.rs::reencode_resumes_after_crash_between_the_two_renames` covers this deterministically; the chaos scenario checks the result in the real stack (a dev fault hook in the sorter would be production code and is not part of #355).
 - **`block-staging` instead of `block-work`:** From v0.7 on the encoder reads from `library/` and writes to `staging/<id>/`; for it, `work/` only contains the marker (if it is missing, the encoder carries on).
-- **CI:** The `chaos.yml` workflow is currently paused (#96).
 - **Healthy stack after each scenario:** `compose up -d --wait`; if that fails, the stack is restarted (`down`, `up`).
 - **`block_data` is an approximation:** `chmod 000` on `work/` on the host. The containers run as `VP_UID` (not root) and get `EACCES` as with a vanished share. As root on the host this has no effect; the scenario is then skipped.
 - **Not simulated:** real SMB disconnect and sleep of the Mac – manual acceptance in M7.

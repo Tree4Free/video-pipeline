@@ -64,4 +64,6 @@ def test_encoder_feature_off_by_default() -> None:
 
 def test_dev_faults_only_in_dev_compose() -> None:
     compose = (REPO_ROOT / "deploy" / "dev" / "compose.yml").read_text(encoding="utf-8")
-    assert compose.count("VP_DEV_FAULTS") >= 2 and "CARGO_FEATURES: dev-faults" in compose
+    assert compose.count("VP_DEV_FAULTS") >= 2
+    assert "&cargo-features vp-encoder/dev-faults" in compose
+    assert compose.count("CARGO_FEATURES: *cargo-features") == 4

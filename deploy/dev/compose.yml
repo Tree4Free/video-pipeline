@@ -41,6 +41,13 @@ x-vp-service-env: &vp-service-env
   VP_STORAGE_ROOT: /data
   VP_HEARTBEAT_INTERVAL_S: "5"
 
+# Cargo features of the Rust build, identical for all four Rust services: the Dockerfile builds
+# all binaries in one shared stage, which bake/compose then builds only once.
+# vp-encoder/dev-faults: test hook for VERIFY_FAILED (Issue #181); only in the dev stack.
+x-cargo-features: &cargo-features vp-encoder/dev-faults
+# FAST_RELEASE: release build without LTO and with parallel codegen units (faster to compile).
+x-fast-release: &fast-release "1"
+
 services:
   nats:
     <<: *vp-env
@@ -134,6 +141,8 @@ services:
       target: runtime-catalog
       args:
         CRATE: catalog
+        CARGO_FEATURES: *cargo-features
+        FAST_RELEASE: *fast-release
         # Build commit of all services (UI, `GET /health`, heartbeat, #367):
         # VP_GIT_COMMIT=$(git rev-parse HEAD) docker compose ...
         VP_GIT_COMMIT: ${VP_GIT_COMMIT:-unknown}
@@ -163,7 +172,11 @@ services:
       context: ../..
       dockerfile: deploy/docker/rust.Dockerfile
       target: runtime-ffmpeg
-      args: { CRATE: analyzer, VP_GIT_COMMIT: "${VP_GIT_COMMIT:-unknown}" }
+      args:
+        CRATE: analyzer
+        CARGO_FEATURES: *cargo-features
+        FAST_RELEASE: *fast-release
+        VP_GIT_COMMIT: ${VP_GIT_COMMIT:-unknown}
     environment:
       <<: *vp-service-env
       VP_NATS_USER: analyzer
@@ -213,7 +226,11 @@ services:
       context: ../..
       dockerfile: deploy/docker/rust.Dockerfile
       target: runtime-ffmpeg
-      args: { CRATE: sorter, VP_GIT_COMMIT: "${VP_GIT_COMMIT:-unknown}" }
+      args:
+        CRATE: sorter
+        CARGO_FEATURES: *cargo-features
+        FAST_RELEASE: *fast-release
+        VP_GIT_COMMIT: ${VP_GIT_COMMIT:-unknown}
     environment:
       <<: *vp-service-env
       VP_NATS_USER: sorter
@@ -227,10 +244,10 @@ services:
       context: ../..
       dockerfile: deploy/docker/rust.Dockerfile
       target: runtime-encoder
-      # dev-faults: test hook for VERIFY_FAILED (Issue #181); only in the dev stack
       args:
         CRATE: encoder
-        CARGO_FEATURES: dev-faults
+        CARGO_FEATURES: *cargo-features
+        FAST_RELEASE: *fast-release
         VP_GIT_COMMIT: ${VP_GIT_COMMIT:-unknown}
     environment:
       <<: *vp-service-env
