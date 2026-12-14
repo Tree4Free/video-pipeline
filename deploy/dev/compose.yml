@@ -45,6 +45,8 @@ x-vp-service-env: &vp-service-env
 # all binaries in one shared stage, which bake/compose then builds only once.
 # vp-encoder/dev-faults: test hook for VERIFY_FAILED (Issue #181); only in the dev stack.
 x-cargo-features: &cargo-features vp-encoder/dev-faults
+# FAST_RELEASE: release build without LTO and with parallel codegen units (faster to compile).
+x-fast-release: &fast-release "1"
 
 services:
   nats:
@@ -140,6 +142,7 @@ services:
       args:
         CRATE: catalog
         CARGO_FEATURES: *cargo-features
+        FAST_RELEASE: *fast-release
         # Build commit of all services (UI, `GET /health`, heartbeat, #367):
         # VP_GIT_COMMIT=$(git rev-parse HEAD) docker compose ...
         VP_GIT_COMMIT: ${VP_GIT_COMMIT:-unknown}
@@ -169,7 +172,11 @@ services:
       context: ../..
       dockerfile: deploy/docker/rust.Dockerfile
       target: runtime-ffmpeg
-      args: { CRATE: analyzer, CARGO_FEATURES: *cargo-features, VP_GIT_COMMIT: "${VP_GIT_COMMIT:-unknown}" }
+      args:
+        CRATE: analyzer
+        CARGO_FEATURES: *cargo-features
+        FAST_RELEASE: *fast-release
+        VP_GIT_COMMIT: ${VP_GIT_COMMIT:-unknown}
     environment:
       <<: *vp-service-env
       VP_NATS_USER: analyzer
@@ -219,7 +226,11 @@ services:
       context: ../..
       dockerfile: deploy/docker/rust.Dockerfile
       target: runtime-ffmpeg
-      args: { CRATE: sorter, CARGO_FEATURES: *cargo-features, VP_GIT_COMMIT: "${VP_GIT_COMMIT:-unknown}" }
+      args:
+        CRATE: sorter
+        CARGO_FEATURES: *cargo-features
+        FAST_RELEASE: *fast-release
+        VP_GIT_COMMIT: ${VP_GIT_COMMIT:-unknown}
     environment:
       <<: *vp-service-env
       VP_NATS_USER: sorter
@@ -236,6 +247,7 @@ services:
       args:
         CRATE: encoder
         CARGO_FEATURES: *cargo-features
+        FAST_RELEASE: *fast-release
         VP_GIT_COMMIT: ${VP_GIT_COMMIT:-unknown}
     environment:
       <<: *vp-service-env
