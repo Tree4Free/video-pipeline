@@ -19,7 +19,7 @@ from dataclasses import replace
 from importlib import metadata
 from pathlib import PurePosixPath
 
-from hash_service.devfaults import fault_for
+from hash_service.devfaults import hash_fault
 from hash_service.hashing import (
     FrameHasher,
     FrameSource,
@@ -188,7 +188,7 @@ class HashWorker:
                 raise Permanent(f"file missing: {req.path.root}") from e
 
             cfg, hwaccel = hashing_config(self._config())  # snapshot per job (Design-Doc 4.5)
-            if fault_for(PurePosixPath(req.path.root).name, "hash"):
+            if hash_fault(path):
                 # Dev only: skip the retry backoff (minutes) and reject right away.
                 await self._reject(req, ctx, "dev fault injected")
                 return

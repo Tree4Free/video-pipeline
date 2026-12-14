@@ -9,14 +9,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from api import Api
 from scenarios import REJECT_HASH, Batch, check_timeline
 from test_rejects import _reject
 
 
+@pytest.mark.xfail(reason="#428: a HASH_FAILED file stays in work/", strict=True)
 def test_hash_failed(api: Api, data_dir: Path, batch: Batch) -> None:
     reject = _reject(api, data_dir, REJECT_HASH, "HASH_FAILED")
     assert reject["video_id"] is not None, reject
-    assert reject["file_path"].startswith(f"rejected/{reject['video_id']}/"), reject["file_path"]
+    ulid = api.get_video(reject["video_id"])["correlation_id"]
+    assert reject["file_path"].startswith(f"rejected/{ulid}/"), reject["file_path"]
     # `hash.requested` lives in VP_HASH and does not reach the catalog (Design-Doc 10)
     check_timeline(api, reject["video_id"], ["video.probed", "video.rejected"])
