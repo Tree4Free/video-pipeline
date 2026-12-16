@@ -165,6 +165,10 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<EventRecord>> {
 }
 
 /// Zeitleiste eines Videos: alle Events einer `correlation_id`, chronologisch.
+///
+/// Events carry millisecond timestamps, and ULIDs from different services are not ordered
+/// within the same millisecond. Ties are therefore ordered causally: an event never comes
+/// before its `causation_id` parent from the same millisecond (see [`order_causally`]).
 pub fn timeline(conn: &Connection, correlation_id: &str) -> Result<Vec<EventRecord>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM events WHERE correlation_id = ?1 ORDER BY time, id"
@@ -172,7 +176,35 @@ pub fn timeline(conn: &Connection, correlation_id: &str) -> Result<Vec<EventReco
     let rows = stmt
         .query_map([correlation_id], map_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    Ok(order_causally(rows))
+}
+
+/// Reorders events with the same `time` so that each one follows its causation parent,
+/// if that parent has the same `time`. Otherwise keeps the `(time, id)` order.
+/// `events` must already be sorted by `(time, id)`.
+fn order_causally(events: Vec<EventRecord>) -> Vec<EventRecord> {
+    let mut out = Vec::with_capacity(events.len());
+    let mut rest = events.into_iter().peekable();
+    while let Some(first) = rest.next() {
+        let mut group = vec![first];
+        while rest.peek().is_some_and(|e| e.time == group[0].time) {
+            group.extend(rest.next());
+        }
+        // Emit in id order, but hold back an event while its parent is still pending in the
+        // same group. A cycle (impossible for valid ids) falls back to id order.
+        while !group.is_empty() {
+            let ready = group
+                .iter()
+                .position(|e| {
+                    !e.causation_id
+                        .as_deref()
+                        .is_some_and(|parent| group.iter().any(|p| p.id == parent))
+                })
+                .unwrap_or(0);
+            out.push(group.remove(ready));
+        }
+    }
+    out
 }
 
 /// Filter für das Event-Log (Design-Doc 9: Typ, Service, Zeitraum, Video).
@@ -445,6 +477,36 @@ pub(crate) mod tests {
         let t = timeline(&conn, "c1").unwrap();
         let got: Vec<_> = t.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(got, ["01A", "01B", "01D"]);
+    }
+
+    #[test]
+    fn timeline_orders_same_millisecond_events_causally() {
+        let conn = testutil::conn();
+        let time = "2026-01-01T00:00:05.000Z";
+        // The child's ULID sorts before its parent's (different services, same millisecond).
+        for (id, ty, parent) in [
+            ("01A", "video.hashed", None),
+            ("01P", "video.unique", Some("01Z")),
+            ("01Q", "sort.requested", Some("01P")),
+            ("01Z", "match.completed", Some("01A")),
+        ] {
+            let mut e = sample_event(id, "c9");
+            e.r#type = ty.into();
+            e.time = time.into();
+            e.causation_id = parent.map(Into::into);
+            insert(&conn, &e).unwrap();
+        }
+        let t = timeline(&conn, "c9").unwrap();
+        let got: Vec<_> = t.iter().map(|e| e.r#type.as_str()).collect();
+        assert_eq!(
+            got,
+            [
+                "video.hashed",
+                "match.completed",
+                "video.unique",
+                "sort.requested"
+            ]
+        );
     }
 
     #[test]
