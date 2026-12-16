@@ -84,9 +84,13 @@ pub fn delete(conn: &Connection, video_id: i64) -> Result<bool> {
     Ok(conn.execute("DELETE FROM sort_info WHERE video_id = ?1", [video_id])? == 1)
 }
 
+/// `rule` of videos filed manually without an artist (`no_artist_dir`). They have no
+/// `artist_id` but are not unsorted.
+pub const NO_ARTIST_RULE: &str = "no_artist";
+
 #[derive(Debug, Clone, Default)]
 pub struct SortInfoFilter {
-    /// Nur Videos ohne Künstler (`_Unsortiert`).
+    /// Nur Videos ohne Künstler (`_Unsortiert`), ohne die bewusst ohne Künstler abgelegten.
     pub unorganized_only: bool,
     /// Nur Einträge mit Vorschlag.
     pub with_suggestion_only: bool,
@@ -107,7 +111,7 @@ pub fn list(
 ) -> Result<Page<SortInfo>> {
     let mut w = Where::default();
     if filter.unorganized_only {
-        w.raw("artist_id IS NULL", []);
+        w.raw("artist_id IS NULL AND rule <> 'no_artist'", []);
     }
     if filter.with_suggestion_only {
         w.raw("suggested_artist_id IS NOT NULL", []);
@@ -141,7 +145,7 @@ pub fn suggestion_groups(conn: &Connection) -> Result<Vec<(i64, Vec<i64>)>> {
     let mut stmt = conn.prepare(
         "SELECT s.suggested_artist_id, s.video_id
            FROM sort_info s JOIN artists a ON a.id = s.suggested_artist_id
-          WHERE s.artist_id IS NULL
+          WHERE s.artist_id IS NULL AND s.rule <> 'no_artist'
           ORDER BY a.name, a.id, s.video_id",
     )?;
     let rows = stmt

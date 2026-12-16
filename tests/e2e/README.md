@@ -10,7 +10,7 @@ The `batch` fixture (`scenarios.py`) puts all independent inputs into the inbox 
 |---|---|
 | `test_stored.py` | unique video → `STORED` |
 | `test_naming.py` | three naming schemes (`Artist - Title`, `Artist Title`, title only → `UNORGANIZED`) |
-| `test_unorganized.py` | `UNORGANIZED` → assigned → `STORED` |
+| `test_unorganized.py` | `UNORGANIZED` → assigned → `STORED`; `UNORGANIZED` → filed without an artist (`no_artist`) → `STORED` in `library/_Ohne Künstler/` |
 | `test_duplicate.py` | `DUPLICATE` → accept (`REPLACED`, old file in trash) / discard (`DISCARDED`) / not a duplicate |
 | `test_partial.py` | excerpt → `partial` → discard |
 | `test_rejects.py` | `UNSUPPORTED_EXTENSION`, `PROBE_FAILED` (+ reject to trash), `TOO_SHORT` |

@@ -309,6 +309,49 @@ fn sort_completed_unknown_artist_warns_once() {
 }
 
 #[test]
+fn sort_completed_without_artist_leaves_unsorted_without_warning() {
+    let mut fx = Fx::new();
+    fx.up_to_verified();
+    fx.put("artist.added");
+    fx.put("sort.unorganized");
+    fx.put("sort.suggested");
+    fx.send("sort.completed", |d| {
+        let o = d.as_object_mut().unwrap();
+        o.remove("replaced_video_id");
+        o.remove("artist");
+        o.insert("rule".into(), json!("no_artist"));
+        o.insert(
+            "path".into(),
+            json!("library/_Ohne Künstler/Sommerlied.mp4"),
+        );
+    });
+    let v = videos::get_by_correlation(&fx.conn, VID).unwrap().unwrap();
+    assert_eq!(v.status, S::Stored);
+    let si = sort_info::get(&fx.conn, fx.video_pk()).unwrap().unwrap();
+    assert_eq!((si.artist_id, si.rule.as_str()), (None, "no_artist"));
+    assert_eq!(si.suggested_artist_id, None);
+    assert!(!fx.warnings().contains("unknown_artist"));
+    let filter = sort_info::SortInfoFilter {
+        unorganized_only: true,
+        ..Default::default()
+    };
+    let page = sort_info::list(&fx.conn, &filter, Default::default()).unwrap();
+    assert_eq!(page.total, 0, "not listed as unsorted");
+    assert!(sort_info::suggestion_groups(&fx.conn).unwrap().is_empty());
+
+    // Assigning an artist later (library.moved) turns the rule into `manual`.
+    fx.send("library.moved", |d| {
+        d["from"] = json!("library/_Ohne Künstler/Sommerlied.mp4");
+        d["to"] = json!("library/jkl/Lena Muster/Sommerlied.mp4");
+        d["reason"] = json!("sort_assign");
+        d["artist"] = json!("Lena Muster");
+    });
+    let si = sort_info::get(&fx.conn, fx.video_pk()).unwrap().unwrap();
+    assert_eq!(si.artist_id, Some(fx.artist("Lena Muster").unwrap().id));
+    assert_eq!(si.rule, "manual");
+}
+
+#[test]
 fn sort_unorganized_and_suggested() {
     let mut fx = Fx::new();
     fx.up_to_verified();

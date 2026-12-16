@@ -17,7 +17,8 @@ pub struct LibraryEntry {
     pub video_id: String,
     /// Aktueller logischer Pfad (Stand vor einer noch unfertigen Verschiebung).
     pub path: String,
-    pub artist: String,
+    /// `None`: filed without an artist (`no_artist_dir`).
+    pub artist: Option<String>,
     pub title: String,
 }
 
@@ -25,25 +26,25 @@ pub struct LibraryEntry {
 /// Zuordnung, sonst die ursprüngliche Ablage. `None`, wenn das Video nicht (fertig)
 /// einsortiert ist (z. B. noch in `_Unsortiert`).
 pub(super) fn current(marker: &SortMarker) -> Option<LibraryEntry> {
-    let entry = |path: &str, artist: &str, title: &str| LibraryEntry {
+    let entry = |path: &str, artist: Option<&str>, title: &str| LibraryEntry {
         video_id: marker.video_id.clone(),
         path: path.to_owned(),
-        artist: artist.to_owned(),
+        artist: artist.map(str::to_owned),
         title: title.to_owned(),
     };
     if let Some(p) = marker.moves.iter().rfind(|p| p.stage == MoveStage::Done) {
-        return Some(entry(&p.to, &p.artist, &p.title));
+        return Some(entry(&p.to, p.artist.as_deref(), &p.title));
     }
     if let Some(a) = marker
         .assign
         .as_ref()
         .filter(|a| a.stage == AssignStage::Done)
     {
-        return Some(entry(&a.to, &a.artist, &a.title));
+        return Some(entry(&a.to, a.artist.as_deref(), &a.title));
     }
     match &marker.result {
         SortResult::Sorted { artist, title, .. } if marker.stage == Stage::Done => {
-            Some(entry(&marker.target, artist, title))
+            Some(entry(&marker.target, Some(artist), title))
         }
         _ => None,
     }
@@ -151,7 +152,7 @@ pub fn by_artist(storage: &StorageRoot, artist: &str) -> Result<Vec<LibraryEntry
     let mut out = Vec::new();
     for m in markers(storage)? {
         if let Some(e) = listed(storage, &m)?
-            && e.artist == artist
+            && e.artist.as_deref() == Some(artist)
         {
             out.push(e);
         }

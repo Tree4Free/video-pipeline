@@ -235,10 +235,10 @@ class Api:
         return self.post(f"/rejects/{reject_id}/trash", {})
 
     # -- unsorted, trash, settings ---------------------------------------------------------
-    def assign_unsorted(self, video_id: int, *, artist_name: str, title: str) -> Any:
-        return self.post(
-            f"/unsorted/{video_id}/assign", {"artist_name": artist_name, "title": title}
-        )
+    def assign_unsorted(self, video_id: int, *, artist_name: str | None, title: str) -> Any:
+        """Assign to ``artist_name``; ``None`` files the video without an artist."""
+        target = {"artist_name": artist_name} if artist_name else {"no_artist": True}
+        return self.post(f"/unsorted/{video_id}/assign", {**target, "title": title})
 
     def trash(self) -> list[dict]:
         return self.get("/trash", limit=200)["items"]

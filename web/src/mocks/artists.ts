@@ -455,6 +455,7 @@ export const artistHandlers: RequestHandler[] = [
     const body = (await request.json()) as {
       artist_id?: number;
       artist_name?: string;
+      no_artist?: boolean;
       title: string;
       strict_name?: boolean;
     };
@@ -464,7 +465,9 @@ export const artistHandlers: RequestHandler[] = [
         return problem(400, 'Bad Request', 'Invalid file name', 'invalid_name');
       }
     }
-    if (body.artist_id !== undefined) {
+    if (body.no_artist) {
+      // Filed without an artist: nothing to look up or create.
+    } else if (body.artist_id !== undefined) {
       if (!find(body.artist_id)) return problem(404, 'Not Found', 'Künstler nicht gefunden');
     } else {
       const key = matchKey(body.artist_name ?? '');

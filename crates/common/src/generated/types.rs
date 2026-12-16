@@ -6818,7 +6818,9 @@ impl<'de> ::serde::Deserialize<'de> for Sha256 {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SortAssignV1 {
-    pub artist: ArtistName,
+    ///Artist. Absent = file the video without an artist into `no_artist_dir` (vp.sort.completed with rule no_artist and no artist).
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub artist: ::std::option::Option<ArtistName>,
     ///Benutzer, der den Command in der UI ausgelöst hat.
     pub requested_by: UserName,
     ///true: title wird exakt als Dateiname verwendet. Unzulässiger Name → vp.sort.failed invalid_name, Ziel durch eine andere Datei belegt → target_exists (statt Bereinigung bzw. Suffix ' (2)'). Fehlt = false.
@@ -6885,7 +6887,9 @@ impl<'de> ::serde::Deserialize<'de> for SortAssignV1Title {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SortCompletedV1 {
-    pub artist: ArtistName,
+    ///Artist. Absent only with rule no_artist (filed manually without an artist into `no_artist_dir`).
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub artist: ::std::option::Option<ArtistName>,
     ///Finaler Pfad, z. B. 'library/jkl/Lena Muster/Sommerlied.mp4'.
     pub path: LogicalPath,
     ///Ab v0.7: true, wenn die Datei vor der Ablage verlustfrei nach MP4 umgepackt wurde (Design-Doc 7.5). Fehlen die Felder remuxed/sha256/result/warnings, gilt der Ablauf bis v0.6.
@@ -7141,7 +7145,7 @@ impl<'de> ::serde::Deserialize<'de> for SortRequestedV1OriginalName {
             })
     }
 }
-///Angewandte Sortierregel (Design-Doc 7.2, 8.2 sort_info.rule). parent_folder: Elternordner in der Inbox ist ein bekannter Künstler (inbox_parent_folder_as_artist_hint).
+///Angewandte Sortierregel (Design-Doc 7.2, 8.2 sort_info.rule). parent_folder: Elternordner in der Inbox ist ein bekannter Künstler (inbox_parent_folder_as_artist_hint). no_artist: filed manually without an artist (vp.sort.assign without artist, folder `no_artist_dir`).
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -7163,6 +7167,8 @@ pub enum SortRule {
     ParentFolder,
     #[serde(rename = "manual")]
     Manual,
+    #[serde(rename = "no_artist")]
+    NoArtist,
     #[serde(rename = "unorganized")]
     Unorganized,
 }
@@ -7173,6 +7179,7 @@ impl ::std::fmt::Display for SortRule {
             Self::ArtistList => f.write_str("artist_list"),
             Self::ParentFolder => f.write_str("parent_folder"),
             Self::Manual => f.write_str("manual"),
+            Self::NoArtist => f.write_str("no_artist"),
             Self::Unorganized => f.write_str("unorganized"),
         }
     }
@@ -7185,6 +7192,7 @@ impl ::std::str::FromStr for SortRule {
             "artist_list" => Ok(Self::ArtistList),
             "parent_folder" => Ok(Self::ParentFolder),
             "manual" => Ok(Self::Manual),
+            "no_artist" => Ok(Self::NoArtist),
             "unorganized" => Ok(Self::Unorganized),
             _ => Err("invalid value".into()),
         }
@@ -7377,6 +7385,9 @@ pub struct SorterConfig {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub match_: ::std::option::Option<ArtistMatchConfig>,
+    ///Folder for videos filed manually without an artist (vp.sort.assign without artist), next to the letter groups.
+    #[serde(default = "defaults::sorter_config_no_artist_dir")]
+    pub no_artist_dir: SorterConfigNoArtistDir,
     ///Gruppe für Künstler, die mit einer Ziffer oder einem Sonderzeichen beginnen.
     #[serde(default = "defaults::sorter_config_other_group")]
     pub other_group: SorterConfigOtherGroup,
@@ -7409,6 +7420,7 @@ impl ::std::default::Default for SorterConfig {
             letter_groups: defaults::sorter_config_letter_groups(),
             library_root: defaults::sorter_config_library_root(),
             match_: Default::default(),
+            no_artist_dir: defaults::sorter_config_no_artist_dir(),
             other_group: defaults::sorter_config_other_group(),
             remux_to_mp4: defaults::default_bool::<true>(),
             separators: defaults::sorter_config_separators(),
@@ -7628,6 +7640,60 @@ impl<'de> ::serde::Deserialize<'de> for SorterConfigLibraryRoot {
 impl ::std::default::Default for SorterConfigLibraryRoot {
     fn default() -> Self {
         SorterConfigLibraryRoot("library".to_string())
+    }
+}
+///Folder for videos filed manually without an artist (vp.sort.assign without artist), next to the letter groups.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SorterConfigNoArtistDir(::std::string::String);
+impl ::std::ops::Deref for SorterConfigNoArtistDir {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<SorterConfigNoArtistDir> for ::std::string::String {
+    fn from(value: SorterConfigNoArtistDir) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for SorterConfigNoArtistDir {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for SorterConfigNoArtistDir {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SorterConfigNoArtistDir {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for SorterConfigNoArtistDir {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+impl ::std::default::Default for SorterConfigNoArtistDir {
+    fn default() -> Self {
+        SorterConfigNoArtistDir("_Ohne Künstler".to_string())
     }
 }
 ///Gruppe für Künstler, die mit einer Ziffer oder einem Sonderzeichen beginnen.
@@ -9416,6 +9482,9 @@ pub mod defaults {
     }
     pub(super) fn sorter_config_library_root() -> super::SorterConfigLibraryRoot {
         super::SorterConfigLibraryRoot("library".to_string())
+    }
+    pub(super) fn sorter_config_no_artist_dir() -> super::SorterConfigNoArtistDir {
+        super::SorterConfigNoArtistDir("_Ohne Künstler".to_string())
     }
     pub(super) fn sorter_config_other_group() -> super::SorterConfigOtherGroup {
         super::SorterConfigOtherGroup("0-9".to_string())

@@ -110,7 +110,8 @@ export async function confirmSuggestions(videoIds: number[]): Promise<void> {
   );
 }
 
-export type AssignTarget = { artistId: number } | { artistName: string };
+/** `noArtist`: file the video without an artist (sorter folder `no_artist_dir`). */
+export type AssignTarget = { artistId: number } | { artistName: string } | { noArtist: true };
 
 export async function assignUnsorted(
   videoId: number,
@@ -122,7 +123,9 @@ export async function assignUnsorted(
   const body: Schemas['SortAssignRequest'] =
     'artistId' in target
       ? { artist_id: target.artistId, title, ...strict }
-      : { artist_name: target.artistName, title, ...strict };
+      : 'artistName' in target
+        ? { artist_name: target.artistName, title, ...strict }
+        : { no_artist: true, title, ...strict };
   return unwrap(
     await api.POST('/unsorted/{video_id}/assign', {
       params: { path: { video_id: videoId } },

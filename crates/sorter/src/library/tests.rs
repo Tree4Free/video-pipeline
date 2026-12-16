@@ -1287,6 +1287,131 @@ async fn file_assigned_from_unsorted_follows_later_rename() {
     assert_eq!(list[0].path, "library/jkl/Lena Muster/Lied.mp4");
 }
 
+// ---- Filing without an artist (`vp.sort.assign` without `artist`) ----------------------
+
+fn cmd_no_artist(title: Option<&str>) -> SortAssignV1 {
+    let mut v = json!({ "video_id": VID, "requested_by": "admin" });
+    if let Some(t) = title {
+        v["title"] = t.into();
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+#[tokio::test]
+async fn assign_without_artist_files_into_no_artist_dir() {
+    let fx = fixture();
+    let em = unsorted(&fx, "Mein Sommerlied.mkv").await;
+    let before = em.sent().len();
+    let c = cmd_no_artist(Some("Sommerlied"));
+    let path = assigned(assign(&cmd_id(CMD), &c, &fx.env, &em).await.unwrap());
+    assert_eq!(path, "library/_Ohne Künstler/Sommerlied.mp4");
+    assert_eq!(fx.read(&path), "encoded");
+    assert!(!fx.exists("library/_Unsortiert/Mein Sommerlied.mp4"));
+    let new = &em.sent()[before..];
+    assert_eq!(new.len(), 1, "no artist.added, one sort.completed");
+    let SortEvent::Completed(done) = &new[0].event else {
+        panic!("{:?}", new[0])
+    };
+    assert_eq!(done.rule, SortRule::NoArtist);
+    assert!(done.artist.is_none());
+    assert_eq!(done.title.as_str(), "Sommerlied");
+    assert_eq!(done.path.to_string(), path);
+    assert_valid(new);
+    // No longer unsorted, and not listed under any artist.
+    assert!(
+        super::unorganized::unorganized(&fx.env.storage)
+            .unwrap()
+            .is_empty()
+    );
+    let entry = super::library_index::entry(&fx.env.storage, VID)
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.artist, None);
+    assert_eq!(entry.path, path);
+}
+
+#[tokio::test]
+async fn assign_without_artist_uses_configured_dir_and_suffixes_collisions() {
+    let fx = fixture_with(
+        SorterConfig {
+            no_artist_dir: "Misc".into(),
+            ..SorterConfig::default()
+        },
+        &[Artist::new("Lena Muster")],
+    );
+    fx.put("library/Misc/Lied.mp4", "existing");
+    let em = unsorted(&fx, "Lied.mkv").await;
+    let path = assigned(
+        assign(&cmd_id(CMD), &cmd_no_artist(None), &fx.env, &em)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(path, "library/Misc/Lied (2).mp4");
+    assert_eq!(fx.read("library/Misc/Lied.mp4"), "existing");
+}
+
+#[tokio::test]
+async fn duplicate_assign_without_artist_moves_once() {
+    let fx = fixture();
+    let em = unsorted(&fx, "Lied.mkv").await;
+    let c = cmd_no_artist(None);
+    assign(&cmd_id(CMD), &c, &fx.env, &em).await.unwrap();
+    let first = em.sent();
+    let again = assign(&cmd_id(CMD), &c, &fx.env, &em).await.unwrap();
+    assert_eq!(em.sent(), first);
+    assert_eq!(assigned(again), "library/_Ohne Künstler/Lied.mp4");
+}
+
+#[tokio::test]
+async fn video_without_artist_can_be_renamed_in_place() {
+    let fx = fixture();
+    let em = unsorted(&fx, "Lied.mkv").await;
+    assign(&cmd_id(CMD), &cmd_no_artist(None), &fx.env, &em)
+        .await
+        .unwrap();
+    let before = em.sent().len();
+    let rename_cmd: vp_common::generated::LibraryRenameV1 = serde_json::from_value(
+        json!({ "video_id": VID, "title": "Neuer Titel", "requested_by": "admin" }),
+    )
+    .unwrap();
+    let out = super::rename::rename(&cmd_id(CMD2), &rename_cmd, &fx.env, &em)
+        .await
+        .unwrap();
+    let to = "library/_Ohne Künstler/Neuer Titel.mp4";
+    assert_eq!(
+        out,
+        super::rename::RenameOutcome::Renamed { path: to.into() }
+    );
+    assert_eq!(fx.read(to), "encoded");
+    let new = &em.sent()[before..];
+    let SortEvent::Moved(m) = &new[0].event else {
+        panic!("{:?}", new[0])
+    };
+    assert!(m.artist.is_none(), "still without an artist");
+    assert_eq!(m.to.as_str(), to);
+    assert_valid(new);
+}
+
+#[tokio::test]
+async fn library_file_with_artist_cannot_be_filed_without_one() {
+    let fx = fixture();
+    fx.stage("mp4");
+    let em = MemoryEmitter::new();
+    let inp = input(verify("Lena Muster - Lied.mkv", None, "mp4", false), None);
+    placed(place(&inp, &fx.env, &NoRemux, &em).await.unwrap());
+    let before = em.sent().len();
+    let out = assign(&cmd_id(CMD), &cmd_no_artist(None), &fx.env, &em)
+        .await
+        .unwrap();
+    assert_eq!(out, AssignOutcome::Rejected);
+    let new = &em.sent()[before..];
+    let SortEvent::Failed(f) = &new[0].event else {
+        panic!("{:?}", new[0])
+    };
+    assert_eq!(f.error.as_str(), "assign_failed");
+    assert!(fx.exists("library/jkl/Lena Muster/Lied.mp4"));
+}
+
 // ---- Sort reject (`unorganized_fallback: false`, #196) --------------------------------
 
 pub(crate) fn no_fallback() -> Fx {

@@ -52,6 +52,12 @@
       "minLength": 1,
       "default": "_Unsortiert"
     },
+    "no_artist_dir": {
+      "description": "Folder for videos filed manually without an artist (vp.sort.assign without artist), next to the letter groups.",
+      "type": "string",
+      "minLength": 1,
+      "default": "_Ohne Künstler"
+    },
     "unorganized_fallback": {
       "description": "true: Videos ohne erkannten Künstler nach `unorganized_dir` (UNORGANIZED). false: mit Grund SORT_NO_RULE abweisen (Design-Doc 5.2).",
       "type": "boolean",

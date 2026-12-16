@@ -6,10 +6,10 @@
   import {
     assignUnsorted,
     confirmSuggestions,
+    type AssignTarget,
     type SuggestionGroup,
     type UnsortedItem
   } from '#lib/artists/api';
-  import type { PickerResult } from '#lib/components/ArtistPicker.svelte';
   import { errorMessage, sortFailedMessage } from '#lib/videos/rename';
   import UnsortedRow from './UnsortedRow.svelte';
 
@@ -105,16 +105,11 @@
     }
   }
 
-  async function assign(item: UnsortedItem, picked: PickerResult, title: string): Promise<void> {
+  async function assign(item: UnsortedItem, target: AssignTarget, title: string): Promise<void> {
     failures = Object.fromEntries(
       Object.entries(failures).filter(([k]) => Number(k) !== item.video.id)
     );
-    const accepted = await assignUnsorted(
-      item.video.id,
-      picked.kind === 'existing' ? { artistId: picked.artist.id } : { artistName: picked.name },
-      title,
-      { strictName: true }
-    );
+    const accepted = await assignUnsorted(item.video.id, target, title, { strictName: true });
     commands.set(accepted.command_id, item.video.id);
     markRequested([item.video.id]);
   }

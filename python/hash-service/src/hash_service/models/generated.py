@@ -861,6 +861,7 @@ class SortRule(StrEnum):
     artist_list = "artist_list"
     parent_folder = "parent_folder"
     manual = "manual"
+    no_artist = "no_artist"
     unorganized = "unorganized"
 
 
@@ -938,6 +939,10 @@ class SorterConfig(SchemaModel):
         description="Vergleich mit der Künstlerliste (Design-Doc 7.2, Schritt 3).",
         title="ArtistMatchConfig",
         validate_default=True,
+    )
+    no_artist_dir: constr(min_length=1) | None = Field(
+        "_Ohne Künstler",
+        description="Folder for videos filed manually without an artist (vp.sort.assign without artist), next to the letter groups.",
     )
     other_group: constr(min_length=1) | None = Field(
         "0-9",
@@ -2010,7 +2015,10 @@ class SortAssignV1(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    artist: ArtistName
+    artist: ArtistName | None = Field(
+        None,
+        description="Artist. Absent = file the video without an artist into `no_artist_dir` (vp.sort.completed with rule no_artist and no artist).",
+    )
     requested_by: UserName = Field(
         ..., description="Benutzer, der den Command in der UI ausgelöst hat."
     )
@@ -2028,7 +2036,10 @@ class SortCompletedV1(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    artist: ArtistName
+    artist: ArtistName | None = Field(
+        None,
+        description="Artist. Absent only with rule no_artist (filed manually without an artist into `no_artist_dir`).",
+    )
     path: LogicalPath = Field(
         ..., description="Finaler Pfad, z. B. 'library/jkl/Lena Muster/Sommerlied.mp4'."
     )

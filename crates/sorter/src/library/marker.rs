@@ -122,7 +122,8 @@ pub struct AssignPlan {
     pub from: String,
     /// Logischer Zielpfad (nach dem Verschieben der tatsächliche Pfad).
     pub to: String,
-    pub artist: String,
+    /// `None`: filed without an artist into `no_artist_dir` (rule `no_artist`).
+    pub artist: Option<String>,
     pub title: String,
     /// Künstler ist neu und wird über `vp.artist.added` (`source: manual`) angelegt.
     pub add_artist_match_key: Option<String>,
@@ -161,7 +162,8 @@ pub struct MovePlan {
     pub from: String,
     /// Logischer Zielpfad (nach dem Verschieben der tatsächliche Pfad).
     pub to: String,
-    pub artist: String,
+    /// `None`: the file has no artist (`no_artist_dir`) and keeps none.
+    pub artist: Option<String>,
     pub title: String,
     /// Künstler ist neu und wird über `vp.artist.added` (`source: manual`) angelegt.
     #[serde(default)]

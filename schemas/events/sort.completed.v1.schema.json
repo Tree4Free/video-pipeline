@@ -6,7 +6,6 @@
   "additionalProperties": false,
   "required": [
     "video_id",
-    "artist",
     "title",
     "rule",
     "path"
@@ -16,7 +15,8 @@
       "$ref": "../defs/video-id.schema.json"
     },
     "artist": {
-      "$ref": "../defs/artist-name.schema.json"
+      "$ref": "../defs/artist-name.schema.json",
+      "description": "Artist. Absent only with rule no_artist (filed manually without an artist into `no_artist_dir`)."
     },
     "title": {
       "type": "string",

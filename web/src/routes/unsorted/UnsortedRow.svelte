@@ -1,6 +1,6 @@
 <script lang="ts">
   import ArtistPicker, { type PickerResult } from '#lib/components/ArtistPicker.svelte';
-  import type { UnsortedItem } from '#lib/artists/api';
+  import type { AssignTarget, UnsortedItem } from '#lib/artists/api';
   import { checkFileStem, nfc, splitFileName } from '#lib/naming';
   import { errorMessage } from '#lib/videos/rename';
 
@@ -9,7 +9,7 @@
     requested: boolean;
     /** Message of a failed assignment (`sort.failed`). */
     failure?: string | null;
-    onassign: (item: UnsortedItem, picked: PickerResult, title: string) => Promise<void>;
+    onassign: (item: UnsortedItem, target: AssignTarget, title: string) => Promise<void>;
   }
 
   let { item, requested, failure = null, onassign }: Props = $props();
@@ -32,13 +32,20 @@
       : `library/<Gruppe wird beim Anlegen bestimmt>/${picked.name}/${file}`;
   });
   const canSubmit = $derived(!busy && !requested && picked !== null && problem === null);
+  const canSubmitWithoutArtist = $derived(!busy && !requested && problem === null);
 
-  async function submit(): Promise<void> {
-    if (!picked) return;
+  function targetOf(p: PickerResult | null): AssignTarget | null {
+    if (!p) return null;
+    return p.kind === 'existing' ? { artistId: p.artist.id } : { artistName: p.name };
+  }
+
+  /** `target` `{ noArtist: true }` files the video without an artist. */
+  async function submit(target: AssignTarget | null): Promise<void> {
+    if (!target) return;
     busy = true;
     error = null;
     try {
-      await onassign(item, picked, nfc(title));
+      await onassign(item, target, nfc(title));
     } catch (e) {
       error = errorMessage(e);
     } finally {
@@ -72,7 +79,18 @@
         </span>
       </label>
       <ArtistPicker onselect={(r) => (picked = r)} />
-      <button class="primary" onclick={() => void submit()} disabled={!canSubmit}>Zuordnen</button>
+      <div class="actions">
+        <button class="primary" onclick={() => void submit(targetOf(picked))} disabled={!canSubmit}>
+          Zuordnen
+        </button>
+        <button
+          onclick={() => void submit({ noArtist: true })}
+          disabled={!canSubmitWithoutArtist}
+          title="Ohne Künstler in den Ordner für Videos ohne Künstler ablegen (Standard: _Ohne Künstler)"
+        >
+          Ohne Künstler
+        </button>
+      </div>
     </div>
     <p class="meta target">
       {#if target}Zielpfad: <code>{target}</code>{:else}Künstler wählen, um den Zielpfad zu sehen.{/if}
@@ -103,6 +121,10 @@
     gap: 0.75rem;
     align-items: end;
     margin-top: 0.5rem;
+  }
+  .actions {
+    display: flex;
+    gap: 0.5rem;
   }
   .form label {
     display: block;
