@@ -8,6 +8,18 @@ export type SuggestionGroup = Schemas['SuggestionGroup'];
 /** Letter groups on the phone keypad (design doc 7.1) plus `0-9`. */
 export const ARTIST_GROUPS = ['abc', 'def', 'ghi', 'jkl', 'mno', 'pqrs', 'tuv', 'wxyz', '0-9'];
 
+/** UI labels for how an artist entered the list. */
+export const ARTIST_SOURCE_LABELS: Record<Artist['source'], string> = {
+  separator: 'Trenner',
+  import: 'Import',
+  manual: 'manuell'
+};
+
+/** `GET /artists/{id}`. */
+export async function getArtist(id: number): Promise<Artist> {
+  return unwrap(await api.GET('/artists/{artist_id}', { params: { path: { artist_id: id } } }));
+}
+
 export async function searchArtists(q: string, limit = 10): Promise<Artist[]> {
   const res = unwrap(await api.GET('/artists', { params: { query: { q, limit } } }));
   return res.items ?? [];

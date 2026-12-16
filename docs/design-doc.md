@@ -938,7 +938,7 @@ The `src_*` values of the `videos` table come from `vp.video.probed`. The calcul
 | **Duplikate** | open cases, preview images of both videos (thumbnails at the matching positions), quality comparison, match values, actions from 5.8 |
 | **Rejects** | list with reason and detail, „Erneut versuchen“ (retry), „In den Papierkorb“ (move to trash) |
 | **Unsortiert** | videos without a recognized artist; assign manually, correct titles, confirm suggestions from re-sorting |
-| **Künstler** | artist list with aliases and letter group; create, rename, merge; review the pre-run before the initial backlog (7.2) |
+| **Künstler** | artist list with aliases and letter group; create artists; a settings page per artist (`/artists/<id>`) to rename, manage aliases, merge and delete; review the pre-run before the initial backlog (7.2) |
 | **Papierkorb** | all entries with kind, size and date; total size; restore; delete permanently individually or all (with confirmation) |
 | **Einstellungen** | duplicate detection thresholds, encode rules with a preview on existing videos (6.8), encoder profiles, sorting rules with a live test on sample names, remux, folders; version history with restore |
 | **Event-Log** | searchable by type, service, time range, video |
