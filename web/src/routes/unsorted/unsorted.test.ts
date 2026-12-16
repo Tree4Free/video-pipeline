@@ -142,6 +142,21 @@ describe('unsorted page', () => {
     });
   });
 
+  it('files_video_without_artist', async () => {
+    const bodies = capture('/api/v1/unsorted/4806/assign');
+    const user = userEvent.setup();
+    render(Unsorted);
+    await screen.findAllByTestId('unsorted-row');
+    const row = within(rowOf('clip_final_v2.avi'));
+    // No artist needs to be picked for this button.
+    expect(row.getByRole('button', { name: 'Zuordnen' })).toBeDisabled();
+    expect(row.getByRole('button', { name: 'Ohne Künstler' })).toBeEnabled();
+    await user.click(row.getByRole('button', { name: 'Ohne Künstler' }));
+    await vi.waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toEqual({ no_artist: true, title: 'clip_final_v2', strict_name: true });
+    expect(await row.findByText('Zuordnung angefordert …')).toBeInTheDocument();
+  });
+
   it('shows_conflict_and_keeps_row_editable', async () => {
     server.use(
       http.post('/api/v1/unsorted/:id/assign', () => problem(409, 'Zielpfad existiert bereits'))

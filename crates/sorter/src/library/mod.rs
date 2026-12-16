@@ -430,7 +430,7 @@ impl SortMarker {
                     env(
                         &self.sort_event_id,
                         SortEvent::Completed(SortCompletedV1 {
-                            artist: conv(artist.as_str().try_into())?,
+                            artist: Some(conv(artist.as_str().try_into())?),
                             path,
                             remuxed,
                             replaced_video_id,

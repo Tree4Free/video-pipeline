@@ -650,3 +650,17 @@ proptest! {
         );
     }
 }
+
+#[test]
+fn no_artist_path_uses_configured_dir_and_sanitizes() {
+    let cfg = SorterConfig::default();
+    assert_eq!(
+        no_artist_path(&cfg, "Sommerlied", "mp4"),
+        "library/_Ohne Künstler/Sommerlied.mp4"
+    );
+    let cfg = SorterConfig {
+        no_artist_dir: "Mis/c".into(),
+        ..SorterConfig::default()
+    };
+    assert_eq!(no_artist_path(&cfg, "A:B", "mkv"), "library/Mis_c/A_B.mkv");
+}

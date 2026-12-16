@@ -28,6 +28,8 @@ UNORG = "E2E Unorganized Titel.mp4"
 SORT_REJECT = "E2E Sort Reject Titel.mp4"  # unknown artist, dropped by its own test (#196)
 SORT_REJECT_RETRY = "E2E Sort Reject Retry Titel.mp4"  # retried with the fallback on (#212)
 UNORG_ARTIST = "E2E Unorganized Artist"
+UNORG_NO_ARTIST = "E2E Unorganized NoArtist Titel.mp4"  # filed explicitly without an artist
+UNORG_NO_ARTIST_SEED = 209
 
 # -- duplicates: original (phase 1) and variant (phase 2) -------------------------------
 DUP_REPLACE = ("E2E Dup Replace - Original.mp4", "E2E Dup Replace - Variant.mp4")
@@ -80,6 +82,7 @@ ALL_NAMES = [
     NAMING_SPACE,
     NAMING_TITLE_ONLY,
     UNORG,
+    UNORG_NO_ARTIST,
     SORT_REJECT,
     SORT_REJECT_RETRY,
     *DUP_REPLACE,
@@ -124,6 +127,11 @@ def submit_batch(api: Api, data_dir: Path, work: Path) -> Batch:
         [NAMING_DASH, NAMING_SPACE, NAMING_TITLE_ONLY, UNORG, *ORIGINALS], start=201
     ):
         drop(make_video(work / f"src-{seed}.mp4", seconds=8, seed=seed), data_dir, name)
+    drop(
+        make_video(work / "no-artist.mp4", seconds=8, seed=UNORG_NO_ARTIST_SEED),
+        data_dir,
+        UNORG_NO_ARTIST,
+    )
     drop(make_video(work / "short.mp4", seconds=1, seed=250), data_dir, REJECT_SHORT)
     drop(make_video(work / "short2.mp4", seconds=1, seed=251), data_dir, RETRY_SHORT)
     drop(corrupt(work / "broken.mp4"), data_dir, REJECT_PROBE)

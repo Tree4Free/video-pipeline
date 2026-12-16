@@ -129,6 +129,17 @@ impl Outcome {
     }
 }
 
+/// Logical target path of a video filed manually without an artist:
+/// `<library_root>/<no_artist_dir>/<title>.<ext>`, all components sanitized.
+pub fn no_artist_path(cfg: &SorterConfig, title: &str, extension: &str) -> String {
+    [
+        sanitize_component(&cfg.library_root, MAX_COMPONENT_BYTES),
+        sanitize_component(&cfg.no_artist_dir, MAX_COMPONENT_BYTES),
+        sanitize_file_name(title, extension),
+    ]
+    .join("/")
+}
+
 /// Analysiert einen Dateinamen (Design-Doc 7.2 Schritte 1–4).
 pub fn analyze(input: NameInput<'_>, cfg: &SorterConfig, artists: &ArtistIndex) -> Outcome {
     let name = normalize_file_name(input.file_name);

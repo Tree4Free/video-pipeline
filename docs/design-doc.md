@@ -112,6 +112,7 @@ All video files live on the NAS. The containers mount the same share at the same
 │   ├── abc/<Artist>/<Title>.mp4    (.mkv/.avi/…, if no lossless remux is possible, 7.5)
 │   ├── def/ … jkl/ … mno/ pqrs/ tuv/ wxyz/
 │   ├── 0-9/<Artist>/<Title>.mp4
+│   ├── _Ohne Künstler/<title>.mp4  (filed manually without an artist, 7.3)
 │   └── _Unsortiert/<original name>.mp4
 ├── duplicates/<id>/  detected duplicates, waiting for a decision in the UI
 ├── rejected/<id>/    rejected files
@@ -679,6 +680,7 @@ The sorter creates the folders for groups and artists as needed; the artist list
 - **Re-sorting:** When a new artist is added (`vp.artist.added`), the sorter re-checks all videos in `_Unsortiert`. Matching videos are **not moved automatically**, but shown in the UI as a suggestion ("3 videos match Lena Muster") and confirmed with one click.
 - Option `unorganized_fallback` (default `true`): with `false`, videos without a recognized artist do not end up in `_Unsortiert`; instead the sorter rejects them with `vp.video.rejected` (`SORT_NO_RULE`, 5.2). The default remains `_Unsortiert`. With `false` the sorter moves the original via atomic `rename` from `work/<id>/` to `rejected/<id>/` (without a prior remux) and sends only `vp.video.rejected` (`service: sorter`), neither `vp.sort.unorganized` nor `vp.trash.added`; a library file to be replaced remains untouched, nothing goes to the trash. The decision is recorded in the sort marker and no longer changes if the option is switched later. The reject appears in the reject list; **retry (#212):** the sorter answers `vp.job.retry` with `stage: sort`: it moves the file back to `work/<id>/` via `rename`, archives the marker as `sort.<command_id>.rejected.json` and stores the video again using the command ID as idempotency key (current configuration and artist list); for this, the sort marker records the `vp.sort.requested` payload. The result is `sort.completed`, `sort.unorganized` or `vp.video.rejected` again; the catalog sets the open rejects to `RETRIED` in the process. „In den Papierkorb“ (move to trash) moves the file out of `rejected/<id>/` (kind `reject`). Up to v0.6, `rejected/<id>/` contained the encoded file and the original was additionally in `work/<id>/` (separate trash entry, kind `original`); the sorter continues to handle such legacy cases this way.
 - In the UI, each video in `_Unsortiert` can be assigned to an artist manually and its title corrected. If the artist is new, it is created in the process. With `strict_name: true` in `vp.sort.assign` the entered title is used exactly as the file name: an invalid name (check `vp_common::naming::check_file_stem`, rules 7.2 step 5) is rejected with `vp.sort.failed` `invalid_name`, a target occupied by another file with `target_exists`; confirming suggestions keeps the previous behavior.
+- **Without an artist:** a video in `_Unsortiert` can also be filed explicitly without an artist ("Ohne Künstler" in the UI, `no_artist: true` in the REST API, `vp.sort.assign` without `artist`). The sorter moves it to `<library_root>/<no_artist_dir>/<title>.<ext>` (default `_Ohne Künstler`, next to the groups and `_Unsortiert`; collisions as in 7.2 step 6) and sends `vp.sort.completed` with `rule: no_artist` and no `artist`. The video becomes `STORED`, leaves the Unsorted list and gets no more suggestions; `sort_info.artist_id` stays `NULL` with `rule = 'no_artist'`. It can be renamed like any library file (folder stays). A video already filed under an artist cannot be moved back to "no artist" (`vp.sort.failed` `assign_failed`).
 - **Renaming:** `vp.library.rename` (UI → catalog → sorter) renames a video that has been filed into the library (not in `_Unsortiert`): the folder, artist and extension stay the same, the new title is converted to NFC and checked strictly (no cleanup, no suffix). If **another** file occupies the target name, it is rejected with `vp.sort.failed` `target_exists`; a change only in upper/lower case is allowed. Nothing is ever overwritten; moving is done via atomic `rename`. The sorter reports the result as `vp.library.moved` (`reason: rename`, new `title`); rejections as `vp.sort.failed` with `not_in_library`, `invalid_name` or `target_exists`.
 - Renaming and merging artists moves the affected folders; the sorter reports every move of a file as `vp.library.moved` (`video_id`, `from`, `to`, `reason`, optionally `artist`/`title`); the catalog uses it to update `stored_path` and `sort_info`. `moves` in `vp.artist.renamed`/`vp.artist.merged` remains empty when the catalog publishes the event.
 
@@ -690,6 +692,7 @@ sorter:
   ignore_leading_articles: false      # true = ["The", "Die", "Der", "Das"] or a custom list
   separators: [" - ", " – ", " — "]
   unorganized_dir: _Unsortiert
+  no_artist_dir: _Ohne Künstler       # videos filed manually without an artist (7.3)
   remux_to_mp4: true                  # false = always keep the original container (7.5)
   unorganized_fallback: true          # false = reject with SORT_NO_RULE (vp.video.rejected) if no artist is recognized, instead of moving to unorganized_dir
   inbox_parent_folder_as_artist_hint: false
@@ -856,9 +859,9 @@ CREATE TABLE artist_aliases (
 
 CREATE TABLE sort_info (
     video_id    INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
-    artist_id   INTEGER REFERENCES artists(id),   -- NULL for _Unsortiert
+    artist_id   INTEGER REFERENCES artists(id),   -- NULL for _Unsortiert and rule 'no_artist'
     title       TEXT NOT NULL,
-    rule        TEXT NOT NULL,               -- separator | artist_list | parent_folder | manual | unorganized
+    rule        TEXT NOT NULL,               -- separator | artist_list | parent_folder | manual | no_artist | unorganized
     suggested_artist_id INTEGER REFERENCES artists(id)  -- suggestion from re-sorting
 );
 

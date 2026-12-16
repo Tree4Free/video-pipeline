@@ -6,7 +6,6 @@
   "additionalProperties": false,
   "required": [
     "video_id",
-    "artist",
     "requested_by"
   ],
   "properties": {
@@ -14,7 +13,8 @@
       "$ref": "../defs/video-id.schema.json"
     },
     "artist": {
-      "$ref": "../defs/artist-name.schema.json"
+      "$ref": "../defs/artist-name.schema.json",
+      "description": "Artist. Absent = file the video without an artist into `no_artist_dir` (vp.sort.completed with rule no_artist and no artist)."
     },
     "title": {
       "type": "string",

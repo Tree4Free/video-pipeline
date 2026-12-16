@@ -529,6 +529,9 @@ async fn trash_reject(
 struct SortAssignRequest {
     artist_id: Option<i64>,
     artist_name: Option<String>,
+    /// `true`: file the video without an artist (`no_artist_dir`).
+    #[serde(default)]
+    no_artist: bool,
     title: String,
     #[serde(default)]
     strict_name: bool,
@@ -549,11 +552,13 @@ async fn assign_unsorted(
         let req: SortAssignRequest = body(&b)?;
         let mut new_title = title(&req.title)?;
         let strict = req.strict_name;
-        let who = match (req.artist_id, &req.artist_name) {
-            (Some(_), None) | (None, Some(_)) => (req.artist_id, req.artist_name.clone()),
+        let who = match (req.artist_id, &req.artist_name, req.no_artist) {
+            (Some(_), None, false) | (None, Some(_), false) | (None, None, true) => {
+                (req.artist_id, req.artist_name.clone())
+            }
             _ => {
                 return Err(ApiError::bad_request(
-                    "exactly one of `artist_id` and `artist_name` is required",
+                    "exactly one of `artist_id`, `artist_name` and `no_artist: true` is required",
                 ));
             }
         };
@@ -562,10 +567,12 @@ async fn assign_unsorted(
             .read(move |conn| {
                 Ok((|| {
                     let v = load_video(conn, id)?;
+                    // `None`: without an artist (`no_artist: true`).
                     let name = match who {
-                        (Some(a), _) => artists::get(conn, a)?.ok_or(ApiError::NotFound)?.name,
-                        (None, Some(n)) => n,
-                        (None, None) => unreachable!("checked above"),
+                        (Some(a), _) => {
+                            Some(artists::get(conn, a)?.ok_or(ApiError::NotFound)?.name)
+                        }
+                        (None, n) => n,
                     };
                     if v.status != VideoStatus::Unorganized {
                         return conflict(format!("video is {}, not UNORGANIZED", v.status));
@@ -586,7 +593,7 @@ async fn assign_unsorted(
         let vid = video_id(&corr)?;
         let cmd = SortAssignV1 {
             video_id: vid.clone(),
-            artist: artist_name(&name)?,
+            artist: name.as_deref().map(artist_name).transpose()?,
             title: Some(new_title),
             strict_name: strict,
             requested_by: user(&ctx)?,
@@ -661,7 +668,7 @@ async fn confirm_suggestions(
             let vid = video_id(&corr)?;
             let cmd = SortAssignV1 {
                 video_id: vid.clone(),
-                artist: artist_name(&name)?,
+                artist: Some(artist_name(&name)?),
                 title: SortAssignV1Title::try_from(derived_title.as_str()).ok(),
                 strict_name: false,
                 requested_by: who.clone(),
