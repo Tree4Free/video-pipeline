@@ -133,7 +133,7 @@ class InboxConfig(SchemaModel):
     )
     protected_dirs: list[ProtectedDir] | None = Field(
         [],
-        description="Glob patterns for inbox subfolders that the cleanup never removes, even when empty (e.g. fixed target folders of a downloader). Paths are relative to the inbox with `/` as separator; `*` and `?` do not match `/`, `**` matches any number of levels. `Downloads/*` protects every direct subfolder of `Downloads`, `Downloads/**` everything below it. Parent folders of a protected folder are kept as well. Applied in addition to `VP_INBOX_PROTECTED_DIRS`; changes take effect immediately.",
+        description="Glob patterns for inbox subfolders that the cleanup never removes, even when empty (e.g. fixed target folders of a downloader). Paths are relative to the inbox with `/` as separator; `*` and `?` do not match `/`, `**` matches any number of levels. `Downloads/*` protects every direct subfolder of `Downloads`, `Downloads/**` everything below it. Parent folders of a protected folder are kept as well. Applied in addition to the list from the analyzer environment (see crates/analyzer/README.md); changes take effect immediately.",
         validate_default=True,
     )
     stability_period_s: conint(ge=1) | None = Field(

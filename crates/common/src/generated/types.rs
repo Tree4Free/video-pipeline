@@ -3924,7 +3924,7 @@ pub struct InboxConfig {
     ///Dateien mit diesen Endungen werden ignoriert (unvollständige Kopien), nicht als Reject gemeldet.
     #[serde(default = "defaults::inbox_config_ignored_suffixes")]
     pub ignored_suffixes: ::std::vec::Vec<InboxConfigIgnoredSuffixesItem>,
-    ///Glob patterns for inbox subfolders that the cleanup never removes, even when empty (e.g. fixed target folders of a downloader). Paths are relative to the inbox with `/` as separator; `*` and `?` do not match `/`, `**` matches any number of levels. `Downloads/*` protects every direct subfolder of `Downloads`, `Downloads/**` everything below it. Parent folders of a protected folder are kept as well. Applied in addition to `VP_INBOX_PROTECTED_DIRS`; changes take effect immediately.
+    ///Glob patterns for inbox subfolders that the cleanup never removes, even when empty (e.g. fixed target folders of a downloader). Paths are relative to the inbox with `/` as separator; `*` and `?` do not match `/`, `**` matches any number of levels. `Downloads/*` protects every direct subfolder of `Downloads`, `Downloads/**` everything below it. Parent folders of a protected folder are kept as well. Applied in addition to the list from the analyzer environment (see crates/analyzer/README.md); changes take effect immediately.
     #[serde(default = "defaults::inbox_config_protected_dirs")]
     pub protected_dirs: ::std::vec::Vec<InboxConfigProtectedDirsItem>,
     ///Größe und Änderungszeit müssen so lange unverändert sein, bevor eine Datei übernommen wird.
