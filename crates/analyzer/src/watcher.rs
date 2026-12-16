@@ -25,6 +25,8 @@ use notify::{EventKind, RecursiveMode, Watcher as _};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
+use crate::protected::ProtectedDirs;
+
 /// Einstellungen des Inbox-Watchers.
 #[derive(Debug, Clone)]
 pub struct WatcherConfig {
@@ -39,6 +41,8 @@ pub struct WatcherConfig {
     /// So lange muss ein Unterordner leer sein (abgesehen von Systemdateien), bevor er
     /// entfernt wird.
     pub cleanup_delay: Duration,
+    /// Subfolders the cleanup never removes (live-updatable handle).
+    pub protected_dirs: ProtectedDirs,
 }
 
 impl WatcherConfig {
@@ -50,6 +54,7 @@ impl WatcherConfig {
             full_scan_interval: Duration::from_secs(60),
             poll_interval: Duration::from_secs(1),
             cleanup_delay: Duration::from_secs(600),
+            protected_dirs: ProtectedDirs::default(),
         }
     }
 }
@@ -258,7 +263,8 @@ impl InboxTracker {
 
     /// Entfernt Unterordner, die seit mindestens [`WatcherConfig::cleanup_delay`] leer sind
     /// (abgesehen von Systemdateien wie `.DS_Store` oder `._*`, die mit entfernt werden).
-    /// Die Inbox selbst bleibt immer bestehen. Liefert die entfernten Ordner.
+    /// Die Inbox selbst bleibt immer bestehen, ebenso Ordner aus
+    /// [`WatcherConfig::protected_dirs`] und deren übergeordnete Ordner. Liefert die entfernten Ordner.
     pub fn cleanup(&mut self, now: Instant) -> Vec<PathBuf> {
         let mut removed = Vec::new();
         let mut still_empty = HashSet::new();
@@ -310,6 +316,13 @@ impl InboxTracker {
             }
         }
         if !empty {
+            return false;
+        }
+        // Protected folders stay even when empty; returning `false` keeps their parents too.
+        if self
+            .relpath(dir)
+            .is_some_and(|rel| self.config.protected_dirs.is_protected(&rel))
+        {
             return false;
         }
         let since = *self.empty_since.entry(dir.to_path_buf()).or_insert(now);
@@ -975,6 +988,74 @@ mod tests {
         ] {
             assert!(root.join(rel).exists(), "{rel} muss bleiben");
         }
+    }
+
+    #[test]
+    fn protected_folders_and_their_parents_are_kept() {
+        let (dir, mut tracker) = setup();
+        let root = dir.path();
+        tracker.config.protected_dirs.set_configured([
+            "Downloads/Movies",
+            "Sync/*",
+            "NFD-Gruppe/Mädchen",
+        ]);
+        for rel in [
+            "Downloads/Movies",
+            "Downloads/Other",
+            "Sync/a/deep",
+            "Sync/b",
+            "Ma\u{308}dchen",
+            "NFD-Gruppe/Ma\u{308}dchen",
+            "Elsewhere",
+        ] {
+            fs::create_dir_all(root.join(rel)).unwrap();
+        }
+        write(root, "Downloads/Movies/.DS_Store", b"x");
+
+        let t0 = Instant::now();
+        tracker.cleanup(t0);
+        let mut removed = tracker.cleanup(t0 + CLEANUP);
+        removed.sort();
+        assert_eq!(
+            removed,
+            [
+                root.join("Downloads/Other"),
+                root.join("Elsewhere"),
+                root.join("Ma\u{308}dchen"),
+                root.join("Sync/a/deep"),
+            ]
+        );
+        for rel in [
+            "Downloads",
+            "Downloads/Movies",
+            "Sync",
+            "Sync/a",
+            "Sync/b",
+            "NFD-Gruppe/Ma\u{308}dchen",
+        ] {
+            assert!(root.join(rel).is_dir(), "{rel} must stay");
+        }
+    }
+
+    #[test]
+    fn removing_protection_takes_effect_live_with_a_fresh_delay() {
+        let (dir, mut tracker) = setup();
+        let root = dir.path();
+        let handle = tracker.config.protected_dirs.clone();
+        handle.set_configured(["Keep"]);
+        fs::create_dir_all(root.join("Keep")).unwrap();
+
+        let t0 = Instant::now();
+        tracker.cleanup(t0);
+        assert!(tracker.cleanup(t0 + CLEANUP * 2).is_empty());
+
+        handle.set_configured(Vec::<String>::new());
+        let t1 = t0 + CLEANUP * 3;
+        assert!(
+            tracker.cleanup(t1).is_empty(),
+            "delay starts when protection ends"
+        );
+        assert_eq!(tracker.cleanup(t1 + CLEANUP), [root.join("Keep")]);
     }
 
     #[test]

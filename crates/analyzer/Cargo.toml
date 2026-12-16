@@ -19,6 +19,7 @@ sha2 = { workspace = true }
 tokio-util = { workspace = true }
 ulid = { workspace = true }
 notify = { workspace = true }
+globset = { workspace = true }
 rand = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

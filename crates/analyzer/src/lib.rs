@@ -7,6 +7,7 @@ pub mod inbox;
 pub mod ingest;
 pub mod lock;
 pub mod profile;
+pub mod protected;
 pub mod quality;
 pub mod rejects;
 pub mod select;

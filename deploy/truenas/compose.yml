@@ -119,6 +119,7 @@ services:
       <<: *vp-env
       VP_NATS_USER: analyzer
       VP_NATS_PASSWORD: ${VP_NATS_ANALYZER_CLIENT_PASSWORD:?}
+      VP_INBOX_PROTECTED_DIRS: ${VP_INBOX_PROTECTED_DIRS:-}
     volumes:
       - *vp-data
       - *vp-tls
