@@ -1,4 +1,5 @@
 //! Manuelle Zuordnung eines Videos aus `_Unsortiert` (`vp.sort.assign`, Design-Doc 7.3).
+//! Without `artist` the video is filed into `no_artist_dir` (rule `no_artist`).
 //!
 //! Der Plan (Zielpfad, Event-IDs) steht im Marker `staging/<id>/sort.json` (`assign`). Ein
 //! doppelt zugestelltes Command setzt dort fort: verschoben wird höchstens einmal, Events
@@ -64,7 +65,16 @@ pub async fn assign<E: SortEmitter>(
     // Bereits einsortierte Bibliotheksdatei: neu zuordnen (Verschiebung + `vp.library.moved`).
     if marker.assign.is_none() && matches!(marker.result, SortResult::Sorted { .. }) {
         let title = cmd.title.as_ref().map(|t| t.to_string());
-        let artist = cmd.artist.to_string();
+        let Some(artist) = cmd.artist.as_ref().map(|a| a.to_string()) else {
+            return reject(
+                cmd_id,
+                &video_id,
+                emitter,
+                "assign_failed",
+                "a video filed under an artist cannot be filed without one",
+            )
+            .await;
+        };
         let req = MoveRequest {
             artist: Some(&artist),
             title: title.as_deref(),
@@ -195,10 +205,16 @@ fn plan(
         .as_ref()
         .map_or_else(|| old_title.clone(), |t| t.to_string());
     let title = if strict { nfc(&title) } else { title };
-    let requested = cmd.artist.to_string();
-    let (artist, add_artist_match_key) = match env.artists.resolve(&requested) {
-        Some(known) => (known.to_owned(), None),
-        None => (requested.clone(), Some(fold(&requested, cfg.matching))),
+    // `None`: file without an artist (rule `no_artist`).
+    let (artist, add_artist_match_key) = match cmd.artist.as_ref().map(|a| a.to_string()) {
+        None => (None, None),
+        Some(requested) => match env.artists.resolve(&requested) {
+            Some(known) => (Some(known.to_owned()), None),
+            None => {
+                let key = fold(&requested, cfg.matching);
+                (Some(requested), Some(key))
+            }
+        },
     };
     let ext = marker
         .target
@@ -209,14 +225,17 @@ fn plan(
     if strict && let Err(e) = check_file_stem(&title, ext) {
         return Err(("invalid_name", e.to_string()));
     }
-    let wanted = Outcome::Sorted {
-        group: letter_group(&artist, cfg),
-        artist: artist.clone(),
-        title: title.clone(),
-        rule: naming::Rule::Manual,
-        new_artist: add_artist_match_key.is_some(),
-    }
-    .target_path_with_ext(cfg, ext);
+    let wanted = match &artist {
+        Some(artist) => Outcome::Sorted {
+            group: letter_group(artist, cfg),
+            artist: artist.clone(),
+            title: title.clone(),
+            rule: naming::Rule::Manual,
+            new_artist: add_artist_match_key.is_some(),
+        }
+        .target_path_with_ext(cfg, ext),
+        None => naming::no_artist_path(cfg, &title, ext),
+    };
     let to = if strict {
         if !wanted.ends_with(&format!("/{title}.{ext}")) {
             // Safety net: the sanitizer would have changed the name.
@@ -271,7 +290,12 @@ fn events(
             SortEvent::ArtistAdded(ArtistAddedV1 {
                 aliases: None,
                 match_key: conv(key.as_str().try_into())?,
-                name: conv(plan.artist.as_str().try_into())?,
+                name: conv(
+                    plan.artist
+                        .as_deref()
+                        .ok_or("new artist without a name")?
+                        .try_into(),
+                )?,
                 source: ArtistSource::Manual,
             }),
         )?);
@@ -279,12 +303,20 @@ fn events(
     out.push(env(
         &plan.sort_event_id,
         SortEvent::Completed(SortCompletedV1 {
-            artist: conv(plan.artist.as_str().try_into())?,
+            artist: plan
+                .artist
+                .as_deref()
+                .map(|a| conv(a.try_into()))
+                .transpose()?,
             path: conv(plan.to.as_str().try_into())?,
             remuxed: None,
             replaced_video_id: None,
             result: None,
-            rule: SortRule::Manual,
+            rule: if plan.artist.is_some() {
+                SortRule::Manual
+            } else {
+                SortRule::NoArtist
+            },
             sha256: None,
             title: conv(plan.title.as_str().try_into())?,
             video_id: video_id.clone(),

@@ -650,6 +650,40 @@ async fn assign_publishes_one_valid_command() {
 }
 
 #[tokio::test]
+async fn assign_without_artist_publishes_command_without_artist() {
+    let f = fx().await;
+    let id = f.video(1, VideoStatus::Unorganized).await;
+    let r = f
+        .post(
+            &format!("/api/v1/unsorted/{id}/assign"),
+            Some(json!({"no_artist": true, "title": "Sommer"})),
+        )
+        .await;
+    accepted(&f, "assignUnsorted", &r);
+    let (subject, env) = f.one_command();
+    assert_eq!(subject, "vp.sort.assign");
+    assert!(env["data"].get("artist").is_none(), "{env}");
+    assert_eq!(env["data"]["title"], "Sommer");
+}
+
+#[tokio::test]
+async fn assign_without_artist_rejects_artist_too() {
+    let f = fx().await;
+    let id = f.video(1, VideoStatus::Unorganized).await;
+    let a = f.artist("Alice").await;
+    let uri = format!("/api/v1/unsorted/{id}/assign");
+    for body in [
+        json!({"no_artist": true, "artist_id": a, "title": "T"}),
+        json!({"no_artist": true, "artist_name": "x", "title": "T"}),
+        json!({"no_artist": false, "title": "T"}),
+    ] {
+        let r = f.post(&uri, Some(body)).await;
+        check(&f.api, "assignUnsorted", &r, StatusCode::BAD_REQUEST);
+    }
+    f.none_sent();
+}
+
+#[tokio::test]
 async fn assign_errors() {
     let f = fx().await;
     let stored = f.video(1, VideoStatus::Stored).await;

@@ -674,6 +674,9 @@ export interface paths {
          *     `409`, wenn das Video nicht (mehr) `UNORGANIZED` ist. Mit `strict_name: true` wird der Titel
          *     nach NFC normalisiert und streng geprüft (`400` mit `code: invalid_name`); der Sorter
          *     bereinigt ihn dann nicht, sondern lehnt Konflikte ab.
+         *     With `no_artist: true` instead of an artist, the video leaves Unsorted without an artist:
+         *     the sorter files it into `no_artist_dir` and reports `vp.sort.completed` with
+         *     `rule: no_artist` and no `artist`.
          */
         post: operations["assignUnsorted"];
         delete?: never;
@@ -1664,10 +1667,15 @@ export interface components {
         SortAssignRequest: {
             artist_id?: number;
             artist_name?: string;
+            /** @description `true`: file the video without an artist into the sorter's `no_artist_dir` (default `_Ohne Künstler`). Excludes `artist_id` and `artist_name`. */
+            no_artist?: boolean;
             title: string;
             /** @description Titel nicht bereinigen, sondern streng prüfen und bei Verstoß ablehnen (Standard: `false`). */
             strict_name?: boolean;
-        } & (unknown | unknown);
+        } & (unknown | unknown | {
+            /** @constant */
+            no_artist: true;
+        });
         RenameVideoRequest: {
             /** @description Neuer Dateiname ohne Endung. */
             title: string;

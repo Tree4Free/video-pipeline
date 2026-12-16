@@ -247,7 +247,7 @@ fn plan(
                 new_artist: key.is_some(),
             }
             .target_path_with_ext(cfg, ext);
-            (artist, key, wanted)
+            (Some(artist), key, wanted)
         }
     };
     if strict && !wanted.ends_with(&format!("/{title}.{ext}")) {
@@ -381,7 +381,12 @@ fn events(plan: &MovePlan, video_id: &VideoId, cause: &Ulid) -> Result<Vec<SortE
             SortEvent::ArtistAdded(ArtistAddedV1 {
                 aliases: None,
                 match_key: conv(key.as_str().try_into())?,
-                name: conv(plan.artist.as_str().try_into())?,
+                name: conv(
+                    plan.artist
+                        .as_deref()
+                        .ok_or("new artist without a name")?
+                        .try_into(),
+                )?,
                 source: ArtistSource::Manual,
             }),
         )?);
@@ -389,7 +394,11 @@ fn events(plan: &MovePlan, video_id: &VideoId, cause: &Ulid) -> Result<Vec<SortE
     out.push(env(
         &plan.event_id,
         SortEvent::Moved(LibraryMovedV1 {
-            artist: Some(conv(ArtistName::try_from(plan.artist.as_str()))?),
+            artist: plan
+                .artist
+                .as_deref()
+                .map(|a| conv(ArtistName::try_from(a)))
+                .transpose()?,
             from: conv(plan.from.as_str().try_into())?,
             reason: plan.reason,
             title: Some(conv(LibraryMovedV1Title::try_from(plan.title.as_str()))?),

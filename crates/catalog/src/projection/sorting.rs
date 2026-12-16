@@ -10,7 +10,7 @@ use super::handlers::Ctx;
 use super::{ProjectionError, artists, trash};
 use crate::db::DbError;
 use crate::db::artists as db_artists;
-use crate::db::sort_info::{self, SortInfo};
+use crate::db::sort_info::{self, NO_ARTIST_RULE, SortInfo};
 use crate::db::videos;
 
 pub(super) fn project(c: &Ctx<'_>) -> Result<(), ProjectionError> {
@@ -29,14 +29,21 @@ fn completed(c: &Ctx<'_>) -> Result<(), ProjectionError> {
     let (Some(v), Some(p)) = (c.require_video(), c.parse::<SortCompletedV1>()) else {
         return Ok(());
     };
-    let artist = db_artists::get_by_name(c.tx, &p.artist)?;
-    if artist.is_none() {
-        tracing::warn!(event = %*c.env.id, artist = %*p.artist, "unknown artist; sort_info without artist");
-        c.push_warning_once(
-            v.id,
-            json!({"kind": "unknown_artist", "type": "sort.completed", "artist": p.artist.to_string()}),
-        )?;
-    }
+    // Without `artist` (rule `no_artist`) the video was filed without one on purpose.
+    let artist = match &p.artist {
+        None => None,
+        Some(name) => {
+            let artist = db_artists::get_by_name(c.tx, name)?;
+            if artist.is_none() {
+                tracing::warn!(event = %*c.env.id, artist = %**name, "unknown artist; sort_info without artist");
+                c.push_warning_once(
+                    v.id,
+                    json!({"kind": "unknown_artist", "type": "sort.completed", "artist": name.to_string()}),
+                )?;
+            }
+            artist
+        }
+    };
     sort_info::upsert(
         c.tx,
         &SortInfo {
@@ -129,7 +136,12 @@ fn update_sort_info(c: &Ctx<'_>, video_id: i64, p: &LibraryMovedV1) -> Result<()
     };
     if let Some(name) = &p.artist {
         match db_artists::get_by_name(c.tx, name)? {
-            Some(a) => info.artist_id = Some(a.id),
+            Some(a) => {
+                info.artist_id = Some(a.id);
+                if info.rule == NO_ARTIST_RULE {
+                    info.rule = "manual".into();
+                }
+            }
             None => {
                 tracing::warn!(event = %*c.env.id, artist = %**name, "library.moved: unknown artist");
                 c.push_warning_once(

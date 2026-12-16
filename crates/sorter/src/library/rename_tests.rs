@@ -69,7 +69,7 @@ async fn rename_moves_file_and_emits_one_moved() {
     assert!(marker.moves[0].strict);
     let cur = library_index::current(&marker).unwrap();
     assert_eq!((cur.path.as_str(), cur.title.as_str()), (to, "Neuer Titel"));
-    assert_eq!(cur.artist, "Lena Muster");
+    assert_eq!(cur.artist.as_deref(), Some("Lena Muster"));
     assert_valid(&em.sent());
 }
 
@@ -289,7 +289,7 @@ async fn target_taken_after_planning_drops_the_plan() {
         reason: LibraryMovedV1Reason::Rename,
         from: from.clone(),
         to: to.into(),
-        artist: "Lena Muster".into(),
+        artist: Some("Lena Muster".into()),
         title: "Neu".into(),
         add_artist_match_key: None,
         artist_event_id: new_ulid(),

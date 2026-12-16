@@ -14,6 +14,7 @@ from scenarios import (
     SORT_REJECT,
     SORT_REJECT_RETRY,
     UNORG,
+    UNORG_NO_ARTIST,
     Batch,
     check_timeline,
 )
@@ -27,7 +28,7 @@ def test_sort_no_rule_reject(
     restore_settings: Callable[[str, dict], None],
 ) -> None:
     # The setting is global: the batch videos without an artist must reach UNORGANIZED first.
-    for name in (UNORG, NAMING_TITLE_ONLY):
+    for name in (UNORG, UNORG_NO_ARTIST, NAMING_TITLE_ONLY):
         api.wait_for_status(name, {"UNORGANIZED"}, 600)
 
     value = copy.deepcopy(api.get_setting("sorter")[0]["value"])
@@ -98,7 +99,7 @@ def test_sort_reject_retry_sorts_when_fallback_is_enabled(
     tmp_path: Path,
     restore_settings: Callable[[str, dict], None],
 ) -> None:
-    for name in (UNORG, NAMING_TITLE_ONLY):
+    for name in (UNORG, UNORG_NO_ARTIST, NAMING_TITLE_ONLY):
         api.wait_for_status(name, {"UNORGANIZED"}, 600)
     value = copy.deepcopy(api.get_setting("sorter")[0]["value"])
     value["unorganized_fallback"] = False
