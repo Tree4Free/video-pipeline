@@ -997,3 +997,61 @@ async fn invalid_encode_filters_are_400() {
         check(&api, "listVideos", &r, StatusCode::BAD_REQUEST);
     }
 }
+
+/// Same-millisecond events from different services: the endpoint lists each one after its
+/// causation parent, even when the child's ULID sorts first (E2E `test_unique_video_is_stored`).
+#[tokio::test]
+async fn timeline_orders_same_millisecond_events_causally() {
+    let (app, c) = seeded().await;
+    let time = "2026-01-01T00:00:09.000Z";
+    app.writer
+        .call(move |conn| {
+            for (n, ty, parent) in [
+                (90, "video.unique", Some(99)),
+                (91, "sort.requested", Some(90)),
+                (99, "match.completed", None),
+            ] {
+                events::insert(
+                    conn,
+                    &EventRecord {
+                        id: eid(n),
+                        r#type: ty.into(),
+                        version: 1,
+                        source: "analyzer@nas-01".into(),
+                        time: time.into(),
+                        subject: None,
+                        correlation_id: Some(corr(1)),
+                        causation_id: parent.map(eid),
+                        data: "{}".into(),
+                    },
+                )?;
+            }
+            Ok::<_, vp_catalog::db::DbError>(())
+        })
+        .await
+        .unwrap();
+    let api = OpenApi::load();
+    let mut types = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let q = cursor.map_or(String::new(), |c| format!("&cursor={c}"));
+        let r = get(
+            &app.router,
+            &format!("/api/v1/videos/1/events?limit=2{q}"),
+            Some(&c),
+        )
+        .await;
+        let p = check(&api, "getVideoTimeline", &r, StatusCode::OK);
+        for e in p["items"].as_array().unwrap() {
+            types.push(e["type"].as_str().unwrap().to_owned());
+        }
+        match p["next_cursor"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => break,
+        }
+    }
+    let pos = |ty: &str| types.iter().position(|t| t == ty).unwrap();
+    assert!(pos("match.completed") < pos("video.unique"), "{types:?}");
+    assert!(pos("video.unique") < pos("sort.requested"), "{types:?}");
+    assert_eq!(types.len(), 6, "{types:?}");
+}

@@ -17,7 +17,7 @@ use super::error::ApiError;
 use super::model::{envelope, normalize_rfc3339, video_summary};
 use super::paging::{ApiPage, PageParams, api_page};
 use super::query::QueryParams;
-use crate::db::events::{self, EventFilter};
+use crate::db::events;
 use crate::db::sort_info::SortInfo;
 use crate::db::videos::{
     EncodeStatus, MediaInfo, StalledFilter, Video, VideoFilter, VideoSort, VideoStatus, is_stalled,
@@ -543,12 +543,8 @@ async fn timeline(
             let Some(v) = videos::get(conn, id)? else {
                 return Ok(None);
             };
-            let filter = EventFilter {
-                correlation_id: Some(v.correlation_id),
-                direction: SortDirection::Asc,
-                ..Default::default()
-            };
-            events::list(conn, &filter, page).map(Some)
+            // Causal order for same-millisecond events, like the timeline in the detail view.
+            events::timeline_page(conn, &v.correlation_id, page).map(Some)
         })
         .await?
         .ok_or(ApiError::NotFound)?;

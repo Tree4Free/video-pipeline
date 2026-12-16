@@ -179,6 +179,27 @@ pub fn timeline(conn: &Connection, correlation_id: &str) -> Result<Vec<EventReco
     Ok(order_causally(rows))
 }
 
+/// One page of [`timeline`], for `GET /videos/{id}/events`.
+///
+/// Pages are cut from the causally ordered timeline, so ties are ordered the same way on every
+/// page. A video's timeline holds tens of events, so loading it whole is cheap.
+pub fn timeline_page(
+    conn: &Connection,
+    correlation_id: &str,
+    page: PageRequest,
+) -> Result<Page<EventRecord>> {
+    let all = timeline(conn, correlation_id)?;
+    let total = all.len() as u64;
+    let offset = usize::try_from(page.offset).unwrap_or(usize::MAX);
+    let limit = usize::try_from(page.effective_limit()).unwrap_or(usize::MAX);
+    Ok(Page {
+        items: all.into_iter().skip(offset).take(limit).collect(),
+        total,
+        limit: page.effective_limit() as u32,
+        offset: page.offset,
+    })
+}
+
 /// Reorders events with the same `time` so that each one follows its causation parent,
 /// if that parent has the same `time`. Otherwise keeps the `(time, id)` order.
 /// `events` must already be sorted by `(time, id)`.
@@ -498,6 +519,22 @@ pub(crate) mod tests {
         }
         let t = timeline(&conn, "c9").unwrap();
         let got: Vec<_> = t.iter().map(|e| e.r#type.as_str()).collect();
+        let paged: Vec<_> = [0, 2]
+            .into_iter()
+            .flat_map(|offset| {
+                timeline_page(&conn, "c9", PageRequest::new(2, offset))
+                    .unwrap()
+                    .items
+            })
+            .map(|e| e.r#type)
+            .collect();
+        assert_eq!(paged, got);
+        assert_eq!(
+            timeline_page(&conn, "c9", PageRequest::new(2, 2))
+                .unwrap()
+                .total,
+            4
+        );
         assert_eq!(
             got,
             [

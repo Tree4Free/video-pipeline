@@ -48,7 +48,9 @@ def test_unique_video_is_stored(api: Api, data_dir: Path, tmp_path: Path) -> Non
     # complete timeline, in order, each event with time and host
     events = api.timeline(video["id"])
     types = [e["type"] for e in events]
-    assert _is_subsequence(EXPECTED_ORDER, types), "\n".join(types)
+    assert _is_subsequence(EXPECTED_ORDER, types), "\n".join(
+        f"{e['time']} {e['type']} {e['id']} <- {e.get('causation_id')}" for e in events
+    )
     times = [e["time"] for e in events]
     assert times == sorted(times)
     for e in events:
