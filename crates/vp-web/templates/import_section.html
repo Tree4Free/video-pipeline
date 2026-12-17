@@ -1,0 +1,58 @@
+<section id="import" class="rounded-lg border border-slate-200 bg-white p-5 text-sm"
+  {% if library_import.running %}hx-get="/settings/import" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <h2 class="font-semibold">Library import</h2>
+  <p class="mt-1 text-slate-500">Adds the videos that are already in the library folder to the catalog: <code>&lt;group&gt;/&lt;Artist&gt;/&lt;Title&gt;</code>, the unsorted folder and the folder for videos without an artist. Videos stay where they are; only names that are not Unicode NFC are renamed in place. Imported videos are probed, hashed and checked for duplicates in the background. Running it again only adds what is not in the catalog yet. Start with a preview: it changes nothing.</p>
+  <form method="post" action="/settings/import" class="mt-3 flex gap-2">
+    <button name="mode" value="preview" {% if library_import.running %}disabled{% endif %}
+      class="rounded-md border border-slate-300 px-3 py-1.5 hover:bg-slate-100 disabled:opacity-50">Preview</button>
+    <button name="mode" value="import" {% if library_import.running %}disabled{% endif %}
+      class="rounded-md bg-slate-900 px-3 py-1.5 text-white disabled:opacity-50">Import library</button>
+  </form>
+  {% if library_import.running %}
+  <p class="mt-3 text-slate-600">{% if library_import.dry_run %}Preview{% else %}Import{% endif %} running for {{ library_import.seconds }} s …</p>
+  {% endif %}
+  {% if !library_import.error.is_empty() %}
+  <p class="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-red-800">{% if library_import.dry_run %}Preview{% else %}Import{% endif %} failed: {{ library_import.error }}</p>
+  {% endif %}
+  {% if let Some(r) = library_import.report %}
+  <div class="mt-4 border-t border-slate-200 pt-4">
+    <h3 class="font-semibold">{% if library_import.dry_run %}Preview: would import {{ r.imported }} video(s){% else %}Import finished: imported {{ r.imported }} video(s){% endif %} <span class="font-normal text-slate-400">in {{ library_import.seconds }} s</span></h3>
+    <dl class="mt-2 grid grid-cols-2 gap-x-6 gap-y-1 sm:grid-cols-4">
+      <div><dt class="text-slate-500">Found</dt><dd class="font-medium">{{ r.found }}</dd></div>
+      <div><dt class="text-slate-500">With artist</dt><dd class="font-medium">{{ r.with_artist }}</dd></div>
+      <div><dt class="text-slate-500">Unsorted</dt><dd class="font-medium">{{ r.unorganized }}</dd></div>
+      <div><dt class="text-slate-500">Without artist</dt><dd class="font-medium">{{ r.no_artist }}</dd></div>
+      <div><dt class="text-slate-500">Already in the catalog</dt><dd class="font-medium">{{ r.already_known }}</dd></div>
+      <div><dt class="text-slate-500">New artists</dt><dd class="font-medium">{{ r.new_artist_count }}</dd></div>
+      <div><dt class="text-slate-500">Other files left alone</dt><dd class="font-medium">{{ r.other_files }}</dd></div>
+      <div><dt class="text-slate-500">Skipped</dt><dd class="font-medium">{{ r.skipped_count }}</dd></div>
+    </dl>
+    {% if r.skipped_count > 0 %}
+    <details class="mt-3" open>
+      <summary class="cursor-pointer font-medium">Skipped ({{ r.skipped_count }}): move these into one of the places above, or leave them</summary>
+      <ul class="mt-1 space-y-0.5 font-mono text-xs">
+        {% for (path, reason) in r.skipped %}<li><span class="text-slate-800">{{ path }}</span> <span class="text-slate-500">· {{ reason }}</span></li>{% endfor %}
+        {% if r.skipped_count > r.skipped.len() %}<li class="text-slate-500">… {{ r.skipped_count - r.skipped.len() }} more (<code>vp-server import --dry-run --verbose</code> lists all)</li>{% endif %}
+      </ul>
+    </details>
+    {% endif %}
+    {% if r.new_artist_count > 0 %}
+    <details class="mt-3">
+      <summary class="cursor-pointer font-medium">New artists ({{ r.new_artist_count }})</summary>
+      <p class="mt-1 text-xs text-slate-700">{% for a in r.new_artists %}{{ a }}{% if !loop.last %}, {% endif %}{% endfor %}{% if r.new_artist_count > r.new_artists.len() %} … {{ r.new_artist_count - r.new_artists.len() }} more{% endif %}</p>
+    </details>
+    {% endif %}
+    {% if r.renamed_count > 0 %}
+    <details class="mt-3">
+      <summary class="cursor-pointer font-medium">{% if library_import.dry_run %}Names to rename to NFC{% else %}Names renamed to NFC{% endif %} ({{ r.renamed_count }})</summary>
+      <ul class="mt-1 space-y-0.5 font-mono text-xs">
+        {% for (from, to) in r.renamed %}<li>{{ from }} → {{ to }}</li>{% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+    {% if !library_import.dry_run && r.imported > 0 %}
+    <p class="mt-3 text-slate-600">Progress of probing, hashing and duplicate checks is on the <a href="/" class="underline">dashboard</a>.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>

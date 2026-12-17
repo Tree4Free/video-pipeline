@@ -90,8 +90,14 @@ pub fn router(state: WebState) -> Router {
         .route("/workers/{id}/token", post(pages::workers::token))
         .route("/workers/{id}/remove", post(pages::workers::remove))
         .route("/settings", get(pages::settings::page))
+        .route(
+            "/settings/import",
+            get(pages::import::status).post(pages::import::start),
+        )
         .route("/settings/{key}", post(pages::settings::save))
         .route("/static/{file}", get(assets::serve))
+        .route("/favicon.ico", get(assets::favicon))
+        .layer(axum::Extension(pages::import::ImportRunner::default()))
         .layer(middleware::from_fn(same_origin))
         .with_state(state)
 }

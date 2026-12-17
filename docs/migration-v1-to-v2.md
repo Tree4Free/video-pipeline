@@ -53,6 +53,10 @@ with these settings.
 
 ## 3. Import the library
 
+The easiest way is the web UI: **Settings → Library import**. **Preview** is the dry run below,
+**Import library** the real import; both show the same report as the command line. The command
+line works too (in the container: `docker exec -it <container> vp-server import …`).
+
 First a dry run. It changes nothing and reports what it would do:
 
 ```bash

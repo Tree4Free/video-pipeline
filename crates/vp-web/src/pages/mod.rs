@@ -3,6 +3,7 @@
 pub mod artists;
 pub mod dashboard;
 pub mod duplicates;
+pub mod import;
 pub mod rejects;
 pub mod settings;
 pub mod trash;
