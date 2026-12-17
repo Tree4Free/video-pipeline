@@ -7,13 +7,17 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
+use vp_analyzer::Analyzer;
 use vp_catalog::Db;
 use vp_core::config::ServerConfig;
 use vp_core::events::EventBus;
 use vp_core::paths::StorageRoot;
+use vp_core::probe::{FfprobeRunner, Prober};
 use vp_hasher::Hasher;
 use vp_hasher::api::ApiState;
 use vp_matcher::MatchService;
+use vp_sorter::Sorter;
+use vp_sorter::remux::FfmpegTools;
 
 use crate::hooks::ServerHooks;
 use crate::tasks;
@@ -31,6 +35,8 @@ pub struct App {
     pub hasher: Hasher,
     pub worker_api: ApiState,
     pub matcher: Arc<MatchService>,
+    pub analyzer: Arc<Analyzer>,
+    pub sorter: Arc<Sorter>,
 }
 
 impl App {
@@ -49,6 +55,7 @@ impl App {
         let hooks = Arc::new(ServerHooks {
             db: db.clone(),
             bus: bus.clone(),
+            storage: storage.clone(),
         });
         let hasher = Hasher::new(
             db.clone(),
@@ -62,6 +69,23 @@ impl App {
             },
         );
         let matcher = MatchService::new(db.clone(), bus.clone());
+        let analyzer = Analyzer::new(
+            db.clone(),
+            bus.clone(),
+            storage.clone(),
+            hasher.clone(),
+            matcher.clone(),
+            Prober::new(FfprobeRunner::new().with_binary(config.tools.ffprobe.clone())),
+            std::env::var(vp_analyzer::inbox::PROTECTED_DIRS_ENV)
+                .map(|v| vp_analyzer::inbox::split_list(&v))
+                .unwrap_or_default(),
+        );
+        let sorter = Sorter::new(
+            db.clone(),
+            bus.clone(),
+            storage.clone(),
+            FfmpegTools::new(config.tools.ffmpeg.clone(), config.tools.ffprobe.clone()),
+        );
         Ok(Self {
             config: Arc::new(config),
             storage,
@@ -70,6 +94,8 @@ impl App {
             worker_api: ApiState::new(hasher.clone()),
             hasher,
             matcher,
+            analyzer,
+            sorter,
         })
     }
 }

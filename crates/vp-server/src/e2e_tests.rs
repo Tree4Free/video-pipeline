@@ -286,3 +286,128 @@ async fn matcher_finds_a_reencoded_copy() {
         "{dups:?}"
     );
 }
+
+/// The whole pipeline: inbox → ingest → probe → hash → match → sort, a re-encoded copy waits
+/// as a duplicate, a broken file is rejected.
+#[tokio::test(flavor = "multi_thread")]
+async fn inbox_to_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let app: App = app::tests::test_app(dir.path());
+    let scratch = dir.path().join("scratch");
+    let original = scratch.join("clip.mp4");
+    if make_video(&original).is_none() {
+        return;
+    }
+    let copy = scratch.join("copy.mp4");
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&original)
+            .args([
+                "-vf",
+                "scale=256:192",
+                "-crf",
+                "35",
+                "-pix_fmt",
+                "yuv420p",
+                "-y"
+            ])
+            .arg(&copy)
+            .status()
+            .unwrap()
+            .success()
+    );
+    app.db
+        .call(|c| {
+            let mut s = vp_analyzer::settings::AnalyzerSettings::default();
+            s.inbox.stability_period_s = 0;
+            s.inbox.scan_interval_s = 1;
+            s.probe.min_duration_s = 1.0;
+            vp_analyzer::settings::save(c, &s)
+        })
+        .await
+        .unwrap();
+    let inbox = app.storage.root().join("inbox");
+    std::fs::create_dir_all(inbox.join("Drop")).unwrap();
+    std::fs::rename(&original, inbox.join("Drop/Some Artist - Some Song.mp4")).unwrap();
+    std::fs::write(inbox.join("broken.mp4"), b"not a video").unwrap();
+
+    let shutdown = CancellationToken::new();
+    let tasks = crate::tasks::spawn_all(&app, shutdown.clone());
+
+    let find = |name: &'static str| {
+        let app = app.clone();
+        async move {
+            for _ in 0..600 {
+                let v = app
+                    .db
+                    .call(move |c| {
+                        Ok(c.query_row(
+                            "SELECT id FROM videos WHERE original_name = ?1",
+                            [name],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .ok())
+                    })
+                    .await
+                    .unwrap();
+                if let Some(id) = v {
+                    return vp_core::VideoId(id);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("{name} was not ingested");
+        }
+    };
+    let song = find("Some Artist - Some Song.mp4").await;
+    wait_for(&app, song, |v| v.status == VideoStatus::Stored).await;
+    let broken = find("broken.mp4").await;
+    wait_for(&app, broken, |v| v.status == VideoStatus::Rejected).await;
+
+    std::fs::rename(&copy, inbox.join("Another Name.mp4")).unwrap();
+    let dup = find("Another Name.mp4").await;
+    wait_for(&app, dup, |v| {
+        v.status == VideoStatus::Duplicate
+            && v.path
+                .as_ref()
+                .is_some_and(|p| p.as_str().starts_with("duplicates/"))
+    })
+    .await;
+
+    app.analyzer
+        .resolve(dup, vp_analyzer::decisions::Decision::KeepBoth)
+        .await
+        .unwrap();
+    wait_for(&app, dup, |v| v.status == VideoStatus::Unorganized).await;
+
+    shutdown.cancel();
+    for t in tasks {
+        t.await.unwrap();
+    }
+    let (s, b, d, dups) = app
+        .db
+        .call(move |c| {
+            Ok((
+                videos::get(c, song)?,
+                videos::get(c, broken)?,
+                videos::get(c, dup)?,
+                vp_catalog::duplicates::for_video(c, dup)?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        s.path.unwrap().as_str(),
+        "library/pqrs/Some Artist/Some Song.mp4"
+    );
+    assert!(b.path.unwrap().as_str().starts_with("rejected/"));
+    assert_eq!(
+        d.path.unwrap().as_str(),
+        "library/_Unsortiert/Another Name.mp4"
+    );
+    assert_eq!(dups.len(), 1);
+    assert_eq!(dups[0].existing_id, song);
+    assert!(dups[0].new_is_better == Some(false), "{dups:?}");
+    // Folders of the moved files are gone; the inbox subfolder stays until the cleanup.
+    assert!(!app.storage.root().join(format!("work/{song}")).exists());
+}

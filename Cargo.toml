@@ -8,6 +8,8 @@ members = [
     "crates/vp-hasher",
     "crates/vp-hash-worker",
     "crates/vp-matcher",
+    "crates/vp-sorter",
+    "crates/vp-analyzer",
     "crates/vp-server",
 ]
 
@@ -28,6 +30,8 @@ vp-hash-api = { path = "crates/vp-hash-api", default-features = false }
 vp-hasher = { path = "crates/vp-hasher" }
 vp-hash-worker = { path = "crates/vp-hash-worker" }
 vp-matcher = { path = "crates/vp-matcher" }
+vp-sorter = { path = "crates/vp-sorter" }
+vp-analyzer = { path = "crates/vp-analyzer" }
 
 anyhow = "1"
 thiserror = "2"
@@ -41,18 +45,13 @@ chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 clap = { version = "4", features = ["derive", "env"] }
-notify = "9"
 sha2 = "0.11"
-fs4 = "1"
 unicode-normalization = "0.1"
 rusqlite = { version = "0.43", features = ["bundled", "backup"] }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.7", features = ["fs", "trace"] }
 tempfile = "3"
-rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
 proptest = "1"
-argon2 = "0.5"
-form_urlencoded = "1"
 rand = "0.9"
 base64 = "0.22"
 tower = { version = "0.5", features = ["util"] }

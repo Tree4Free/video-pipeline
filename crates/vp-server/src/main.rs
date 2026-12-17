@@ -9,6 +9,8 @@ use vp_core::config::ServerConfig;
 mod app;
 mod cli_workers;
 #[cfg(test)]
+mod decision_tests;
+#[cfg(test)]
 mod e2e_tests;
 mod hooks;
 mod tasks;

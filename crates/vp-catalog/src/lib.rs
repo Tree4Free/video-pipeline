@@ -13,6 +13,7 @@ pub mod artists;
 pub mod db;
 pub mod duplicates;
 pub mod events;
+pub mod files;
 pub mod frames;
 pub mod hash_workers;
 pub mod jobs;
