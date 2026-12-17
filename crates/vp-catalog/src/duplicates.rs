@@ -177,6 +177,33 @@ pub fn list_open(conn: &Connection) -> Result<Vec<Duplicate>, DbError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Stores the quality comparison of a duplicate record.
+pub fn set_comparison(
+    conn: &Connection,
+    id: i64,
+    new_is_better: bool,
+    comparison: &serde_json::Value,
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE duplicates SET new_is_better = ?2, comparison = ?3 WHERE id = ?1",
+        params![id, new_is_better, serde_json::to_string(comparison)?],
+    )?;
+    Ok(())
+}
+
+/// Closes all open records of a new video with a decision.
+pub fn resolve_for_video(
+    conn: &Connection,
+    video_id: VideoId,
+    status: DuplicateStatus,
+) -> Result<usize, DbError> {
+    Ok(conn.execute(
+        "UPDATE duplicates SET status = ?2, resolved_at = ?3 WHERE video_id = ?1 \
+         AND status = 'OPEN'",
+        params![video_id.0, status.as_str(), time::now()],
+    )?)
+}
+
 /// Closes a duplicate record with a decision.
 pub fn resolve(conn: &Connection, id: i64, status: DuplicateStatus) -> Result<(), DbError> {
     let changed = conn.execute(

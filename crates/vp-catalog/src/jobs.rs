@@ -337,6 +337,21 @@ pub fn extend_lease(
     Ok(expires)
 }
 
+/// Stores progress of a running job in its payload, so a retry can pick up where it stopped.
+pub fn set_payload(
+    conn: &Connection,
+    id: JobId,
+    owner: &str,
+    payload: &serde_json::Value,
+) -> Result<(), DbError> {
+    check_owner(conn, id, owner)?;
+    conn.execute(
+        "UPDATE jobs SET payload = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id.0, serde_json::to_string(payload)?, time::now()],
+    )?;
+    Ok(())
+}
+
 /// Marks a running job as done.
 pub fn complete(conn: &Connection, id: JobId, owner: &str) -> Result<(), DbError> {
     check_owner(conn, id, owner)?;

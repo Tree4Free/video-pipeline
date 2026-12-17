@@ -16,6 +16,8 @@ vp-core = { workspace = true }
 vp-catalog = { workspace = true }
 vp-hasher = { workspace = true }
 vp-matcher = { workspace = true }
+vp-analyzer = { workspace = true }
+vp-sorter = { workspace = true }
 vp-hash-api = { workspace = true, features = ["hasher"] }
 anyhow = { workspace = true }
 axum = { workspace = true }

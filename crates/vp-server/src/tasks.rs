@@ -14,16 +14,18 @@ const LEASE_REAPER_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Starts all background tasks; they stop when `shutdown` is cancelled.
 pub fn spawn_all(app: &App, shutdown: CancellationToken) -> Vec<JoinHandle<()>> {
-    vec![
+    let mut tasks = app.analyzer.spawn(shutdown.clone());
+    tasks.push(tokio::spawn(app.sorter.clone().run(shutdown.clone())));
+    tasks.extend([
         tokio::spawn(persist_events(app.clone(), shutdown.clone())),
         tokio::spawn(reap_leases(app.clone(), shutdown.clone())),
         tokio::spawn(sweep_sessions(app.clone(), shutdown.clone())),
         tokio::spawn(vp_hasher::local::run(app.hasher.clone(), shutdown.clone())),
         tokio::spawn(run_matcher(app.clone(), shutdown)),
-    ]
+    ]);
+    tasks
 }
 
-/// Stores every non-transient event of the bus in the event log.
 /// Builds the duplicate index for the active hash profile and runs match jobs.
 async fn run_matcher(app: App, shutdown: CancellationToken) {
     let profile = loop {
@@ -41,6 +43,7 @@ async fn run_matcher(app: App, shutdown: CancellationToken) {
     app.matcher.clone().run(profile, shutdown).await;
 }
 
+/// Stores every non-transient event of the bus in the event log.
 async fn persist_events(app: App, shutdown: CancellationToken) {
     let mut rx = app.bus.subscribe();
     loop {

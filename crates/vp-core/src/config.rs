@@ -51,7 +51,7 @@ impl Default for ToolsConfig {
 pub struct ServerConfig {
     /// Root of all video folders (`inbox`, `library`, ...). Env: `VP_STORAGE_ROOT`.
     pub storage_root: PathBuf,
-    /// Directory for the database and the matcher index snapshot. Env: `VP_DATA_DIR`.
+    /// Directory for the database. Env: `VP_DATA_DIR`.
     pub data_dir: PathBuf,
     /// Address of the HTTP server (web UI and APIs). Env: `VP_LISTEN`.
     pub listen: SocketAddr,

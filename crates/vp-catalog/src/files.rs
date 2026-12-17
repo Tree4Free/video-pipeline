@@ -1,0 +1,187 @@
+//! File moves that are recorded in the catalog: rejecting a video and moving files to the
+//! trash. Both move the file first and then write the rows, so a crash in between leaves the
+//! file in its new place and the handler, which runs again, finds the target state.
+
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use vp_core::VideoId;
+use vp_core::events::{EventKind, RejectReason};
+use vp_core::files::{self, FileError};
+use vp_core::paths::{LogicalPath, StorageRoot};
+
+use crate::videos::{self, VideoStatus};
+use crate::{DbError, time};
+
+/// Errors of recorded file moves.
+#[derive(Debug, thiserror::Error)]
+pub enum MoveError {
+    #[error(transparent)]
+    Db(#[from] DbError),
+    #[error(transparent)]
+    File(#[from] FileError),
+}
+
+impl From<rusqlite::Error> for MoveError {
+    fn from(e: rusqlite::Error) -> Self {
+        MoveError::Db(e.into())
+    }
+}
+
+/// Why a file is in the trash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrashKind {
+    /// A duplicate that was discarded.
+    Duplicate,
+    /// A library video that was replaced by a better copy.
+    Replaced,
+    /// A rejected file that was thrown away.
+    Reject,
+    /// The original of a video that was remuxed to MP4.
+    RemuxOriginal,
+    /// Removed in the UI.
+    Manual,
+}
+
+impl TrashKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TrashKind::Duplicate => "duplicate",
+            TrashKind::Replaced => "replaced",
+            TrashKind::Reject => "reject",
+            TrashKind::RemuxOriginal => "remux_original",
+            TrashKind::Manual => "manual",
+        }
+    }
+}
+
+/// Moves a file to `trash/<video id>/<name>` (a free name) and records it. Returns the trash
+/// path.
+pub fn trash_file(
+    conn: &Connection,
+    storage: &StorageRoot,
+    video_id: Option<VideoId>,
+    kind: TrashKind,
+    path: &LogicalPath,
+) -> Result<LogicalPath, MoveError> {
+    let folder = video_id.map_or_else(|| "manual".to_owned(), |v| v.0.to_string());
+    let wanted = LogicalPath::from_segments(["trash", folder.as_str(), path.file_name()])
+        .map_err(FileError::from)?;
+    let target = files::free_target(storage, &wanted)?;
+    let size = std::fs::metadata(storage.to_physical(path))
+        .ok()
+        .map(|m| m.len() as i64);
+    files::move_file(storage, path, &target)?;
+    conn.execute(
+        "INSERT INTO trash (video_id, kind, original_path, trash_path, size_bytes, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            video_id.map(|v| v.0),
+            kind.as_str(),
+            path.as_str(),
+            target.as_str(),
+            size,
+            time::now()
+        ],
+    )?;
+    Ok(target)
+}
+
+/// Rejects a video: moves its file to `rejected/<id>/`, records the reason and sets the
+/// status `REJECTED`. Returns the event to publish, or `None` if the video was already
+/// rejected (idempotent).
+pub fn reject_video(
+    conn: &mut Connection,
+    storage: &StorageRoot,
+    video_id: VideoId,
+    reason: RejectReason,
+    detail: &str,
+) -> Result<Option<EventKind>, MoveError> {
+    let video = videos::get(conn, video_id)?;
+    if video.status == VideoStatus::Rejected {
+        return Ok(None);
+    }
+    let mut path = video.path.clone();
+    if let Some(current) = &video.path
+        && current.segments().next() != Some("rejected")
+        && storage.to_physical(current).exists()
+    {
+        let wanted = LogicalPath::from_segments([
+            "rejected",
+            video_id.0.to_string().as_str(),
+            current.file_name(),
+        ])
+        .map_err(FileError::from)?;
+        let target = files::free_target(storage, &wanted)?;
+        files::move_file(storage, current, &target)?;
+        path = Some(target);
+    }
+    let tx = conn.transaction()?;
+    videos::set_path(&tx, video_id, path.as_ref())?;
+    videos::set_status(&tx, video_id, VideoStatus::Rejected)?;
+    tx.execute(
+        "INSERT INTO rejects (video_id, reason, detail, path, status, created_at) \
+         VALUES (?1, ?2, ?3, ?4, 'OPEN', ?5)",
+        params![
+            video_id.0,
+            reason.as_str(),
+            detail,
+            path.as_ref().map(LogicalPath::as_str),
+            time::now()
+        ],
+    )?;
+    tx.commit()?;
+    Ok(Some(EventKind::VideoRejected {
+        reason,
+        detail: detail.to_owned(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Db;
+    use crate::videos::{NewVideo, Origin};
+
+    #[test]
+    fn reject_moves_the_file_once_and_trash_records_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = StorageRoot::new(dir.path()).unwrap();
+        storage.ensure_layout().unwrap();
+        let file = LogicalPath::new("work/1/clip.avi").unwrap();
+        std::fs::create_dir_all(storage.to_physical(&file).parent().unwrap()).unwrap();
+        std::fs::write(storage.to_physical(&file), b"x").unwrap();
+        let db = Db::open_in_memory().unwrap();
+        db.call_blocking(|c| {
+            let id = videos::insert(
+                c,
+                &NewVideo {
+                    origin: Origin::Inbox,
+                    original_name: "clip.avi".into(),
+                    inbox_relpath: None,
+                    path: Some(file.clone()),
+                },
+            )?;
+            let event = reject_video(c, &storage, id, RejectReason::TooShort, "1 s").unwrap();
+            assert!(matches!(event, Some(EventKind::VideoRejected { .. })));
+            let v = videos::get(c, id)?;
+            assert_eq!(v.status, VideoStatus::Rejected);
+            let rejected = v.path.unwrap();
+            assert_eq!(rejected.as_str(), format!("rejected/{id}/clip.avi"));
+            assert!(storage.to_physical(&rejected).is_file());
+            assert!(
+                reject_video(c, &storage, id, RejectReason::TooShort, "1 s")
+                    .unwrap()
+                    .is_none()
+            );
+
+            let trashed = trash_file(c, &storage, Some(id), TrashKind::Reject, &rejected).unwrap();
+            assert_eq!(trashed.as_str(), format!("trash/{id}/clip.avi"));
+            assert!(storage.to_physical(&trashed).is_file());
+            let n: i64 = c.query_row("SELECT COUNT(*) FROM trash", [], |r| r.get(0))?;
+            assert_eq!(n, 1);
+            Ok(())
+        })
+        .unwrap();
+    }
+}

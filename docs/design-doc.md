@@ -38,11 +38,11 @@ Svelte SPA.
 |---|---|
 | `vp-core` | Domain types, static configuration, logical paths, naming helpers, ffprobe wrapper, in-process event bus |
 | `vp-catalog` | SQLite schema and migrations, repositories, event log, persistent job queue |
-| `vp-analyzer` | Inbox watcher, stability check, ingest, probe, SHA-256, rejects, duplicate decision, quality comparison |
+| `vp-analyzer` | Inbox scan, stability check, ingest, probe, SHA-256, rejects, duplicate step and decisions, quality comparison |
 | `vp-hasher` | Local hash worker (video-hasher), job dispatcher with weights, server side of the Hash Worker API |
 | `vp-matcher` | Duplicate detection: FAISS candidate index over all frame hashes, full vPDQ comparison, match job |
 | `vp-hash-api` | Protocol types and version constants of the Hash Worker API (shared by server and workers) |
-| `vp-sorter` | Artist and title from the file name, remux to MP4, library moves, trash, re-sorting |
+| `vp-sorter` | Artist and title from the file name, remux to MP4, library moves |
 | `vp-web` | Web UI and its routes |
 | `vp-server` (bin) | Wiring, CLI: `serve`, `import`, `check` |
 | `vp-hash-worker` (bin) | Standalone remote hash worker |
@@ -54,7 +54,8 @@ event bus (`vp_core::events::EventBus`); the catalog stores those events as the 
 timeline and the web UI streams them to the browser.
 
 Work that must survive a crash goes through the **persistent job queue** (`jobs` table):
-ingest, probe, hash, match and sort are jobs. A worker claims a job with a lease; an expired
+probe, hash, match and sort are jobs (the ingest runs in the inbox loop and reuses a
+half-finished video row after a crash). A worker claims a job with a lease; an expired
 lease puts the job back into the queue, so every handler must be idempotent (at-least-once).
 At most one active job exists per kind and video.
 
@@ -77,15 +78,48 @@ or sent over the API are logical (relative to the storage root, `/`-separated, N
 
 ## 3. Pipeline
 
-1. **Ingest:** a stable file in the inbox is moved to `work/<id>/` (job `ingest`).
-2. **Probe:** `ffprobe` and SHA-256; rejects go to `rejected/<id>/` (job `probe`).
+1. **Ingest:** the inbox is scanned every `scan_interval_s` (polling, so it works the same on
+   local disks, ZFS and SMB). A file whose size and modification time stayed the same for
+   `stability_period_s` is moved to `work/<id>/original.<ext>`.
+2. **Probe:** `ffprobe` and SHA-256; unsupported extensions, files without a video stream,
+   broken files and videos shorter than `min_duration_s` are rejected to `rejected/<id>/`
+   (job `probe`).
 3. **Hash:** vPDQ frame hashes by a local or remote worker (job `hash`).
 4. **Match:** exact match by SHA-256, then FAISS candidate search and the full vPDQ comparison
    (job `match`, strictly one at a time so simultaneous copies are still detected).
-5. **Decide:** unique videos are sorted; duplicates move to `duplicates/<id>/` and wait for a
-   decision in the UI.
+5. **Decide:** unique videos are sorted; duplicates move to `duplicates/<id>/`, get a quality
+   comparison with the existing video and wait for a decision in the UI: *discard* (new video
+   to the trash), *keep both* (recorded as "not a duplicate", then sorted) or *replace*
+   (existing video to the trash, new one sorted).
 6. **Sort:** artist and title from the file name, remux to MP4 when lossless, move into the
-   library (job `sort`).
+   library with a free name (` (2)`, ...); after a remux the original goes to the trash
+   (job `sort`).
+
+### 3.1 Inbox rules
+
+- Ignored: hidden files, `.part`/`.tmp`/`.crdownload`, `._*`, `.DS_Store`, `Thumbs.db`,
+  `desktop.ini` (settings `ignored_suffixes`, `ignored_names`, `ignore_hidden_files`).
+- Inbox subfolders that stayed empty for `cleanup_empty_dirs_after_s` are removed, except
+  protected ones: globs relative to the inbox (`Downloads`, `Downloads/*`, `Downloads/**`,
+  `*/incoming`) from the setting `protected_dirs` and the environment variable
+  `VP_INBOX_PROTECTED_DIRS` (comma or newline separated; commas inside `{a,b}` stay part of the
+  pattern).
+
+### 3.2 Naming rules
+
+Ported from v1: the separator rule (` - `, ` – `, ` — `; a new artist is added
+automatically), the artist list rule (longest known artist or alias at the start, at a word
+boundary, case and accents folded) and the optional parent folder hint. Videos without an
+artist go to `library/_Unsortiert/` (or are rejected with `SORT_NO_RULE` when
+`unorganized_fallback` is off). Letter groups follow the phone keypad (`abc`, `def`, ...,
+`0-9`). Settings key `sorter`.
+
+### 3.3 Quality comparison
+
+Criteria with weights 16/8/4/2/1: resolution, duration (±2 s), HDR then bit depth, effective
+quality (video bit rate per pixel and frame × codec efficiency, ±10 %) and audio (channels,
+then bit rate ±10 %). The new video is better if the weighted sum is above 0. Settings key
+`analyzer.quality`.
 
 ## 4. Hashing
 
