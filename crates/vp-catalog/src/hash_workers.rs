@@ -23,10 +23,21 @@ pub struct HashWorker {
     pub last_seen_at: Option<String>,
     /// JSON of the last handshake (versions, capabilities).
     pub info: Option<serde_json::Value>,
+    /// Revision of `name`, `weight` and `max_concurrent`, raised on every change so that a
+    /// worker that syncs its settings notices it. `0`: added with its id only; the first
+    /// handshake supplies name and parallel jobs.
+    pub settings_rev: i64,
 }
 
-const COLUMNS: &str =
-    "id, name, is_local, enabled, weight, max_concurrent, created_at, last_seen_at, info";
+impl HashWorker {
+    /// Waits for its first handshake to supply name and parallel jobs.
+    pub fn awaits_first_connection(&self) -> bool {
+        !self.is_local && self.settings_rev == 0
+    }
+}
+
+const COLUMNS: &str = "id, name, is_local, enabled, weight, max_concurrent, created_at, \
+                       last_seen_at, info, settings_rev";
 
 fn from_row(row: &Row<'_>) -> Result<HashWorker, rusqlite::Error> {
     let info: Option<String> = row.get(8)?;
@@ -40,6 +51,7 @@ fn from_row(row: &Row<'_>) -> Result<HashWorker, rusqlite::Error> {
         created_at: row.get(6)?,
         last_seen_at: row.get(7)?,
         info: info.and_then(|i| serde_json::from_str(&i).ok()),
+        settings_rev: row.get(9)?,
     })
 }
 
@@ -53,7 +65,7 @@ pub fn ensure_local(conn: &Connection, default_concurrency: i64) -> Result<HashW
     get(conn, LOCAL_WORKER_ID)
 }
 
-/// Registers a remote worker with the SHA-256 of its token.
+/// Registers a remote worker with the SHA-256 of its token, name and parallel jobs.
 pub fn insert_remote(
     conn: &Connection,
     id: &str,
@@ -62,19 +74,43 @@ pub fn insert_remote(
     weight: i64,
     max_concurrent: i64,
 ) -> Result<HashWorker, DbError> {
+    insert(conn, id, name, token_hash, weight, max_concurrent, 1)
+}
+
+/// Registers a remote worker with only its id and token. Its first handshake supplies the
+/// name and the parallel jobs (see [`adopt_from_worker`]).
+pub fn insert_pending(
+    conn: &Connection,
+    id: &str,
+    token_hash: &str,
+    weight: i64,
+) -> Result<HashWorker, DbError> {
+    insert(conn, id, id, token_hash, weight, 1, 0)
+}
+
+fn insert(
+    conn: &Connection,
+    id: &str,
+    name: &str,
+    token_hash: &str,
+    weight: i64,
+    max_concurrent: i64,
+    settings_rev: i64,
+) -> Result<HashWorker, DbError> {
     if id == LOCAL_WORKER_ID {
         return Err(DbError::Conflict("the id \"local\" is reserved".into()));
     }
     let inserted = conn.execute(
         "INSERT OR IGNORE INTO hash_workers (id, name, token_hash, is_local, enabled, weight, \
-         max_concurrent, created_at) VALUES (?1, ?2, ?3, 0, 1, ?4, ?5, ?6)",
+         max_concurrent, created_at, settings_rev) VALUES (?1, ?2, ?3, 0, 1, ?4, ?5, ?6, ?7)",
         params![
             id,
             name,
             token_hash,
             weight.clamp(0, 100),
             max_concurrent.max(1),
-            time::now()
+            time::now(),
+            settings_rev
         ],
     )?;
     if inserted == 0 {
@@ -121,6 +157,10 @@ pub fn list(conn: &Connection) -> Result<Vec<HashWorker>, DbError> {
 }
 
 /// Changes the dispatch settings; `None` keeps a value.
+///
+/// A changed name, weight or limit raises `settings_rev`, so a syncing worker picks it up.
+/// A worker that still waits for its first connection keeps waiting when only the weight
+/// changes: name and parallel jobs still come from the worker then.
 pub fn update_settings(
     conn: &Connection,
     id: &str,
@@ -129,20 +169,38 @@ pub fn update_settings(
     max_concurrent: Option<i64>,
     name: Option<&str>,
 ) -> Result<HashWorker, DbError> {
-    let changed = conn.execute(
+    let current = get(conn, id)?;
+    let weight = weight.map(|w| w.clamp(0, 100));
+    let max_concurrent = max_concurrent.map(|m| m.max(1));
+    let differs = |new: Option<i64>, old: i64| new.is_some_and(|n| n != old);
+    let own_changed =
+        differs(max_concurrent, current.max_concurrent) || name.is_some_and(|n| n != current.name);
+    let weight_changed = differs(weight, current.weight);
+    let bump = own_changed || (weight_changed && current.settings_rev > 0);
+    conn.execute(
         "UPDATE hash_workers SET enabled = COALESCE(?2, enabled), \
          weight = COALESCE(?3, weight), max_concurrent = COALESCE(?4, max_concurrent), \
-         name = COALESCE(?5, name) WHERE id = ?1",
-        params![
-            id,
-            enabled,
-            weight.map(|w| w.clamp(0, 100)),
-            max_concurrent.map(|m| m.max(1)),
-            name
-        ],
+         name = COALESCE(?5, name), settings_rev = settings_rev + ?6 WHERE id = ?1",
+        params![id, enabled, weight, max_concurrent, name, i64::from(bump)],
+    )?;
+    get(conn, id)
+}
+
+/// Takes name and parallel jobs from the worker (its first handshake, or a change the user
+/// made on the worker) and raises `settings_rev`.
+pub fn adopt_from_worker(
+    conn: &Connection,
+    id: &str,
+    name: &str,
+    max_concurrent: i64,
+) -> Result<HashWorker, DbError> {
+    let changed = conn.execute(
+        "UPDATE hash_workers SET name = ?2, max_concurrent = ?3, settings_rev = settings_rev + 1 \
+         WHERE id = ?1 AND is_local = 0",
+        params![id, name, max_concurrent.max(1)],
     )?;
     if changed == 0 {
-        return Err(DbError::NotFound(format!("worker {id}")));
+        return Err(DbError::NotFound(format!("remote worker {id}")));
     }
     get(conn, id)
 }
@@ -221,9 +279,52 @@ mod tests {
             assert!(get(c, "macmini")?.last_seen_at.is_some());
 
             assert_eq!(list(c)?.first().unwrap().id, LOCAL_WORKER_ID);
+            assert!(matches!(
+                update_settings(c, "nope", None, Some(1), None, None),
+                Err(DbError::NotFound(_))
+            ));
             assert!(remove(c, LOCAL_WORKER_ID).is_err());
             remove(c, "macmini")?;
             assert_eq!(list(c)?.len(), 1);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn settings_revisions() {
+        let db = Db::open_in_memory().unwrap();
+        db.call_blocking(|c| {
+            let w = insert_pending(c, "macbook", "h1", 80)?;
+            assert!(w.awaits_first_connection());
+            assert_eq!((w.name.as_str(), w.weight), ("macbook", 80));
+            // A new weight alone keeps it waiting for the worker's name and parallel jobs.
+            let w = update_settings(c, "macbook", None, Some(60), None, None)?;
+            assert_eq!(w.settings_rev, 0);
+            // Unchanged values and the switch do not count as a change.
+            let w = update_settings(
+                c,
+                "macbook",
+                Some(false),
+                Some(60),
+                Some(1),
+                Some("macbook"),
+            )?;
+            assert_eq!(w.settings_rev, 0);
+
+            let w = adopt_from_worker(c, "macbook", "MacBook Pro", 4)?;
+            assert_eq!(
+                (w.name.as_str(), w.max_concurrent, w.settings_rev),
+                ("MacBook Pro", 4, 1)
+            );
+            assert!(!w.awaits_first_connection());
+            let w = update_settings(c, "macbook", None, Some(70), None, None)?;
+            assert_eq!(w.settings_rev, 2);
+            let w = update_settings(c, "macbook", None, None, Some(6), None)?;
+            assert_eq!((w.max_concurrent, w.settings_rev), (6, 3));
+
+            assert!(insert_remote(c, "mini", "Mini", "h2", 50, 2)?.settings_rev > 0);
+            assert!(adopt_from_worker(c, LOCAL_WORKER_ID, "x", 1).is_err());
             Ok(())
         })
         .unwrap();

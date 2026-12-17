@@ -23,8 +23,9 @@ SIGKILL), and if the app crashes or is killed, the worker notices that its stdin
 2. The app is signed ad hoc only, not notarized. The cask removes the quarantine flag, so it
    opens directly. A copy from the disk image needs this on the first start: right-click the
    app → Open, or run `xattr -dr com.apple.quarantine "/Applications/Video Pipeline Worker.app"`.
-3. On the server, open **Hash workers**, add a worker (for example `macbook`) and copy its
-   token; it is shown only once.
+3. On the server, open **Hash workers**, add a worker with just an id (for example `macbook`)
+   and copy its token; it is shown only once. The app reports its name and parallel jobs when it
+   first connects.
 4. In the app: menu bar icon → **Settings…**. Enter the server address (for example
    `http://nas.local:8080`) and the token, then **Save**. The token is stored in the login
    keychain (service `com.tree4free.vp-hash-worker`), never in the settings or on the command
@@ -48,9 +49,14 @@ confirms the mode in the handshake (shown in the menu).
 
 ### Other settings
 
-- **Parallel jobs:** how many videos the Mac hashes at once (default: half of the cores). The
-  server may grant fewer; the weight and the limit on the server's **Hash workers** page decide
-  how much work the Mac gets compared with the other workers.
+- **Worker name** and **Parallel jobs** (default: the host name and half of the cores) are
+  synced with the server's **Hash workers** page: change them in the app or on the web page and
+  the other side follows. A change on the web page applies while the worker runs, without a
+  restart. The weight is set on the web page only; the settings window shows it.
+- **Downloads:** without a shared folder, each video is downloaded to
+  `~/Library/Caches/vp-hash-worker/` and deleted as soon as it is hashed (also when hashing
+  fails). Files left behind by a crash are removed the next time the worker starts. A shared
+  folder needs no local space at all.
 - **Start the worker when the app starts** and **Open at login** together make the Mac a worker
   whenever someone is logged in.
 - **Keep the Mac awake while hashing** holds an idle-sleep assertion only while a video is being

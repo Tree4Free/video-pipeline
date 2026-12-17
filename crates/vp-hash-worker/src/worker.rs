@@ -2,15 +2,17 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use vp_hash_api::hashing::{self, HashProgress, Tools};
 use vp_hash_api::{
     Capabilities, ErrorCode, FailRequest, HandshakeRequest, HandshakeResponse, HeartbeatRequest,
-    JobLease, PROTOCOL_VERSION, ResultRequest, SourceAccess, WorkerInfo,
+    JobLease, PROTOCOL_VERSION, ResultRequest, SettingsSync, SourceAccess, WorkerInfo,
+    WorkerSettings,
 };
 
 use crate::client::{Client, ClientError};
@@ -27,8 +29,11 @@ pub struct WorkerConfig {
     pub access: Vec<SourceAccess>,
     /// Local mount point of the server's storage root (for `shared_path`).
     pub shared_root: Option<PathBuf>,
-    /// Where downloads are stored while hashing.
+    /// Where downloads are stored while hashing. Belongs to this worker: leftovers of an
+    /// earlier run are removed on start.
     pub work_dir: PathBuf,
+    /// Follow the name and parallel jobs set on the server; `None` keeps the own values.
+    pub sync: Option<SettingsSync>,
     pub tools: Tools,
     pub status: Reporter,
 }
@@ -48,7 +53,104 @@ fn code_name(code: ErrorCode) -> String {
         .unwrap_or_else(|| format!("{code:?}"))
 }
 
-fn handshake_request(config: &WorkerConfig) -> HandshakeRequest {
+/// Settings that change while the worker runs (with `--sync-settings`).
+struct Live {
+    sync: bool,
+    /// Revision of the settings last received from the server.
+    revision: AtomicU64,
+    /// The user changed the settings on the worker; cleared once the server took them.
+    changed: AtomicBool,
+    /// Parallel jobs of the current session.
+    limit: AtomicU32,
+    /// Signalled when `limit` changed.
+    limit_changed: Notify,
+}
+
+impl Live {
+    fn new(sync: Option<SettingsSync>) -> Self {
+        let s = sync.unwrap_or_default();
+        Self {
+            sync: sync.is_some(),
+            revision: AtomicU64::new(s.revision),
+            changed: AtomicBool::new(s.changed),
+            limit: AtomicU32::new(1),
+            limit_changed: Notify::new(),
+        }
+    }
+
+    fn settings_sync(&self) -> Option<SettingsSync> {
+        self.sync.then(|| SettingsSync {
+            revision: self.revision.load(Ordering::SeqCst),
+            changed: self.changed.load(Ordering::SeqCst),
+        })
+    }
+
+    fn limit(&self) -> usize {
+        self.limit.load(Ordering::SeqCst).max(1) as usize
+    }
+
+    /// A new session: the granted limit and the server's settings.
+    fn connected(&self, session: &HandshakeResponse, status: &Reporter) {
+        self.limit.store(session.max_concurrent, Ordering::SeqCst);
+        if let (true, Some(s)) = (self.sync, &session.settings) {
+            self.revision.store(s.revision, Ordering::SeqCst);
+            self.changed.store(false, Ordering::SeqCst);
+            emit_settings(s, status);
+        }
+    }
+
+    /// Settings from a lease or heartbeat answer; applied when they are newer.
+    fn observe(&self, settings: Option<&WorkerSettings>, status: &Reporter) {
+        let Some(s) = settings.filter(|_| self.sync) else {
+            return;
+        };
+        if self.revision.fetch_max(s.revision, Ordering::SeqCst) >= s.revision {
+            return;
+        }
+        tracing::info!(
+            name = %s.name,
+            max_concurrent = s.max_concurrent,
+            weight = s.weight,
+            "settings changed on the server"
+        );
+        self.limit.store(s.max_concurrent.max(1), Ordering::SeqCst);
+        emit_settings(s, status);
+        self.limit_changed.notify_waiters();
+    }
+}
+
+fn emit_settings(s: &WorkerSettings, status: &Reporter) {
+    status.emit(Status::Settings {
+        name: &s.name,
+        max_concurrent: s.max_concurrent,
+        weight: s.weight,
+        revision: s.revision,
+    });
+}
+
+/// Removes downloads that an earlier run left behind (for example after a crash).
+fn clean_work_dir(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with("job-")
+            && entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => {
+                    tracing::info!(file = %entry.path().display(), "removed a leftover download")
+                }
+                Err(e) => {
+                    tracing::warn!(file = %entry.path().display(), error = %e, "removing a leftover download failed")
+                }
+            }
+        }
+    }
+}
+
+fn handshake_request(config: &WorkerConfig, live: &Live) -> HandshakeRequest {
     HandshakeRequest {
         protocol_version: PROTOCOL_VERSION,
         worker: WorkerInfo {
@@ -66,6 +168,7 @@ fn handshake_request(config: &WorkerConfig) -> HandshakeRequest {
             source_access: config.access.clone(),
             hwaccel: Vec::new(),
         },
+        settings_sync: live.settings_sync(),
     }
 }
 
@@ -81,6 +184,7 @@ async fn sleep_or_stop(shutdown: &CancellationToken, d: Duration) -> bool {
 async fn connect(
     client: &Client,
     config: &WorkerConfig,
+    live: &Live,
     shutdown: &CancellationToken,
 ) -> Result<Option<HandshakeResponse>, Fatal> {
     let mut backoff = Duration::from_secs(2);
@@ -88,7 +192,7 @@ async fn connect(
         config.status.emit(Status::Connecting {
             server: &config.server,
         });
-        match client.handshake(&handshake_request(config)).await {
+        match client.handshake(&handshake_request(config, live)).await {
             Ok(resp) => return Ok(Some(resp)),
             Err(ClientError::Api { code, message, .. })
                 if matches!(
@@ -135,12 +239,14 @@ pub async fn run(config: WorkerConfig, shutdown: CancellationToken) -> Result<()
         code: ErrorCode::BadRequest,
         message: format!("work directory {}: {e}", config.work_dir.display()),
     })?;
+    clean_work_dir(&config.work_dir);
+    let live = Arc::new(Live::new(config.sync));
     let config = Arc::new(config);
     let mut tasks: JoinSet<()> = JoinSet::new();
 
     'session: loop {
         client.set_session(None);
-        let Some(session) = connect(&client, &config, &shutdown).await? else {
+        let Some(session) = connect(&client, &config, &live, &shutdown).await? else {
             break 'session;
         };
         client.set_session(Some(session.session_id.clone()));
@@ -163,24 +269,29 @@ pub async fn run(config: WorkerConfig, shutdown: CancellationToken) -> Result<()
             max_concurrent: session.max_concurrent,
             source_access: access,
         });
+        live.connected(&session, &config.status);
         let session = Arc::new(session);
         let mut idle_reported = false;
         let mut backoff = Duration::from_secs(2);
 
         loop {
             while tasks.try_join_next().is_some() {}
-            let free = (session.max_concurrent as usize).saturating_sub(tasks.len());
+            let free = live.limit().saturating_sub(tasks.len());
             if free == 0 {
                 tokio::select! {
                     () = shutdown.cancelled() => break 'session,
                     _ = tasks.join_next() => continue,
+                    () = live.limit_changed.notified() => continue,
                 }
             }
             let leased = tokio::select! {
                 () = shutdown.cancelled() => break 'session,
                 r = client.lease(free as u32, 25) => r,
             };
-            match leased {
+            if let Ok(resp) = &leased {
+                live.observe(resp.settings.as_ref(), &config.status);
+            }
+            match leased.map(|r| r.jobs) {
                 Ok(jobs) if jobs.is_empty() => {
                     if !idle_reported && tasks.is_empty() {
                         config.status.emit(Status::Idle);
@@ -195,6 +306,7 @@ pub async fn run(config: WorkerConfig, shutdown: CancellationToken) -> Result<()
                         tasks.spawn(run_job(
                             client.clone(),
                             config.clone(),
+                            live.clone(),
                             session.clone(),
                             job,
                             shutdown.clone(),
@@ -225,6 +337,8 @@ pub async fn run(config: WorkerConfig, shutdown: CancellationToken) -> Result<()
     }
 
     tasks.shutdown().await;
+    // Aborted jobs may have left downloads behind.
+    clean_work_dir(&config.work_dir);
     // Closing the session puts running jobs back into the queue right away.
     if let Err(e) = client.close().await {
         tracing::debug!(error = %e, "closing the session failed");
@@ -286,9 +400,13 @@ async fn report_failure(
     }
 }
 
+/// How often the app is told about the progress of a job.
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
+
 async fn run_job(
     client: Client,
     config: Arc<WorkerConfig>,
+    live: Arc<Live>,
     session: Arc<HandshakeResponse>,
     job: JobLease,
     shutdown: CancellationToken,
@@ -365,25 +483,35 @@ async fn run_job(
         percent: None,
     };
     let mut lease_lost = false;
+    // Progress goes to the app every second, independent of the (much rarer) heartbeats.
+    let mut reported: Option<Instant> = None;
+    let progress = |last: &HashProgress| {
+        config.status.emit(Status::Progress {
+            job_id,
+            percent: last.percent.unwrap_or(0.0),
+            frames: last.frames_hashed,
+        });
+    };
     let outcome = loop {
         tokio::select! {
             r = &mut work => break Some(r),
-            Some(p) = rx.recv() => last = p,
+            Some(p) = rx.recv() => {
+                last = p;
+                if reported.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL) {
+                    progress(&last);
+                    reported = Some(Instant::now());
+                }
+            }
             _ = ticker.tick(), if !lease_lost => {
                 let req = HeartbeatRequest { frames_hashed: last.frames_hashed, percent: last.percent };
                 match client.heartbeat(job_id, &req).await {
-                    Ok(_) => {}
+                    Ok(resp) => live.observe(resp.settings.as_ref(), &config.status),
                     Err(e) if e.code() == Some(ErrorCode::LeaseLost) => {
                         tracing::warn!(job = job_id, "lease lost; the result will be discarded");
                         lease_lost = true;
                     }
                     Err(e) => tracing::warn!(job = job_id, error = %e, "heartbeat failed"),
                 }
-                config.status.emit(Status::Progress {
-                    job_id,
-                    percent: last.percent.unwrap_or(0.0),
-                    frames: last.frames_hashed,
-                });
             }
             () = shutdown.cancelled() => break None,
         }
@@ -456,5 +584,51 @@ mod tests {
         assert!(shared_path(root, "work/../etc/passwd").is_none());
         assert!(shared_path(root, "/abs").is_none());
         assert!(shared_path(root, "a\\b").is_none());
+    }
+
+    #[test]
+    fn leftover_downloads_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("job-7-clip.mp4"), b"x").unwrap();
+        std::fs::write(dir.path().join("keep.txt"), b"x").unwrap();
+        clean_work_dir(dir.path());
+        assert!(!dir.path().join("job-7-clip.mp4").exists());
+        assert!(dir.path().join("keep.txt").exists());
+    }
+
+    fn settings(revision: u64, max_concurrent: u32) -> WorkerSettings {
+        WorkerSettings {
+            name: "Mac".into(),
+            max_concurrent,
+            weight: 50,
+            revision,
+        }
+    }
+
+    #[test]
+    fn live_settings_follow_newer_revisions_only() {
+        let quiet = Reporter { enabled: false };
+        let live = Live::new(Some(SettingsSync {
+            revision: 2,
+            changed: true,
+        }));
+        assert_eq!(
+            live.settings_sync(),
+            Some(SettingsSync {
+                revision: 2,
+                changed: true
+            })
+        );
+        live.observe(Some(&settings(2, 8)), &quiet);
+        assert_eq!(live.limit(), 1, "same revision: nothing new");
+        live.observe(Some(&settings(3, 8)), &quiet);
+        assert_eq!(live.limit(), 8);
+        live.observe(Some(&settings(1, 2)), &quiet);
+        assert_eq!(live.limit(), 8, "older revisions are ignored");
+
+        let fixed = Live::new(None);
+        assert_eq!(fixed.settings_sync(), None);
+        fixed.observe(Some(&settings(9, 8)), &quiet);
+        assert_eq!(fixed.limit(), 1, "without sync the granted limit stays");
     }
 }

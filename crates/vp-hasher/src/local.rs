@@ -64,6 +64,7 @@ pub async fn run(hasher: Hasher, shutdown: CancellationToken) {
             wait: Duration::from_secs(5),
             lease: chrono::Duration::seconds(i64::from(settings.lease_seconds)),
             yield_after: chrono::Duration::seconds(i64::from(settings.yield_seconds)),
+            settings_rev: None,
         };
         let leased = tokio::select! {
             () = shutdown.cancelled() => break,

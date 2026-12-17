@@ -357,7 +357,12 @@ components:
           $ref: '#/components/schemas/HasherInfo'
         protocol_version:
           type: string
-          example: '1.0'
+          example: '1.1'
+        settings_sync:
+          oneOf:
+          - $ref: '#/components/schemas/SettingsSync'
+            description: Present if the worker follows the settings of the server (since 1.1).
+          - type: 'null'
         worker:
           $ref: '#/components/schemas/WorkerInfo'
     HandshakeResponse:
@@ -388,7 +393,9 @@ components:
         max_concurrent:
           type: integer
           format: int32
-          description: Concurrency granted by the server (≤ the worker's `max_concurrent`).
+          description: |-
+            Concurrency granted by the server: the smaller of the worker's `max_concurrent` and
+            the server's limit, or the server's limit for a worker with `settings_sync`.
           minimum: 0
         profile:
           $ref: '#/components/schemas/HashProfile'
@@ -405,6 +412,11 @@ components:
         session_id:
           type: string
           description: Send in the `vp-session` header from now on.
+        settings:
+          oneOf:
+          - $ref: '#/components/schemas/WorkerSettings'
+            description: The worker's settings on the server (since 1.1).
+          - type: 'null'
         source_access:
           $ref: '#/components/schemas/SourceAccess'
           description: The access mode chosen from the worker's list.
@@ -486,6 +498,11 @@ components:
         lease_expires_at:
           type: string
           format: date-time
+        settings:
+          oneOf:
+          - $ref: '#/components/schemas/WorkerSettings'
+            description: The worker's current settings on the server (since 1.1), as in [`LeaseResponse`].
+          - type: 'null'
     JobLease:
       type: object
       description: A leased job.
@@ -572,6 +589,13 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/JobLease'
+        settings:
+          oneOf:
+          - $ref: '#/components/schemas/WorkerSettings'
+            description: |-
+              The worker's current settings on the server (since 1.1). A syncing worker applies
+              them when `revision` is newer than the one it has.
+          - type: 'null'
     ResultRequest:
       type: object
       description: '`POST /jobs/{id}/result`.'
@@ -638,6 +662,22 @@ components:
             enum:
             - fps
       description: How frames are sampled from a video.
+    SettingsSync:
+      type: object
+      description: The worker keeps its name and parallel jobs in sync with the server (since 1.1).
+      required:
+      - revision
+      properties:
+        changed:
+          type: boolean
+          description: |-
+            The user changed name or parallel jobs on the worker since then: the server takes
+            `worker.name` and `capabilities.max_concurrent` instead of sending its own values.
+        revision:
+          type: integer
+          format: int64
+          description: '`revision` of the [`WorkerSettings`] the worker last received; `0` if none.'
+          minimum: 0
     SourceAccess:
       type: string
       description: How a worker reads the video files.
@@ -662,6 +702,33 @@ components:
         version:
           type: string
           description: Version of the worker program.
+    WorkerSettings:
+      type: object
+      description: The worker's settings as stored on the server (since 1.1).
+      required:
+      - name
+      - max_concurrent
+      - weight
+      - revision
+      properties:
+        max_concurrent:
+          type: integer
+          format: int32
+          description: Parallel jobs.
+          minimum: 0
+        name:
+          type: string
+          description: Display name.
+        revision:
+          type: integer
+          format: int64
+          description: Raised on every change.
+          minimum: 0
+        weight:
+          type: integer
+          format: int32
+          description: 0–100, the worker's dispatch weight (informational for the worker).
+          minimum: 0
   securitySchemes:
     session:
       type: apiKey

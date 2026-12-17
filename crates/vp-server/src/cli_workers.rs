@@ -9,18 +9,21 @@ use crate::app::App;
 #[derive(Debug, Subcommand)]
 pub enum WorkerCommand {
     /// Register a remote worker and print its token (shown only once).
+    ///
+    /// Without `--name` and `--max-concurrent` the worker supplies both when it first
+    /// connects.
     Add {
         /// Stable id, e.g. `macmini`.
         id: String,
-        /// Display name (default: the id).
+        /// Display name (default: from the worker, else the id).
         #[arg(long)]
         name: Option<String>,
         /// 0–100; new jobs go to the free worker with the highest weight.
         #[arg(long, default_value_t = 50)]
         weight: i64,
-        /// Upper bound of parallel jobs.
-        #[arg(long, default_value_t = 2)]
-        max_concurrent: i64,
+        /// Upper bound of parallel jobs (default: from the worker, else 2).
+        #[arg(long)]
+        max_concurrent: Option<i64>,
     },
     /// List workers.
     List,
@@ -66,9 +69,20 @@ pub fn run(app: &App, cmd: WorkerCommand) -> anyhow::Result<()> {
         } => {
             let token = tokens::generate();
             let hash = tokens::hash(&token);
-            let name = name.unwrap_or_else(|| id.clone());
             let w = db.call_blocking(|c| {
-                hash_workers::insert_remote(c, &id, &name, &hash, weight, max_concurrent)
+                if name.is_none() && max_concurrent.is_none() {
+                    hash_workers::insert_pending(c, &id, &hash, weight)
+                } else {
+                    let name = name.unwrap_or_else(|| id.clone());
+                    hash_workers::insert_remote(
+                        c,
+                        &id,
+                        &name,
+                        &hash,
+                        weight,
+                        max_concurrent.unwrap_or(2),
+                    )
+                }
             })?;
             print_worker(&w);
             println!("\ntoken (store it now, it is not shown again):\n{token}");

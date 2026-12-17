@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::profile::HashProfile;
 
 /// Protocol version implemented by this crate.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 };
 
 /// Oldest minor version of the current major version that the server still accepts.
 pub const MIN_SUPPORTED_MINOR: u16 = 0;

@@ -92,13 +92,69 @@ public struct WorkerSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// Where the app stands in syncing name and parallel jobs with the server.
+///
+/// The server keeps a revision of the worker's settings. The worker reports the revision it
+/// last received; `localChanges` says that the user changed name or parallel jobs in the app
+/// since then, so the server takes the app's values instead of sending its own.
+public struct SettingsSyncState: Codable, Equatable, Sendable {
+    public var revision: Int64
+    public var localChanges: Bool
+
+    public init(revision: Int64 = 0, localChanges: Bool = false) {
+        self.revision = revision
+        self.localChanges = localChanges
+    }
+
+    /// After the user saved `new` over `old`.
+    public func afterSaving(_ new: WorkerSettings, over old: WorkerSettings) -> SettingsSyncState {
+        var next = self
+        if new.syncedFieldsDiffer(from: old) {
+            next.localChanges = true
+        }
+        return next
+    }
+}
+
+extension WorkerSettings {
+    /// Name or parallel jobs differ (the settings that are synced with the server).
+    public func syncedFieldsDiffer(from other: WorkerSettings) -> Bool {
+        workerName.trimmingCharacters(in: .whitespaces) != other.workerName.trimmingCharacters(in: .whitespaces)
+            || concurrency != other.concurrency
+    }
+
+    /// These settings with the name and parallel jobs from the server.
+    public func applyingServer(name: String, maxConcurrent: Int) -> WorkerSettings {
+        var next = self
+        next.workerName = name
+        next.concurrency = min(max(maxConcurrent, 1), WorkerSettings.maxConcurrency)
+        return next
+    }
+}
+
 /// Reads and writes the settings as JSON in `UserDefaults`.
 public struct SettingsStore {
     public static let key = "settings.v1"
+    public static let syncKey = "settingsSync.v1"
     private let defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+    }
+
+    public func loadSync() -> SettingsSyncState {
+        guard let data = defaults.data(forKey: SettingsStore.syncKey),
+            let state = try? JSONDecoder().decode(SettingsSyncState.self, from: data)
+        else {
+            return SettingsSyncState()
+        }
+        return state
+    }
+
+    public func saveSync(_ state: SettingsSyncState) {
+        if let data = try? JSONEncoder().encode(state) {
+            defaults.set(data, forKey: SettingsStore.syncKey)
+        }
     }
 
     /// The stored settings, or the defaults when nothing (or nothing readable) is stored.

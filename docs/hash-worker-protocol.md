@@ -23,13 +23,13 @@ worker                                     server
 
 ## Authentication
 
-Every worker has its own token, created on the server:
+Every worker has its own token, created on the server with only an id (web UI: **Hash workers → Add a remote worker**):
 
 ```sh
-vp-server worker add macmini --name "Mac mini" --weight 80 --max-concurrent 4
+vp-server worker add macmini
 ```
 
-The token is printed once; the server stores only its SHA-256. Every request carries `Authorization: Bearer <token>`. After the handshake every request also carries the header `vp-session: <session_id>`.
+The worker supplies its name and parallel jobs when it first connects (see [Settings sync](#settings-sync)). `--name` and `--max-concurrent` set them on the server instead, `--weight` sets the dispatch weight. The token is printed once; the server stores only its SHA-256. Every request carries `Authorization: Bearer <token>`. After the handshake every request also carries the header `vp-session: <session_id>`.
 
 `vp-server worker token <id>` replaces a token, `vp-server worker remove <id>` revokes the worker.
 
@@ -39,10 +39,11 @@ The token is printed once; the server stores only its SHA-256. Every request car
 
 ```json
 {
-  "protocol_version": "1.0",
+  "protocol_version": "1.1",
   "worker": { "name": "Mac mini", "version": "0.1.0 (3f2a9c1e5b7d)", "platform": "macos-aarch64" },
   "hasher": { "implementation": "video-hasher", "version": "0.1.0", "profiles": [] },
-  "capabilities": { "max_concurrent": 4, "source_access": ["shared_path", "download"], "hwaccel": [] }
+  "capabilities": { "max_concurrent": 4, "source_access": ["shared_path", "download"], "hwaccel": [] },
+  "settings_sync": { "revision": 3, "changed": false }
 }
 ```
 
@@ -62,21 +63,36 @@ On success:
 {
   "session_id": "vps_…",
   "worker_id": "macmini",
-  "protocol_version": "1.0",
+  "protocol_version": "1.1",
   "server_version": "0.1.0 (…)",
   "profile": { "algorithm": "vpdq", "hasher": "video-hasher", "hasher_series": "0.1", "frame_size": 512, "sampling": { "mode": "auto" } },
   "profile_id": "1f3c…",
   "source_access": "shared_path",
   "max_concurrent": 4,
   "lease_seconds": 120,
-  "heartbeat_seconds": 30
+  "heartbeat_seconds": 30,
+  "settings": { "name": "Mac mini", "max_concurrent": 4, "weight": 80, "revision": 3 }
 }
 ```
 
 - `source_access` is the first mode of the worker's list (the server supports both).
-- `max_concurrent` is the smaller of the worker's wish and the limit configured on the server.
+- `max_concurrent` is the smaller of the worker's wish and the limit configured on the server; for a worker with `settings_sync` it is the server's limit.
 - A new handshake replaces the worker's previous session; jobs leased in the old session go back to the queue.
 - When the server restarts, sessions are gone. Any call then answers `session_expired` (410): perform the handshake again.
+
+### Settings sync
+
+Since 1.1 the worker's name and parallel jobs can be edited on either side. The server keeps them with a `revision` that it raises on every change.
+
+- A worker added with its id only takes `worker.name` and `capabilities.max_concurrent` from its first handshake, whether or not it syncs.
+- A worker that sends `settings_sync` follows the server: it reports the `revision` it last received and sets `changed: true` when its user changed name or parallel jobs since then. With `changed` the server takes the worker's values and raises the revision; otherwise the server's values stand.
+- The handshake answer, every lease answer and every heartbeat answer carry `settings`. A syncing worker applies them when `revision` is newer than its own: it runs up to `max_concurrent` jobs from then on and stores the values as its own settings. A change on the server ends a waiting long poll right away, so a connected worker hears about it within a moment.
+- The `weight` is set on the server only; workers may show it.
+
+| Version | Changes |
+|---|---|
+| 1.0 | First version |
+| 1.1 | `settings_sync` in the handshake, `settings` in the handshake, lease and heartbeat answers |
 
 ### Versioning rules
 
@@ -165,7 +181,7 @@ Every worker, including the server's built-in one (id `local`), has three settin
 
 A worker counts as live while it is polling `/jobs/lease` (or polled within the last 3 seconds). Lower-weight workers leave as many ready jobs as the preferred workers can take and take the rest, so a single new video goes to the preferred machine while a backlog keeps every machine busy. A job that stays ready for `yield_seconds` (default 10) goes to any worker, so a preferred worker that stopped polling cannot hold up the queue.
 
-Change the settings with `vp-server worker set <id> --weight 80 --max-concurrent 4 --enabled true` (and in the web UI once it exists).
+Change the settings on the web UI's **Hash workers** page or with `vp-server worker set <id> --weight 80 --max-concurrent 4 --enabled true`. A syncing worker picks up name and parallel jobs while it runs.
 
 ## Errors
 
@@ -200,8 +216,9 @@ VP_WORKER_TOKEN=vpw_… vp-hash-worker --server http://nas.local:8080 \
 | `--concurrency` | `VP_WORKER_CONCURRENCY` | half the CPU cores |
 | `--access download\|shared\|auto` | `VP_WORKER_ACCESS` | `auto`: shared mount if `--shared-root` is set, else download |
 | `--shared-root` | `VP_SHARED_ROOT` | none |
-| `--work-dir` | `VP_WORK_DIR` | system temp dir |
+| `--work-dir` | `VP_WORK_DIR` | `vp-hash-worker` in the system temp dir. Each download is deleted as soon as its job ends; leftovers of a crash are removed on the next start, so give every worker its own directory |
+| `--sync-settings` | `VP_SYNC_SETTINGS` | off: name and parallel jobs follow the server (see [Settings sync](#settings-sync)); `--settings-revision N` and `--settings-changed` carry the sync state between runs |
 | `--ffmpeg`, `--ffprobe` | `VP_FFMPEG`, `VP_FFPROBE` | from `PATH` |
-| `--status-json` | | off: prints one JSON status object per line on stdout |
+| `--status-json` | | off: prints one JSON status object per line on stdout (job progress at most once per second) |
 
 Exit codes: `0` stopped normally, `2` configuration error, `3` refused by the server (token, versions).

@@ -65,15 +65,44 @@ pub struct Capabilities {
     pub hwaccel: Vec<String>,
 }
 
+/// The worker keeps its name and parallel jobs in sync with the server (since 1.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct SettingsSync {
+    /// `revision` of the [`WorkerSettings`] the worker last received; `0` if none.
+    pub revision: u64,
+    /// The user changed name or parallel jobs on the worker since then: the server takes
+    /// `worker.name` and `capabilities.max_concurrent` instead of sending its own values.
+    #[serde(default)]
+    pub changed: bool,
+}
+
 /// `POST /handshake`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct HandshakeRequest {
-    #[cfg_attr(feature = "openapi", schema(value_type = String, example = "1.0"))]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, example = "1.1"))]
     pub protocol_version: ProtocolVersion,
     pub worker: WorkerInfo,
     pub hasher: HasherInfo,
     pub capabilities: Capabilities,
+    /// Present if the worker follows the settings of the server (since 1.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_sync: Option<SettingsSync>,
+}
+
+/// The worker's settings as stored on the server (since 1.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct WorkerSettings {
+    /// Display name.
+    pub name: String,
+    /// Parallel jobs.
+    pub max_concurrent: u32,
+    /// 0–100, the worker's dispatch weight (informational for the worker).
+    pub weight: u32,
+    /// Raised on every change.
+    pub revision: u64,
 }
 
 /// Successful handshake.
@@ -94,12 +123,16 @@ pub struct HandshakeResponse {
     pub profile_id: String,
     /// The access mode chosen from the worker's list.
     pub source_access: SourceAccess,
-    /// Concurrency granted by the server (≤ the worker's `max_concurrent`).
+    /// Concurrency granted by the server: the smaller of the worker's `max_concurrent` and
+    /// the server's limit, or the server's limit for a worker with `settings_sync`.
     pub max_concurrent: u32,
     /// A lease lasts this long without a heartbeat.
     pub lease_seconds: u32,
     /// Send a heartbeat at least this often per running job.
     pub heartbeat_seconds: u32,
+    /// The worker's settings on the server (since 1.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<WorkerSettings>,
 }
 
 /// `POST /jobs/lease`.
@@ -150,6 +183,10 @@ pub struct JobLease {
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct LeaseResponse {
     pub jobs: Vec<JobLease>,
+    /// The worker's current settings on the server (since 1.1). A syncing worker applies
+    /// them when `revision` is newer than the one it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<WorkerSettings>,
 }
 
 /// `POST /jobs/{id}/heartbeat`.
@@ -166,6 +203,9 @@ pub struct HeartbeatRequest {
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct HeartbeatResponse {
     pub lease_expires_at: DateTime<Utc>,
+    /// The worker's current settings on the server (since 1.1), as in [`LeaseResponse`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<WorkerSettings>,
 }
 
 /// One sampled frame.

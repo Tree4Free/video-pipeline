@@ -5,6 +5,8 @@ public enum StatusEvent: Equatable, Sendable {
     case connecting(server: String)
     case connected(
         workerID: String, serverVersion: String, profileID: String, maxConcurrent: Int, sourceAccess: String)
+    /// The worker's settings on the server (after connecting and whenever they change there).
+    case settings(name: String, maxConcurrent: Int, weight: Int, revision: Int64)
     case idle
     case jobStarted(jobID: Int64, file: String)
     case progress(jobID: Int64, percent: Double, frames: Int64)
@@ -30,9 +32,12 @@ public enum StatusEvent: Equatable, Sendable {
         let retryable: Bool?
         let code: String?
         let fatal: Bool?
+        let name: String?
+        let weight: Int?
+        let revision: Int64?
 
         enum CodingKeys: String, CodingKey {
-            case event, server, file, percent, frames, message, retryable, code, fatal
+            case event, server, file, percent, frames, message, retryable, code, fatal, name, weight, revision
             case workerID = "worker_id"
             case serverVersion = "server_version"
             case profileID = "profile_id"
@@ -57,6 +62,11 @@ public enum StatusEvent: Equatable, Sendable {
                 workerID: line.workerID ?? "", serverVersion: line.serverVersion ?? "",
                 profileID: line.profileID ?? "", maxConcurrent: line.maxConcurrent ?? 0,
                 sourceAccess: line.sourceAccess ?? "")
+        case "settings":
+            guard let name = line.name, let maxConcurrent = line.maxConcurrent, let revision = line.revision else {
+                return nil
+            }
+            return .settings(name: name, maxConcurrent: maxConcurrent, weight: line.weight ?? 0, revision: revision)
         case "idle":
             return .idle
         case "job_started":

@@ -37,8 +37,10 @@ public struct LaunchSpec: Equatable, Sendable {
     /// where any user could read it with `ps`. Inherited `VP_*` variables are dropped so a
     /// shell setup cannot change the worker behind the app's back. `--exit-with-parent` ties the
     /// worker to the app: it stops when its stdin, a pipe held by the app, closes.
+    /// `--sync-settings` keeps name and parallel jobs in sync with the server (`sync`).
     public static func make(
         settings: WorkerSettings,
+        sync: SettingsSyncState = SettingsSyncState(),
         token: String,
         layout: BundleLayout,
         workDirectory: URL,
@@ -53,7 +55,12 @@ public struct LaunchSpec: Equatable, Sendable {
             "--work-dir", workDirectory.path,
             "--ffmpeg", layout.ffmpeg.path,
             "--ffprobe", layout.ffprobe.path,
+            "--sync-settings",
+            "--settings-revision", String(sync.revision),
         ]
+        if sync.localChanges {
+            arguments.append("--settings-changed")
+        }
         let name = settings.workerName.trimmingCharacters(in: .whitespaces)
         if !name.isEmpty {
             arguments += ["--name", name]

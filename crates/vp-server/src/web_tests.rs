@@ -78,16 +78,16 @@ async fn workers_show_their_token_once() {
     let dir = tempfile::tempdir().unwrap();
     let app = test_app(dir.path());
     let web = app::router(app.clone());
-    let (status, body) = post(
-        &web,
-        "/workers",
-        "id=macbook&name=MacBook&weight=90&max_concurrent=2",
-    )
-    .await;
+    // Only the id: the worker supplies name and parallel jobs when it first connects.
+    let (status, body) = post(&web, "/workers", "id=macbook").await;
     assert_eq!(status, 200);
     assert!(body.contains("Copy it now"), "{body}");
     let (_, body) = get(&web, "/workers").await;
-    assert!(body.contains("MacBook") && !body.contains("Copy it now"));
+    assert!(body.contains("waiting for its first connection") && !body.contains("Copy it now"));
+    let (status, _) = post(&web, "/workers/macbook", "name=MacBook&max_concurrent=3").await;
+    assert_eq!(status, 303);
+    let (_, body) = get(&web, "/workers").await;
+    assert!(body.contains("MacBook") && !body.contains("waiting for its first connection"));
     let (status, _) = post(&web, "/workers/macbook", "enabled=false").await;
     assert_eq!(status, 303);
     let (status, _) = post(&web, "/workers/local", "weight=10&max_concurrent=3").await;
@@ -99,7 +99,7 @@ async fn workers_show_their_token_once() {
         .unwrap();
     assert_eq!((workers[0].id.as_str(), workers[0].weight), ("local", 10));
     assert!(!workers[1].enabled);
-    let (status, _) = post(&web, "/workers", "id=bad%20id&weight=1&max_concurrent=1").await;
+    let (status, _) = post(&web, "/workers", "id=bad%20id").await;
     assert_eq!(status, 400);
     post(&web, "/workers/macbook/remove", "").await;
     let (_, body) = get(&web, "/workers").await;

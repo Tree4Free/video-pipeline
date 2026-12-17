@@ -8,8 +8,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
 use tokio_util::sync::CancellationToken;
-use vp_hash_api::SourceAccess;
 use vp_hash_api::hashing::Tools;
+use vp_hash_api::{SettingsSync, SourceAccess};
 
 use vp_hash_worker::{VERSION, status, worker};
 
@@ -68,6 +68,21 @@ struct Cli {
 
     #[arg(long, env = "VP_FFPROBE", default_value = "ffprobe")]
     ffprobe: PathBuf,
+
+    /// Follow the name and parallel jobs set on the server's Hash workers page. The server
+    /// takes `--name` and `--concurrency` on the first connection; later changes on the server
+    /// apply while the worker runs and are reported as `settings` status lines.
+    #[arg(long, env = "VP_SYNC_SETTINGS")]
+    sync_settings: bool,
+
+    /// Revision of the settings last received from the server (with `--sync-settings`).
+    #[arg(long, default_value_t = 0, requires = "sync_settings")]
+    settings_revision: u64,
+
+    /// `--name` or `--concurrency` were changed on this side since that revision: the server
+    /// takes them instead of sending its own (with `--sync-settings`).
+    #[arg(long, requires = "sync_settings")]
+    settings_changed: bool,
 
     /// Print machine-readable status lines (JSON) on stdout.
     #[arg(long)]
@@ -195,6 +210,10 @@ fn build_config(cli: Cli, status: status::Reporter) -> anyhow::Result<worker::Wo
         concurrency: cli.concurrency.max(1),
         access,
         shared_root: cli.shared_root,
+        sync: cli.sync_settings.then_some(SettingsSync {
+            revision: cli.settings_revision,
+            changed: cli.settings_changed,
+        }),
         work_dir: cli
             .work_dir
             .unwrap_or_else(|| std::env::temp_dir().join("vp-hash-worker")),

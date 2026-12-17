@@ -19,6 +19,14 @@ pub enum Status<'a> {
         max_concurrent: u32,
         source_access: &'a str,
     },
+    /// The worker's settings on the server, after the handshake and whenever they change
+    /// there (only with `--sync-settings`). The app stores them as its own settings.
+    Settings {
+        name: &'a str,
+        max_concurrent: u32,
+        weight: u32,
+        revision: u64,
+    },
     /// No work right now.
     Idle,
     JobStarted {
@@ -85,6 +93,12 @@ mod tests {
                 profile_id: "vpdq-1",
                 max_concurrent: 2,
                 source_access: "shared_path",
+            },
+            Status::Settings {
+                name: "MacBook Pro",
+                max_concurrent: 4,
+                weight: 80,
+                revision: 3,
             },
             Status::Idle,
             Status::JobStarted {
