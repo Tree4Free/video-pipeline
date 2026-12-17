@@ -1,10 +1,13 @@
-//! Video list, video detail, unsorted videos and manual filing.
+//! Video list, video detail with playback, rename and move, unsorted videos and manual
+//! filing.
 
 use askama::Template;
 use axum::Form;
-use axum::extract::{Path, Query, State};
-use axum::response::Response;
+use axum::extract::{Path, Query, Request, State};
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
 use vp_catalog::videos::{self, Video, VideoFilter, VideoStatus};
 use vp_catalog::{artists, duplicates, events};
 use vp_core::VideoId;
@@ -157,6 +160,14 @@ pub struct DetailPage {
     pub sha256: String,
     pub probe: Vec<(String, String)>,
     pub in_library: bool,
+    /// The file exists and can be streamed from `/videos/{id}/file`.
+    pub has_file: bool,
+    /// File name for the download link.
+    pub file_name: String,
+    /// Browsers can usually play the container (MP4, MOV, WebM).
+    pub playable: bool,
+    /// Known artist names for the move form.
+    pub artists: Vec<String>,
     pub rule: String,
     pub duplicates: Vec<DuplicateLine>,
     pub replaced_by: Option<i64>,
@@ -216,6 +227,16 @@ pub async fn detail(
         probe.push(("Audio".into(), audio.join(", ")));
     }
     let row = rows(&state, vec![video.clone()]).await?.remove(0);
+    let artists = state.db.call(|c| artists::list(c)).await?;
+    let has_file = video
+        .path
+        .as_ref()
+        .is_some_and(|p| state.storage.resolve_existing(p).is_ok());
+    let file_name = video
+        .path
+        .as_ref()
+        .map(|p| p.file_name().to_owned())
+        .unwrap_or_default();
     render(&DetailPage {
         layout,
         row,
@@ -225,6 +246,10 @@ pub async fn detail(
         sha256: video.sha256.clone().unwrap_or_default(),
         probe,
         in_library: video.status.in_library(),
+        has_file,
+        playable: playable(&file_name),
+        file_name,
+        artists: artists.into_iter().map(|a| a.name).collect(),
         rule: video.sort_rule.clone().unwrap_or_default(),
         duplicates: dups
             .into_iter()
@@ -242,6 +267,71 @@ pub async fn detail(
         replaced_by: video.replaced_by.map(|v| v.0),
         timeline: timeline.iter().map(EventLine::new).collect(),
     })
+}
+
+/// Whether browsers can usually play a file with this name (by extension).
+fn playable(file_name: &str) -> bool {
+    let ext = file_name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "webm")
+}
+
+/// Streams the video's file for the player and the download link. Supports range requests,
+/// so the browser can seek.
+pub async fn file(
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+    request: Request,
+) -> Result<Response, WebError> {
+    let video_id = VideoId(id);
+    let video = state.db.call(move |c| videos::get(c, video_id)).await?;
+    let path = video
+        .path
+        .ok_or_else(|| WebError::NotFound(format!("video {id} has no file")))?;
+    let physical = state
+        .storage
+        .resolve_existing(&path)
+        .map_err(|e| WebError::NotFound(format!("{path}: {e}")))?;
+    // ServeFile never fails; I/O errors become error responses.
+    let Ok(response) = ServeFile::new(physical).oneshot(request).await;
+    Ok(response.into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenameForm {
+    pub title: String,
+}
+
+/// Gives a library video a new title; the artist stays.
+pub async fn rename(
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+    Form(form): Form<RenameForm>,
+) -> Result<Response, WebError> {
+    let path = state.sorter.rename(VideoId(id), form.title).await?;
+    Ok(back(
+        &format!("/videos/{id}"),
+        &format!("Renamed to {path}"),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MoveForm {
+    /// Empty: no artist.
+    pub artist: String,
+}
+
+/// Moves a library video to another artist; the title stays.
+pub async fn move_to_artist(
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+    Form(form): Form<MoveForm>,
+) -> Result<Response, WebError> {
+    let artist = Some(form.artist).filter(|a| !a.trim().is_empty());
+    let path = state.sorter.move_to_artist(VideoId(id), artist).await?;
+    Ok(back(&format!("/videos/{id}"), &format!("Moved to {path}")))
 }
 
 #[derive(Template)]

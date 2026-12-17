@@ -260,3 +260,81 @@ async fn pages_have_an_icon_and_a_favicon() {
         assert_eq!(status, 200, "{uri}");
     }
 }
+
+#[tokio::test]
+async fn a_video_can_be_played_renamed_and_moved() {
+    use vp_catalog::videos::{self, NewVideo, Origin, VideoStatus};
+    use vp_core::paths::LogicalPath;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app(dir.path());
+    let web = app::router(app.clone());
+    let path = LogicalPath::new("library/_Unsortiert/clip.mp4").unwrap();
+    let physical = app.storage.to_physical(&path);
+    std::fs::create_dir_all(physical.parent().unwrap()).unwrap();
+    std::fs::write(&physical, b"0123456789").unwrap();
+    let id = app
+        .db
+        .call(move |c| {
+            let id = videos::insert(
+                c,
+                &NewVideo {
+                    origin: Origin::Inbox,
+                    original_name: "clip.mp4".into(),
+                    inbox_relpath: None,
+                    path: None,
+                },
+            )?;
+            videos::set_sorted(
+                c,
+                id,
+                VideoStatus::Unorganized,
+                &path,
+                None,
+                "clip",
+                "unorganized",
+            )?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+    let page = format!("/videos/{}", id.0);
+
+    let (status, body) = get(&web, &page).await;
+    assert_eq!(status, 200);
+    assert!(body.contains(&format!(r#"src="{page}/file""#)), "{body}");
+    assert!(
+        body.contains(&format!(r#"action="{page}/rename""#)),
+        "{body}"
+    );
+    assert!(body.contains(&format!(r#"action="{page}/move""#)), "{body}");
+
+    // The player can seek: range requests get a part of the file.
+    let request = Request::get(format!("{page}/file"))
+        .header(header::RANGE, "bytes=2-5")
+        .body(Body::empty())
+        .unwrap();
+    let response = web.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status().as_u16(), 206);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "video/mp4");
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..], b"2345");
+
+    let (status, location) = post(&web, &format!("{page}/rename"), "title=New+Song").await;
+    assert_eq!(status, 303, "{location}");
+    let (status, location) = post(&web, &format!("{page}/move"), "artist=Lena+Muster").await;
+    assert_eq!(status, 303, "{location}");
+    assert!(location.starts_with(&format!("{page}?msg=")), "{location}");
+    let video = app.db.call(move |c| videos::get(c, id)).await.unwrap();
+    assert_eq!(
+        video.path.unwrap().as_str(),
+        "library/jkl/Lena Muster/New Song.mp4"
+    );
+    let (status, _) = get(&web, &format!("{page}/file")).await;
+    assert_eq!(status, 200);
+
+    let (status, _) = post(&web, &format!("{page}/rename"), "title=+").await;
+    assert_eq!(status, 400);
+    let (status, _) = get(&web, "/videos/999/file").await;
+    assert_eq!(status, 404);
+}
