@@ -485,10 +485,8 @@ async fn source(
         .storage
         .resolve_existing(&path)
         .map_err(|e| ApiError::new(ErrorCode::NotFound, e.to_string()))?;
-    let response = ServeFile::new(physical)
-        .oneshot(request)
-        .await
-        .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
+    // ServeFile never fails; I/O errors become error responses.
+    let Ok(response) = ServeFile::new(physical).oneshot(request).await;
     Ok(response.into_response())
 }
 
