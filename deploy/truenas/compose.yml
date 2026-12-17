@@ -1,0 +1,38 @@
+# Video Pipeline v2 on TrueNAS SCALE (Apps → Discover Apps → ⋮ → Install via YAML), or any
+# Docker host with `docker compose --env-file vp.env up -d`.
+#
+# Required variables (TrueNAS: put the values in directly or use an env file):
+#   VP_VIDEOS_DATASET  host path of the videos dataset, e.g. /mnt/tank/videos
+#   VP_APPS_DATASET    host path for the database, e.g. /mnt/tank/apps/vp
+# Optional:
+#   VP_VERSION         image tag (default: latest)
+#   VP_PORT            port of the web UI and the worker API on the host (default: 8080)
+#   VP_INBOX_PROTECTED_DIRS  inbox folders that the empty-folder cleanup keeps, e.g. "Drop,Phone"
+#
+# See deploy/truenas/README.md and docs/operations.md.
+name: video-pipeline
+
+services:
+  vp-server:
+    image: ghcr.io/tree4free/video-pipeline/vp-server:${VP_VERSION:-latest}
+    restart: unless-stopped
+    # The TrueNAS `apps` user. It must be able to write the whole videos dataset.
+    user: "568:568"
+    environment:
+      VP_STORAGE_ROOT: /data
+      VP_DATA_DIR: /config
+      VP_LISTEN: 0.0.0.0:8080
+      VP_INBOX_PROTECTED_DIRS: ${VP_INBOX_PROTECTED_DIRS:-}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      # One dataset for all video folders, so every move is an atomic rename.
+      - ${VP_VIDEOS_DATASET:?set VP_VIDEOS_DATASET}:/data
+      - ${VP_APPS_DATASET:?set VP_APPS_DATASET}:/config
+    ports:
+      - "${VP_PORT:-8080}:8080"
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"

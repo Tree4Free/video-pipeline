@@ -1,7 +1,7 @@
 # Design doc: Video pipeline v2
 
-Status: in progress on the `feat/v2` integration branch. Version 1 (NATS, Python hash service,
-encoder, Svelte SPA) is described in the git history of `main` before the v2 merge.
+Status: implemented. Version 1 (NATS, Python hash service, encoder, Svelte SPA) is described in
+the git history of `main` before the v2 merge.
 
 ## 1. Summary
 
@@ -228,8 +228,7 @@ and moving. The guide is [`migration-v1-to-v2.md`](migration-v1-to-v2.md).
 
 ## 7. Delivery
 
-Phases are merged into the `feat/v2` integration branch; `feat/v2` is merged into `main` when
-the server replaces v1.
+v2 was built in phases on the `feat/v2` integration branch and merged into `main` as a whole:
 
 1. Foundation: `vp-core`, `vp-catalog`, `vp-server` skeleton.
 2. Hash Worker API, dispatcher, `vp-hash-worker`.
@@ -239,3 +238,12 @@ the server replaces v1.
 6. Library import and migration guide.
 7. macOS menu bar app wrapping `vp-hash-worker`.
 8. Deployment (Docker, TrueNAS), operations and permission guides.
+
+### 7.1 Deployment
+
+One container image per program, built from `deploy/docker/Dockerfile` (Ubuntu 24.04 base,
+FAISS linked statically, system ffmpeg): `vp-server` (target `server`, runs as 568:568, volumes
+`/data` and `/config`, port 8080, health check on `/health`) and `vp-hash-worker` (target
+`worker`). `images.yml` pushes them to `ghcr.io/tree4free/video-pipeline/` from `main` and
+`v*` tags. The TrueNAS/Compose setup is `deploy/truenas/compose.yml`; operations, permissions
+and backups are in [`operations.md`](operations.md).
