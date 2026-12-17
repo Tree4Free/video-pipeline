@@ -183,3 +183,80 @@ async fn purge_needs_a_confirmation() {
     assert_eq!(status, 303);
     assert!(location.contains("Nothing%20deleted"), "{location}");
 }
+
+/// Polls the import section until the run is over.
+async fn import_result(web: &Router) -> String {
+    for _ in 0..200 {
+        let (status, body) = get(web, "/settings/import").await;
+        assert_eq!(status, 200);
+        if !body.contains("running for") {
+            return body;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the import did not finish");
+}
+
+#[tokio::test]
+async fn the_library_can_be_previewed_and_imported_from_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app(dir.path());
+    let web = app::router(app.clone());
+    let library = app.storage.root().join("library");
+    for rel in ["jkl/Lena Muster/Sommerlied.mp4", "Lost.mp4"] {
+        let p = library.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"x").unwrap();
+    }
+    let (_, body) = get(&web, "/settings").await;
+    assert!(body.contains("Library import"), "{body}");
+
+    let (status, location) = post(&web, "/settings/import", "mode=preview").await;
+    assert_eq!(status, 303);
+    assert!(location.starts_with("/settings?msg="), "{location}");
+    let body = import_result(&web).await;
+    assert!(body.contains("Preview: would import 1 video(s)"), "{body}");
+    assert!(
+        body.contains("Lost.mp4"),
+        "the skipped file is listed: {body}"
+    );
+    let count = |app: &app::App| {
+        let db = app.db.clone();
+        async move {
+            db.call(|c| {
+                c.query_row("SELECT COUNT(*) FROM videos", [], |r| r.get::<_, i64>(0))
+                    .map_err(Into::into)
+            })
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(count(&app).await, 0, "a preview changes nothing");
+
+    post(&web, "/settings/import", "mode=import").await;
+    let body = import_result(&web).await;
+    assert!(
+        body.contains("Import finished: imported 1 video(s)"),
+        "{body}"
+    );
+    assert_eq!(count(&app).await, 1);
+
+    let (status, _) = post(&web, "/settings/import", "mode=other").await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn pages_have_an_icon_and_a_favicon() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = app::router(test_app(dir.path()));
+    let (_, body) = get(&web, "/").await;
+    assert!(body.contains(r#"href="/static/icon.svg""#), "{body}");
+    for uri in [
+        "/favicon.ico",
+        "/static/icon.svg",
+        "/static/apple-touch-icon.png",
+    ] {
+        let (status, _) = get(&web, uri).await;
+        assert_eq!(status, 200, "{uri}");
+    }
+}

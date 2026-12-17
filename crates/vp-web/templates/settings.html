@@ -4,6 +4,7 @@
 <h1 class="text-2xl font-semibold tracking-tight">Settings</h1>
 <p class="mt-1 text-sm text-slate-500">Each section is stored as JSON. Values are checked before they are saved; missing fields take their defaults.</p>
 <div class="mt-4 space-y-4">
+  {% include "import_section.html" %}
   {% for s in sections %}
   <section class="rounded-lg border border-slate-200 bg-white p-5 text-sm">
     <h2 class="font-semibold">{{ s.title }} <code class="ml-1 text-xs font-normal text-slate-400">{{ s.key }}</code></h2>

@@ -3,13 +3,14 @@
 
 use askama::Template;
 use axum::Form;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::response::Response;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use vp_catalog::DbError;
 
+use super::import::{ImportRunner, ImportView};
 use super::{Layout, Notice, back, render};
 use crate::{WebError, WebState};
 
@@ -27,6 +28,7 @@ pub struct Section {
 pub struct SettingsPage {
     pub layout: Layout,
     pub sections: Vec<Section>,
+    pub library_import: ImportView,
 }
 
 const SECTIONS: [(&str, &str, &str); 4] = [
@@ -68,6 +70,7 @@ fn pretty(conn: &Connection, key: &str) -> Result<String, DbError> {
 
 pub async fn page(
     State(state): State<WebState>,
+    Extension(runner): Extension<ImportRunner>,
     Query(n): Query<Notice>,
 ) -> Result<Response, WebError> {
     let layout = Layout::new(&state, "/settings", n.msg).await?;
@@ -89,7 +92,11 @@ pub async fn page(
                 .collect::<Result<Vec<_>, DbError>>()
         })
         .await?;
-    render(&SettingsPage { layout, sections })
+    render(&SettingsPage {
+        layout,
+        sections,
+        library_import: runner.view(),
+    })
 }
 
 #[derive(Debug, Deserialize)]

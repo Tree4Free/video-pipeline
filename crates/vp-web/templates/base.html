@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}{% endblock %} · Video Pipeline</title>
+  <link rel="icon" href="/favicon.ico" sizes="48x48">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/htmx.min.js" defer></script>
   <script src="/static/htmx-sse.min.js" defer></script>
@@ -11,7 +14,10 @@
 <body class="min-h-screen bg-slate-50 text-slate-900 antialiased" hx-boost="true">
   <div class="flex min-h-screen">
     <nav class="w-52 shrink-0 border-r border-slate-200 bg-white px-3 py-5">
-      <a href="/" class="mb-6 block px-2 text-base font-semibold tracking-tight">Video Pipeline</a>
+      <a href="/" class="mb-6 flex items-center gap-2 px-2 text-base font-semibold tracking-tight">
+        <img src="/static/icon.svg" alt="" width="28" height="28" class="size-7">
+        <span>Video Pipeline</span>
+      </a>
       <ul class="space-y-0.5 text-sm">
         {% for item in layout.nav %}
         <li>

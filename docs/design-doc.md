@@ -74,7 +74,8 @@ artist), artists (aliases, rename, merge, delete; renames and merges move the fi
 (retry through the inbox, or trash), trash (purge, the only place where files are deleted, with
 a confirmation), hash workers (add with a one-time token, weight, parallel jobs, enable or
 disable, new token, remove) and settings (JSON per section, checked against the typed
-settings before saving).
+settings before saving; the library import with preview runs there in the background and the
+section polls its state).
 
 The UI has no login. Run it in a trusted network or behind a reverse proxy that authenticates.
 To stop other websites from triggering changes through the browser (cross-site request
