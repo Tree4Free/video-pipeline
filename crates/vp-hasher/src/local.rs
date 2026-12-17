@@ -155,6 +155,7 @@ async fn hash_job(hasher: Hasher, job: Job, shutdown: CancellationToken) {
     let (tx, mut rx) = mpsc::unbounded_channel::<HashProgress>();
     let profile = settings.profile.clone();
     let tools = hasher.tools.clone();
+    let started = std::time::Instant::now();
     let mut work = tokio::task::spawn_blocking(move || {
         hashing::hash_file(&profile, &tools, &physical, |p| {
             let _ = tx.send(p);
@@ -199,6 +200,7 @@ async fn hash_job(hasher: Hasher, job: Job, shutdown: CancellationToken) {
             LOCAL_WORKER_ID,
             &settings.profile.id(),
             &frames,
+            Some(started.elapsed().as_secs_f64()),
         )
         .await
         .map(|_| ()),

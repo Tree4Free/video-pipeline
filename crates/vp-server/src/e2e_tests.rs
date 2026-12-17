@@ -133,6 +133,18 @@ async fn hash_with_remote_worker(access: SourceAccess) {
     );
     assert!(match_job.is_some());
     assert!(w.info.is_some(), "handshake recorded");
+    let stats = app
+        .db
+        .call(|c| vp_catalog::hash_runs::current(c))
+        .await
+        .unwrap();
+    let day = &stats["remote"].last_day;
+    assert_eq!(
+        (day.ok, day.failed),
+        (1, 0),
+        "the run counts for the statistics"
+    );
+    assert!(day.avg_seconds.is_some());
     if sync {
         assert_eq!((w.name.as_str(), w.max_concurrent), ("test", 1));
         assert!(!w.awaits_first_connection());

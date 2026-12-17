@@ -601,6 +601,7 @@ async fn result(
         &worker.id,
         &req.profile_id,
         &req.frames,
+        Some(req.elapsed_s),
     )
     .await
     .map_err(|e| match e {

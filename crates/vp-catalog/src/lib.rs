@@ -15,6 +15,7 @@ pub mod duplicates;
 pub mod events;
 pub mod files;
 pub mod frames;
+pub mod hash_runs;
 pub mod hash_workers;
 pub mod jobs;
 pub mod schema;

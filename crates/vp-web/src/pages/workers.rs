@@ -5,6 +5,7 @@ use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use serde::Deserialize;
+use vp_catalog::hash_runs::{self, RunStats, WorkerStats};
 use vp_catalog::hash_workers::{self, HashWorker};
 use vp_hasher::tokens;
 
@@ -18,6 +19,49 @@ pub struct WorkerView {
     pub connected: String,
     /// Worker program, hasher and platform from the last handshake.
     pub software: String,
+    /// Throughput of the last day and week; empty without finished jobs.
+    pub last_day: String,
+    pub last_week: String,
+    /// Last week by parallel jobs: (parallel jobs, summary). Shown when there is more than
+    /// one setting to compare.
+    pub by_parallel: Vec<(i64, String)>,
+}
+
+/// One line like "12 videos · 34.5 videos/h while busy · 1 min 12 s per video".
+fn summary(s: &RunStats) -> String {
+    if s.ok == 0 && s.failed == 0 {
+        return String::new();
+    }
+    let mut parts = vec![format!(
+        "{} video{}",
+        s.ok,
+        if s.ok == 1 { "" } else { "s" }
+    )];
+    if let Some(v) = s.videos_per_hour {
+        parts.push(format!("{v:.1} videos/h while busy"));
+    }
+    if let Some(a) = s.avg_seconds {
+        parts.push(format!("{} per video", duration(a)));
+    }
+    if let Some(r) = s.realtime_factor {
+        parts.push(format!("{r:.1}× real time"));
+    }
+    if let Some(m) = s.mb_per_s {
+        parts.push(format!("{m:.1} MB/s"));
+    }
+    if s.failed > 0 {
+        parts.push(format!("{} failed", s.failed));
+    }
+    parts.join(" · ")
+}
+
+fn duration(seconds: f64) -> String {
+    let s = seconds.round() as u64;
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{} min {} s", s / 60, s % 60),
+        _ => format!("{} h {} min", s / 3600, s % 3600 / 60),
+    }
 }
 
 #[derive(Template)]
@@ -61,6 +105,7 @@ async fn page(
             hash_workers::list(c)
         })
         .await?;
+    let mut stats = state.db.call(|c| hash_runs::current(c)).await?;
     let connected = state.worker_api.connected_workers();
     let settings = state.hasher.settings().await?;
     let workers = list
@@ -80,7 +125,18 @@ async fn page(
                     })
                     .unwrap_or_default()
             };
+            let st: WorkerStats = stats.remove(&w.id).unwrap_or_default();
             WorkerView {
+                last_day: summary(&st.last_day),
+                last_week: summary(&st.last_week),
+                by_parallel: if st.by_parallel.len() > 1 {
+                    st.by_parallel
+                        .iter()
+                        .map(|(p, s)| (*p, summary(s)))
+                        .collect()
+                } else {
+                    Vec::new()
+                },
                 software: if w.is_local {
                     String::new()
                 } else {

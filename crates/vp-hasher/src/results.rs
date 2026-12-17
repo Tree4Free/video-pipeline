@@ -2,6 +2,8 @@
 
 use chrono::Utc;
 use vp_catalog::frames::{self, Frame};
+use vp_catalog::hash_runs::{self, NewRun};
+use vp_catalog::hash_workers;
 use vp_catalog::jobs::{self, FailOutcome, JobKind, JobState, NewJob};
 use vp_catalog::{DbError, videos};
 use vp_core::JobId;
@@ -83,7 +85,38 @@ pub fn thin(frames: Vec<Frame>, distance: u32) -> Vec<Frame> {
     kept
 }
 
+/// Records a finished job for the worker statistics. Only logs on errors: statistics must
+/// not fail a result.
+fn record_run(
+    c: &rusqlite::Connection,
+    hasher_granted: Option<i64>,
+    worker: &str,
+    video_id: Option<i64>,
+    ok: bool,
+    elapsed_s: Option<f64>,
+) {
+    let result = hash_workers::find(c, worker).and_then(|w| {
+        let limit = w.map_or(1, |w| w.max_concurrent);
+        let parallel = hasher_granted.map_or(limit, |g| g.min(limit));
+        hash_runs::record(
+            c,
+            &NewRun {
+                worker_id: worker,
+                video_id,
+                ok,
+                elapsed_s,
+                parallel,
+            },
+            Utc::now(),
+        )
+    });
+    if let Err(e) = result {
+        tracing::warn!(worker, error = %e, "recording the hash run failed");
+    }
+}
+
 /// Stores the frames of a completed hash job, completes it and queues the match job.
+/// `elapsed_s` is the time the worker spent on it, for the statistics.
 ///
 /// A result for a job that is already done is accepted and ignored (`accepted: false`),
 /// so a worker whose lease expired while another one finished does not see an error.
@@ -93,6 +126,7 @@ pub async fn store_result(
     worker: &str,
     profile_id: &str,
     frames: &[FrameHash],
+    elapsed_s: Option<f64>,
 ) -> Result<ResultResponse, IntakeError> {
     let settings = hasher.settings().await?;
     let job = hasher.db.call(move |c| jobs::get(c, job_id)).await?;
@@ -124,6 +158,7 @@ pub async fn store_result(
     let count = kept.len();
     let owner = worker.to_owned();
     let profile = active.clone();
+    let granted = hasher.dispatcher.granted(worker);
     hasher
         .db
         .call(move |c| {
@@ -135,6 +170,7 @@ pub async fn store_result(
             frames::store(c, video_id, &profile, &kept)?;
             jobs::complete(c, job_id, &owner)?;
             jobs::enqueue(c, &NewJob::new(JobKind::Match, Some(video_id)))?;
+            record_run(c, granted, &owner, Some(video_id.0), true, elapsed_s);
             Ok(())
         })
         .await
@@ -170,11 +206,13 @@ pub async fn record_failure(
     let owner = worker.to_owned();
     let msg = message.to_owned();
     let backoff = chrono::Duration::seconds(i64::from(settings.retry_backoff_seconds));
+    let granted = hasher.dispatcher.granted(worker);
     let (outcome, video_id) = hasher
         .db
         .call(move |c| {
             let job = jobs::get(c, job_id)?;
             let outcome = jobs::fail(c, job_id, &owner, &msg, retryable, backoff, Utc::now())?;
+            record_run(c, granted, &owner, job.video_id.map(|v| v.0), false, None);
             Ok((outcome, job.video_id))
         })
         .await
