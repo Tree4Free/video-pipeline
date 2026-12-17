@@ -65,10 +65,23 @@ the service's group may not move anything; OpenZFS reports this as `EPERM`) are 
   of the same folder are moved to the front.
 - Remedy: `deploy/truenas/README.md`, section "Inbox permissions (SMB)".
 
+### Protected inbox folders
+
+The cleanup removes inbox subfolders that have been empty for `cleanup_empty_dirs_after_s`. Folders matching a protected pattern are never removed, and neither are their parents. Patterns are globs relative to the inbox with `/` as separator, case-sensitive, compared in NFC:
+
+| Pattern | Protects |
+|---|---|
+| `Downloads` | only `Downloads` |
+| `Downloads/*` | every direct subfolder of `Downloads` (and so `Downloads` itself) |
+| `Downloads/**` | every folder below `Downloads` at any depth |
+| `*/incoming` | `incoming` in every top-level folder |
+
+Sources, combined: `analyzer.inbox.protected_dirs` (web UI settings, applied live) and the environment variable `VP_INBOX_PROTECTED_DIRS` (comma or newline separated; commas inside `{a,b}` stay part of the pattern, `\,` is a literal comma; TrueNAS custom app: `inbox-protected-dirs` in `x-settings`). Invalid patterns are logged and skipped.
+
 ### Single instance
 
 On startup, `work/.analyzer.lock` is locked exclusively via `flock`; if it is taken, the analyzer aborts with an error message. Local file system only (NAS), not SMB/NFS.
 
 ### Configuration
 
-`inbox.extensions` and `probe.min_duration_s` take effect immediately for new files; `inbox.stability_period_s`, `full_scan_interval_s` and `cleanup_empty_dirs_after_s` only after a restart.
+`inbox.extensions` and `probe.min_duration_s` take effect immediately for new files, `inbox.protected_dirs` at the next cleanup; `inbox.stability_period_s`, `full_scan_interval_s` and `cleanup_empty_dirs_after_s` only after a restart.

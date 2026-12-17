@@ -114,6 +114,18 @@ def test_settings_block_holds_all_user_values():
     assert len(settings["passwords"]) == 8
 
 
+def test_inbox_protected_dirs_reach_only_the_analyzer():
+    """`inbox-protected-dirs` from `x-settings` ends up as VP_INBOX_PROTECTED_DIRS of the analyzer."""
+    app = load()
+    assert app["x-settings"]["inbox-protected-dirs"] == ""
+    for name, svc in app["services"].items():
+        env = svc.get("environment") or {}
+        if name == "analyzer":
+            assert env["VP_INBOX_PROTECTED_DIRS"] == ""
+        else:
+            assert "VP_INBOX_PROTECTED_DIRS" not in env, name
+
+
 def test_derived_app_folders_match_dataset():
     s = load()["x-settings"]
     for sub in ("nats", "catalog", "matcher"):

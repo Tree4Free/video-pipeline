@@ -5,6 +5,7 @@
 use anyhow::Context as _;
 use clap::Parser;
 use vp_analyzer::lock::InstanceLock;
+use vp_analyzer::protected::ProtectedDirs;
 use vp_common::generated::ServiceName;
 use vp_common::nats::StreamSetup;
 use vp_common::runtime::{Runtime, RuntimeArgs, ServiceInfo};
@@ -14,6 +15,10 @@ use vp_common::runtime::{Runtime, RuntimeArgs, ServiceInfo};
 struct Cli {
     #[command(flatten)]
     runtime: RuntimeArgs,
+    /// Inbox subfolders (globs relative to the inbox, comma or newline separated) that the
+    /// empty-folder cleanup never removes; combined with `analyzer.inbox.protected_dirs`.
+    #[arg(long, env = vp_analyzer::protected::ENV_VAR, default_value = "")]
+    inbox_protected_dirs: String,
 }
 
 #[tokio::main]
@@ -26,6 +31,9 @@ async fn main() -> anyhow::Result<()> {
         .storage_root
         .clone()
         .context("VP_STORAGE_ROOT ist nicht gesetzt")?;
+    let protected = ProtectedDirs::new(vp_analyzer::protected::split_list(
+        &cli.inbox_protected_dirs,
+    ));
     let _lock = InstanceLock::acquire(&storage_root.join("work"))?;
     let runtime = Runtime::start(
         ServiceInfo {
@@ -37,5 +45,5 @@ async fn main() -> anyhow::Result<()> {
         cli.runtime,
     )
     .await?;
-    vp_analyzer::service::run(runtime).await
+    vp_analyzer::service::run(runtime, protected).await
 }

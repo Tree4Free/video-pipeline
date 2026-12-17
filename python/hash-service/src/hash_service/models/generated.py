@@ -79,6 +79,10 @@ class IgnoredSuffix(RootModel[constr(pattern=r"^\.[A-Za-z0-9]+$")]):
     root: constr(pattern=r"^\.[A-Za-z0-9]+$")
 
 
+class ProtectedDir(RootModel[constr(min_length=1)]):
+    root: constr(min_length=1)
+
+
 class InboxConfig(SchemaModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -125,6 +129,11 @@ class InboxConfig(SchemaModel):
     ignored_suffixes: list[IgnoredSuffix] | None = Field(
         [".part", ".tmp"],
         description="Dateien mit diesen Endungen werden ignoriert (unvollständige Kopien), nicht als Reject gemeldet.",
+        validate_default=True,
+    )
+    protected_dirs: list[ProtectedDir] | None = Field(
+        [],
+        description="Glob patterns for inbox subfolders that the cleanup never removes, even when empty (e.g. fixed target folders of a downloader). Paths are relative to the inbox with `/` as separator; `*` and `?` do not match `/`, `**` matches any number of levels. `Downloads/*` protects every direct subfolder of `Downloads`, `Downloads/**` everything below it. Parent folders of a protected folder are kept as well. Applied in addition to the list from the analyzer environment (see crates/analyzer/README.md); changes take effect immediately.",
         validate_default=True,
     )
     stability_period_s: conint(ge=1) | None = Field(

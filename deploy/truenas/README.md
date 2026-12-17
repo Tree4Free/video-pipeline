@@ -14,6 +14,7 @@
    | `apps-nats`, `apps-catalog`, `apps-matcher` | subfolders of the app dataset, **always** `<apps-dataset>/nats` etc. (an alias cannot compose a path; a test checks that they match) |
    | `lan-ip` | LAN IP of the NAS (NATS port and web UI) |
    | `render-gid` | GID of the group `render` (`stat -c %g /dev/dri/renderD128`) |
+   | `inbox-protected-dirs` | optional: inbox subfolders that are never removed when empty, e.g. fixed folders of a downloader (globs relative to the inbox, comma separated, `""` = none; details in `crates/analyzer/README.md`) |
    | `web-password-hash` | hash of the web UI password (the command is given as a comment on the entry, `$` doubled) |
    | `passwords` | eight NATS passwords, one per service (`pw-` prefix, see comment) |
 

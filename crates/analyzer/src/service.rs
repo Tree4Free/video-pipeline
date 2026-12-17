@@ -27,6 +27,7 @@ use crate::inbox::{
 use crate::ingest::{
     IngestError, IngestInput, IngestOutcome, Ingestor, NatsEmit, RetryRejectOutcome, error_chain,
 };
+use crate::protected::ProtectedDirs;
 use crate::quality::QualityConfig;
 use crate::rejects::RejectRules;
 use crate::watcher::{self, WatcherConfig};
@@ -55,6 +56,13 @@ pub const PERMISSION_BACKOFF: [Duration; 3] = [
     Duration::from_secs(300),
     Duration::from_secs(600),
 ];
+
+fn configured_protected_dirs(cfg: &AnalyzerConfig) -> Vec<String> {
+    cfg.inbox
+        .as_ref()
+        .map(|i| i.protected_dirs.iter().map(|p| p.to_string()).collect())
+        .unwrap_or_default()
+}
 
 fn rules_from(cfg: &AnalyzerConfig) -> RejectRules {
     let inbox = cfg.inbox.clone().unwrap_or_default();
@@ -103,9 +111,14 @@ fn decide_config(
     }
 }
 
-fn watcher_config(root: &std::path::Path, cfg: &AnalyzerConfig) -> WatcherConfig {
+fn watcher_config(
+    root: &std::path::Path,
+    cfg: &AnalyzerConfig,
+    protected_dirs: ProtectedDirs,
+) -> WatcherConfig {
     let inbox = cfg.inbox.clone().unwrap_or_default();
     let mut w = WatcherConfig::new(root.join("inbox"));
+    w.protected_dirs = protected_dirs;
     w.stability_period = Duration::from_secs(inbox.stability_period_s.get());
     w.full_scan_interval = Duration::from_secs(inbox.full_scan_interval_s.max(1) as u64);
     w.cleanup_delay = Duration::from_secs(inbox.cleanup_empty_dirs_after_s);
@@ -171,10 +184,14 @@ fn handle_outcome(
 }
 
 /// Startet Wiederanlauf, Watcher und Consumer und läuft bis zum Shutdown.
-pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
+///
+/// `protected_dirs` holds the deployment's protected inbox folders; the configured ones are
+/// added here and kept up to date on config changes.
+pub async fn run(runtime: Runtime, protected_dirs: ProtectedDirs) -> anyhow::Result<()> {
     let root = runtime.require_storage_root()?.clone();
     let cfg_watch = runtime.config_watch::<AnalyzerConfig>().await?;
     let cfg = cfg_watch.current().value;
+    protected_dirs.set_configured(configured_protected_dirs(&cfg));
     let shutdown = runtime.shutdown.clone();
 
     let ingestor = Arc::new(Ingestor::new(
@@ -199,10 +216,12 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
         "analyzer inbox configuration"
     );
 
-    // Regeländerungen gelten für neue Dateien; Watcher-Zeiten erst nach Neustart.
+    // Regeländerungen gelten für neue Dateien, geschützte Ordner ab dem nächsten Aufräumen;
+    // Watcher-Zeiten erst nach Neustart.
     let mut cfg_rx = cfg_watch.subscribe();
     let rules_ingestor = ingestor.clone();
     let rules_shutdown = shutdown.clone();
+    let rules_protected = protected_dirs.clone();
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -210,6 +229,7 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
                     if changed.is_err() { break; }
                     let value = cfg_rx.borrow_and_update().value.clone();
                     rules_ingestor.set_rules(rules_from(&value));
+                    rules_protected.set_configured(configured_protected_dirs(&value));
                 }
                 () = rules_shutdown.cancelled() => break,
             }
@@ -224,7 +244,8 @@ pub async fn run(runtime: Runtime) -> anyhow::Result<()> {
     }
 
     // 2. Inbox-Watcher, sequenzielle Übernahme.
-    let stable = watcher::spawn(watcher_config(root.root(), &cfg)).context("Inbox-Watcher")?;
+    let stable = watcher::spawn(watcher_config(root.root(), &cfg, protected_dirs))
+        .context("Inbox-Watcher")?;
     let (ing, trk, sd) = (ingestor.clone(), tracker.clone(), shutdown.clone());
     let err_reasons = reasons.clone();
     tokio::spawn(run_inbox_loop(

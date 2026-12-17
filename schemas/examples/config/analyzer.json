@@ -31,7 +31,8 @@
       "desktop.ini"
     ],
     "ignore_hidden_files": true,
-    "cleanup_empty_dirs_after_s": 3600
+    "cleanup_empty_dirs_after_s": 3600,
+    "protected_dirs": []
   },
   "probe": {
     "min_duration_s": 10

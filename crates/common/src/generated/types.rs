@@ -3924,6 +3924,9 @@ pub struct InboxConfig {
     ///Dateien mit diesen Endungen werden ignoriert (unvollständige Kopien), nicht als Reject gemeldet.
     #[serde(default = "defaults::inbox_config_ignored_suffixes")]
     pub ignored_suffixes: ::std::vec::Vec<InboxConfigIgnoredSuffixesItem>,
+    ///Glob patterns for inbox subfolders that the cleanup never removes, even when empty (e.g. fixed target folders of a downloader). Paths are relative to the inbox with `/` as separator; `*` and `?` do not match `/`, `**` matches any number of levels. `Downloads/*` protects every direct subfolder of `Downloads`, `Downloads/**` everything below it. Parent folders of a protected folder are kept as well. Applied in addition to the list from the analyzer environment (see crates/analyzer/README.md); changes take effect immediately.
+    #[serde(default = "defaults::inbox_config_protected_dirs")]
+    pub protected_dirs: ::std::vec::Vec<InboxConfigProtectedDirsItem>,
     ///Größe und Änderungszeit müssen so lange unverändert sein, bevor eine Datei übernommen wird.
     #[serde(default = "defaults::default_nzu64::<::std::num::NonZeroU64, 30>")]
     pub stability_period_s: ::std::num::NonZeroU64,
@@ -3968,6 +3971,7 @@ impl ::std::default::Default for InboxConfig {
             ]
             .into_iter()
             .collect(),
+            protected_dirs: [].into_iter().collect(),
             stability_period_s: ::std::num::NonZeroU64::new(30).unwrap(),
         }
     }
@@ -4117,6 +4121,55 @@ impl ::std::convert::TryFrom<::std::string::String> for InboxConfigIgnoredSuffix
     }
 }
 impl<'de> ::serde::Deserialize<'de> for InboxConfigIgnoredSuffixesItem {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`InboxConfigProtectedDirsItem`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct InboxConfigProtectedDirsItem(::std::string::String);
+impl ::std::ops::Deref for InboxConfigProtectedDirsItem {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<InboxConfigProtectedDirsItem> for ::std::string::String {
+    fn from(value: InboxConfigProtectedDirsItem) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for InboxConfigProtectedDirsItem {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for InboxConfigProtectedDirsItem {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for InboxConfigProtectedDirsItem {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for InboxConfigProtectedDirsItem {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,
@@ -9329,6 +9382,10 @@ pub mod defaults {
         ]
         .into_iter()
         .collect()
+    }
+    pub(super) fn inbox_config_protected_dirs()
+    -> ::std::vec::Vec<super::InboxConfigProtectedDirsItem> {
+        [].into_iter().collect()
     }
     pub(super) fn probe_config_min_duration_s() -> f64 {
         10_f64

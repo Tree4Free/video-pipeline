@@ -28,6 +28,11 @@ x-settings:
   lan-ip: &lan-ip 192.168.1.10
   # GID der Gruppe `render`: `stat -c %g /dev/dri/renderD128`
   render-gid: &render-gid "107"
+  # Inbox subfolders that the cleanup never removes, even when empty (e.g. fixed target folders
+  # of a downloader). Globs relative to the inbox, comma separated: `Downloads/*` = every direct
+  # subfolder of Downloads, `Downloads/**` = everything below it. Empty = none. The list in the
+  # web UI (Settings -> Analyzer -> protected_dirs) is applied in addition.
+  inbox-protected-dirs: &inbox-protected-dirs ""
   # Hash Ihres Web-UI-Passworts (einmalig erzeugen, `$` muss in Compose verdoppelt werden):
   #   echo 'IhrPasswort' | docker run --rm -i ghcr.io/tree4free/video-pipeline/catalog:latest hash-password | sed 's/\$/$$/g'
   web-password-hash: &web-password-hash CHANGE-ME-ARGON2-HASH
@@ -167,6 +172,7 @@ services:
       <<: *vp-env
       VP_NATS_USER: analyzer
       VP_NATS_PASSWORD: *pw-analyzer
+      VP_INBOX_PROTECTED_DIRS: *inbox-protected-dirs
     volumes:
       - {type: bind, source: *videos, target: /data, bind: {create_host_path: true}}
     deploy:
