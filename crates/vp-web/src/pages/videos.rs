@@ -1,5 +1,4 @@
-//! Video list, video detail with playback, rename and move, unsorted videos and manual
-//! filing.
+//! Video list, video detail with playback, unsorted videos and manual filing.
 
 use askama::Template;
 use axum::Form;
@@ -166,7 +165,7 @@ pub struct DetailPage {
     pub file_name: String,
     /// Browsers can usually play the container (MP4, MOV, WebM).
     pub playable: bool,
-    /// Known artist names for the move form.
+    /// Known artist names for the filing form.
     pub artists: Vec<String>,
     pub rule: String,
     pub duplicates: Vec<DuplicateLine>,
@@ -297,41 +296,6 @@ pub async fn file(
     // ServeFile never fails; I/O errors become error responses.
     let Ok(response) = ServeFile::new(physical).oneshot(request).await;
     Ok(response.into_response())
-}
-
-#[derive(Debug, Deserialize)]
-pub struct RenameForm {
-    pub title: String,
-}
-
-/// Gives a library video a new title; the artist stays.
-pub async fn rename(
-    State(state): State<WebState>,
-    Path(id): Path<i64>,
-    Form(form): Form<RenameForm>,
-) -> Result<Response, WebError> {
-    let path = state.sorter.rename(VideoId(id), form.title).await?;
-    Ok(back(
-        &format!("/videos/{id}"),
-        &format!("Renamed to {path}"),
-    ))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct MoveForm {
-    /// Empty: no artist.
-    pub artist: String,
-}
-
-/// Moves a library video to another artist; the title stays.
-pub async fn move_to_artist(
-    State(state): State<WebState>,
-    Path(id): Path<i64>,
-    Form(form): Form<MoveForm>,
-) -> Result<Response, WebError> {
-    let artist = Some(form.artist).filter(|a| !a.trim().is_empty());
-    let path = state.sorter.move_to_artist(VideoId(id), artist).await?;
-    Ok(back(&format!("/videos/{id}"), &format!("Moved to {path}")))
 }
 
 #[derive(Template)]

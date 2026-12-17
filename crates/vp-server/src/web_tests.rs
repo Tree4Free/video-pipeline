@@ -262,7 +262,7 @@ async fn pages_have_an_icon_and_a_favicon() {
 }
 
 #[tokio::test]
-async fn a_video_can_be_played_renamed_and_moved() {
+async fn a_video_can_be_played_and_filed() {
     use vp_catalog::videos::{self, NewVideo, Origin, VideoStatus};
     use vp_core::paths::LogicalPath;
 
@@ -304,10 +304,9 @@ async fn a_video_can_be_played_renamed_and_moved() {
     assert_eq!(status, 200);
     assert!(body.contains(&format!(r#"src="{page}/file""#)), "{body}");
     assert!(
-        body.contains(&format!(r#"action="{page}/rename""#)),
+        body.contains(&format!(r#"action="{page}/assign""#)),
         "{body}"
     );
-    assert!(body.contains(&format!(r#"action="{page}/move""#)), "{body}");
 
     // The player can seek: range requests get a part of the file.
     let request = Request::get(format!("{page}/file"))
@@ -320,11 +319,13 @@ async fn a_video_can_be_played_renamed_and_moved() {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&bytes[..], b"2345");
 
-    let (status, location) = post(&web, &format!("{page}/rename"), "title=New+Song").await;
+    let (status, location) = post(
+        &web,
+        &format!("{page}/assign"),
+        "artist=Lena+Muster&title=New+Song",
+    )
+    .await;
     assert_eq!(status, 303, "{location}");
-    let (status, location) = post(&web, &format!("{page}/move"), "artist=Lena+Muster").await;
-    assert_eq!(status, 303, "{location}");
-    assert!(location.starts_with(&format!("{page}?msg=")), "{location}");
     let video = app.db.call(move |c| videos::get(c, id)).await.unwrap();
     assert_eq!(
         video.path.unwrap().as_str(),
@@ -333,8 +334,6 @@ async fn a_video_can_be_played_renamed_and_moved() {
     let (status, _) = get(&web, &format!("{page}/file")).await;
     assert_eq!(status, 200);
 
-    let (status, _) = post(&web, &format!("{page}/rename"), "title=+").await;
-    assert_eq!(status, 400);
     let (status, _) = get(&web, "/videos/999/file").await;
     assert_eq!(status, 404);
 }
