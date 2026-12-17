@@ -1,0 +1,20 @@
+<div class="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-white">
+  <table class="w-full text-sm">
+    <thead class="bg-slate-50 text-left text-slate-500">
+      <tr><th class="px-3 py-2">#</th><th class="px-3 py-2">Status</th><th class="px-3 py-2">Artist / title</th><th class="px-3 py-2">Original name</th><th class="px-3 py-2">Length</th><th class="px-3 py-2">Size</th></tr>
+    </thead>
+    <tbody>
+    {% for r in rows %}
+      <tr class="border-t border-slate-100 hover:bg-slate-50">
+        <td class="px-3 py-2"><a class="text-blue-700 hover:underline" href="/videos/{{ r.id }}">{{ r.id }}</a></td>
+        <td class="px-3 py-2"><span class="rounded px-1.5 py-0.5 text-xs {{ r.status_class }}">{{ r.status }}</span></td>
+        <td class="px-3 py-2">{% if !r.artist.is_empty() %}<span class="font-medium">{{ r.artist }}</span> – {% endif %}{{ r.title }}</td>
+        <td class="max-w-md truncate px-3 py-2 text-slate-600" title="{{ r.path }}">{{ r.name }}</td>
+        <td class="px-3 py-2 tabular-nums">{{ r.duration }}</td>
+        <td class="px-3 py-2 tabular-nums">{{ r.size }}</td>
+      </tr>
+    {% endfor %}
+    {% if rows.is_empty() %}<tr><td colspan="6" class="px-3 py-6 text-center text-slate-500">Nothing here.</td></tr>{% endif %}
+    </tbody>
+  </table>
+</div>

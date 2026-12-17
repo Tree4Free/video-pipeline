@@ -43,10 +43,10 @@ pub async fn remux_and_check<T: RemuxTools>(
     remove_part(part)
         .map_err(|e| ToolError::Unavailable(format!("remove {}: {e}", part.display())))?;
     let result = run_checked(tools, src, part, spec, source).await;
-    if matches!(result, Err(ToolError::Failed(_))) {
-        if let Err(e) = remove_part(part) {
-            tracing::warn!(path = %part.display(), error = %e, "could not remove failed remux output");
-        }
+    if matches!(result, Err(ToolError::Failed(_)))
+        && let Err(e) = remove_part(part)
+    {
+        tracing::warn!(path = %part.display(), error = %e, "could not remove failed remux output");
     }
     result
 }
@@ -118,20 +118,20 @@ pub fn check_structure(source: &ProbeInfo, result: &ProbeInfo) -> Result<(), Str
             source.duration_s, result.duration_s
         ));
     }
-    if let (Some(a), Some(b)) = (source.extra_video_streams, result.extra_video_streams) {
-        if a != b {
-            return Err(format!("extra video streams changed from {a} to {b}"));
-        }
+    if let (Some(a), Some(b)) = (source.extra_video_streams, result.extra_video_streams)
+        && a != b
+    {
+        return Err(format!("extra video streams changed from {a} to {b}"));
     }
-    if let (Some(a), Some(b)) = (source.attachment_count, result.attachment_count) {
-        if a != b {
-            return Err(format!("attachments changed from {a} to {b}"));
-        }
+    if let (Some(a), Some(b)) = (source.attachment_count, result.attachment_count)
+        && a != b
+    {
+        return Err(format!("attachments changed from {a} to {b}"));
     }
-    if let (Some(a), Some(b)) = (source.cover_art, result.cover_art) {
-        if a != b {
-            return Err(format!("cover art changed from {a} to {b}"));
-        }
+    if let (Some(a), Some(b)) = (source.cover_art, result.cover_art)
+        && a != b
+    {
+        return Err(format!("cover art changed from {a} to {b}"));
     }
     Ok(())
 }

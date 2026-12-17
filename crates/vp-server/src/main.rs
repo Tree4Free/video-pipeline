@@ -14,6 +14,8 @@ mod decision_tests;
 mod e2e_tests;
 mod hooks;
 mod tasks;
+#[cfg(test)]
+mod web_tests;
 
 #[derive(Debug, Parser)]
 #[command(name = "vp-server", version = app::VERSION, about)]

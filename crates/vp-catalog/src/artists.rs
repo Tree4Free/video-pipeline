@@ -145,6 +145,90 @@ pub fn rename(conn: &Connection, id: ArtistId, name: &str) -> Result<(), DbError
     Ok(())
 }
 
+/// Removes an alias of an artist. Idempotent.
+pub fn remove_alias(conn: &Connection, id: ArtistId, alias: &str) -> Result<(), DbError> {
+    conn.execute(
+        "DELETE FROM artist_aliases WHERE artist_id = ?1 AND fold_key = ?2",
+        params![id.0, key(alias)],
+    )?;
+    Ok(())
+}
+
+/// Merges `from` into `into`: its videos and aliases move over, its name becomes an alias of
+/// `into`, and `from` is deleted. Returns the moved video ids, whose files the caller re-files.
+pub fn merge(
+    conn: &mut Connection,
+    from: ArtistId,
+    into: ArtistId,
+) -> Result<Vec<vp_core::VideoId>, DbError> {
+    if from == into {
+        return Err(DbError::Conflict(
+            "cannot merge an artist into itself".into(),
+        ));
+    }
+    let source = get(conn, from)?;
+    get(conn, into)?;
+    let tx = conn.transaction()?;
+    let videos: Vec<vp_core::VideoId> = {
+        let mut stmt = tx.prepare("SELECT id FROM videos WHERE artist_id = ?1 ORDER BY id")?;
+        let rows = stmt.query_map([from.0], |r| r.get(0).map(vp_core::VideoId))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    tx.execute(
+        "UPDATE videos SET artist_id = ?2 WHERE artist_id = ?1",
+        params![from.0, into.0],
+    )?;
+    tx.execute(
+        "UPDATE videos SET suggested_artist_id = ?2 WHERE suggested_artist_id = ?1",
+        params![from.0, into.0],
+    )?;
+    tx.execute(
+        "UPDATE artist_aliases SET artist_id = ?2 WHERE artist_id = ?1",
+        params![from.0, into.0],
+    )?;
+    tx.execute("DELETE FROM artists WHERE id = ?1", [from.0])?;
+    tx.execute(
+        "INSERT OR IGNORE INTO artist_aliases (alias, fold_key, artist_id) VALUES (?1, ?2, ?3)",
+        params![source.name, key(&source.name), into.0],
+    )?;
+    tx.commit()?;
+    Ok(videos)
+}
+
+/// Deletes an artist without videos.
+pub fn delete(conn: &Connection, id: ArtistId) -> Result<(), DbError> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM videos WHERE artist_id = ?1",
+        [id.0],
+        |r| r.get(0),
+    )?;
+    if n > 0 {
+        return Err(DbError::Conflict(format!(
+            "artist {id} still has {n} videos; merge it instead"
+        )));
+    }
+    conn.execute(
+        "UPDATE videos SET suggested_artist_id = NULL WHERE suggested_artist_id = ?1",
+        [id.0],
+    )?;
+    let changed = conn.execute("DELETE FROM artists WHERE id = ?1", [id.0])?;
+    if changed == 0 {
+        return Err(DbError::NotFound(format!("artist {id}")));
+    }
+    Ok(())
+}
+
+/// Number of videos per artist.
+pub fn video_counts(
+    conn: &Connection,
+) -> Result<std::collections::HashMap<ArtistId, i64>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT artist_id, COUNT(*) FROM videos WHERE artist_id IS NOT NULL GROUP BY artist_id",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((ArtistId(r.get(0)?), r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +239,15 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         db.call_blocking(|c| {
             let (lena, created) = find_or_create(c, "Lena Müster")?;
+            let (other, _) = find_or_create(c, "Lena M.")?;
+            let moved = merge(c, other, lena)?;
+            assert!(moved.is_empty());
+            assert_eq!(resolve(c, "lena m.")?, Some(lena));
+            remove_alias(c, lena, "Lena M.")?;
+            assert_eq!(resolve(c, "lena m.")?, None);
+            let (gone, _) = find_or_create(c, "Gone")?;
+            delete(c, gone)?;
+            assert_eq!(resolve(c, "Gone")?, None);
             assert!(created);
             let (again, created) = find_or_create(c, "  lena muster ")?;
             assert_eq!((again, created), (lena, false));

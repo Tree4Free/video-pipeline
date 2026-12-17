@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Trash{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-end justify-between gap-4">
+  <div>
+    <h1 class="text-2xl font-semibold tracking-tight">Trash</h1>
+    <p class="mt-1 text-sm text-slate-500">{{ lines.len() }} file(s), {{ total }}. The pipeline never deletes files by itself; purging here is the only way.</p>
+  </div>
+  {% if !lines.is_empty() %}
+  <form method="post" action="/trash/purge" class="flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm">
+    <label class="flex items-center gap-1.5 text-red-800"><input type="checkbox" name="confirm" value="yes" required> I understand this cannot be undone</label>
+    <button class="rounded-md bg-red-700 px-3 py-1 text-white" hx-confirm="Delete all files in the trash for good?">Purge all</button>
+  </form>
+  {% endif %}
+</div>
+<div class="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-white">
+  <table class="w-full text-sm">
+    <thead class="bg-slate-50 text-left text-slate-500"><tr><th class="px-3 py-2">Video</th><th class="px-3 py-2">Why</th><th class="px-3 py-2">Was</th><th class="px-3 py-2">Size</th><th class="px-3 py-2">Since</th><th class="px-3 py-2"></th></tr></thead>
+    <tbody>
+    {% for l in lines %}
+      <tr class="border-t border-slate-100">
+        <td class="px-3 py-2">{% if let Some(v) = l.entry.video_id %}<a class="text-blue-700 hover:underline" href="/videos/{{ v.0 }}">#{{ v.0 }}</a>{% endif %}</td>
+        <td class="px-3 py-2">{{ l.entry.kind }}</td>
+        <td class="max-w-md truncate px-3 py-2 text-slate-600" title="{{ l.entry.trash_path }}">{{ l.entry.original_path }}</td>
+        <td class="px-3 py-2 tabular-nums">{{ l.size }}</td>
+        <td class="whitespace-nowrap px-3 py-2 tabular-nums text-slate-500">{{ l.entry.created_at }}</td>
+        <td class="px-3 py-2 text-right">
+          <form method="post" action="/trash/purge">
+            <input type="hidden" name="id" value="{{ l.entry.id }}"><input type="hidden" name="confirm" value="yes">
+            <button class="text-red-700 hover:underline" hx-confirm="Delete this file for good?">Delete</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    {% if lines.is_empty() %}<tr><td colspan="6" class="px-3 py-6 text-center text-slate-500">The trash is empty.</td></tr>{% endif %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

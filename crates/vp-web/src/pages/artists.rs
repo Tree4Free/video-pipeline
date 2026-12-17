@@ -1,0 +1,290 @@
+//! Artists: list, aliases, rename, merge and delete. Renames and merges move the files of the
+//! affected videos to their new folder.
+
+use askama::Template;
+use axum::Form;
+use axum::extract::{Path, Query, State};
+use axum::response::Response;
+use serde::Deserialize;
+use vp_catalog::artists;
+use vp_catalog::videos::{self, VideoFilter};
+use vp_core::VideoId;
+use vp_core::events::EventKind;
+use vp_core::ids::ArtistId;
+
+use super::videos::{Row, rows};
+use super::{Layout, Notice, back, render};
+use crate::{WebError, WebState};
+
+#[derive(Debug)]
+pub struct ArtistLine {
+    pub id: i64,
+    pub name: String,
+    pub aliases: String,
+    pub videos: i64,
+}
+
+#[derive(Template)]
+#[template(path = "artists.html")]
+pub struct ListPage {
+    pub layout: Layout,
+    pub artists: Vec<ArtistLine>,
+    pub q: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ListQuery {
+    pub q: Option<String>,
+    pub msg: Option<String>,
+}
+
+pub async fn list(
+    State(state): State<WebState>,
+    Query(query): Query<ListQuery>,
+) -> Result<Response, WebError> {
+    let layout = Layout::new(&state, "/artists", query.msg).await?;
+    let (list, counts) = state
+        .db
+        .call(|c| Ok((artists::list(c)?, artists::video_counts(c)?)))
+        .await?;
+    let q = query.q.unwrap_or_default();
+    let needle = artists::key(&q);
+    let artists = list
+        .into_iter()
+        .filter(|a| {
+            needle.is_empty()
+                || artists::key(&a.name).contains(&needle)
+                || a.aliases.iter().any(|x| artists::key(x).contains(&needle))
+        })
+        .map(|a| ArtistLine {
+            id: a.id.0,
+            videos: counts.get(&a.id).copied().unwrap_or(0),
+            aliases: a.aliases.join(", "),
+            name: a.name,
+        })
+        .collect();
+    render(&ListPage { layout, artists, q })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NameForm {
+    pub name: String,
+}
+
+pub async fn add(
+    State(state): State<WebState>,
+    Form(form): Form<NameForm>,
+) -> Result<Response, WebError> {
+    let name = vp_core::paths::nfc(form.name.trim());
+    if name.is_empty() {
+        return Err(WebError::BadRequest("the name is empty".into()));
+    }
+    let n = name.clone();
+    let (id, created) = state
+        .db
+        .call(move |c| artists::find_or_create(c, &n))
+        .await?;
+    if !created {
+        return Ok(back(
+            &format!("/artists/{}", id.0),
+            "This artist exists already.",
+        ));
+    }
+    state.bus.publish(
+        None,
+        EventKind::ArtistAdded {
+            artist_id: id,
+            name: name.clone(),
+        },
+    );
+    Ok(back(
+        &format!("/artists/{}", id.0),
+        &format!("Added {name}."),
+    ))
+}
+
+#[derive(Template)]
+#[template(path = "artist.html")]
+pub struct DetailPage {
+    pub layout: Layout,
+    pub id: i64,
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub rows: Vec<Row>,
+    pub others: Vec<(i64, String)>,
+}
+
+pub async fn detail(
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+    Query(n): Query<Notice>,
+) -> Result<Response, WebError> {
+    let layout = Layout::new(&state, "/artists", n.msg).await?;
+    let artist_id = ArtistId(id);
+    let filter = VideoFilter {
+        artist_id: Some(artist_id),
+        limit: 1000,
+        ..VideoFilter::default()
+    };
+    let (artist, list, all) = state
+        .db
+        .call(move |c| {
+            Ok((
+                artists::get(c, artist_id)?,
+                videos::list(c, &filter)?,
+                artists::list(c)?,
+            ))
+        })
+        .await?;
+    render(&DetailPage {
+        layout,
+        id,
+        name: artist.name,
+        aliases: artist.aliases,
+        rows: rows(&state, list).await?,
+        others: all
+            .into_iter()
+            .filter(|a| a.id != artist_id)
+            .map(|a| (a.id.0, a.name))
+            .collect(),
+    })
+}
+
+/// Moves the files of these videos to the folders that their artist and title now give.
+/// Returns a summary for the notice.
+async fn refile(state: &WebState, ids: Vec<VideoId>) -> String {
+    let (mut moved, mut failed) = (0, Vec::new());
+    for id in ids {
+        match state.sorter.refile_current(id).await {
+            Ok(_) => moved += 1,
+            Err(e) => {
+                tracing::warn!(video_id = id.0, error = %e, "refile after artist change failed");
+                failed.push(format!("#{}: {e}", id.0));
+            }
+        }
+    }
+    if failed.is_empty() {
+        format!("{moved} file(s) moved.")
+    } else {
+        format!(
+            "{moved} file(s) moved, {} failed: {}",
+            failed.len(),
+            failed.join("; ")
+        )
+    }
+}
+
+/// Videos of an artist that live in the library.
+async fn library_videos(state: &WebState, id: ArtistId) -> Result<Vec<VideoId>, WebError> {
+    let filter = VideoFilter {
+        artist_id: Some(id),
+        limit: 1_000_000,
+        ..VideoFilter::default()
+    };
+    Ok(state
+        .db
+        .call(move |c| videos::list(c, &filter))
+        .await?
+        .into_iter()
+        .filter(|v| v.status.in_library())
+        .map(|v| v.id)
+        .collect())
+}
+
+pub async fn rename(
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+    Form(form): Form<NameForm>,
+) -> Result<Response, WebError> {
+    let name = vp_core::paths::nfc(form.name.trim());
+    if name.is_empty() {
+        return Err(WebError::BadRequest("the name is empty".into()));
+    }
+    let n = name.clone();
+    state
+        .db
+        .call(move |c| artists::rename(c, ArtistId(id), &n))
+        .await?;
+    let ids = library_videos(&state, ArtistId(id)).await?;
+    let summary = refile(&state, ids).await;
+    Ok(back(
+        &format!("/artists/{id}"),
+        &format!("Renamed to {name}. {summary}"),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AliasForm {
+    pub alias: String,
+}
+
+pub async fn add_alias(
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+    Form(form): Form<AliasForm>,
+) -> Result<Response, WebError> {
+    let alias = vp_core::paths::nfc(form.alias.trim());
+    let a = alias.clone();
+    state
+        .db
+        .call(move |c| artists::add_alias(c, ArtistId(id), &a))
+        .await?;
+    Ok(back(
+        &format!("/artists/{id}"),
+        &format!("Alias {alias} added."),
+    ))
+}
+
+pub async fn remove_alias(
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+    Form(form): Form<AliasForm>,
+) -> Result<Response, WebError> {
+    let alias = form.alias.clone();
+    state
+        .db
+        .call(move |c| artists::remove_alias(c, ArtistId(id), &alias))
+        .await?;
+    Ok(back(
+        &format!("/artists/{id}"),
+        &format!("Alias {} removed.", form.alias),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MergeForm {
+    pub into: i64,
+}
+
+pub async fn merge(
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+    Form(form): Form<MergeForm>,
+) -> Result<Response, WebError> {
+    let into = ArtistId(form.into);
+    let moved = state
+        .db
+        .call(move |c| artists::merge(c, ArtistId(id), into))
+        .await?;
+    let library: Vec<VideoId> = library_videos(&state, into)
+        .await?
+        .into_iter()
+        .filter(|v| moved.contains(v))
+        .collect();
+    let summary = refile(&state, library).await;
+    Ok(back(
+        &format!("/artists/{}", into.0),
+        &format!("Merged. {summary}"),
+    ))
+}
+
+pub async fn delete(
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+) -> Result<Response, WebError> {
+    state
+        .db
+        .call(move |c| artists::delete(c, ArtistId(id)))
+        .await?;
+    Ok(back("/artists", "Artist deleted."))
+}

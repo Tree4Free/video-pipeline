@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Rejects{% endblock %}
+{% block content %}
+<h1 class="text-2xl font-semibold tracking-tight">Rejects</h1>
+<p class="mt-1 text-sm text-slate-500">Files the pipeline could not process. They wait in <code>rejected/</code>. "Retry" moves a file back into the inbox.</p>
+<div class="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-white">
+  <table class="w-full text-sm">
+    <thead class="bg-slate-50 text-left text-slate-500"><tr><th class="px-3 py-2">Video</th><th class="px-3 py-2">Reason</th><th class="px-3 py-2">Detail</th><th class="px-3 py-2">Since</th><th class="px-3 py-2"></th></tr></thead>
+    <tbody>
+    {% for r in rejects %}
+      <tr class="border-t border-slate-100 align-top">
+        <td class="px-3 py-2">{% if let Some(v) = r.video_id %}<a class="text-blue-700 hover:underline" href="/videos/{{ v.0 }}">#{{ v.0 }}</a>{% endif %}
+          <div class="max-w-xs truncate text-slate-600" title="{% if let Some(p) = r.path %}{{ p }}{% endif %}">{% if let Some(p) = r.path %}{{ p }}{% endif %}</div></td>
+        <td class="px-3 py-2"><span class="rounded bg-red-100 px-1.5 py-0.5 text-xs text-red-800">{{ r.reason }}</span></td>
+        <td class="max-w-md px-3 py-2 text-slate-600">{% if let Some(d) = r.detail %}{{ d }}{% endif %}</td>
+        <td class="whitespace-nowrap px-3 py-2 tabular-nums text-slate-500">{{ r.created_at }}</td>
+        <td class="whitespace-nowrap px-3 py-2 text-right">
+          {% if let Some(v) = r.video_id %}
+          <form method="post" action="/rejects/{{ v.0 }}/retry" class="inline"><button class="rounded-md border border-slate-300 px-2 py-0.5 hover:bg-slate-100">Retry</button></form>
+          <form method="post" action="/rejects/{{ v.0 }}/trash" class="inline"><button class="rounded-md border border-slate-300 px-2 py-0.5 hover:bg-slate-100">Trash</button></form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    {% if rejects.is_empty() %}<tr><td colspan="5" class="px-3 py-6 text-center text-slate-500">No rejects.</td></tr>{% endif %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

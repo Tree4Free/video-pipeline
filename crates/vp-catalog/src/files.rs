@@ -137,11 +137,199 @@ pub fn reject_video(
     }))
 }
 
+/// An open reject.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reject {
+    pub id: i64,
+    pub video_id: Option<VideoId>,
+    pub reason: String,
+    pub detail: Option<String>,
+    pub path: Option<String>,
+    pub created_at: String,
+}
+
+/// Open rejects, newest first.
+pub fn open_rejects(conn: &Connection) -> Result<Vec<Reject>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, video_id, reason, detail, path, created_at FROM rejects \
+         WHERE status = 'OPEN' ORDER BY id DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(Reject {
+            id: r.get(0)?,
+            video_id: r.get::<_, Option<i64>>(1)?.map(VideoId),
+            reason: r.get(2)?,
+            detail: r.get(3)?,
+            path: r.get(4)?,
+            created_at: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Moves a rejected file back into the inbox (under its original name) so it is ingested
+/// again as a new video. Returns the inbox path.
+pub fn retry_reject(
+    conn: &Connection,
+    storage: &StorageRoot,
+    video_id: VideoId,
+) -> Result<LogicalPath, MoveError> {
+    let video = videos::get(conn, video_id)?;
+    let path = rejected_path(&video)?;
+    let wanted = LogicalPath::from_segments(["inbox", video.original_name.as_str()])
+        .map_err(FileError::from)?;
+    let target = files::free_target(storage, &wanted)?;
+    files::move_file(storage, &path, &target)?;
+    videos::set_path(conn, video_id, None)?;
+    conn.execute(
+        "UPDATE rejects SET status = 'RETRIED', resolved_at = ?2 WHERE video_id = ?1 \
+         AND status = 'OPEN'",
+        params![video_id.0, time::now()],
+    )?;
+    Ok(target)
+}
+
+/// Moves a rejected file to the trash.
+pub fn trash_reject(
+    conn: &Connection,
+    storage: &StorageRoot,
+    video_id: VideoId,
+) -> Result<LogicalPath, MoveError> {
+    let video = videos::get(conn, video_id)?;
+    let path = rejected_path(&video)?;
+    let target = trash_file(conn, storage, Some(video_id), TrashKind::Reject, &path)?;
+    videos::set_path(conn, video_id, Some(&target))?;
+    conn.execute(
+        "UPDATE rejects SET status = 'TRASHED', resolved_at = ?2 WHERE video_id = ?1 \
+         AND status = 'OPEN'",
+        params![video_id.0, time::now()],
+    )?;
+    Ok(target)
+}
+
+fn rejected_path(video: &videos::Video) -> Result<LogicalPath, MoveError> {
+    match &video.path {
+        Some(p)
+            if video.status == VideoStatus::Rejected && p.segments().next() == Some("rejected") =>
+        {
+            Ok(p.clone())
+        }
+        _ => Err(MoveError::Db(DbError::Conflict(format!(
+            "video {} has no file in rejected/",
+            video.id
+        )))),
+    }
+}
+
+/// A file in the trash.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrashEntry {
+    pub id: i64,
+    pub video_id: Option<VideoId>,
+    pub kind: String,
+    pub original_path: String,
+    pub trash_path: String,
+    pub size_bytes: Option<i64>,
+    pub created_at: String,
+}
+
+/// Files in the trash that were not purged, newest first.
+pub fn trash_entries(conn: &Connection) -> Result<Vec<TrashEntry>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, video_id, kind, original_path, trash_path, size_bytes, created_at \
+         FROM trash WHERE purged_at IS NULL AND restored_at IS NULL ORDER BY id DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(TrashEntry {
+            id: r.get(0)?,
+            video_id: r.get::<_, Option<i64>>(1)?.map(VideoId),
+            kind: r.get(2)?,
+            original_path: r.get(3)?,
+            trash_path: r.get(4)?,
+            size_bytes: r.get(5)?,
+            created_at: r.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Deletes files from the trash for good: the only place where the pipeline deletes video
+/// files, and only on an explicit request. `ids` = `None` purges the whole trash. Returns the
+/// number of purged entries.
+pub fn purge_trash(
+    conn: &Connection,
+    storage: &StorageRoot,
+    ids: Option<&[i64]>,
+) -> Result<usize, MoveError> {
+    let mut purged = 0;
+    for entry in trash_entries(conn)? {
+        if ids.is_some_and(|ids| !ids.contains(&entry.id)) {
+            continue;
+        }
+        let path = LogicalPath::new(entry.trash_path.clone()).map_err(FileError::from)?;
+        if path.segments().next() != Some("trash") {
+            continue;
+        }
+        let phys = storage.to_physical(&path);
+        match std::fs::remove_file(&phys) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(MoveError::File(FileError::Io {
+                    op: "delete",
+                    path: entry.trash_path,
+                    source: e,
+                }));
+            }
+        }
+        if let Some(dir) = phys.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+        conn.execute(
+            "UPDATE trash SET purged_at = ?2 WHERE id = ?1",
+            params![entry.id, time::now()],
+        )?;
+        purged += 1;
+    }
+    Ok(purged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Db;
     use crate::videos::{NewVideo, Origin};
+
+    #[test]
+    fn retry_moves_the_reject_back_to_the_inbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = StorageRoot::new(dir.path()).unwrap();
+        storage.ensure_layout().unwrap();
+        let file = LogicalPath::new("work/1/original.mp4").unwrap();
+        std::fs::create_dir_all(storage.to_physical(&file).parent().unwrap()).unwrap();
+        std::fs::write(storage.to_physical(&file), b"x").unwrap();
+        let db = Db::open_in_memory().unwrap();
+        db.call_blocking(|c| {
+            let id = videos::insert(
+                c,
+                &NewVideo {
+                    origin: Origin::Inbox,
+                    original_name: "My Clip.mp4".into(),
+                    inbox_relpath: None,
+                    path: Some(file.clone()),
+                },
+            )?;
+            reject_video(c, &storage, id, RejectReason::ProbeFailed, "x").unwrap();
+            assert_eq!(open_rejects(c)?.len(), 1);
+            let back = retry_reject(c, &storage, id).unwrap();
+            assert_eq!(back.as_str(), "inbox/My Clip.mp4");
+            assert!(storage.to_physical(&back).is_file());
+            assert!(open_rejects(c)?.is_empty());
+            assert!(retry_reject(c, &storage, id).is_err());
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn reject_moves_the_file_once_and_trash_records_it() {
@@ -180,6 +368,10 @@ mod tests {
             assert!(storage.to_physical(&trashed).is_file());
             let n: i64 = c.query_row("SELECT COUNT(*) FROM trash", [], |r| r.get(0))?;
             assert_eq!(n, 1);
+            assert_eq!(trash_entries(c)?.len(), 1);
+            assert_eq!(purge_trash(c, &storage, None).unwrap(), 1);
+            assert!(!storage.to_physical(&trashed).exists());
+            assert!(trash_entries(c)?.is_empty());
             Ok(())
         })
         .unwrap();

@@ -527,10 +527,11 @@ fn bit_depth_from_pix_fmt(pix_fmt: &str) -> Option<u8> {
         .unwrap_or(&name);
 
     // Semi-planar formats: p010/p012/p016, p210, p410 ..., nv12/nv16/nv21/nv24 (8 bit).
-    if let Some(rest) = name.strip_prefix('p') {
-        if rest.len() == 3 && rest.bytes().all(|b| b.is_ascii_digit()) {
-            return rest[1..].parse().ok();
-        }
+    if let Some(rest) = name.strip_prefix('p')
+        && rest.len() == 3
+        && rest.bytes().all(|b| b.is_ascii_digit())
+    {
+        return rest[1..].parse().ok();
     }
     if name.starts_with("nv") {
         return Some(8);

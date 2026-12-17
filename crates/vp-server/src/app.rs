@@ -115,10 +115,24 @@ async fn health() -> Json<Health> {
 
 /// HTTP routes.
 pub fn router(app: App) -> Router {
-    Router::new().route("/health", get(health)).nest(
-        vp_hash_api::BASE_PATH,
-        vp_hasher::api::router(app.worker_api.clone()),
-    )
+    let web = vp_web::router(vp_web::WebState {
+        db: app.db.clone(),
+        bus: app.bus.clone(),
+        storage: app.storage.clone(),
+        hasher: app.hasher.clone(),
+        worker_api: app.worker_api.clone(),
+        matcher: app.matcher.clone(),
+        analyzer: app.analyzer.clone(),
+        sorter: app.sorter.clone(),
+        version: VERSION,
+    });
+    Router::new()
+        .route("/health", get(health))
+        .nest(
+            vp_hash_api::BASE_PATH,
+            vp_hasher::api::router(app.worker_api.clone()),
+        )
+        .merge(web)
 }
 
 /// Runs the server until Ctrl-C or SIGTERM.

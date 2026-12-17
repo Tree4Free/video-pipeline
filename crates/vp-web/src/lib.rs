@@ -1,0 +1,133 @@
+//! Web UI: server-rendered pages (askama) with htmx for partial updates and live events,
+//! styled with Tailwind (the CSS is built by `tools/build-css.sh` and embedded).
+//!
+//! Every change is a plain HTML form that posts and redirects back (POST/redirect/GET); htmx
+//! boosts the links and forms so pages switch without a full reload.
+//!
+//! The UI has no login: run it in a trusted network or behind a reverse proxy that
+//! authenticates. Changes from other sites are refused (see [`same_origin`]).
+
+mod assets;
+mod error;
+mod events;
+mod pages;
+mod present;
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::Request;
+use axum::http::{Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use vp_analyzer::Analyzer;
+use vp_catalog::Db;
+use vp_core::events::EventBus;
+use vp_core::paths::StorageRoot;
+use vp_hasher::Hasher;
+use vp_hasher::api::ApiState;
+use vp_matcher::MatchService;
+use vp_sorter::Sorter;
+
+pub use error::WebError;
+
+/// What the pages need from the running server.
+#[derive(Clone)]
+pub struct WebState {
+    pub db: Db,
+    pub bus: EventBus,
+    pub storage: StorageRoot,
+    pub hasher: Hasher,
+    pub worker_api: ApiState,
+    pub matcher: Arc<MatchService>,
+    pub analyzer: Arc<Analyzer>,
+    pub sorter: Arc<Sorter>,
+    /// Version shown in the footer.
+    pub version: &'static str,
+}
+
+impl std::fmt::Debug for WebState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebState").finish_non_exhaustive()
+    }
+}
+
+/// Routes of the web UI.
+pub fn router(state: WebState) -> Router {
+    Router::new()
+        .route("/", get(pages::dashboard::page))
+        .route("/events/stream", get(events::stream))
+        .route("/videos", get(pages::videos::list))
+        .route("/videos/{id}", get(pages::videos::detail))
+        .route("/videos/{id}/assign", post(pages::videos::assign))
+        .route("/duplicates", get(pages::duplicates::list))
+        .route("/duplicates/{id}/resolve", post(pages::duplicates::resolve))
+        .route("/unsorted", get(pages::videos::unsorted))
+        .route(
+            "/artists",
+            get(pages::artists::list).post(pages::artists::add),
+        )
+        .route("/artists/{id}", get(pages::artists::detail))
+        .route("/artists/{id}/rename", post(pages::artists::rename))
+        .route("/artists/{id}/aliases", post(pages::artists::add_alias))
+        .route(
+            "/artists/{id}/aliases/remove",
+            post(pages::artists::remove_alias),
+        )
+        .route("/artists/{id}/merge", post(pages::artists::merge))
+        .route("/artists/{id}/delete", post(pages::artists::delete))
+        .route("/rejects", get(pages::rejects::list))
+        .route("/rejects/{id}/retry", post(pages::rejects::retry))
+        .route("/rejects/{id}/trash", post(pages::rejects::trash))
+        .route("/trash", get(pages::trash::list))
+        .route("/trash/purge", post(pages::trash::purge))
+        .route(
+            "/workers",
+            get(pages::workers::list).post(pages::workers::add),
+        )
+        .route("/workers/{id}", post(pages::workers::update))
+        .route("/workers/{id}/token", post(pages::workers::token))
+        .route("/workers/{id}/remove", post(pages::workers::remove))
+        .route("/settings", get(pages::settings::page))
+        .route("/settings/{key}", post(pages::settings::save))
+        .route("/static/{file}", get(assets::serve))
+        .layer(middleware::from_fn(same_origin))
+        .with_state(state)
+}
+
+/// Refuses state-changing requests that a browser sends from another site (cross-site request
+/// forgery): when `Origin` (or else `Referer`) is present, its host must equal `Host` (or
+/// `X-Forwarded-Host`).
+/// Requests without both headers come from non-browser clients and pass.
+pub async fn same_origin(request: Request, next: Next) -> Response {
+    if matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ) {
+        return next.run(request).await;
+    }
+    let headers = request.headers();
+    let text = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    let source = text(header::ORIGIN)
+        .filter(|o| *o != "null")
+        .or_else(|| text(header::REFERER));
+    if let Some(source) = source {
+        let source_host = source
+            .split_once("://")
+            .map(|(_, rest)| rest.split('/').next().unwrap_or_default());
+        // Behind a reverse proxy that rewrites `Host`, the original host is in
+        // `X-Forwarded-Host`.
+        let allowed = [
+            text(header::HOST),
+            text(header::HeaderName::from_static("x-forwarded-host")),
+        ];
+        if source_host.is_none() || !allowed.iter().any(|h| h.is_some() && *h == source_host) {
+            tracing::warn!(source, "cross-site request refused");
+            return (StatusCode::FORBIDDEN, "cross-site request refused").into_response();
+        }
+    } else if text(header::ORIGIN) == Some("null") {
+        return (StatusCode::FORBIDDEN, "cross-site request refused").into_response();
+    }
+    next.run(request).await
+}

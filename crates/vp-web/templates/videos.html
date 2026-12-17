@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Videos{% endblock %}
+{% block content %}
+<h1 class="text-2xl font-semibold tracking-tight">Videos</h1>
+<form class="mt-4 flex flex-wrap gap-2" method="get" action="/videos">
+  <select name="status" class="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm">
+    <option value="">All statuses</option>
+    {% for s in statuses %}<option value="{{ s }}" {% if *s == status %}selected{% endif %}>{{ s }}</option>{% endfor %}
+  </select>
+  <input name="q" value="{{ q }}" placeholder="Search name, title or path" class="w-72 rounded-md border border-slate-300 px-2 py-1.5 text-sm">
+  <button class="rounded-md bg-slate-900 px-3 py-1.5 text-sm text-white">Filter</button>
+</form>
+{% include "video_table.html" %}
+<div class="mt-4 flex gap-3 text-sm">
+  {% if page > 0 %}<a class="text-blue-700 hover:underline" href="/videos?status={{ status }}&q={{ q }}&page={{ page - 1 }}">Previous</a>{% endif %}
+  {% if more %}<a class="text-blue-700 hover:underline" href="/videos?status={{ status }}&q={{ q }}&page={{ page + 1 }}">Next</a>{% endif %}
+</div>
+{% endblock %}
