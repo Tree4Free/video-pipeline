@@ -2,7 +2,8 @@ name: macOS App
 
 # Menu bar app that bundles and supervises vp-hash-worker: lint, test, build and ad-hoc-sign
 # VPHashWorker.app. Every run uploads the app as .dmg and .zip artifacts; on main the `release`
-# job also publishes them as a GitHub release.
+# job also publishes them as a GitHub release and updates the cask in the Tree4Free/tools
+# Homebrew tap.
 on:
   pull_request:
     paths:
@@ -108,6 +109,28 @@ jobs:
           build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$mnt/VPHashWorker.app/Contents/Info.plist")"
           test "$build" = "$GITHUB_RUN_NUMBER"
           hdiutil detach "$mnt"
+      # The cask that the release job publishes to the Tree4Free/tools tap: style check of the
+      # release rendering, then install, quarantine and uninstall checks from the built zip.
+      - name: Homebrew cask check
+        run: |
+          set -euo pipefail
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos-app/build/VPHashWorker.app/Contents/Info.plist)"
+          zip="$PWD/macos-app/build/VPHashWorker-macos-arm64.zip"
+          brew tap-new --no-git local/vp-test
+          casks="$(brew --repository local/vp-test)/Casks"
+          macos-app/scripts/render-cask.sh "$version" "$GITHUB_RUN_NUMBER" "$zip" "$casks/vp-hash-worker.rb"
+          brew style --cask local/vp-test/vp-hash-worker
+          VP_CASK_URL="file://$zip" \
+            macos-app/scripts/render-cask.sh "$version" "$GITHUB_RUN_NUMBER" "$zip" "$casks/vp-hash-worker.rb"
+          appdir="$(mktemp -d)"
+          brew install --cask --appdir="$appdir" local/vp-test/vp-hash-worker
+          codesign --verify --strict --deep "$appdir/VPHashWorker.app"
+          if xattr -r "$appdir/VPHashWorker.app" | grep -q com.apple.quarantine; then
+            echo "the installed app is still quarantined" >&2; exit 1
+          fi
+          brew uninstall --cask local/vp-test/vp-hash-worker
+          test ! -e "$appdir/VPHashWorker.app"
+          brew untap local/vp-test
       - name: Version
         id: version
         run: |
@@ -154,5 +177,34 @@ jobs:
             gh release create "$tag" dist/VPHashWorker-macos-arm64.zip dist/VPHashWorker-macos-arm64.dmg \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --title "VP Hash Worker ${VERSION} (build ${GITHUB_RUN_NUMBER})" \
-              --notes "Menu bar app with the bundled vp-hash-worker, built from ${GITHUB_SHA}. Install: open the .dmg and drag the app to Applications."
+              --notes "Menu bar app with the bundled vp-hash-worker, built from ${GITHUB_SHA}. Install: \`brew install --cask tree4free/tools/vp-hash-worker\`, or open the .dmg and drag the app to Applications."
           fi
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: macos-app
+          path: src
+      # Points the vp-hash-worker cask in the Tree4Free/homebrew-tools tap at this release.
+      # HOMEBREW_TAP_TOKEN: fine-grained token with "Contents: read and write" on that repository.
+      - name: Update the Homebrew cask
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.macos-app.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TAP_TOKEN" ]]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set; the Homebrew cask was not updated"
+            exit 0
+          fi
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/Tree4Free/homebrew-tools.git" tap
+          src/macos-app/scripts/render-cask.sh "$VERSION" "$GITHUB_RUN_NUMBER" \
+            dist/VPHashWorker-macos-arm64.zip tap/Casks/vp-hash-worker.rb
+          cd tap
+          git add Casks/vp-hash-worker.rb
+          if git diff --cached --quiet; then
+            echo "The cask is already at ${VERSION} (build ${GITHUB_RUN_NUMBER})"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "vp-hash-worker ${VERSION},${GITHUB_RUN_NUMBER}"
+          git push origin HEAD
