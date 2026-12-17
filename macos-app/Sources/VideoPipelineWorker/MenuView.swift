@@ -9,7 +9,7 @@ struct MenuView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("VP Hash Worker").font(.headline)
+                Text("Video Pipeline Worker").font(.headline)
                 Spacer()
                 Toggle(
                     "Run",

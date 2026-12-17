@@ -1,9 +1,9 @@
 name: macOS App
 
 # Menu bar app that bundles and supervises vp-hash-worker: lint, test, build and ad-hoc-sign
-# VPHashWorker.app. Every run uploads the app as .dmg and .zip artifacts; on main the `release`
-# job also publishes them as a GitHub release and updates the cask in the Tree4Free/tools
-# Homebrew tap.
+# "Video Pipeline Worker.app". Every run uploads the app as .dmg and .zip artifacts; on main the
+# `release` job also publishes them as a GitHub release and updates the cask in the
+# Tree4Free/tools Homebrew tap.
 on:
   pull_request:
     paths:
@@ -70,7 +70,7 @@ jobs:
       - name: Bundled tools smoke test
         run: |
           set -euo pipefail
-          bin=macos-app/build/VPHashWorker.app/Contents/Resources/bin
+          bin="macos-app/build/Video Pipeline Worker.app/Contents/Resources/bin"
           "$bin/vp-hash-worker" --version
           "$bin/ffmpeg" -hide_banner -version
           "$bin/ffprobe" -hide_banner -version
@@ -90,11 +90,12 @@ jobs:
           for _ in $(seq 1 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
           if kill -0 "$pid" 2>/dev/null; then echo "worker still running after stdin closed" >&2; exit 1; fi
           grep -q '"event":"connecting"' "$tmp/status.jsonl"
-          test -s macos-app/build/VPHashWorker.app/Contents/Resources/licenses/SOURCES.txt
-          codesign --verify --strict --deep macos-app/build/VPHashWorker.app
+          test -s "macos-app/build/Video Pipeline Worker.app/Contents/Resources/licenses/SOURCES.txt"
+          test -s "macos-app/build/Video Pipeline Worker.app/Contents/Resources/AppIcon.icns"
+          codesign --verify --strict --deep "macos-app/build/Video Pipeline Worker.app"
       - name: Launch smoke test
         run: |
-          macos-app/build/VPHashWorker.app/Contents/MacOS/VPHashWorker &
+          "macos-app/build/Video Pipeline Worker.app/Contents/MacOS/VideoPipelineWorker" &
           pid=$!
           sleep 5
           kill -0 "$pid"
@@ -103,10 +104,10 @@ jobs:
         run: |
           set -euo pipefail
           mnt="$(mktemp -d)"
-          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" macos-app/build/VPHashWorker-macos-arm64.dmg
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" macos-app/build/VideoPipelineWorker-macos-arm64.dmg
           test -L "$mnt/Applications"
-          codesign --verify --strict --deep "$mnt/VPHashWorker.app"
-          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$mnt/VPHashWorker.app/Contents/Info.plist")"
+          codesign --verify --strict --deep "$mnt/Video Pipeline Worker.app"
+          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$mnt/Video Pipeline Worker.app/Contents/Info.plist")"
           test "$build" = "$GITHUB_RUN_NUMBER"
           hdiutil detach "$mnt"
       # The cask that the release job publishes to the Tree4Free/tools tap: style check of the
@@ -114,37 +115,37 @@ jobs:
       - name: Homebrew cask check
         run: |
           set -euo pipefail
-          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos-app/build/VPHashWorker.app/Contents/Info.plist)"
-          zip="$PWD/macos-app/build/VPHashWorker-macos-arm64.zip"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "macos-app/build/Video Pipeline Worker.app/Contents/Info.plist")"
+          zip="$PWD/macos-app/build/VideoPipelineWorker-macos-arm64.zip"
           brew tap-new --no-git local/vp-test
           casks="$(brew --repository local/vp-test)/Casks"
-          macos-app/scripts/render-cask.sh "$version" "$GITHUB_RUN_NUMBER" "$zip" "$casks/vp-hash-worker.rb"
-          brew style --cask local/vp-test/vp-hash-worker
+          macos-app/scripts/render-cask.sh "$version" "$GITHUB_RUN_NUMBER" "$zip" "$casks/video-pipeline-worker.rb"
+          brew style --cask local/vp-test/video-pipeline-worker
           VP_CASK_URL="file://$zip" \
-            macos-app/scripts/render-cask.sh "$version" "$GITHUB_RUN_NUMBER" "$zip" "$casks/vp-hash-worker.rb"
+            macos-app/scripts/render-cask.sh "$version" "$GITHUB_RUN_NUMBER" "$zip" "$casks/video-pipeline-worker.rb"
           appdir="$(mktemp -d)"
-          brew install --cask --appdir="$appdir" local/vp-test/vp-hash-worker
-          codesign --verify --strict --deep "$appdir/VPHashWorker.app"
-          if xattr -r "$appdir/VPHashWorker.app" | grep -q com.apple.quarantine; then
+          brew install --cask --appdir="$appdir" local/vp-test/video-pipeline-worker
+          codesign --verify --strict --deep "$appdir/Video Pipeline Worker.app"
+          if xattr -r "$appdir/Video Pipeline Worker.app" | grep -q com.apple.quarantine; then
             echo "the installed app is still quarantined" >&2; exit 1
           fi
-          brew uninstall --cask local/vp-test/vp-hash-worker
-          test ! -e "$appdir/VPHashWorker.app"
+          brew uninstall --cask local/vp-test/video-pipeline-worker
+          test ! -e "$appdir/Video Pipeline Worker.app"
           brew untap local/vp-test
       - name: Version
         id: version
         run: |
-          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos-app/build/VPHashWorker.app/Contents/Info.plist)"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "macos-app/build/Video Pipeline Worker.app/Contents/Info.plist")"
           echo "version=$version" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: VPHashWorker-macos-arm64
-          path: macos-app/build/VPHashWorker-macos-arm64.zip
+          name: VideoPipelineWorker-macos-arm64
+          path: macos-app/build/VideoPipelineWorker-macos-arm64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: VPHashWorker-macos-arm64-dmg
-          path: macos-app/build/VPHashWorker-macos-arm64.dmg
+          name: VideoPipelineWorker-macos-arm64-dmg
+          path: macos-app/build/VideoPipelineWorker-macos-arm64.dmg
           if-no-files-found: error
 
   # Publishes the build of main as a GitHub release. Never on pull requests.
@@ -160,7 +161,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: VPHashWorker-macos-arm64*
+          pattern: VideoPipelineWorker-macos-arm64*
           merge-multiple: true
           path: dist
       - name: Create release
@@ -169,21 +170,21 @@ jobs:
           VERSION: ${{ needs.macos-app.outputs.version }}
         run: |
           set -euo pipefail
-          tag="hash-worker-app-v${VERSION}-build.${GITHUB_RUN_NUMBER}"
+          tag="worker-app-v${VERSION}-build.${GITHUB_RUN_NUMBER}"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/VPHashWorker-macos-arm64.zip dist/VPHashWorker-macos-arm64.dmg \
+            gh release upload "$tag" dist/VideoPipelineWorker-macos-arm64.zip dist/VideoPipelineWorker-macos-arm64.dmg \
               --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$tag" dist/VPHashWorker-macos-arm64.zip dist/VPHashWorker-macos-arm64.dmg \
+            gh release create "$tag" dist/VideoPipelineWorker-macos-arm64.zip dist/VideoPipelineWorker-macos-arm64.dmg \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "VP Hash Worker ${VERSION} (build ${GITHUB_RUN_NUMBER})" \
-              --notes "Menu bar app with the bundled vp-hash-worker, built from ${GITHUB_SHA}. Install: \`brew install --cask tree4free/tools/vp-hash-worker\`, or open the .dmg and drag the app to Applications."
+              --title "Video Pipeline Worker ${VERSION} (build ${GITHUB_RUN_NUMBER})" \
+              --notes "Menu bar app with the bundled vp-hash-worker, built from ${GITHUB_SHA}. Install: \`brew install --cask tree4free/tools/video-pipeline-worker\`, or open the .dmg and drag the app to Applications."
           fi
       - uses: actions/checkout@v4
         with:
           sparse-checkout: macos-app
           path: src
-      # Points the vp-hash-worker cask in the Tree4Free/homebrew-tools tap at this release.
+      # Points the video-pipeline-worker cask in the Tree4Free/homebrew-tools tap at this release.
       # HOMEBREW_TAP_TOKEN: fine-grained token with "Contents: read and write" on that repository.
       - name: Update the Homebrew cask
         env:
@@ -197,14 +198,19 @@ jobs:
           fi
           git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/Tree4Free/homebrew-tools.git" tap
           src/macos-app/scripts/render-cask.sh "$VERSION" "$GITHUB_RUN_NUMBER" \
-            dist/VPHashWorker-macos-arm64.zip tap/Casks/vp-hash-worker.rb
+            dist/VideoPipelineWorker-macos-arm64.zip tap/Casks/video-pipeline-worker.rb
           cd tap
-          git add Casks/vp-hash-worker.rb
+          # The cask was called vp-hash-worker before; cask_renames.json lets `brew upgrade`
+          # move existing installations to the new name.
+          if [[ -e Casks/vp-hash-worker.rb ]]; then git rm -q Casks/vp-hash-worker.rb; fi
+          renames="$(cat cask_renames.json 2>/dev/null || echo '{}')"
+          jq --sort-keys '. + {"vp-hash-worker": "video-pipeline-worker"}' <<<"$renames" >cask_renames.json
+          git add Casks/video-pipeline-worker.rb cask_renames.json
           if git diff --cached --quiet; then
             echo "The cask is already at ${VERSION} (build ${GITHUB_RUN_NUMBER})"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "vp-hash-worker ${VERSION},${GITHUB_RUN_NUMBER}"
+          git commit -m "video-pipeline-worker ${VERSION},${GITHUB_RUN_NUMBER}"
           git push origin HEAD

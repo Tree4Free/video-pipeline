@@ -18,7 +18,7 @@ final class WorkerModel: ObservableObject {
 
     let logs: LogBuffer
     static let logURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Logs/VP Hash Worker/worker.log")
+        .appendingPathComponent("Library/Logs/Video Pipeline Worker/worker.log")
 
     private let store = SettingsStore()
     private let tokens = KeychainTokenStore()
@@ -226,7 +226,7 @@ final class WorkerModel: ObservableObject {
         }
         openAtLogin = SMAppService.mainApp.status == .enabled
         if enabled && SMAppService.mainApp.status == .requiresApproval {
-            settingsError = "Allow VP Hash Worker under System Settings → General → Login Items."
+            settingsError = "Allow Video Pipeline Worker under System Settings → General → Login Items."
             SMAppService.openSystemSettingsLoginItems()
         }
     }

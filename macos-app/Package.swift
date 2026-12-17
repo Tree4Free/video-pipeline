@@ -17,13 +17,13 @@ var products: [Product] = [
 
 #if os(macOS)
     targets.append(
-        .executableTarget(name: "VPHashWorker", dependencies: ["HashWorkerCore"])
+        .executableTarget(name: "VideoPipelineWorker", dependencies: ["HashWorkerCore"])
     )
-    products.append(.executable(name: "VPHashWorker", targets: ["VPHashWorker"]))
+    products.append(.executable(name: "VideoPipelineWorker", targets: ["VideoPipelineWorker"]))
 #endif
 
 let package = Package(
-    name: "VPHashWorker",
+    name: "VideoPipelineWorker",
     platforms: [.macOS(.v14)],
     products: products,
     targets: targets

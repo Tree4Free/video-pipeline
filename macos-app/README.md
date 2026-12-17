@@ -1,4 +1,4 @@
-# VP Hash Worker (macOS menu bar app)
+# Video Pipeline Worker (macOS menu bar app)
 
 A menu bar app for Apple silicon Macs that runs `vp-hash-worker` so the Mac helps the server
 hash videos. Everything is bundled: the app contains `vp-hash-worker`, `ffmpeg` and `ffprobe`
@@ -14,15 +14,15 @@ SIGKILL), and if the app crashes or is killed, the worker notices that its stdin
 1. Install the app with Homebrew:
 
    ```bash
-   brew install --cask tree4free/tools/vp-hash-worker
+   brew install --cask tree4free/tools/video-pipeline-worker
    ```
 
    `brew upgrade` picks up new releases. Without Homebrew, download
-   `VPHashWorker-macos-arm64.dmg` from the latest release (or the CI run of a pull request),
+   `VideoPipelineWorker-macos-arm64.dmg` from the latest release (or the CI run of a pull request),
    open it and drag the app to Applications.
 2. The app is signed ad hoc only, not notarized. The cask removes the quarantine flag, so it
    opens directly. A copy from the disk image needs this on the first start: right-click the
-   app → Open, or run `xattr -dr com.apple.quarantine /Applications/VPHashWorker.app`.
+   app → Open, or run `xattr -dr com.apple.quarantine "/Applications/Video Pipeline Worker.app"`.
 3. On the server, open **Hash workers**, add a worker (for example `macbook`) and copy its
    token; it is shown only once.
 4. In the app: menu bar icon → **Settings…**. Enter the server address (for example
@@ -30,6 +30,13 @@ SIGKILL), and if the app crashes or is killed, the worker notices that its stdin
    keychain (service `com.tree4free.vp-hash-worker`), never in the settings or on the command
    line.
 5. Switch the worker on in the menu.
+
+### Coming from VP Hash Worker
+
+The app was called VP Hash Worker before (cask `vp-hash-worker`). `brew upgrade` moves an
+existing installation to the new cask. The settings and the token carry over, because the bundle
+identifier did not change. Switch **Open at login** on again, because the login item belongs to
+the old app. If you installed from the disk image, delete `VPHashWorker.app` from Applications.
 
 ### Reading files: download or shared folder
 
@@ -47,13 +54,13 @@ confirms the mode in the handshake (shown in the menu).
 - **Start the worker when the app starts** and **Open at login** together make the Mac a worker
   whenever someone is logged in.
 - **Keep the Mac awake while hashing** holds an idle-sleep assertion only while a video is being
-  hashed (`pmset -g assertions` shows "VP Hash Worker is hashing videos").
+  hashed (`pmset -g assertions` shows "Video Pipeline Worker is hashing videos").
 
 ## What the menu shows
 
 The current state (connecting, waiting for videos, hashing *n* videos), a progress bar per
 video, counts since the start, the server version and the file access mode. **Show Log** opens
-the worker's log, which is also written to `~/Library/Logs/VP Hash Worker/worker.log` (rotated
+the worker's log, which is also written to `~/Library/Logs/Video Pipeline Worker/worker.log` (rotated
 at 5 MB).
 
 When the worker ends unexpectedly the app restarts it after 2, 5, 15, 30 and then every 60
@@ -65,11 +72,12 @@ menu shows the server's message until the settings change.
 | Path | Contents |
 |---|---|
 | `Sources/HashWorkerCore` | Logic without UI (Foundation only, also builds on Linux): settings and validation, launch command (`LaunchSpec`), status line parser (`StatusEvent`), menu state reducer (`WorkerStatus`), restart policy, process supervision (`WorkerProcess`), log buffer |
-| `Sources/VPHashWorker` | SwiftUI app (macOS only): menu bar, settings and log windows, keychain, sleep assertion, login item |
+| `Sources/VideoPipelineWorker` | SwiftUI app (macOS only): menu bar, settings and log windows, keychain, sleep assertion, login item |
 | `Tests/HashWorkerCoreTests` | XCTest; `Fixtures/status-lines.jsonl` is written by the Rust test `status_lines_match_the_app_fixture` in `vp-hash-worker`, so both sides check the status line format |
 | `scripts/build-tools.sh` | Builds ffmpeg/ffprobe (pinned and verified sources in `versions.env`) |
 | `scripts/build-app.sh` | Builds the app, bundles the worker and the tools, signs ad hoc, creates the zip and the disk image |
-| `scripts/render-cask.sh` | Writes the Homebrew cask from `homebrew/vp-hash-worker.rb.in`; the release job pushes it to the `Tree4Free/homebrew-tools` tap (secret `HOMEBREW_TAP_TOKEN`) |
+| `scripts/make-icon.py` | Draws `Resources/AppIcon.icns` from the web UI's icon (`crates/vp-web/assets/icon.svg`); needs Pillow |
+| `scripts/render-cask.sh` | Writes the Homebrew cask from `homebrew/video-pipeline-worker.rb.in`; the release job pushes it to the `Tree4Free/homebrew-tools` tap (secret `HOMEBREW_TAP_TOKEN`) |
 | `scripts/check-linkage.sh` | Fails when a bundled program links anything outside the system libraries |
 
 ```bash

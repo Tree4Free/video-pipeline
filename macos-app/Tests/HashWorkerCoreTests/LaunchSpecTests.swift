@@ -4,7 +4,7 @@ import XCTest
 
 final class LaunchSpecTests: XCTestCase {
     private let layout = BundleLayout(
-        resourcesURL: URL(fileURLWithPath: "/Applications/VPHashWorker.app/Contents/Resources"))
+        resourcesURL: URL(fileURLWithPath: "/Applications/Video Pipeline Worker.app/Contents/Resources"))
 
     func testTokenStaysOffTheCommandLine() {
         let settings = WorkerSettings(
@@ -14,7 +14,8 @@ final class LaunchSpecTests: XCTestCase {
             settings: settings, token: "vpw_secret\n", layout: layout,
             workDirectory: URL(fileURLWithPath: "/tmp/work"),
             inheritedEnvironment: ["PATH": "/usr/bin", "VP_SERVER_URL": "http://other", "RUST_LOG": "debug"])
-        XCTAssertEqual(spec.executable.path, "/Applications/VPHashWorker.app/Contents/Resources/bin/vp-hash-worker")
+        XCTAssertEqual(
+            spec.executable.path, "/Applications/Video Pipeline Worker.app/Contents/Resources/bin/vp-hash-worker")
         XCTAssertFalse(spec.arguments.contains { $0.contains("vpw_secret") })
         XCTAssertEqual(spec.environment["VP_WORKER_TOKEN"], "vpw_secret")
         XCTAssertNil(spec.environment["VP_SERVER_URL"])
@@ -28,8 +29,8 @@ final class LaunchSpecTests: XCTestCase {
                 "--concurrency", "3",
                 "--access", "auto",
                 "--work-dir", "/tmp/work",
-                "--ffmpeg", "/Applications/VPHashWorker.app/Contents/Resources/bin/ffmpeg",
-                "--ffprobe", "/Applications/VPHashWorker.app/Contents/Resources/bin/ffprobe",
+                "--ffmpeg", "/Applications/Video Pipeline Worker.app/Contents/Resources/bin/ffmpeg",
+                "--ffprobe", "/Applications/Video Pipeline Worker.app/Contents/Resources/bin/ffprobe",
                 "--name", "Mac mini",
                 "--shared-root", "/Volumes/videos",
             ])

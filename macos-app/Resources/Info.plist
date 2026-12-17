@@ -5,11 +5,13 @@
     <key>CFBundleIdentifier</key>
     <string>com.tree4free.vp-hash-worker</string>
     <key>CFBundleName</key>
-    <string>VP Hash Worker</string>
+    <string>Video Pipeline Worker</string>
     <key>CFBundleDisplayName</key>
-    <string>VP Hash Worker</string>
+    <string>Video Pipeline Worker</string>
     <key>CFBundleExecutable</key>
-    <string>VPHashWorker</string>
+    <string>VideoPipelineWorker</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
