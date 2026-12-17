@@ -523,6 +523,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "faiss"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3618cbbe48ebdc63b461cd1bf52f64c27a40e4d294beceedbf2fd4898571e204"
+dependencies = [
+ "faiss-sys",
+]
+
+[[package]]
+name = "faiss-sys"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4a8fa67f7070bb81f41dc71c98813b3e40a66bedab12d6c2ac2af50f0837a7e"
+dependencies = [
+ "cmake",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2633,6 +2651,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "vp-matcher"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "faiss",
+ "rand 0.9.5",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "vp-catalog",
+ "vp-core",
+]
+
+[[package]]
 name = "vp-server"
 version = "0.1.0"
 dependencies = [
@@ -2641,6 +2677,7 @@ dependencies = [
  "chrono",
  "clap",
  "http-body-util",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -2655,6 +2692,7 @@ dependencies = [
  "vp-hash-api",
  "vp-hash-worker",
  "vp-hasher",
+ "vp-matcher",
 ]
 
 [[package]]

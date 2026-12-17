@@ -182,3 +182,107 @@ async fn local_worker_hashes() {
     local.await.unwrap();
     assert_eq!(status, VideoStatus::Hashed);
 }
+
+/// Inserts a video at `path` with a fake SHA-256 (the probe step is not wired yet).
+async fn insert_video(app: &App, path: &'static str, sha256: &'static str) -> vp_core::VideoId {
+    app.db
+        .call(move |c| {
+            let id = videos::insert(
+                c,
+                &NewVideo {
+                    origin: Origin::Inbox,
+                    original_name: path.rsplit('/').next().unwrap().into(),
+                    inbox_relpath: None,
+                    path: Some(LogicalPath::new(path).unwrap()),
+                },
+            )?;
+            c.execute(
+                "UPDATE videos SET sha256 = ?2 WHERE id = ?1",
+                rusqlite::params![id.0, sha256],
+            )?;
+            Ok(id)
+        })
+        .await
+        .unwrap()
+}
+
+async fn wait_for(app: &App, video: vp_core::VideoId, done: impl Fn(&videos::Video) -> bool) {
+    for _ in 0..600 {
+        let v = app.db.call(move |c| videos::get(c, video)).await.unwrap();
+        if done(&v) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("video {video} did not reach the expected state");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn matcher_finds_a_reencoded_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let app: App = app::tests::test_app(dir.path());
+    let original = app.storage.root().join("work/1/clip.mp4");
+    if make_video(&original).is_none() {
+        return;
+    }
+    let copy = app.storage.root().join("work/2/copy.mp4");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&original)
+        .args([
+            "-vf",
+            "scale=256:192",
+            "-crf",
+            "35",
+            "-pix_fmt",
+            "yuv420p",
+            "-y",
+        ])
+        .arg(&copy)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "re-encoding failed");
+
+    let shutdown = CancellationToken::new();
+    let tasks = crate::tasks::spawn_all(&app, shutdown.clone());
+
+    let a = insert_video(&app, "work/1/clip.mp4", "aaaa").await;
+    vp_hasher::results::queue_hash(&app.hasher, a)
+        .await
+        .unwrap();
+    wait_for(&app, a, |v| v.matched_at.is_some()).await;
+    let b = insert_video(&app, "work/2/copy.mp4", "bbbb").await;
+    vp_hasher::results::queue_hash(&app.hasher, b)
+        .await
+        .unwrap();
+    wait_for(&app, b, |v| v.matched_at.is_some()).await;
+
+    shutdown.cancel();
+    for t in tasks {
+        t.await.unwrap();
+    }
+    let (va, vb, dups, sort_a) = app
+        .db
+        .call(move |c| {
+            Ok((
+                videos::get(c, a)?,
+                videos::get(c, b)?,
+                vp_catalog::duplicates::for_video(c, b)?,
+                jobs::active_job(c, JobKind::Sort, a)?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(va.status, VideoStatus::Hashed);
+    assert!(sort_a.is_some(), "the unique video goes on to sorting");
+    assert_eq!(vb.status, VideoStatus::Duplicate);
+    assert_eq!(dups.len(), 1, "{dups:?}");
+    assert_eq!(dups[0].existing_id, a);
+    assert_eq!(
+        dups[0].match_type,
+        vp_core::events::MatchType::Perceptual,
+        "{dups:?}"
+    );
+}

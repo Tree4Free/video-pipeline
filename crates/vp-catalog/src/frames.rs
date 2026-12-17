@@ -41,7 +41,7 @@ pub fn store(
     }
     let now = time::now();
     let changed = tx.execute(
-        "UPDATE videos SET hash_profile = ?2, frame_count = ?3, hashed_at = ?4, \
+        "UPDATE videos SET hash_profile = ?2, frame_count = ?3, hashed_at = ?4, matched_at = NULL, \
          status = CASE WHEN status IN ('INGESTED', 'IMPORTED', 'PROBED') THEN ?5 ELSE status END, \
          updated_at = ?4 WHERE id = ?1",
         params![
@@ -84,6 +84,31 @@ pub fn load(conn: &Connection, video_id: VideoId) -> Result<Vec<Frame>, DbError>
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// A video whose frames belong in the duplicate index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedVideo {
+    pub id: VideoId,
+    pub sha256: String,
+}
+
+/// Statuses of videos that stay in the duplicate index once they have been matched.
+const INDEXED_STATUSES: &str = "'HASHED', 'DUPLICATE', 'STORED', 'UNORGANIZED'";
+
+/// Videos that have been matched with the frames of `profile_id`, in id order.
+pub fn indexed_videos(conn: &Connection, profile_id: &str) -> Result<Vec<IndexedVideo>, DbError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, sha256 FROM videos WHERE matched_at IS NOT NULL AND hash_profile = ?1 \
+         AND sha256 IS NOT NULL AND status IN ({INDEXED_STATUSES}) ORDER BY id"
+    ))?;
+    let rows = stmt.query_map([profile_id], |r| {
+        Ok(IndexedVideo {
+            id: VideoId(r.get(0)?),
+            sha256: r.get(1)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +146,45 @@ mod tests {
             videos::set_status(c, id, VideoStatus::Stored)?;
             store(c, id, "p2", &[f(0, 1)])?;
             assert_eq!(videos::get(c, id)?.status, VideoStatus::Stored);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn indexed_frames_need_a_match_and_the_profile() {
+        let db = Db::open_in_memory().unwrap();
+        db.call_blocking(|c| {
+            let id = videos::insert(
+                c,
+                &NewVideo {
+                    origin: Origin::Inbox,
+                    original_name: "a".into(),
+                    inbox_relpath: None,
+                    path: None,
+                },
+            )?;
+            c.execute("UPDATE videos SET sha256 = 'ab' WHERE id = ?1", [id.0])?;
+            let f = |n: i64| Frame {
+                frame_number: n,
+                timestamp_s: n as f64,
+                quality: 80,
+                hash: [n as u8; 32],
+            };
+            store(c, id, "p1", &[f(0), f(1)])?;
+            assert!(indexed_videos(c, "p1")?.is_empty());
+            videos::set_matched(c, id)?;
+            assert_eq!(
+                indexed_videos(c, "p1")?,
+                vec![IndexedVideo {
+                    id,
+                    sha256: "ab".into()
+                }]
+            );
+            assert!(indexed_videos(c, "p2")?.is_empty());
+            // Re-hashing clears the match.
+            store(c, id, "p1", &[f(0)])?;
+            assert!(indexed_videos(c, "p1")?.is_empty());
             Ok(())
         })
         .unwrap();
