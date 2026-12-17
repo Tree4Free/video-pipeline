@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Artists{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-end justify-between gap-4">
+  <div>
+    <h1 class="text-2xl font-semibold tracking-tight">Artists</h1>
+    <p class="mt-1 text-sm text-slate-500">{{ artists.len() }} shown. Aliases are other spellings that file into the same folder.</p>
+  </div>
+  <form method="post" action="/artists" class="flex gap-2 text-sm">
+    <input name="name" required placeholder="New artist" class="rounded-md border border-slate-300 px-2 py-1.5">
+    <button class="rounded-md bg-slate-900 px-3 py-1.5 text-white">Add</button>
+  </form>
+</div>
+<form method="get" action="/artists" class="mt-4 text-sm">
+  <input name="q" value="{{ q }}" placeholder="Search names and aliases" class="w-80 rounded-md border border-slate-300 px-2 py-1.5"
+         hx-get="/artists" hx-trigger="input changed delay:300ms" hx-target="body" hx-push-url="true">
+</form>
+<div class="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-white">
+  <table class="w-full text-sm">
+    <thead class="bg-slate-50 text-left text-slate-500"><tr><th class="px-3 py-2">Name</th><th class="px-3 py-2">Aliases</th><th class="px-3 py-2 text-right">Videos</th></tr></thead>
+    <tbody>
+    {% for a in artists %}
+      <tr class="border-t border-slate-100 hover:bg-slate-50">
+        <td class="px-3 py-2"><a class="text-blue-700 hover:underline" href="/artists/{{ a.id }}">{{ a.name }}</a></td>
+        <td class="px-3 py-2 text-slate-600">{{ a.aliases }}</td>
+        <td class="px-3 py-2 text-right tabular-nums">{{ a.videos }}</td>
+      </tr>
+    {% endfor %}
+    {% if artists.is_empty() %}<tr><td colspan="3" class="px-3 py-6 text-center text-slate-500">No artists.</td></tr>{% endif %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

@@ -374,10 +374,41 @@ async fn inbox_to_library() {
     })
     .await;
 
-    app.analyzer
-        .resolve(dup, vp_analyzer::decisions::Decision::KeepBoth)
-        .await
-        .unwrap();
+    // Every page renders with real data, and the decision goes through the web UI.
+    let web = app::router(app.clone());
+    for page in [
+        "/",
+        "/videos",
+        "/videos?status=STORED&q=song",
+        "/duplicates",
+        "/unsorted",
+        "/artists",
+        "/rejects",
+        "/trash",
+        "/workers",
+        "/settings",
+    ] {
+        let (status, body) = crate::web_tests::get(&web, page).await;
+        assert_eq!(status, 200, "{page}: {body}");
+    }
+    let (_, body) = crate::web_tests::get(&web, "/duplicates").await;
+    assert!(body.contains("Another Name.mp4"), "{body}");
+    let (_, body) = crate::web_tests::get(&web, "/rejects").await;
+    assert!(
+        body.contains("broken.mp4") || body.contains("rejected/"),
+        "{body}"
+    );
+    for id in [song, broken, dup] {
+        let (status, body) = crate::web_tests::get(&web, &format!("/videos/{}", id.0)).await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let (status, _) = crate::web_tests::post(
+        &web,
+        &format!("/duplicates/{}/resolve", dup.0),
+        "action=keep_both",
+    )
+    .await;
+    assert_eq!(status, 303);
     wait_for(&app, dup, |v| v.status == VideoStatus::Unorganized).await;
 
     shutdown.cancel();

@@ -238,8 +238,9 @@ pub fn coverage(query: &[Code], target: &[Code], tolerance: u32) -> usize {
 
 fn words(c: &Code) -> [u64; 4] {
     let mut out = [0u64; 4];
-    for (i, chunk) in c.chunks_exact(8).enumerate() {
-        out[i] = u64::from_le_bytes(chunk.try_into().expect("8 bytes"));
+    let (chunks, _) = c.as_chunks::<8>();
+    for (o, chunk) in out.iter_mut().zip(chunks) {
+        *o = u64::from_le_bytes(*chunk);
     }
     out
 }

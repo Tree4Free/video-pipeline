@@ -10,6 +10,7 @@ members = [
     "crates/vp-matcher",
     "crates/vp-sorter",
     "crates/vp-analyzer",
+    "crates/vp-web",
     "crates/vp-server",
 ]
 
@@ -18,7 +19,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Tree4Free/video-pipeline"
-rust-version = "1.85"
+rust-version = "1.88"
 
 # Central version management: crates reference dependencies only with
 # `foo = { workspace = true }`. Add new dependencies here.
@@ -32,6 +33,7 @@ vp-hash-worker = { path = "crates/vp-hash-worker" }
 vp-matcher = { path = "crates/vp-matcher" }
 vp-sorter = { path = "crates/vp-sorter" }
 vp-analyzer = { path = "crates/vp-analyzer" }
+vp-web = { path = "crates/vp-web" }
 
 anyhow = "1"
 thiserror = "2"
@@ -62,6 +64,8 @@ video-hasher = { git = "https://github.com/Tree4Free/video-hasher", tag = "v0.1.
 utoipa = { version = "6", features = ["chrono", "yaml"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 hex = "0.4"
+askama = "0.16"
+tokio-stream = { version = "0.1", features = ["sync"] }
 # Builds FAISS from source (needs cmake, a C++ compiler, BLAS and LAPACK).
 faiss = { version = "0.13", features = ["static"] }
 

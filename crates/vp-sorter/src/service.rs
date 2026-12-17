@@ -309,6 +309,127 @@ impl<T: RemuxTools + 'static> Sorter<T> {
         }
     }
 
+    /// Files a library video manually under `artist` (or, with `None`, under the folder for
+    /// videos without an artist) and `title`. Used by the UI for unsorted videos and to change
+    /// the artist or title of a stored video. The file keeps its extension.
+    pub async fn assign(
+        &self,
+        video_id: vp_core::VideoId,
+        artist: Option<String>,
+        title: String,
+    ) -> Result<LogicalPath, SortError> {
+        let title = vp_core::paths::nfc(title.trim());
+        if title.is_empty() {
+            return Err(SortError::Invalid("the title is empty".into()));
+        }
+        let artist = artist
+            .map(|a| vp_core::paths::nfc(a.trim()))
+            .filter(|a| !a.is_empty());
+        let rule = if artist.is_some() {
+            "manual"
+        } else {
+            "no_artist"
+        };
+        self.refile(video_id, artist, Some(title), rule).await
+    }
+
+    /// Moves a library video to the path that its current artist and title give (after an
+    /// artist was renamed or merged).
+    pub async fn refile_current(
+        &self,
+        video_id: vp_core::VideoId,
+    ) -> Result<LogicalPath, SortError> {
+        let video = self.db.call(move |c| videos::get(c, video_id)).await?;
+        let artist = match video.artist_id {
+            Some(id) => Some(self.db.call(move |c| artists::get(c, id)).await?.name),
+            None => None,
+        };
+        let rule = video.sort_rule.clone().unwrap_or_else(|| "manual".into());
+        self.refile(video_id, artist, video.title.clone(), &rule)
+            .await
+    }
+
+    async fn refile(
+        &self,
+        video_id: vp_core::VideoId,
+        artist: Option<String>,
+        title: Option<String>,
+        rule: &str,
+    ) -> Result<LogicalPath, SortError> {
+        let video = self.db.call(move |c| videos::get(c, video_id)).await?;
+        if !video.status.in_library() {
+            return Err(SortError::Invalid(format!(
+                "video {video_id} is not in the library"
+            )));
+        }
+        let current = video
+            .path
+            .clone()
+            .ok_or_else(|| SortError::Invalid(format!("video {video_id} has no file")))?;
+        let title = title
+            .or(video.title.clone())
+            .unwrap_or_else(|| naming::strip_extension(&video.original_name).to_owned());
+        let cfg = self.db.call(|c| settings::load(c)).await?;
+        let ext = extension(current.file_name());
+        let wanted = match &artist {
+            Some(a) => Outcome::Sorted {
+                group: naming::letter_group(a, &cfg),
+                artist: a.clone(),
+                title: title.clone(),
+                rule: naming::Rule::Manual,
+                new_artist: false,
+            }
+            .target_path_with_ext(&cfg, &ext),
+            None => naming::no_artist_path(&cfg, &title, &ext),
+        };
+        let wanted = LogicalPath::new(wanted)?;
+        let target = if wanted == current {
+            wanted
+        } else {
+            let t = files::free_target(&self.storage, &wanted)?;
+            files::move_file(&self.storage, &current, &t)?;
+            t
+        };
+        let t = target.clone();
+        let a = artist.clone();
+        let ti = title.clone();
+        let r = rule.to_owned();
+        let added = self
+            .db
+            .call(move |c| {
+                let tx = c.transaction()?;
+                let mut added = None;
+                let artist_id = match &a {
+                    Some(name) => {
+                        let (id, created) = artists::find_or_create(&tx, name)?;
+                        if created {
+                            added = Some((id, name.clone()));
+                        }
+                        Some(id)
+                    }
+                    None => None,
+                };
+                videos::set_sorted(&tx, video_id, VideoStatus::Stored, &t, artist_id, &ti, &r)?;
+                tx.commit()?;
+                Ok(added)
+            })
+            .await?;
+        if let Some((artist_id, name)) = added {
+            self.bus
+                .publish(None, EventKind::ArtistAdded { artist_id, name });
+        }
+        self.bus.publish(
+            Some(video_id),
+            EventKind::VideoStored {
+                path: target.clone(),
+                artist,
+                title,
+                rule: rule.to_owned(),
+            },
+        );
+        Ok(target)
+    }
+
     /// Decides name, container and target and stores them in the job payload. `None` if the
     /// video was rejected instead.
     async fn plan(&self, job: &Job, video: &Video) -> Result<Option<Progress>, SortError> {
@@ -734,6 +855,45 @@ mod tests {
         let v = get(&env, id);
         assert_eq!(v.status, VideoStatus::Stored);
         assert_eq!(v.path.unwrap().as_str(), "library/abc/Band/Song.mp4");
+    }
+
+    #[tokio::test]
+    async fn assign_moves_unsorted_videos_and_refiles() {
+        let env = env();
+        let id = video(&env, "clip.mp4", None, "mov,mp4");
+        let sorter = Sorter::new(
+            env.db.clone(),
+            EventBus::new(16),
+            env.storage.clone(),
+            NoRemux,
+        );
+        assert!(sorter.run_next().await.unwrap());
+        assert_eq!(get(&env, id).status, VideoStatus::Unorganized);
+        let p = sorter
+            .assign(id, Some("Die Band".into()), "Ein Lied".into())
+            .await
+            .unwrap();
+        assert_eq!(p.as_str(), "library/def/Die Band/Ein Lied.mp4");
+        assert!(env.storage.to_physical(&p).is_file());
+        let v = get(&env, id);
+        assert_eq!(v.status, VideoStatus::Stored);
+        assert_eq!(v.sort_rule.as_deref(), Some("manual"));
+        // Without an artist.
+        let p = sorter.assign(id, None, "Ein Lied".into()).await.unwrap();
+        assert_eq!(p.as_str(), "library/_Ohne Künstler/Ein Lied.mp4");
+        // Rename the artist and re-file.
+        sorter
+            .assign(id, Some("Band".into()), "Lied".into())
+            .await
+            .unwrap();
+        let artist = get(&env, id).artist_id.unwrap();
+        env.db
+            .call_blocking(|c| artists::rename(c, artist, "The Band"))
+            .unwrap();
+        let p = sorter.refile_current(id).await.unwrap();
+        assert_eq!(p.as_str(), "library/tuv/The Band/Lied.mp4");
+        // Same place again: nothing moves.
+        assert_eq!(sorter.refile_current(id).await.unwrap(), p);
     }
 
     #[tokio::test]

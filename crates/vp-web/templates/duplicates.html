@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Duplicates{% endblock %}
+{% block content %}
+<h1 class="text-2xl font-semibold tracking-tight">Duplicates</h1>
+<p class="mt-1 text-sm text-slate-500">New videos that match videos in the library. They wait in <code>duplicates/</code> until you decide.</p>
+<div class="mt-4 space-y-4">
+  {% for c in cases %}
+  <section class="rounded-lg border border-slate-200 bg-white p-5 text-sm">
+    <div class="flex flex-wrap items-baseline gap-2">
+      <a class="font-medium text-blue-700 hover:underline" href="/videos/{{ c.video.id }}">#{{ c.video.id }}</a>
+      <span class="min-w-0 flex-1 truncate" title="{{ c.video.path }}">{{ c.video.name }}</span>
+      <span class="tabular-nums text-slate-600">{{ c.video.resolution }} · {{ c.video.duration }} · {{ c.video.size }}</span>
+      {% if c.verdict == "better" %}<span class="rounded bg-emerald-100 px-1.5 py-0.5 text-xs text-emerald-800">better quality</span>{% endif %}
+      {% if c.verdict == "worse" %}<span class="rounded bg-slate-200 px-1.5 py-0.5 text-xs text-slate-700">not better</span>{% endif %}
+    </div>
+    <table class="mt-3 w-full">
+      <thead class="text-left text-slate-500"><tr><th class="py-1">Matches</th><th>Type</th><th>Coverage new / existing</th><th>Format</th><th></th></tr></thead>
+      <tbody>
+      {% for m in c.matches %}
+        <tr class="border-t border-slate-100">
+          <td class="py-1.5"><a class="text-blue-700 hover:underline" href="/videos/{{ m.existing.id }}">#{{ m.existing.id }}</a>
+            {% if !m.existing.artist.is_empty() %}{{ m.existing.artist }} – {% endif %}{{ m.existing.title }}</td>
+          <td>{{ m.match_type }}</td>
+          <td class="tabular-nums">{{ m.query_pct }} / {{ m.target_pct }}</td>
+          <td class="tabular-nums text-slate-600">{{ m.existing.resolution }} · {{ m.existing.duration }} · {{ m.existing.size }}</td>
+          <td class="text-right">
+            <form method="post" action="/duplicates/{{ c.video.id }}/resolve" class="inline">
+              <input type="hidden" name="action" value="replace">
+              <input type="hidden" name="existing_id" value="{{ m.existing.id }}">
+              <button class="rounded-md border border-slate-300 px-2 py-0.5 hover:bg-slate-100" hx-confirm="Replace #{{ m.existing.id }} with #{{ c.video.id }}? The old file goes to the trash.">Replace this one</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <div class="mt-3 flex gap-2">
+      <form method="post" action="/duplicates/{{ c.video.id }}/resolve">
+        <input type="hidden" name="action" value="discard">
+        <button class="rounded-md bg-slate-900 px-3 py-1 text-white">Discard new</button>
+      </form>
+      <form method="post" action="/duplicates/{{ c.video.id }}/resolve">
+        <input type="hidden" name="action" value="keep_both">
+        <button class="rounded-md border border-slate-300 px-3 py-1 hover:bg-slate-100">Keep both</button>
+      </form>
+    </div>
+  </section>
+  {% endfor %}
+  {% if cases.is_empty() %}<p class="text-sm text-slate-500">No duplicates waiting.</p>{% endif %}
+</div>
+{% endblock %}
