@@ -8,6 +8,7 @@
 <div class="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm">
   <p class="font-medium text-amber-900">Token for {{ t.0 }}. Copy it now: it is not shown again.</p>
   <input readonly value="{{ t.1 }}" onclick="this.select()" class="mt-2 w-full rounded-md border border-amber-300 bg-white px-2 py-1.5 font-mono text-xs">
+  <p class="mt-2 text-amber-900">Enter it in the worker together with this server's address. The worker's name and parallel jobs show up here when it first connects.</p>
 </div>
 {% endif %}
 
@@ -18,6 +19,7 @@
       <span class="font-medium">{{ v.w.name }}</span>
       <code class="text-slate-500">{{ v.w.id }}</code>
       {% if v.w.is_local %}<span class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">local</span>{% endif %}
+      {% if v.w.awaits_first_connection() %}<span class="rounded bg-sky-100 px-1.5 py-0.5 text-xs text-sky-800">waiting for its first connection</span>{% endif %}
       {% if !v.w.enabled %}<span class="rounded bg-slate-200 px-1.5 py-0.5 text-xs text-slate-700">disabled</span>
       {% else if !v.connected.is_empty() %}<span class="rounded bg-emerald-100 px-1.5 py-0.5 text-xs text-emerald-800">{{ v.connected }}</span>
       {% else %}<span class="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800">not connected</span>{% endif %}
@@ -26,6 +28,7 @@
     </div>
     <div class="mt-3 flex flex-wrap items-end gap-3">
       <form method="post" action="/workers/{{ v.w.id }}" class="flex flex-wrap items-end gap-2">
+        {% if !v.w.is_local %}<label class="block text-slate-500">Name<input name="name" value="{{ v.w.name }}" maxlength="100" class="mt-1 block w-48 rounded-md border border-slate-300 px-2 py-1 text-slate-900"></label>{% endif %}
         <label class="block text-slate-500">Weight (0–100)<input type="number" name="weight" min="0" max="100" value="{{ v.w.weight }}" class="mt-1 block w-24 rounded-md border border-slate-300 px-2 py-1 text-slate-900"></label>
         <label class="block text-slate-500">Parallel jobs<input type="number" name="max_concurrent" min="1" value="{{ v.w.max_concurrent }}" class="mt-1 block w-24 rounded-md border border-slate-300 px-2 py-1 text-slate-900"></label>
         <button class="rounded-md border border-slate-300 px-3 py-1 hover:bg-slate-100">Save</button>
@@ -45,11 +48,9 @@
 
 <section class="mt-6 rounded-lg border border-slate-200 bg-white p-4 text-sm">
   <h2 class="font-semibold">Add a remote worker</h2>
+  <p class="mt-1 text-slate-500">Name and parallel jobs come from the worker when it first connects. After that, changes made here or in the worker app are synced both ways.</p>
   <form method="post" action="/workers" class="mt-3 flex flex-wrap items-end gap-2">
     <label class="block text-slate-500">Id<input name="id" required pattern="[A-Za-z0-9_-]+" placeholder="macbook" class="mt-1 block w-40 rounded-md border border-slate-300 px-2 py-1 text-slate-900"></label>
-    <label class="block text-slate-500">Name<input name="name" placeholder="MacBook Pro" class="mt-1 block w-48 rounded-md border border-slate-300 px-2 py-1 text-slate-900"></label>
-    <label class="block text-slate-500">Weight<input type="number" name="weight" min="0" max="100" value="80" class="mt-1 block w-24 rounded-md border border-slate-300 px-2 py-1 text-slate-900"></label>
-    <label class="block text-slate-500">Parallel jobs<input type="number" name="max_concurrent" min="1" value="2" class="mt-1 block w-24 rounded-md border border-slate-300 px-2 py-1 text-slate-900"></label>
     <button class="rounded-md bg-slate-900 px-3 py-1.5 text-white">Add and create token</button>
   </form>
 </section>

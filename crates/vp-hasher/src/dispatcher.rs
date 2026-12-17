@@ -57,6 +57,9 @@ pub struct LeaseParams {
     pub wait: Duration,
     pub lease: chrono::Duration,
     pub yield_after: chrono::Duration,
+    /// Settings revision the worker knows; the call ends early when it changes, so that the
+    /// worker hears about the change right away. `None`: do not watch.
+    pub settings_rev: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -134,7 +137,8 @@ impl Dispatcher {
             let me = worker.to_owned();
             let jobs = self.db.call(move |c| attempt(c, &me, &live, params)).await;
             let jobs = match jobs {
-                Ok(jobs) => jobs,
+                Ok(Some(jobs)) => jobs,
+                Ok(None) => return Ok(Vec::new()),
                 Err(DbError::NotFound(_)) => return Err(LeaseError::UnknownWorker(worker.into())),
                 Err(DbError::Conflict(_)) => return Err(LeaseError::Disabled(worker.into())),
                 Err(e) => return Err(e.into()),
@@ -156,7 +160,7 @@ impl Dispatcher {
     }
 }
 
-/// One dispatch attempt inside a database call.
+/// One dispatch attempt inside a database call. `None` when the worker's settings changed.
 ///
 /// Errors: `NotFound` for an unknown worker, `Conflict` for a disabled one.
 fn attempt(
@@ -164,7 +168,7 @@ fn attempt(
     me: &str,
     live: &HashMap<String, Liveness>,
     params: LeaseParams,
-) -> Result<Vec<Job>, DbError> {
+) -> Result<Option<Vec<Job>>, DbError> {
     let now = Utc::now();
     let workers = hash_workers::list(conn)?;
     let mine = workers
@@ -173,6 +177,9 @@ fn attempt(
         .ok_or_else(|| DbError::NotFound(format!("worker {me}")))?;
     if !mine.enabled {
         return Err(DbError::Conflict(format!("worker {me} is disabled")));
+    }
+    if params.settings_rev.is_some_and(|r| r != mine.settings_rev) {
+        return Ok(None);
     }
 
     let mut running: HashMap<String, i64> = HashMap::new();
@@ -192,7 +199,7 @@ fn attempt(
 
     let my_free = free(me, mine.max_concurrent).min(params.max_jobs as i64);
     if my_free == 0 {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
 
     // Slots of live, enabled workers with a higher weight: jobs reserved for them.
@@ -224,7 +231,7 @@ fn attempt(
             Err(e) => return Err(e),
         }
     }
-    Ok(claimed)
+    Ok(Some(claimed))
 }
 
 #[cfg(test)]
@@ -239,6 +246,7 @@ mod tests {
             wait: Duration::from_millis(0),
             lease: chrono::Duration::seconds(60),
             yield_after: chrono::Duration::seconds(3600),
+            settings_rev: None,
         }
     }
 
@@ -372,5 +380,38 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(got.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_settings_change_ends_the_long_poll() {
+        let db = setup(0).await;
+        let d = std::sync::Arc::new(Dispatcher::new(db.clone()));
+        let rev = db
+            .call(|c| hash_workers::get(c, "mac"))
+            .await
+            .unwrap()
+            .settings_rev;
+        let started = tokio::time::Instant::now();
+        let poll = {
+            let d = d.clone();
+            tokio::spawn(async move {
+                d.lease(
+                    "mac",
+                    LeaseParams {
+                        wait: Duration::from_secs(10),
+                        settings_rev: Some(rev),
+                        ..params(1)
+                    },
+                )
+                .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        db.call(|c| hash_workers::update_settings(c, "mac", None, None, Some(5), None))
+            .await
+            .unwrap();
+        d.wake();
+        assert!(poll.await.unwrap().unwrap().is_empty());
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

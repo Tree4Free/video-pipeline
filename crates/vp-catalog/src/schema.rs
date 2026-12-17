@@ -161,6 +161,12 @@ CREATE TABLE hash_workers (
     info            TEXT                    -- JSON from the last handshake
 );
 "#,
+    // 2: name and parallel jobs of remote workers are kept in sync with the worker.
+    r#"
+-- Revision of name, weight and max_concurrent; raised on every change. 0 = the worker was
+-- added with its id only and its first handshake supplies name and parallel jobs.
+ALTER TABLE hash_workers ADD COLUMN settings_rev INTEGER NOT NULL DEFAULT 1;
+"#,
 ];
 
 /// Schema version this build creates.

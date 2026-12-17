@@ -109,10 +109,11 @@ pub async fn list(
 #[derive(Debug, Deserialize)]
 pub struct AddForm {
     pub id: String,
-    pub name: Option<String>,
-    pub weight: i64,
-    pub max_concurrent: i64,
 }
+
+/// Weight of a worker added on this page; remote machines are preferred over the built-in
+/// worker (50) until changed.
+const NEW_WORKER_WEIGHT: i64 = 80;
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -132,26 +133,12 @@ pub async fn add(
             "the id may only use letters, digits, - and _".into(),
         ));
     }
-    let name = form
-        .name
-        .map(|n| n.trim().to_owned())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| id.clone());
     let token = tokens::generate();
     let hash = tokens::hash(&token);
     let worker_id = id.clone();
     state
         .db
-        .call(move |c| {
-            hash_workers::insert_remote(
-                c,
-                &worker_id,
-                &name,
-                &hash,
-                form.weight,
-                form.max_concurrent,
-            )
-        })
+        .call(move |c| hash_workers::insert_pending(c, &worker_id, &hash, NEW_WORKER_WEIGHT))
         .await?;
     tracing::info!(worker = %id, "remote hash worker added in the web UI");
     page(
@@ -192,6 +179,7 @@ pub async fn update(
             )
         })
         .await?;
+    // Ends the workers' long polls, so a connected worker hears about the change now.
     state.hasher.dispatcher.wake();
     Ok(back(
         "/workers",

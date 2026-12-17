@@ -40,6 +40,8 @@ public struct WorkerStatus: Equatable, Sendable {
     public private(set) var sourceAccess: String?
     /// Parallel jobs the server granted.
     public private(set) var grantedConcurrency: Int?
+    /// Dispatch weight of this worker on the server (0–100).
+    public private(set) var weight: Int?
 
     public init() {}
 
@@ -69,6 +71,9 @@ public struct WorkerStatus: Equatable, Sendable {
             self.serverVersion = serverVersion
             self.sourceAccess = sourceAccess
             grantedConcurrency = maxConcurrent
+        case .settings(_, let maxConcurrent, let weight, _):
+            grantedConcurrency = maxConcurrent
+            self.weight = weight
         case .idle:
             if case .connected = phase {} else { phase = .connected }
         case .jobStarted(let id, let file):

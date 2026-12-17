@@ -7,6 +7,8 @@ import ServiceManagement
 @MainActor
 final class WorkerModel: ObservableObject {
     @Published private(set) var settings: WorkerSettings
+    /// Sync of name and parallel jobs with the server.
+    private var sync: SettingsSyncState
     @Published private(set) var status = WorkerStatus()
     @Published private(set) var hasToken: Bool
     /// The user wants the worker to run.
@@ -32,6 +34,7 @@ final class WorkerModel: ObservableObject {
 
     init() {
         settings = store.load()
+        sync = store.loadSync()
         hasToken = tokens.hasToken
         logs = LogBuffer(fileURL: WorkerModel.logURL)
         openAtLogin = SMAppService.mainApp.status == .enabled
@@ -115,7 +118,7 @@ final class WorkerModel: ObservableObject {
         let workDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("vp-hash-worker", isDirectory: true)
         let spec = LaunchSpec.make(
-            settings: settings, token: token, layout: BundleLayout(resourcesURL: resources),
+            settings: settings, sync: sync, token: token, layout: BundleLayout(resourcesURL: resources),
             workDirectory: workDirectory, inheritedEnvironment: ProcessInfo.processInfo.environment)
 
         let process = WorkerProcess()
@@ -147,7 +150,22 @@ final class WorkerModel: ObservableObject {
     private func handleStatus(_ line: String) {
         guard let event = StatusEvent.parse(line) else { return }
         status.apply(event)
+        if case .settings(let name, let maxConcurrent, _, let revision) = event {
+            applyServerSettings(name: name, maxConcurrent: maxConcurrent, revision: revision)
+        }
         updateSleepGuard()
+    }
+
+    /// Takes name and parallel jobs from the server. The running worker already follows them,
+    /// so it is not restarted.
+    private func applyServerSettings(name: String, maxConcurrent: Int, revision: Int64) {
+        let synced = settings.applyingServer(name: name, maxConcurrent: maxConcurrent)
+        if synced != settings {
+            settings = synced
+            store.save(synced)
+        }
+        sync = SettingsSyncState(revision: revision, localChanges: false)
+        store.saveSync(sync)
     }
 
     private func handleExit(code: Int32, byUser: Bool) {
@@ -204,6 +222,11 @@ final class WorkerModel: ObservableObject {
             }
         }
         let changed = newSettings != settings || !newToken.isEmpty
+        // A new token may belong to another worker entry: start the sync over. A worker that
+        // was added on the server with its id only takes the app's values anyway.
+        let base = newToken.isEmpty ? sync : SettingsSyncState()
+        sync = base.afterSaving(newSettings, over: settings)
+        store.saveSync(sync)
         settings = newSettings
         store.save(newSettings)
         updateSleepGuard()

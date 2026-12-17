@@ -34,4 +34,34 @@ final class SettingsTests: XCTestCase {
         store.save(settings)
         XCTAssertEqual(store.load(), settings)
     }
+
+    func testSyncStateFollowsLocalEdits() {
+        let old = WorkerSettings(serverURL: "http://nas", workerName: "Mac", concurrency: 2)
+        let state = SettingsSyncState(revision: 4)
+        var other = old
+        other.preventSleep.toggle()
+        XCTAssertEqual(state.afterSaving(other, over: old), state, "other settings are not synced")
+        var renamed = old
+        renamed.workerName = " Mac "
+        XCTAssertFalse(state.afterSaving(renamed, over: old).localChanges, "spaces do not count")
+        var faster = old
+        faster.concurrency = 4
+        XCTAssertEqual(state.afterSaving(faster, over: old), SettingsSyncState(revision: 4, localChanges: true))
+    }
+
+    func testServerValuesAreClamped() {
+        let settings = WorkerSettings(serverURL: "http://nas", workerName: "Mac", concurrency: 2)
+        let synced = settings.applyingServer(name: "Studio", maxConcurrent: 500)
+        XCTAssertEqual(synced.workerName, "Studio")
+        XCTAssertEqual(synced.concurrency, WorkerSettings.maxConcurrency)
+        XCTAssertEqual(synced.serverURL, "http://nas")
+    }
+
+    func testSyncStoreRoundTrip() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "SettingsTests-\(UUID().uuidString)"))
+        let store = SettingsStore(defaults: defaults)
+        XCTAssertEqual(store.loadSync(), SettingsSyncState())
+        store.saveSync(SettingsSyncState(revision: 9, localChanges: true))
+        XCTAssertEqual(store.loadSync(), SettingsSyncState(revision: 9, localChanges: true))
+    }
 }

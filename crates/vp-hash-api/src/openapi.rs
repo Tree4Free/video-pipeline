@@ -144,7 +144,7 @@ impl Modify for Security {
     paths(handshake, session_close, lease, source, heartbeat, result, fail),
     components(schemas(
         HashProfile, Sampling, SourceAccess, WorkerInfo, HasherInfo, Capabilities,
-        HandshakeRequest, HandshakeResponse, LeaseRequest, LeaseResponse, JobLease, JobSource,
+        HandshakeRequest, HandshakeResponse, SettingsSync, WorkerSettings, LeaseRequest, LeaseResponse, JobLease, JobSource,
         HeartbeatRequest, HeartbeatResponse, FrameHash, ResultRequest, ResultResponse,
         FailRequest, ErrorBody, ErrorCode
     )),

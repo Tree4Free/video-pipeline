@@ -17,6 +17,9 @@ struct SettingsView: View {
                     "Worker token", text: $token,
                     prompt: Text(model.hasToken ? "Stored in the keychain" : "From the server's Hash workers page"))
                 TextField("Worker name", text: $draft.workerName, prompt: Text("Host name"))
+                Text(syncNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Hashing") {
@@ -82,6 +85,22 @@ struct SettingsView: View {
                 loaded = true
             }
         }
+        .onChange(of: model.settings) { old, new in
+            // Settings synced from the server: show them unless the user is editing.
+            if draft == old {
+                draft = new
+            }
+        }
+    }
+
+    private var syncNote: String {
+        var note =
+            "Name and parallel jobs are synced with the server's Hash workers page: a change here "
+            + "or there shows up on the other side."
+        if let weight = model.status.weight {
+            note += " Weight on the server: \(weight)."
+        }
+        return note
     }
 
     private func chooseSharedRoot() {

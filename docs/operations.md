@@ -104,8 +104,8 @@ All commands use the same configuration as the server.
 | `vp-server` / `vp-server serve` | Runs the server |
 | `vp-server check` | Checks configuration, storage root and database, then exits |
 | `vp-server worker list` | Lists the hash workers |
-| `vp-server worker add <id> [--name N] [--weight W] [--max-concurrent C]` | Adds a remote worker and prints its token once |
-| `vp-server worker set <id> [--enabled true/false] [--weight W] [--max-concurrent C]` | Changes a worker (`local` is the built-in one) |
+| `vp-server worker add <id> [--name N] [--weight W] [--max-concurrent C]` | Adds a remote worker and prints its token once; without `--name` and `--max-concurrent` the worker supplies both when it first connects |
+| `vp-server worker set <id> [--enabled true/false] [--weight W] [--max-concurrent C] [--name N]` | Changes a worker (`local` is the built-in one); a connected app picks up name and parallel jobs right away |
 | `vp-server worker token <id>` / `worker remove <id>` | New token / remove |
 | `vp-server import [--dry-run] [--verbose]` | Imports an existing `library/` ([migration guide](migration-v1-to-v2.md)); also under **Settings → Library import** in the web UI |
 | `vp-server backup <file>` | Writes a consistent copy of the database (safe while running) |
@@ -126,6 +126,10 @@ Each worker (the built-in `local` one and every remote one) has an on/off switch
 (0 to 100) and a limit of parallel jobs. A new hash job goes to the free, enabled worker with
 the highest weight; a job that the preferred workers do not take within a few seconds may go to
 any worker. To hash only remotely, disable `local`.
+
+A remote worker is added with only an id; it reports its name and parallel jobs when it first
+connects. After that, name and parallel jobs stay in sync between the **Hash workers** page and
+the macOS app: a change on either side shows up on the other.
 
 Remote workers: the macOS app ([`macos-app/README.md`](../macos-app/README.md)) or the
 `vp-hash-worker` image on Linux ([`deploy/truenas/README.md`](../deploy/truenas/README.md#5-remote-workers-on-linux)).

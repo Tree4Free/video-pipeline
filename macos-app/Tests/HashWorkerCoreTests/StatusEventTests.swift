@@ -16,6 +16,7 @@ final class StatusEventTests: XCTestCase {
                 .connected(
                     workerID: "macbook", serverVersion: "0.1.0 (3f2a9c1e5b7d)", profileID: "vpdq-1",
                     maxConcurrent: 2, sourceAccess: "shared_path"),
+                .settings(name: "MacBook Pro", maxConcurrent: 4, weight: 80, revision: 3),
                 .idle,
                 .jobStarted(jobID: 42, file: "work/7/original.mkv"),
                 .progress(jobID: 42, percent: 37.5, frames: 120),
@@ -31,5 +32,6 @@ final class StatusEventTests: XCTestCase {
         XCTAssertNil(StatusEvent.parse("2026-12-17T10:00:00Z INFO starting"))
         XCTAssertNil(StatusEvent.parse("{\"event\":\"something_new\"}"))
         XCTAssertNil(StatusEvent.parse("{\"event\":\"progress\"}"))
+        XCTAssertNil(StatusEvent.parse("{\"event\":\"settings\",\"name\":\"x\"}"))
     }
 }

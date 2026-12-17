@@ -72,8 +72,8 @@ Pages: dashboard (counts, job queue, workers, live activity), videos (filter, de
 timeline, a player that streams the file with range requests, manual filing), duplicates (discard, keep both, replace one), unsorted (assign an
 artist), artists (aliases, rename, merge, delete; renames and merges move the files), rejects
 (retry through the inbox, or trash), trash (purge, the only place where files are deleted, with
-a confirmation), hash workers (add with a one-time token, weight, parallel jobs, enable or
-disable, new token, remove) and settings (JSON per section, checked against the typed
+a confirmation), hash workers (add with an id and a one-time token, name, weight, parallel jobs,
+enable or disable, new token, remove) and settings (JSON per section, checked against the typed
 settings before saving; the library import with preview runs there in the background and the
 section polls its state).
 
@@ -192,7 +192,9 @@ index type applies at the next start.
 Remote machines run a worker that pulls hash jobs over HTTPS. The protocol is versioned and
 starts with a handshake that checks protocol version, hash profile and hasher version. Each
 worker, including the built-in local one, has a weight, a concurrency limit and an on/off
-switch; the local worker can be disabled so that hashing only runs remotely. The full
+switch; the local worker can be disabled so that hashing only runs remotely. A remote worker is
+added with its id only; name and parallel jobs come from its first handshake and then stay in
+sync both ways (protocol 1.1, a revision per worker). The full
 specification is in [`hash-worker-protocol.md`](hash-worker-protocol.md), the OpenAPI document
 in [`api/hash-worker-v1.yaml`](api/hash-worker-v1.yaml).
 
@@ -202,7 +204,9 @@ in [`api/hash-worker-v1.yaml`](api/hash-worker-v1.yaml).
 `vp-hash-worker`, `ffmpeg` and `ffprobe` and runs the worker as its child process. It is a
 wrapper only: all protocol logic stays in the Rust worker. The app passes the settings as
 command-line options, the token in `VP_WORKER_TOKEN` (stored in the keychain, never on the
-command line), and reads the worker's `--status-json` lines for the menu. The status line
+command line), and reads the worker's `--status-json` lines for the menu. With
+`--sync-settings` the worker reports the server's name and parallel jobs as `settings` lines,
+and the app stores them as its own settings. The status line
 format is shared through a fixture that the Rust and the Swift tests both check.
 
 The worker never outlives the app: quitting sends SIGTERM (SIGKILL after 10 s), and the worker

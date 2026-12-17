@@ -149,18 +149,16 @@ impl Client {
         &self,
         max_jobs: u32,
         wait_seconds: u32,
-    ) -> Result<Vec<JobLease>, ClientError> {
-        let resp: LeaseResponse = self
-            .post(
-                paths::LEASE,
-                &LeaseRequest {
-                    max_jobs,
-                    wait_seconds,
-                },
-                Duration::from_secs(u64::from(wait_seconds) + 30),
-            )
-            .await?;
-        Ok(resp.jobs)
+    ) -> Result<LeaseResponse, ClientError> {
+        self.post(
+            paths::LEASE,
+            &LeaseRequest {
+                max_jobs,
+                wait_seconds,
+            },
+            Duration::from_secs(u64::from(wait_seconds) + 30),
+        )
+        .await
     }
 
     pub async fn heartbeat(

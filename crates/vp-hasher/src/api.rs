@@ -20,7 +20,7 @@ use vp_hash_api::compat::{self, CompatError, MIN_SUPPORTED_MINOR, PROTOCOL_VERSI
 use vp_hash_api::{
     BASE_PATH, ErrorBody, ErrorCode, FailRequest, HandshakeRequest, HandshakeResponse,
     HeartbeatRequest, HeartbeatResponse, JobLease, JobSource, LeaseRequest, LeaseResponse,
-    ResultRequest, ResultResponse, SESSION_HEADER, SourceAccess, paths,
+    ResultRequest, ResultResponse, SESSION_HEADER, SourceAccess, WorkerSettings, paths,
 };
 
 use crate::dispatcher::{LeaseError, LeaseParams};
@@ -235,6 +235,19 @@ async fn session(state: &ApiState, headers: &HeaderMap) -> ApiResult<(HashWorker
     Ok((worker, session))
 }
 
+/// The worker's settings as sent to it.
+fn worker_settings(w: &HashWorker) -> WorkerSettings {
+    WorkerSettings {
+        name: w.name.clone(),
+        max_concurrent: u32::try_from(w.max_concurrent.max(1)).unwrap_or(u32::MAX),
+        weight: u32::try_from(w.weight.clamp(0, 100)).unwrap_or_default(),
+        revision: u64::try_from(w.settings_rev).unwrap_or_default(),
+    }
+}
+
+/// Longest worker name taken from a handshake.
+const MAX_NAME_CHARS: usize = 100;
+
 fn compat_error(e: CompatError) -> ApiError {
     let message = e.to_string();
     match e {
@@ -293,7 +306,46 @@ async fn handshake(
         .first()
         .copied()
         .unwrap_or(SourceAccess::Download);
-    let granted = i64::from(req.capabilities.max_concurrent.max(1)).min(worker.max_concurrent);
+    // Name and parallel jobs come from the worker on its first connection and whenever the
+    // user changed them on a syncing worker; otherwise the server's values stand.
+    let wish = i64::from(req.capabilities.max_concurrent.max(1));
+    let syncs = req.settings_sync.is_some();
+    let adopt = worker.awaits_first_connection() || req.settings_sync.is_some_and(|s| s.changed);
+    let worker = if adopt {
+        let name: String = req
+            .worker
+            .name
+            .trim()
+            .chars()
+            .take(MAX_NAME_CHARS)
+            .collect();
+        let name = if name.is_empty() {
+            worker.name.clone()
+        } else {
+            name
+        };
+        let id = worker.id.clone();
+        let w = state
+            .hasher
+            .db
+            .call(move |c| hash_workers::adopt_from_worker(c, &id, &name, wish))
+            .await?;
+        tracing::info!(
+            worker = %w.id,
+            name = %w.name,
+            max_concurrent = w.max_concurrent,
+            "took name and parallel jobs from the hash worker"
+        );
+        w
+    } else {
+        worker
+    };
+    // A syncing worker follows the server's limit; others get at most what they asked for.
+    let granted = if syncs {
+        worker.max_concurrent
+    } else {
+        wish.min(worker.max_concurrent)
+    };
 
     // One session per worker: a new handshake replaces the old one.
     let replaced = {
@@ -329,7 +381,7 @@ async fn handshake(
     state
         .hasher
         .dispatcher
-        .set_granted(&worker.id, Some(granted));
+        .set_granted(&worker.id, (!syncs).then_some(granted));
     let info = serde_json::to_value(&req).ok();
     let id = worker.id.clone();
     state
@@ -351,6 +403,7 @@ async fn handshake(
         granted,
         "hash worker connected"
     );
+    let worker_settings = worker_settings(&worker);
     Ok(Json(HandshakeResponse {
         session_id,
         worker_id: worker.id,
@@ -362,6 +415,7 @@ async fn handshake(
         max_concurrent: granted as u32,
         lease_seconds: settings.lease_seconds,
         heartbeat_seconds: settings.heartbeat_seconds,
+        settings: Some(worker_settings),
     }))
 }
 
@@ -412,6 +466,7 @@ async fn lease(
         wait: Duration::from_secs(u64::from(req.wait_seconds)).min(MAX_WAIT),
         lease: chrono::Duration::seconds(i64::from(settings.lease_seconds)),
         yield_after: chrono::Duration::seconds(i64::from(settings.yield_seconds)),
+        settings_rev: Some(worker.settings_rev),
     };
     let jobs = state
         .hasher
@@ -423,6 +478,13 @@ async fn lease(
             LeaseError::UnknownWorker(_) => ApiError::new(ErrorCode::Unauthorized, e.to_string()),
             LeaseError::Db(e) => e.into(),
         })?;
+    // The long poll may have ended because the settings changed: send the current ones.
+    let id = worker.id.clone();
+    let worker = state
+        .hasher
+        .db
+        .call(move |c| hash_workers::get(c, &id))
+        .await?;
     let profile_id = settings.profile.id();
     let mut leases = Vec::with_capacity(jobs.len());
     for job in jobs {
@@ -435,7 +497,10 @@ async fn lease(
             },
         );
     }
-    Ok(Json(LeaseResponse { jobs: leases }))
+    Ok(Json(LeaseResponse {
+        jobs: leases,
+        settings: Some(worker_settings(&worker)),
+    }))
 }
 
 /// Job of this worker's lease, or `lease_lost`.
@@ -513,12 +578,13 @@ async fn heartbeat(
     state.hasher.bus.publish(
         job.video_id,
         EventKind::HashProgress {
-            worker: worker.id,
+            worker: worker.id.clone(),
             percent: req.percent.unwrap_or(0.0),
         },
     );
     Ok(Json(HeartbeatResponse {
         lease_expires_at: expires,
+        settings: Some(worker_settings(&worker)),
     }))
 }
 
@@ -679,8 +745,102 @@ mod tests {
                 source_access: vec![SourceAccess::Download],
                 hwaccel: vec![],
             },
+            settings_sync: None,
         };
         serde_json::to_value(req).unwrap()
+    }
+
+    fn sync_body(
+        name: &str,
+        max_concurrent: u32,
+        revision: u64,
+        changed: bool,
+    ) -> serde_json::Value {
+        let mut body = handshake_body("1.1", "video-hasher", "0.1.1");
+        body["worker"]["name"] = name.into();
+        body["capabilities"]["max_concurrent"] = max_concurrent.into();
+        body["settings_sync"] = serde_json::json!({"revision": revision, "changed": changed});
+        body
+    }
+
+    async fn handshake(f: &Fixture, body: serde_json::Value) -> HandshakeResponse {
+        let (status, bytes) = call(f, "POST", "/handshake", None, Some(body)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn settings_sync_with_the_worker() {
+        let f = fixture().await;
+        // Added on the web page with only an id: the first handshake supplies the rest.
+        let token = tokens::generate();
+        let token_hash = tokens::hash(&token);
+        f.hasher
+            .db
+            .call(move |c| {
+                hash_workers::remove(c, "mac")?;
+                hash_workers::insert_pending(c, "mac", &token_hash, 80)
+            })
+            .await
+            .unwrap();
+        let f = Fixture { token, ..f };
+
+        let resp = handshake(&f, sync_body("MacBook Pro", 4, 0, false)).await;
+        let settings = resp.settings.unwrap();
+        assert_eq!(
+            (
+                settings.name.as_str(),
+                settings.max_concurrent,
+                settings.weight
+            ),
+            ("MacBook Pro", 4, 80)
+        );
+        assert_eq!(resp.max_concurrent, 4);
+        let rev = settings.revision;
+        assert!(rev > 0);
+
+        // Changed on the web page: the next lease answer carries it, a reconnect keeps it.
+        f.hasher
+            .db
+            .call(|c| hash_workers::update_settings(c, "mac", None, None, Some(6), None))
+            .await
+            .unwrap();
+        let (status, body) = call(
+            &f,
+            "POST",
+            "/jobs/lease",
+            Some(&resp.session_id),
+            Some(serde_json::json!({"max_jobs": 1, "wait_seconds": 0})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let lease: LeaseResponse = serde_json::from_slice(&body).unwrap();
+        let settings = lease.settings.unwrap();
+        assert_eq!(settings.max_concurrent, 6);
+        assert!(settings.revision > rev);
+        let resp = handshake(&f, sync_body("MacBook Pro", 4, rev, false)).await;
+        assert_eq!(resp.max_concurrent, 6, "the server's value wins");
+        assert_eq!(resp.settings.as_ref().unwrap().max_concurrent, 6);
+
+        // Changed in the app: the worker's values win.
+        let rev = resp.settings.unwrap().revision;
+        let resp = handshake(&f, sync_body("Studio", 3, rev, true)).await;
+        let settings = resp.settings.unwrap();
+        assert_eq!(
+            (settings.name.as_str(), settings.max_concurrent),
+            ("Studio", 3)
+        );
+        assert!(settings.revision > rev);
+
+        // A worker without sync gets at most what it asked for.
+        let mut body = handshake_body("1.0", "video-hasher", "0.1.1");
+        body["capabilities"]["max_concurrent"] = 2.into();
+        assert_eq!(handshake(&f, body).await.max_concurrent, 2);
     }
 
     async fn call(

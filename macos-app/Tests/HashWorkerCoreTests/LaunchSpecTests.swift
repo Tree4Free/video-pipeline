@@ -11,7 +11,8 @@ final class LaunchSpecTests: XCTestCase {
             serverURL: " http://nas:8080 ", workerName: "Mac mini", concurrency: 3, access: .auto,
             sharedRoot: "/Volumes/videos")
         let spec = LaunchSpec.make(
-            settings: settings, token: "vpw_secret\n", layout: layout,
+            settings: settings, sync: SettingsSyncState(revision: 7, localChanges: true), token: "vpw_secret\n",
+            layout: layout,
             workDirectory: URL(fileURLWithPath: "/tmp/work"),
             inheritedEnvironment: ["PATH": "/usr/bin", "VP_SERVER_URL": "http://other", "RUST_LOG": "debug"])
         XCTAssertEqual(
@@ -31,6 +32,9 @@ final class LaunchSpecTests: XCTestCase {
                 "--work-dir", "/tmp/work",
                 "--ffmpeg", "/Applications/Video Pipeline Worker.app/Contents/Resources/bin/ffmpeg",
                 "--ffprobe", "/Applications/Video Pipeline Worker.app/Contents/Resources/bin/ffprobe",
+                "--sync-settings",
+                "--settings-revision", "7",
+                "--settings-changed",
                 "--name", "Mac mini",
                 "--shared-root", "/Volumes/videos",
             ])
@@ -43,6 +47,8 @@ final class LaunchSpecTests: XCTestCase {
             inheritedEnvironment: [:])
         XCTAssertFalse(spec.arguments.contains("--shared-root"))
         XCTAssertFalse(spec.arguments.contains("--name"))
+        XCTAssertFalse(spec.arguments.contains("--settings-changed"))
+        XCTAssertTrue(spec.arguments.contains("--sync-settings"))
         XCTAssertEqual(spec.environment["RUST_LOG"], "info")
     }
 }

@@ -7,7 +7,7 @@ use vp_catalog::hash_workers;
 use vp_catalog::jobs::{self, JobKind};
 use vp_catalog::videos::{self, NewVideo, Origin, VideoStatus};
 use vp_core::paths::LogicalPath;
-use vp_hash_api::SourceAccess;
+use vp_hash_api::{SettingsSync, SourceAccess};
 use vp_hash_worker::status::Reporter;
 use vp_hash_worker::worker::{self, WorkerConfig};
 
@@ -64,8 +64,17 @@ async fn hash_with_remote_worker(access: SourceAccess) {
 
     let token = vp_hasher::tokens::generate();
     let hash = vp_hasher::tokens::hash(&token);
+    // The download variant also covers a worker added with its id only that syncs its
+    // settings with the server.
+    let sync = access == SourceAccess::Download;
     app.db
-        .call(move |c| hash_workers::insert_remote(c, "remote", "Remote", &hash, 50, 2))
+        .call(move |c| {
+            if sync {
+                hash_workers::insert_pending(c, "remote", &hash, 50)
+            } else {
+                hash_workers::insert_remote(c, "remote", "Remote", &hash, 50, 2)
+            }
+        })
         .await
         .unwrap();
 
@@ -82,6 +91,7 @@ async fn hash_with_remote_worker(access: SourceAccess) {
         access: vec![access],
         shared_root: Some(app.storage.root().to_path_buf()),
         work_dir: dir.path().join("worker"),
+        sync: sync.then(SettingsSync::default),
         tools: Default::default(),
         status: Reporter { enabled: false },
     };
@@ -123,6 +133,10 @@ async fn hash_with_remote_worker(access: SourceAccess) {
     );
     assert!(match_job.is_some());
     assert!(w.info.is_some(), "handshake recorded");
+    if sync {
+        assert_eq!((w.name.as_str(), w.max_concurrent), ("test", 1));
+        assert!(!w.awaits_first_connection());
+    }
     // The original file is untouched.
     assert!(file.is_file());
 }
