@@ -1,0 +1,100 @@
+//! Background tasks that are not owned by a module.
+
+use std::time::Duration;
+
+use tokio::sync::broadcast::error::RecvError;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use vp_catalog::{events, jobs};
+
+use crate::app::App;
+
+/// How often expired job leases are put back into the queue.
+const LEASE_REAPER_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Starts all background tasks; they stop when `shutdown` is cancelled.
+pub fn spawn_all(app: &App, shutdown: CancellationToken) -> Vec<JoinHandle<()>> {
+    vec![
+        tokio::spawn(persist_events(app.clone(), shutdown.clone())),
+        tokio::spawn(reap_leases(app.clone(), shutdown)),
+    ]
+}
+
+/// Stores every non-transient event of the bus in the event log.
+async fn persist_events(app: App, shutdown: CancellationToken) {
+    let mut rx = app.bus.subscribe();
+    loop {
+        let event = tokio::select! {
+            () = shutdown.cancelled() => return,
+            r = rx.recv() => match r {
+                Ok(e) => e,
+                Err(RecvError::Lagged(n)) => {
+                    tracing::warn!(skipped = n, "event log fell behind, events lost");
+                    continue;
+                }
+                Err(RecvError::Closed) => return,
+            },
+        };
+        if event.kind.is_transient() {
+            continue;
+        }
+        if let Err(e) = app.db.call(move |c| events::append(c, &event)).await {
+            tracing::error!(error = %e, "storing event failed");
+        }
+    }
+}
+
+/// Puts jobs whose lease expired back into the queue.
+async fn reap_leases(app: App, shutdown: CancellationToken) {
+    let mut tick = tokio::time::interval(LEASE_REAPER_INTERVAL);
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            _ = tick.tick() => {}
+        }
+        match app
+            .db
+            .call(|c| jobs::requeue_expired(c, chrono::Utc::now()))
+            .await
+        {
+            Ok(ids) if !ids.is_empty() => {
+                tracing::warn!(jobs = ?ids, "requeued jobs with expired leases");
+            }
+            Ok(_) => {}
+            Err(e) => tracing::error!(error = %e, "requeueing expired jobs failed"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vp_core::VideoId;
+    use vp_core::events::EventKind;
+
+    #[tokio::test]
+    async fn events_from_the_bus_are_persisted() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::app::tests::test_app(dir.path());
+        let shutdown = CancellationToken::new();
+        let handle = tokio::spawn(persist_events(app.clone(), shutdown.clone()));
+        tokio::task::yield_now().await;
+        // Subscribing happens inside the task; retry publishing until it is stored.
+        let mut stored = Vec::new();
+        for _ in 0..50 {
+            app.bus.publish(Some(VideoId(3)), EventKind::VideoUnique);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            stored = app
+                .db
+                .call(|c| events::for_video(c, VideoId(3)))
+                .await
+                .unwrap();
+            if !stored.is_empty() {
+                break;
+            }
+        }
+        assert!(!stored.is_empty());
+        shutdown.cancel();
+        handle.await.unwrap();
+    }
+}

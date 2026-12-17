@@ -1,0 +1,188 @@
+//! Artist list with aliases.
+//!
+//! Artists and aliases share one namespace of comparison keys ([`vp_core::naming::fold`]):
+//! a key maps to exactly one artist, either by its name or by an alias.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use vp_core::ids::ArtistId;
+use vp_core::naming::{MatchConfig, fold};
+
+use crate::{DbError, time};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Artist {
+    pub id: ArtistId,
+    pub name: String,
+    pub aliases: Vec<String>,
+}
+
+/// Comparison key of a name.
+pub fn key(name: &str) -> String {
+    fold(name.trim(), MatchConfig::default())
+}
+
+/// Artist whose name or alias has the same comparison key as `name`.
+pub fn resolve(conn: &Connection, name: &str) -> Result<Option<ArtistId>, DbError> {
+    let k = key(name);
+    Ok(conn
+        .query_row(
+            "SELECT id FROM artists WHERE fold_key = ?1 \
+             UNION ALL SELECT artist_id FROM artist_aliases WHERE fold_key = ?1 LIMIT 1",
+            [k],
+            |r| r.get(0).map(ArtistId),
+        )
+        .optional()?)
+}
+
+/// Returns the existing artist for `name` (by name or alias) or creates it.
+/// The bool is `true` if the artist was created.
+pub fn find_or_create(conn: &Connection, name: &str) -> Result<(ArtistId, bool), DbError> {
+    if let Some(id) = resolve(conn, name)? {
+        return Ok((id, false));
+    }
+    let name = vp_core::paths::nfc(name.trim());
+    if name.is_empty() {
+        return Err(DbError::Conflict("artist name is empty".into()));
+    }
+    conn.execute(
+        "INSERT INTO artists (name, fold_key, created_at) VALUES (?1, ?2, ?3)",
+        params![name, key(&name), time::now()],
+    )?;
+    Ok((ArtistId(conn.last_insert_rowid()), true))
+}
+
+pub fn get(conn: &Connection, id: ArtistId) -> Result<Artist, DbError> {
+    let name: String = conn
+        .query_row("SELECT name FROM artists WHERE id = ?1", [id.0], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .ok_or_else(|| DbError::NotFound(format!("artist {id}")))?;
+    let mut stmt = conn
+        .prepare_cached("SELECT alias FROM artist_aliases WHERE artist_id = ?1 ORDER BY alias")?;
+    let aliases = stmt
+        .query_map([id.0], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(Artist { id, name, aliases })
+}
+
+/// All artists with their aliases, sorted by name.
+pub fn list(conn: &Connection) -> Result<Vec<Artist>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.id, a.name, al.alias FROM artists a \
+         LEFT JOIN artist_aliases al ON al.artist_id = a.id \
+         ORDER BY a.fold_key, a.id, al.alias",
+    )?;
+    let mut out: Vec<Artist> = Vec::new();
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            ArtistId(r.get(0)?),
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, name, alias) = row?;
+        if out.last().map(|a| a.id) != Some(id) {
+            out.push(Artist {
+                id,
+                name,
+                aliases: Vec::new(),
+            });
+        }
+        if let Some(alias) = alias {
+            out.last_mut().expect("pushed above").aliases.push(alias);
+        }
+    }
+    Ok(out)
+}
+
+/// Adds an alias. Fails if the key already belongs to any artist or alias.
+pub fn add_alias(conn: &Connection, id: ArtistId, alias: &str) -> Result<(), DbError> {
+    let alias = vp_core::paths::nfc(alias.trim());
+    if alias.is_empty() {
+        return Err(DbError::Conflict("alias is empty".into()));
+    }
+    if let Some(owner) = resolve(conn, &alias)? {
+        return Err(DbError::Conflict(format!(
+            "{alias:?} already belongs to artist {owner}"
+        )));
+    }
+    conn.execute(
+        "INSERT INTO artist_aliases (alias, fold_key, artist_id) VALUES (?1, ?2, ?3)",
+        params![alias, key(&alias), id.0],
+    )?;
+    Ok(())
+}
+
+/// Renames an artist. The new name must not belong to another artist or alias.
+pub fn rename(conn: &Connection, id: ArtistId, name: &str) -> Result<(), DbError> {
+    let name = vp_core::paths::nfc(name.trim());
+    if name.is_empty() {
+        return Err(DbError::Conflict("artist name is empty".into()));
+    }
+    match resolve(conn, &name)? {
+        Some(owner) if owner != id => {
+            return Err(DbError::Conflict(format!(
+                "{name:?} already belongs to artist {owner}"
+            )));
+        }
+        _ => {}
+    }
+    // Renaming to one of its own aliases: drop that alias.
+    conn.execute(
+        "DELETE FROM artist_aliases WHERE artist_id = ?1 AND fold_key = ?2",
+        params![id.0, key(&name)],
+    )?;
+    let changed = conn.execute(
+        "UPDATE artists SET name = ?2, fold_key = ?3 WHERE id = ?1",
+        params![id.0, name, key(&name)],
+    )?;
+    if changed == 0 {
+        return Err(DbError::NotFound(format!("artist {id}")));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Db;
+
+    #[test]
+    fn names_and_aliases_share_one_namespace() {
+        let db = Db::open_in_memory().unwrap();
+        db.call_blocking(|c| {
+            let (lena, created) = find_or_create(c, "Lena Müster")?;
+            assert!(created);
+            let (again, created) = find_or_create(c, "  lena muster ")?;
+            assert_eq!((again, created), (lena, false));
+
+            add_alias(c, lena, "L. Muster")?;
+            assert_eq!(resolve(c, "l. muster")?, Some(lena));
+            assert!(matches!(
+                add_alias(c, lena, "LENA MUSTER"),
+                Err(DbError::Conflict(_))
+            ));
+
+            let (anna, _) = find_or_create(c, "Anna")?;
+            assert!(matches!(
+                rename(c, anna, "L. Muster"),
+                Err(DbError::Conflict(_))
+            ));
+            rename(c, lena, "L. Muster")?;
+            let a = get(c, lena)?;
+            assert_eq!(a.name, "L. Muster");
+            assert!(a.aliases.is_empty());
+
+            let all = list(c)?;
+            assert_eq!(
+                all.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+                ["Anna", "L. Muster"]
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+}

@@ -1,0 +1,212 @@
+//! Database schema and migrations.
+//!
+//! Migrations are applied in order and tracked with `PRAGMA user_version`. Never edit a
+//! migration that has been released; append a new one instead.
+
+use rusqlite::Connection;
+
+use crate::DbError;
+
+/// Migration scripts; index + 1 = schema version.
+const MIGRATIONS: &[&str] = &[
+    // 1: initial v2 schema.
+    r#"
+CREATE TABLE settings (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL,              -- JSON
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE artists (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    fold_key    TEXT NOT NULL UNIQUE,       -- comparison key (case and accents folded)
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE artist_aliases (
+    id          INTEGER PRIMARY KEY,
+    alias       TEXT NOT NULL,
+    fold_key    TEXT NOT NULL UNIQUE,
+    artist_id   INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE
+);
+CREATE INDEX idx_aliases_artist ON artist_aliases(artist_id);
+
+CREATE TABLE videos (
+    id                  INTEGER PRIMARY KEY,
+    status              TEXT NOT NULL,
+    origin              TEXT NOT NULL,      -- inbox | import
+    original_name       TEXT NOT NULL,
+    inbox_relpath       TEXT,               -- path below inbox/ at ingest time
+    path                TEXT UNIQUE,        -- current logical path of the file
+    sha256              TEXT,
+    size_bytes          INTEGER,
+    probe               TEXT,               -- JSON ProbeInfo
+    duration_s          REAL,
+    width               INTEGER,
+    height              INTEGER,
+    video_codec         TEXT,
+    hash_profile        TEXT,               -- id of the hash profile of the stored frames
+    frame_count         INTEGER,
+    hashed_at           TEXT,
+    artist_id           INTEGER REFERENCES artists(id) ON DELETE SET NULL,
+    title               TEXT,
+    sort_rule           TEXT,               -- separator | artist_list | parent_folder | manual | no_artist | unorganized | imported
+    suggested_artist_id INTEGER REFERENCES artists(id) ON DELETE SET NULL,
+    replaced_by         INTEGER REFERENCES videos(id),
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+CREATE INDEX idx_videos_sha256 ON videos(sha256);
+CREATE INDEX idx_videos_status ON videos(status);
+CREATE INDEX idx_videos_artist ON videos(artist_id);
+
+CREATE TABLE vpdq_frames (
+    video_id      INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    frame_number  INTEGER NOT NULL,
+    timestamp_s   REAL    NOT NULL,
+    quality       INTEGER NOT NULL,
+    pdq_hash      BLOB    NOT NULL,         -- 32 bytes
+    PRIMARY KEY (video_id, frame_number)
+) WITHOUT ROWID;
+
+CREATE TABLE duplicates (
+    id                INTEGER PRIMARY KEY,
+    video_id          INTEGER NOT NULL REFERENCES videos(id),   -- new file
+    existing_id       INTEGER NOT NULL REFERENCES videos(id),   -- existing video
+    match_type        TEXT NOT NULL,        -- exact | perceptual | partial
+    query_match_pct   REAL,
+    target_match_pct  REAL,
+    new_is_better     INTEGER,
+    comparison        TEXT,                 -- JSON
+    thresholds        TEXT,                 -- JSON
+    status            TEXT NOT NULL,        -- OPEN | REPLACED | DISCARDED | NOT_DUPLICATE
+    created_at        TEXT NOT NULL,
+    resolved_at       TEXT
+);
+CREATE INDEX idx_duplicates_status ON duplicates(status);
+
+CREATE TABLE duplicate_exceptions (
+    video_a     INTEGER NOT NULL REFERENCES videos(id),
+    video_b     INTEGER NOT NULL REFERENCES videos(id),
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (video_a, video_b)
+);
+
+CREATE TABLE rejects (
+    id          INTEGER PRIMARY KEY,
+    video_id    INTEGER REFERENCES videos(id),
+    reason      TEXT NOT NULL,
+    detail      TEXT,
+    path        TEXT,                       -- logical path in rejected/
+    status      TEXT NOT NULL,              -- OPEN | RETRIED | TRASHED
+    created_at  TEXT NOT NULL,
+    resolved_at TEXT
+);
+CREATE INDEX idx_rejects_status ON rejects(status);
+
+CREATE TABLE trash (
+    id             INTEGER PRIMARY KEY,
+    video_id       INTEGER REFERENCES videos(id),
+    kind           TEXT NOT NULL,           -- duplicate | replaced | reject | remux_original | manual
+    original_path  TEXT NOT NULL,
+    trash_path     TEXT NOT NULL,
+    size_bytes     INTEGER,
+    created_at     TEXT NOT NULL,
+    restored_at    TEXT,
+    purged_at      TEXT
+);
+
+CREATE TABLE events (
+    id        TEXT PRIMARY KEY,             -- ULID
+    video_id  INTEGER,
+    type      TEXT NOT NULL,
+    time      TEXT NOT NULL,
+    data      TEXT NOT NULL                 -- JSON of the whole event
+);
+CREATE INDEX idx_events_video ON events(video_id, id);
+CREATE INDEX idx_events_type ON events(type, id);
+
+CREATE TABLE jobs (
+    id                INTEGER PRIMARY KEY,
+    kind              TEXT NOT NULL,
+    video_id          INTEGER REFERENCES videos(id) ON DELETE CASCADE,
+    payload           TEXT NOT NULL DEFAULT '{}',
+    state             TEXT NOT NULL,        -- queued | running | done | failed | cancelled
+    priority          INTEGER NOT NULL DEFAULT 0,
+    attempts          INTEGER NOT NULL DEFAULT 0,
+    max_attempts      INTEGER NOT NULL DEFAULT 3,
+    run_after         TEXT NOT NULL,
+    lease_owner       TEXT,
+    lease_expires_at  TEXT,
+    last_error        TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+CREATE INDEX idx_jobs_ready ON jobs(kind, state, priority DESC, id);
+CREATE UNIQUE INDEX idx_jobs_active ON jobs(kind, video_id)
+    WHERE state IN ('queued', 'running') AND video_id IS NOT NULL;
+
+CREATE TABLE hash_workers (
+    id              TEXT PRIMARY KEY,       -- stable worker id chosen at registration
+    name            TEXT NOT NULL,
+    token_hash      TEXT,                   -- SHA-256 of the bearer token; NULL for the local worker
+    is_local        INTEGER NOT NULL DEFAULT 0,
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    weight          INTEGER NOT NULL DEFAULT 50,
+    max_concurrent  INTEGER NOT NULL DEFAULT 1,
+    created_at      TEXT NOT NULL,
+    last_seen_at    TEXT,
+    info            TEXT                    -- JSON from the last handshake
+);
+"#,
+];
+
+/// Schema version this build creates.
+pub fn current_version() -> i64 {
+    MIGRATIONS.len() as i64
+}
+
+/// Applies all pending migrations, each in its own transaction.
+pub fn migrate(conn: &mut Connection) -> Result<(), DbError> {
+    let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let supported = current_version();
+    if found > supported {
+        return Err(DbError::SchemaTooNew { found, supported });
+    }
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+        let version = i as i64 + 1;
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", version)?;
+        tx.commit()?;
+        tracing::info!(version, "applied database migration");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_and_is_idempotent() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        migrate(&mut conn).unwrap();
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, current_version());
+    }
+
+    #[test]
+    fn refuses_newer_schema() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", 999).unwrap();
+        assert!(matches!(
+            migrate(&mut conn),
+            Err(DbError::SchemaTooNew { found: 999, .. })
+        ));
+    }
+}

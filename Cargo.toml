@@ -1,13 +1,10 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/common",
     "crates/build-info",
-    "crates/analyzer",
-    "crates/encoder",
-    "crates/sorter",
-    "crates/catalog",
-    "tools/codegen",
+    "crates/vp-core",
+    "crates/vp-catalog",
+    "crates/vp-server",
 ]
 
 [workspace.package]
@@ -17,18 +14,16 @@ license = "MIT"
 repository = "https://github.com/Tree4Free/video-pipeline"
 rust-version = "1.85"
 
-# Zentrale Versionsverwaltung: Crates referenzieren Abhängigkeiten nur mit
-# `foo = { workspace = true }`, damit parallel arbeitende Agenten keine
-# widersprüchlichen Versionen einführen. Neue Abhängigkeiten hier ergänzen.
+# Central version management: crates reference dependencies only with
+# `foo = { workspace = true }`. Add new dependencies here.
 [workspace.dependencies]
-vp-common = { path = "crates/common" }
+vp-core = { path = "crates/vp-core" }
+vp-catalog = { path = "crates/vp-catalog" }
 vp-build-info = { path = "crates/build-info" }
-vp-sorter = { path = "crates/sorter" }
 
 anyhow = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
-async-nats = "0.53"
 futures = "0.3"
 tokio-util = "0.7"
 serde = { version = "1", features = ["derive"] }
@@ -45,23 +40,15 @@ unicode-normalization = "0.1"
 rusqlite = { version = "0.43", features = ["bundled", "backup"] }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.7", features = ["fs", "trace"] }
-typify = "0.10"
-prettyplease = "0.2"
-syn = { version = "2", features = ["full"] }
-regress = "0.12"
-schemars = "0.8"
 tempfile = "3"
 rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
-jsonschema = { version = "0.63", default-features = false }
 proptest = "1"
 argon2 = "0.5"
 form_urlencoded = "1"
 rand = "0.9"
 base64 = "0.22"
 tower = { version = "0.5", features = ["util"] }
-tokio-tungstenite = "0.29"
 http-body-util = "0.1"
-serde_yaml = "0.9"
 toml = "0.8"
 globset = "0.4"
 
