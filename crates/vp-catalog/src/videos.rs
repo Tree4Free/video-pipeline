@@ -337,6 +337,23 @@ pub fn set_sorted(
     )
 }
 
+/// Sets artist, title and naming rule without changing status or path (used by the library
+/// import, which reads them from the folder structure).
+pub fn set_naming(
+    conn: &Connection,
+    id: VideoId,
+    artist_id: Option<ArtistId>,
+    title: &str,
+    rule: &str,
+) -> Result<(), DbError> {
+    update(
+        conn,
+        id,
+        "artist_id = ?2, title = ?3, sort_rule = ?4",
+        params![id.0, artist_id.map(|a| a.0), title, rule, time::now()],
+    )
+}
+
 /// Runs an `UPDATE videos SET <set>, updated_at = ?last WHERE id = ?1`.
 ///
 /// `params` starts with the id and ends with the timestamp.

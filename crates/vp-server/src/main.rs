@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use vp_core::config::ServerConfig;
 
 mod app;
+mod cli_import;
 mod cli_workers;
 #[cfg(test)]
 mod decision_tests;
@@ -34,6 +35,8 @@ enum Command {
     Serve,
     /// Check the configuration, the storage root and the database, then exit.
     Check,
+    /// Import the existing library folder (videos and artists) into the catalog.
+    Import(cli_import::ImportArgs),
     /// Manage hash workers.
     #[command(subcommand)]
     Worker(cli_workers::WorkerCommand),
@@ -61,6 +64,7 @@ async fn main() -> anyhow::Result<()> {
             );
             Ok(())
         }
+        Command::Import(args) => cli_import::run(&app::App::open(config)?, args).await,
         Command::Worker(cmd) => cli_workers::run(&app::App::open(config)?, cmd),
     }
 }

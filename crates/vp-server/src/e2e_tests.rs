@@ -442,3 +442,124 @@ async fn inbox_to_library() {
     // Folders of the moved files are gone; the inbox subfolder stays until the cleanup.
     assert!(!app.storage.root().join(format!("work/{song}")).exists());
 }
+
+/// Import of an existing library: videos are probed, hashed and matched but stay where they
+/// are; a copy inside the library waits as a duplicate in place.
+#[tokio::test(flavor = "multi_thread")]
+async fn import_keeps_the_library_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let app: App = app::tests::test_app(dir.path());
+    let root = app.storage.root().to_owned();
+    let song = root.join("library/abc/Artist A/Song.mp4");
+    if make_video(&song).is_none() {
+        return;
+    }
+    let copy = root.join("library/_Unsortiert/copy.mp4");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&song)
+            .args([
+                "-vf",
+                "scale=256:192",
+                "-crf",
+                "35",
+                "-pix_fmt",
+                "yuv420p",
+                "-y"
+            ])
+            .arg(&copy)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let report = vp_sorter::import::import_library(
+        &app.db,
+        &app.bus,
+        &app.storage,
+        &vp_sorter::naming::SorterConfig::default(),
+        &vp_sorter::import::ImportOptions {
+            dry_run: false,
+            extensions: vec!["mp4".into()],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.imported, 2);
+
+    let shutdown = CancellationToken::new();
+    let tasks = crate::tasks::spawn_all(&app, shutdown.clone());
+    let by_path = |p: &'static str| {
+        let app = app.clone();
+        async move {
+            app.db
+                .call(move |c| videos::find_by_path(c, &LogicalPath::new(p).unwrap()))
+                .await
+                .unwrap()
+                .unwrap()
+                .id
+        }
+    };
+    let a = by_path("library/abc/Artist A/Song.mp4").await;
+    let b = by_path("library/_Unsortiert/copy.mp4").await;
+    let settled = |v: &videos::Video| {
+        matches!(
+            v.status,
+            VideoStatus::Stored | VideoStatus::Unorganized | VideoStatus::Duplicate
+        )
+    };
+    wait_for(&app, a, settled).await;
+    wait_for(&app, b, settled).await;
+    let (va, vb) = app
+        .db
+        .call(move |c| Ok((videos::get(c, a)?, videos::get(c, b)?)))
+        .await
+        .unwrap();
+    // Short clips are kept on import, and nothing moved.
+    assert_eq!(
+        va.path.as_ref().unwrap().as_str(),
+        "library/abc/Artist A/Song.mp4"
+    );
+    assert_eq!(
+        vb.path.as_ref().unwrap().as_str(),
+        "library/_Unsortiert/copy.mp4"
+    );
+    let (dup, kept) = if vb.status == VideoStatus::Duplicate {
+        (vb, va)
+    } else {
+        (va, vb)
+    };
+    assert_eq!(dup.status, VideoStatus::Duplicate);
+    assert!(matches!(
+        kept.status,
+        VideoStatus::Stored | VideoStatus::Unorganized
+    ));
+
+    app.analyzer
+        .resolve(dup.id, vp_analyzer::decisions::Decision::KeepBoth)
+        .await
+        .unwrap();
+    wait_for(&app, dup.id, |v| {
+        matches!(v.status, VideoStatus::Stored | VideoStatus::Unorganized)
+    })
+    .await;
+    shutdown.cancel();
+    for t in tasks {
+        t.await.unwrap();
+    }
+    let (va, vb) = app
+        .db
+        .call(move |c| Ok((videos::get(c, a)?, videos::get(c, b)?)))
+        .await
+        .unwrap();
+    assert_eq!(va.status, VideoStatus::Stored);
+    assert_eq!(va.sort_rule.as_deref(), Some("import"));
+    assert_eq!(vb.status, VideoStatus::Unorganized);
+    assert_eq!(
+        vb.path.as_ref().unwrap().as_str(),
+        "library/_Unsortiert/copy.mp4"
+    );
+    assert!(song.exists() && copy.exists());
+}

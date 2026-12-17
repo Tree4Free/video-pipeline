@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use vp_catalog::files::{self as cfiles, MoveError, TrashKind};
 use vp_catalog::jobs::{self, Job, JobKind};
-use vp_catalog::videos::{self, Video, VideoStatus};
+use vp_catalog::videos::{self, Origin, Video, VideoStatus};
 use vp_catalog::{Db, DbError, artists};
 use vp_core::events::{EventBus, EventKind, RejectReason};
 use vp_core::files::{self, FileError};
@@ -201,7 +201,9 @@ impl<T: RemuxTools + 'static> Sorter<T> {
         let mut progress: Progress =
             serde_json::from_value(job.payload.clone()).unwrap_or_default();
 
-        if progress.target.is_none() {
+        if progress.target.is_none() && video.origin == Origin::Import {
+            progress = self.plan_in_place(&video).await?;
+        } else if progress.target.is_none() {
             match self.plan(job, &video).await? {
                 Some(p) => progress = p,
                 None => {
@@ -216,7 +218,11 @@ impl<T: RemuxTools + 'static> Sorter<T> {
         // Move unless a previous attempt already did.
         let src_phys = self.storage.to_physical(&source);
         let dst_phys = self.storage.to_physical(&target);
-        if src_phys.exists() {
+        if source == target {
+            if !dst_phys.exists() {
+                return Err(SortError::Invalid(format!("{target} does not exist")));
+            }
+        } else if src_phys.exists() {
             files::move_file(&self.storage, &source, &target)?;
         } else if !dst_phys.exists() {
             return Err(SortError::Invalid(format!(
@@ -307,6 +313,32 @@ impl<T: RemuxTools + 'static> Sorter<T> {
             info!(video = %video_id, path = %target, "video stored");
             Ok(SortOutcome::Stored(target))
         }
+    }
+
+    /// An imported video stays where it is, under the artist, title and rule that the import
+    /// read from its folder.
+    async fn plan_in_place(&self, video: &Video) -> Result<Progress, SortError> {
+        let path = video.path.clone().ok_or_else(|| {
+            SortError::Invalid(format!("imported video {} has no file", video.id))
+        })?;
+        let artist = match video.artist_id {
+            Some(id) => Some(self.db.call(move |c| artists::get(c, id)).await?.name),
+            None => None,
+        };
+        let title = video.title.clone().unwrap_or_else(|| {
+            let name = path.file_name();
+            name.rsplit_once('.')
+                .map_or(name, |(stem, _)| stem)
+                .to_owned()
+        });
+        Ok(Progress {
+            target: Some(path.clone()),
+            source: Some(path),
+            original: None,
+            artist,
+            title: Some(title),
+            rule: Some(video.sort_rule.clone().unwrap_or_else(|| "import".into())),
+        })
     }
 
     /// Files a library video manually under `artist` (or, with `None`, under the folder for

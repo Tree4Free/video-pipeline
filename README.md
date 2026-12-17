@@ -4,6 +4,7 @@ Takes in videos, detects duplicates via vPDQ perceptual hashing and files them i
 
 - **Design:** [`docs/design-doc.md`](docs/design-doc.md)
 - **Working rules:** [`CLAUDE.md`](CLAUDE.md)
+- **Coming from v1:** [`docs/migration-v1-to-v2.md`](docs/migration-v1-to-v2.md)
 
 Version 2 (a single Rust service) is being built on the `feat/v2` branch.
 
