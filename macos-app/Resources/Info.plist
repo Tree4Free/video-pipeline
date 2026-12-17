@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>com.tree4free.videopipeline</string>
+    <string>com.tree4free.vp-hash-worker</string>
     <key>CFBundleName</key>
-    <string>Video Pipeline</string>
+    <string>VP Hash Worker</string>
     <key>CFBundleDisplayName</key>
-    <string>Video Pipeline</string>
+    <string>VP Hash Worker</string>
     <key>CFBundleExecutable</key>
-    <string>VideoPipeline</string>
+    <string>VPHashWorker</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

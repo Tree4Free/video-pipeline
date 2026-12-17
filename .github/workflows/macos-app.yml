@@ -1,33 +1,28 @@
 name: macOS App
 
-# Menu-bar app (#276): lint, test, build and ad-hoc-sign VideoPipeline.app.
-# #280 bundles vp-encoder, SvtAv1EncApp, ffmpeg, ffprobe; #281 adds the embedded Python with the hash worker.
-# Every run uploads the app as .dmg and .zip artifacts; on main the `release` job also publishes them as a
-# GitHub release (tag macos-app-v<version>-build.<run number>), which is the feed of the in-app updater.
+# Menu bar app that bundles and supervises vp-hash-worker: lint, test, build and ad-hoc-sign
+# VPHashWorker.app. Every run uploads the app as .dmg and .zip artifacts; on main the `release`
+# job also publishes them as a GitHub release.
 on:
   pull_request:
     paths:
       - "macos-app/**"
       - ".github/workflows/macos-app.yml"
-      - "deploy/macos/build-svtav1-essential.sh"
-      - "crates/common/**"
-      - "crates/encoder/**"
+      - "crates/vp-hash-worker/**"
+      - "crates/vp-hash-api/**"
+      - "crates/vp-core/**"
       - "Cargo.toml"
       - "Cargo.lock"
-      - "schemas/**"
-      - "python/hash-service/**"
   push:
     branches: [main]
     paths:
       - "macos-app/**"
       - ".github/workflows/macos-app.yml"
-      - "deploy/macos/build-svtav1-essential.sh"
-      - "crates/common/**"
-      - "crates/encoder/**"
+      - "crates/vp-hash-worker/**"
+      - "crates/vp-hash-api/**"
+      - "crates/vp-core/**"
       - "Cargo.toml"
       - "Cargo.lock"
-      - "schemas/**"
-      - "python/hash-service/**"
   workflow_dispatch:
 
 concurrency:
@@ -45,102 +40,60 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
-      - run: brew install swift-format
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Install build tools
-        run: brew install nasm meson ninja cmake pkg-config shellcheck
+        run: brew install nasm meson ninja pkg-config shellcheck
       - name: Script checks
         run: |
-          # Everything runs under /bin/bash (3.2 on the runner) and BSD tools, like the build scripts.
-          bash --version | head -1
-          /bin/bash macos-app/scripts/check-bash32.sh
-          /bin/bash macos-app/scripts/tests/test-check-bash32.sh
-          for f in macos-app/scripts/*.sh macos-app/scripts/tests/*.sh deploy/macos/*.sh; do /bin/bash -n "$f"; done
+          for f in macos-app/scripts/*.sh macos-app/scripts/tests/*.sh; do /bin/bash -n "$f"; done
           shellcheck -x macos-app/scripts/*.sh macos-app/scripts/tests/*.sh
-          /bin/bash macos-app/scripts/check-versions.sh
-          /bin/bash macos-app/scripts/tests/test-check-versions.sh
           /bin/bash macos-app/scripts/tests/test-check-linkage.sh
-          python3 macos-app/scripts/hasher-requirements.py
-          /bin/bash macos-app/scripts/tests/test-hasher-requirements.sh
+      - name: Lint
+        run: swift format lint --strict --recursive macos-app/Package.swift macos-app/Sources macos-app/Tests
+      - name: Test the app core
+        run: swift test --package-path macos-app
+      # The worker side of the contract: status lines (fixture shared with the app tests) and
+      # --exit-with-parent, on macOS.
+      - name: Test vp-hash-worker
+        run: cargo test --locked -p vp-hash-worker
       - name: Cache bundled tools
         uses: actions/cache@v4
         with:
           path: macos-app/build/tools
-          key: macos-tools-${{ hashFiles('macos-app/scripts/versions.env', 'macos-app/scripts/build-tools.sh', 'deploy/macos/build-svtav1-essential.sh') }}
-      - name: Cache embedded Python
-        uses: actions/cache@v4
-        with:
-          path: macos-app/build/python
-          key: macos-python-${{ hashFiles('macos-app/scripts/versions.env', 'macos-app/scripts/build-python.sh', 'macos-app/scripts/hasher-requirements.py', 'python/hash-service/pyproject.toml') }}
-      - name: Lint
-        run: swift-format lint --strict --recursive macos-app/Package.swift macos-app/Sources macos-app/Tests
-      - name: Test
-        run: swift test --package-path macos-app
+          key: macos-tools-${{ hashFiles('macos-app/scripts/versions.env', 'macos-app/scripts/build-tools.sh') }}
       - name: Build, bundle and ad-hoc sign
         run: macos-app/scripts/build-app.sh
       - name: Bundled tools smoke test
         run: |
           set -euo pipefail
-          bin=macos-app/build/VideoPipeline.app/Contents/Resources/bin
+          bin=macos-app/build/VPHashWorker.app/Contents/Resources/bin
+          "$bin/vp-hash-worker" --version
           "$bin/ffmpeg" -hide_banner -version
           "$bin/ffprobe" -hide_banner -version
-          "$bin/SvtAv1EncApp" --version | grep -i essential
-          "$bin/vp-encoder" --help
-          # hevc_videotoolbox listed => encoder reports hwaccel=videotoolbox in its heartbeat.
-          # No real VT encode here: the runner VM may lack the hardware.
-          encoders="$("$bin/ffmpeg" -hide_banner -encoders)"
-          for enc in hevc_videotoolbox aac libopus; do
-            grep -q " $enc " <<<"$encoders" || { echo "missing encoder: $enc" >&2; exit 1; }
-          done
-          if grep -q " libx265 " <<<"$encoders"; then echo "libx265 must not be bundled" >&2; exit 1; fi
-          # Into a variable first: grep -q closing the pipe early gives ffmpeg SIGPIPE under pipefail.
           buildconf="$("$bin/ffmpeg" -hide_banner -buildconf)"
           if grep -q -- --enable-gpl <<<"$buildconf"; then
             echo "ffmpeg must be an LGPL build" >&2; exit 1
           fi
-          # iconv must be linked from the system libiconv (regression guard for #406).
-          otool -L "$bin/ffmpeg" | grep -q /usr/lib/libiconv
-          "$bin/ffmpeg" -hide_banner -buildconf | grep -q -- --enable-iconv
+          decoders="$("$bin/ffmpeg" -hide_banner -decoders)"
+          grep -q " libdav1d " <<<"$decoders" || { echo "missing decoder: libdav1d" >&2; exit 1; }
           tmp="$(mktemp -d)"
-          "$bin/ffmpeg" -hide_banner -loglevel error -f lavfi -i testsrc2=d=1:s=320x240 \
-            -pix_fmt yuv420p10le -f yuv4mpegpipe -strict -1 - |
-            "$bin/SvtAv1EncApp" -i stdin --preset 12 -b "$tmp/out.ivf"
-          "$bin/ffprobe" -hide_banner "$tmp/out.ivf"
-          test -s macos-app/build/VideoPipeline.app/Contents/Resources/licenses/SOURCES.txt
-          codesign --verify --strict --deep macos-app/build/VideoPipeline.app
-      - name: Embedded Python smoke test
-        run: |
-          set -euxo pipefail
-          app="$PWD/macos-app/build/VideoPipeline.app"
-          bin="$app/Contents/Resources/bin"
-          py="$app/Contents/Resources/python/bin/python3"
-          # Scrubbed environment: no Homebrew, no PYTHON* variables.
-          run() { env -i PATH="$bin:/usr/bin:/bin" HOME="$HOME" "$@"; }
-          run "$py" -I -B -m hash_service --version
-          run "$py" -I -B -m hash_service --help
-          # sys.path must stay inside the bundle.
-          run "$py" -I -B -c 'import sys; assert sys.prefix.startswith(sys.argv[1]), sys.prefix; assert all(p.startswith(sys.prefix) for p in sys.path if p), sys.path' "$app"
-          # Every image loaded by the worker's imports must come from the app or the system.
-          log="$(mktemp)"
-          run DYLD_PRINT_LIBRARIES=1 "$py" -I -B \
-            -c 'import numpy, pdqhash, pydantic_core, nats, hash_service.worker' 2>"$log"
-          # dyld prints "dyld[pid]: <UUID> /path/to/image"; keep the trailing absolute path.
-          loaded="$(sed -n 's/^dyld.* \(\/[^ ]*\)$/\1/p' "$log")"
-          test -n "$loaded"
-          outside="$(grep -Ev "^($app/|/usr/lib/|/System/Library/)" <<<"$loaded" || true)"
-          if [ -n "$outside" ]; then echo "images outside the app:" >&2; echo "$outside" >&2; exit 1; fi
-          # Hash a real clip without NATS.
-          tmp="$(mktemp -d)"
-          "$bin/ffmpeg" -hide_banner -loglevel error -f lavfi -i testsrc2=d=3:s=320x240 -c:v mpeg4 "$tmp/smoke.mp4"
-          run "$py" -I -B macos-app/scripts/smoke-hasher.py "$tmp/smoke.mp4"
-          test -s "$app/Contents/Resources/licenses/python/CPython-LICENSE.txt"
-          codesign --verify --strict --deep "$app"
+          "$bin/ffmpeg" -hide_banner -loglevel error -f lavfi -i testsrc2=d=2:s=320x240 -c:v mpeg4 "$tmp/clip.mp4"
+          "$bin/ffprobe" -hide_banner -loglevel error -show_streams "$tmp/clip.mp4" | grep -q codec_type=video
+          # The worker ends when its stdin closes, as it does when the app ends.
+          (sleep 2) | "$bin/vp-hash-worker" --server http://127.0.0.1:9 --token vpw_smoke \
+            --exit-with-parent --status-json >"$tmp/status.jsonl" 2>/dev/null &
+          pid=$!
+          for _ in $(seq 1 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+          if kill -0 "$pid" 2>/dev/null; then echo "worker still running after stdin closed" >&2; exit 1; fi
+          grep -q '"event":"connecting"' "$tmp/status.jsonl"
+          test -s macos-app/build/VPHashWorker.app/Contents/Resources/licenses/SOURCES.txt
+          codesign --verify --strict --deep macos-app/build/VPHashWorker.app
       - name: Launch smoke test
         run: |
-          macos-app/build/VideoPipeline.app/Contents/MacOS/VideoPipeline &
+          macos-app/build/VPHashWorker.app/Contents/MacOS/VPHashWorker &
           pid=$!
           sleep 5
           kill -0 "$pid"
@@ -149,29 +102,29 @@ jobs:
         run: |
           set -euo pipefail
           mnt="$(mktemp -d)"
-          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" macos-app/build/VideoPipeline-macos-arm64.dmg
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" macos-app/build/VPHashWorker-macos-arm64.dmg
           test -L "$mnt/Applications"
-          codesign --verify --strict --deep "$mnt/VideoPipeline.app"
-          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$mnt/VideoPipeline.app/Contents/Info.plist")"
+          codesign --verify --strict --deep "$mnt/VPHashWorker.app"
+          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$mnt/VPHashWorker.app/Contents/Info.plist")"
           test "$build" = "$GITHUB_RUN_NUMBER"
           hdiutil detach "$mnt"
       - name: Version
         id: version
         run: |
-          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos-app/build/VideoPipeline.app/Contents/Info.plist)"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos-app/build/VPHashWorker.app/Contents/Info.plist)"
           echo "version=$version" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: VideoPipeline-macos-arm64
-          path: macos-app/build/VideoPipeline-macos-arm64.zip
+          name: VPHashWorker-macos-arm64
+          path: macos-app/build/VPHashWorker-macos-arm64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: VideoPipeline-macos-arm64-dmg
-          path: macos-app/build/VideoPipeline-macos-arm64.dmg
+          name: VPHashWorker-macos-arm64-dmg
+          path: macos-app/build/VPHashWorker-macos-arm64.dmg
           if-no-files-found: error
 
-  # Publishes the build for the in-app updater (UpdateFeed in VideoPipelineCore). Only main, never PRs.
+  # Publishes the build of main as a GitHub release. Never on pull requests.
   release:
     needs: macos-app
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -184,7 +137,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: VideoPipeline-macos-arm64*
+          pattern: VPHashWorker-macos-arm64*
           merge-multiple: true
           path: dist
       - name: Create release
@@ -193,15 +146,13 @@ jobs:
           VERSION: ${{ needs.macos-app.outputs.version }}
         run: |
           set -euo pipefail
-          tag="macos-app-v${VERSION}-build.${GITHUB_RUN_NUMBER}"
-          ls -l dist
+          tag="hash-worker-app-v${VERSION}-build.${GITHUB_RUN_NUMBER}"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            # Re-run of the same run number: replace the assets, keep the release.
-            gh release upload "$tag" dist/VideoPipeline-macos-arm64.zip dist/VideoPipeline-macos-arm64.dmg \
+            gh release upload "$tag" dist/VPHashWorker-macos-arm64.zip dist/VPHashWorker-macos-arm64.dmg \
               --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$tag" dist/VideoPipeline-macos-arm64.zip dist/VideoPipeline-macos-arm64.dmg \
+            gh release create "$tag" dist/VPHashWorker-macos-arm64.zip dist/VPHashWorker-macos-arm64.dmg \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "macOS app ${VERSION} (build ${GITHUB_RUN_NUMBER})" \
-              --notes "Video Pipeline menu bar app, built from ${GITHUB_SHA} by run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Install: open the .dmg and drag the app to Applications. Installed apps update themselves from these releases."
+              --title "VP Hash Worker ${VERSION} (build ${GITHUB_RUN_NUMBER})" \
+              --notes "Menu bar app with the bundled vp-hash-worker, built from ${GITHUB_SHA}. Install: open the .dmg and drag the app to Applications."
           fi

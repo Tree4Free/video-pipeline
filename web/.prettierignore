@@ -1,6 +1,0 @@
-dist
-build
-.svelte-kit
-package-lock.json
-src/lib/api/schema.d.ts
-static/mockServiceWorker.js

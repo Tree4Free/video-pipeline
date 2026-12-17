@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Video {{ video_id }}{% endblock %}
+{% block content %}
+<div class="flex items-center gap-3">
+  <h1 class="text-2xl font-semibold tracking-tight">{% if !row.title.is_empty() %}{{ row.title }}{% else %}{{ row.name }}{% endif %}</h1>
+  <span class="rounded px-1.5 py-0.5 text-xs {{ row.status_class }}">{{ row.status }}</span>
+</div>
+<p class="mt-1 text-sm text-slate-500">#{{ video_id }} · {{ row.path }}</p>
+{% if let Some(r) = replaced_by %}<p class="mt-2 text-sm">Replaced by <a class="text-blue-700 hover:underline" href="/videos/{{ r }}">#{{ r }}</a>.</p>{% endif %}
+
+<div class="mt-6 grid gap-6 lg:grid-cols-2">
+  <section class="rounded-lg border border-slate-200 bg-white p-5">
+    <h2 class="font-semibold">File</h2>
+    <dl class="mt-3 grid grid-cols-3 gap-x-3 gap-y-1.5 text-sm">
+      <dt class="text-slate-500">Original name</dt><dd class="col-span-2 break-all">{{ row.name }}</dd>
+      <dt class="text-slate-500">Origin</dt><dd class="col-span-2">{{ origin }}{% if !inbox_relpath.is_empty() %} · inbox/{{ inbox_relpath }}{% endif %}</dd>
+      {% if !row.artist.is_empty() %}<dt class="text-slate-500">Artist</dt><dd class="col-span-2">{{ row.artist }}</dd>{% endif %}
+      {% if !rule.is_empty() %}<dt class="text-slate-500">Rule</dt><dd class="col-span-2">{{ rule }}</dd>{% endif %}
+      {% for p in probe %}<dt class="text-slate-500">{{ p.0 }}</dt><dd class="col-span-2">{{ p.1 }}</dd>{% endfor %}
+      <dt class="text-slate-500">SHA-256</dt><dd class="col-span-2 break-all font-mono text-xs">{{ sha256 }}</dd>
+    </dl>
+  </section>
+
+  {% if in_library %}
+  <section class="rounded-lg border border-slate-200 bg-white p-5">
+    <h2 class="font-semibold">File under</h2>
+    <form method="post" action="/videos/{{ video_id }}/assign" class="mt-3 space-y-2 text-sm">
+      <label class="block">Artist <span class="text-slate-400">(empty: no artist)</span>
+        <input name="artist" value="{{ row.artist }}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5"></label>
+      <label class="block">Title
+        <input name="title" value="{{ row.title }}" required class="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5"></label>
+      <button class="rounded-md bg-slate-900 px-3 py-1.5 text-white">Move</button>
+    </form>
+  </section>
+  {% endif %}
+</div>
+
+{% if !duplicates.is_empty() %}
+<section class="mt-6 rounded-lg border border-slate-200 bg-white p-5">
+  <h2 class="font-semibold">Matches</h2>
+  <ul class="mt-2 space-y-1 text-sm">
+    {% for d in duplicates %}
+    <li><a class="text-blue-700 hover:underline" href="/videos/{{ d.existing_id }}">#{{ d.existing_id }}</a> · {{ d.match_type }} · {{ d.pct }} · {{ d.status }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="mt-6 rounded-lg border border-slate-200 bg-white p-5">
+  <h2 class="font-semibold">Timeline</h2>
+  <ol class="mt-2 space-y-1 text-sm">
+    {% for e in timeline %}<li><span class="text-slate-400 tabular-nums">{{ e.time }}</span> {{ e.text }}</li>{% endfor %}
+  </ol>
+</section>
+{% endblock %}

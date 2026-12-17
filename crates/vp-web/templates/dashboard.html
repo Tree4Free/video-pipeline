@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1 class="text-2xl font-semibold tracking-tight">Dashboard</h1>
+
+<section class="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
+  {% for s in statuses %}
+  <a href="/videos?status={{ s.label }}" class="rounded-lg border border-slate-200 bg-white p-4 hover:border-slate-400">
+    <div class="text-xs uppercase tracking-wide text-slate-500">{{ s.label }}</div>
+    <div class="mt-1 text-2xl font-semibold tabular-nums">{{ s.value }}</div>
+  </a>
+  {% endfor %}
+  {% if statuses.is_empty() %}
+  <p class="col-span-full text-sm text-slate-500">No videos yet. Drop files into the inbox.</p>
+  {% endif %}
+</section>
+
+<div class="mt-8 grid gap-6 lg:grid-cols-2">
+  <section class="rounded-lg border border-slate-200 bg-white p-5">
+    <h2 class="font-semibold">Job queue</h2>
+    <table class="mt-3 w-full text-sm">
+      <thead class="text-left text-slate-500"><tr><th class="py-1">Kind</th><th>Queued</th><th>Running</th><th>Failed</th></tr></thead>
+      <tbody>
+      {% for q in queue %}
+        <tr class="border-t border-slate-100"><td class="py-1.5">{{ q.kind }}</td><td class="tabular-nums">{{ q.queued }}</td><td class="tabular-nums">{{ q.running }}</td><td class="tabular-nums {% if q.failed > 0 %}text-red-700{% endif %}">{{ q.failed }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <p class="mt-4 text-sm text-slate-500">Duplicate index: {{ index }}</p>
+  </section>
+
+  <section class="rounded-lg border border-slate-200 bg-white p-5">
+    <h2 class="font-semibold">Hash workers</h2>
+    <ul class="mt-3 space-y-1.5 text-sm">
+      {% for w in workers %}
+      <li class="flex items-center gap-2">
+        <span class="h-2 w-2 rounded-full {% if !w.enabled %}bg-slate-300{% else if w.connected %}bg-emerald-500{% else %}bg-amber-400{% endif %}"></span>
+        <span class="font-medium">{{ w.name }}</span>
+        <span class="text-slate-400">{{ w.id }} · weight {{ w.weight }}{% if !w.enabled %} · disabled{% endif %}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    <a href="/workers" class="mt-3 inline-block text-sm text-blue-700 hover:underline">Manage workers</a>
+  </section>
+</div>
+
+<section class="mt-8 rounded-lg border border-slate-200 bg-white p-5" hx-ext="sse" sse-connect="/events/stream">
+  <div class="flex items-center justify-between">
+    <h2 class="font-semibold">Activity</h2>
+    <span class="text-xs text-slate-500" sse-swap="progress" hx-swap="innerHTML"></span>
+  </div>
+  <ul class="mt-2 divide-y divide-slate-100" sse-swap="event" hx-swap="afterbegin">
+    {% for e in events %}
+    <li class="py-1.5 text-sm"><span class="text-slate-400 tabular-nums">{{ e.time }}</span>
+      {% if let Some(id) = e.video_id %}<a class="text-blue-700 hover:underline" href="/videos/{{ id }}">#{{ id }}</a>{% endif %}
+      {{ e.text }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

@@ -1,7 +1,7 @@
 # Measurement log: matcher index (scaling)
 
-Reference: issue #28, design doc 5.4 (RAM budget 1.5 GB) and 15. Tool:
-[`tools/bench-index/`](../../tools/bench-index/README.md).
+Reference: issue #28, RAM budget 1.5 GB for the matcher index. Measured in v1 with the Python
+tool `tools/bench-index/` (removed in v2; see the git history).
 
 **Status:** a run on a developer machine (cloud container) is available; the run on the N95 is pending
 (human, issue #29).

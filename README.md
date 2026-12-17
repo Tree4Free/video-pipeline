@@ -1,34 +1,23 @@
 # Video-Pipeline
 
-Modular, event-driven pipeline that automatically takes in videos, detects duplicates via vPDQ perceptual hashing, encodes space-efficiently to AV1 (or H.265), verifies the result with a decode pass, and files it into a library based on the file name. A web UI monitors and configures everything and is used to decide on duplicates.
+Takes in videos, detects duplicates via vPDQ perceptual hashing and files them into a library based on the file name. A web UI shows the pipeline, the duplicate decisions and the library. Hashing can be spread over several machines with remote hash workers.
 
 - **Design:** [`docs/design-doc.md`](docs/design-doc.md)
-- **Working rules (agents & humans):** [`CLAUDE.md`](CLAUDE.md)
-- **Installation on TrueNAS Scale:** [operations manual, section 2](docs/operations.md#2-nas-installation-truenas-scale) (step by step); compose stack and files: [`deploy/truenas/README.md`](deploy/truenas/README.md)
-- **File permissions on TrueNAS (datasets, user `apps`, SMB, ACLs):** [`docs/truenas-permissions.md`](docs/truenas-permissions.md)
-- **Tasks:** GitHub issues, organized by milestones M1–M7, overview with parallelization waves in the [roadmap issue #53](https://github.com/Tree4Free/video-pipeline/issues/53)
+- **Working rules:** [`CLAUDE.md`](CLAUDE.md)
+- **Coming from v1:** [`docs/migration-v1-to-v2.md`](docs/migration-v1-to-v2.md)
+- **Install (TrueNAS, Docker):** [`deploy/truenas/README.md`](deploy/truenas/README.md)
+- **Operations (configuration, permissions, backups):** [`docs/operations.md`](docs/operations.md)
 
-## Architecture at a glance
-
-```
-Web-UI ──REST/WS──▶ Catalog (Rust, SQLite, Event-Log)
-                         │
-═══════════════ NATS JetStream (Events, Work-Queues, Config-KV) ═══════════════
-     │                │                    │                  │
- Analyzer (Rust)  Hash-Service (Py)   Encoder (Rust)     Sorter (Rust)
- Ingest/Probe/    Worker n× / Matcher  AV1/H.265 +        Library,
- Decision         (FAISS)              Decode-Check       Artists, Trash
-```
-
-NAS (TrueNAS Scale, Intel N95): broker, catalog, web UI, analyzer, hash service, sorter.
-Mac Mini (M6): encoder natively, plus hash workers during the initial backlog.
+Version 2 is a single Rust service. Version 1 (NATS, Python hash service, encoder) is in the git
+history of `main` before the v2 merge.
 
 ## Development
 
-```bash
-cargo test --workspace
-```
+FAISS (used by `vp-server`) is compiled from source during the build. It needs cmake, a C++
+compiler, BLAS, LAPACK and GNU OpenMP, so the server is built on Linux (Debian/Ubuntu:
+`apt install cmake g++ libopenblas-dev liblapack-dev`). `vp-hash-worker` does not use FAISS and
+builds on macOS too.
 
 ```bash
-cd python/hash-service && pip install -e '.[dev]' && pytest
+cargo test --workspace
 ```

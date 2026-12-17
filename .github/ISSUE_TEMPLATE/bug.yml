@@ -1,18 +1,24 @@
 name: Bug
-description: Fehlverhalten melden
+description: Report something that does not work as expected
 labels: ["bug"]
 body:
   - type: textarea
     id: what
     attributes:
-      label: Was passiert / was wird erwartet?
+      label: What happens, and what did you expect?
     validations:
       required: true
   - type: textarea
     id: repro
     attributes:
-      label: Reproduktion
+      label: How to reproduce
   - type: input
-    id: service
+    id: version
     attributes:
-      label: Betroffener Service
+      label: Version
+      description: Shown in the footer of the web UI, or `vp-server --version`
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      render: text

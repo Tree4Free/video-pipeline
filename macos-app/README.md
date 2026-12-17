@@ -1,89 +1,84 @@
-# macos-app
+# VP Hash Worker (macOS menu bar app)
 
-Native macOS menu bar app (SwiftUI) that starts the encoder and hash worker as child processes. Concept: design doc 11.2. **User guide** (installation, settings, operation, migration from launchd): [`../deploy/macos/README.md`](../deploy/macos/README.md).
+A menu bar app for Apple silicon Macs that runs `vp-hash-worker` so the Mac helps the server
+hash videos. Everything is bundled: the app contains `vp-hash-worker`, `ffmpeg` and `ffprobe`
+(an LGPL build with VideoToolbox and dav1d), so nothing has to be installed.
+
+The worker's lifecycle is tied to the app. It runs as a child process of the app, never as a
+background service: quitting the app stops the worker (it gets SIGTERM and, after 10 seconds,
+SIGKILL), and if the app crashes or is killed, the worker notices that its stdin pipe closed
+(`--exit-with-parent`) and stops by itself. Nothing is installed in `launchd`.
+
+## Install and set up
+
+1. Download `VPHashWorker-macos-arm64.dmg` from the latest release (or the CI run of a pull
+   request), open it and drag the app to Applications.
+2. The app is signed ad hoc only. On the first start: right-click the app → Open, or run
+   `xattr -dr com.apple.quarantine /Applications/VPHashWorker.app`.
+3. On the server, open **Hash workers**, add a worker (for example `macbook`) and copy its
+   token; it is shown only once.
+4. In the app: menu bar icon → **Settings…**. Enter the server address (for example
+   `http://nas.local:8080`) and the token, then **Save**. The token is stored in the login
+   keychain (service `com.tree4free.vp-hash-worker`), never in the settings or on the command
+   line.
+5. Switch the worker on in the menu.
+
+### Reading files: download or shared folder
+
+By default the worker downloads each video from the server. If the Mac has the server's
+storage root mounted (for example the SMB share at `/Volumes/videos`), choose it as **Shared
+folder**: the worker then reads the files directly, which is faster and needs no local space.
+**Automatic** uses the shared folder when one is set and downloads otherwise; the server
+confirms the mode in the handshake (shown in the menu).
+
+### Other settings
+
+- **Parallel jobs:** how many videos the Mac hashes at once (default: half of the cores). The
+  server may grant fewer; the weight and the limit on the server's **Hash workers** page decide
+  how much work the Mac gets compared with the other workers.
+- **Start the worker when the app starts** and **Open at login** together make the Mac a worker
+  whenever someone is logged in.
+- **Keep the Mac awake while hashing** holds an idle-sleep assertion only while a video is being
+  hashed (`pmset -g assertions` shows "VP Hash Worker is hashing videos").
+
+## What the menu shows
+
+The current state (connecting, waiting for videos, hashing *n* videos), a progress bar per
+video, counts since the start, the server version and the file access mode. **Show Log** opens
+the worker's log, which is also written to `~/Library/Logs/VP Hash Worker/worker.log` (rotated
+at 5 MB).
+
+When the worker ends unexpectedly the app restarts it after 2, 5, 15, 30 and then every 60
+seconds. A wrong token or a server with an incompatible protocol version is not retried: the
+menu shows the server's message until the settings change.
+
+## Development
 
 | Path | Contents |
 |---|---|
-| `Sources/VideoPipelineCore` | Logic without UI (Foundation), also builds on Linux |
-| `Sources/VideoPipelineCore/Settings` | Settings model, validation, `UserDefaults` store, `SecretStore` protocol, settings → environment (`ChildEnvironment`); for the settings window `IssueLookup`, `NatsServerInfo` (`INFO` line), `PEM`, `BlockingTimeout`, `StorageRootCheck` |
-| `Sources/VideoPipelineCore/Supervisor` | Process supervisor without UI (#279): `SupervisorMachine` (pure state machine), `ServiceSupervisor`/`SupervisorGroup`, `ProcessLauncher` protocol, `ServiceLog` (log file with rotation, ring buffer), `LineSplitter`, `supervisedEnvironment` (`VP_EXIT_WITH_PARENT=1`); for the UI (#300) `launchSpec` (command + environment of a service) and `Presentation` (`OverallStatus`, state texts, `rolesToRestore`, `needsRestart`) |
-| `Sources/VideoPipelineCore/Live` | Live status (#283): `StatusLine` (parser for the lines of the status pipe `VP_STATUS_PIPE`, #303), `LiveStatus` (pure reducer: heartbeat, jobs, counters, freshness, display texts) |
-| `Sources/VideoPipelineCore/System` | System integration without UI (#282): `StorageMonitor` (periodic `storage_root` check with timeout, at most one hanging check per path), `PowerAssertionController`/`PowerAssertionAPI`, `shouldPreventSleep`; `LegacyServices` (#284, detects plists of the old launchd services for the warning in the menu bar) |
-| `Sources/VideoPipeline` | SwiftUI app (macOS only); `KeychainSecretStore`, `SettingsModel`, settings window (`SettingsView`, `SettingsSections`, `CheckResultText`), NATS check (`NatsProbe`, Network.framework), `PosixProcessLauncher` (`posix_spawn`, creates the status FIFO on each start); live display (#283): `LiveStatusView` in the service block; menu bar and supervisor integration (#300): `AppDelegate` (start, quit with confirmation), `SupervisorModel` (states, toggles, restoration, `LaunchInputs`), `MenuBarContentView`, `ServiceRowView`, `StatusIcon`, `LogWindow`; storage, sleep, login item (#282): `SystemModel`, `IOKitPowerAssertion` (IOKit), `SMAppService.mainApp` |
-| `Sources/VideoPipelineCore/Update` | Auto-update without UI: `UpdateFeed` (GitHub release feed, tag `macos-app-v<version>-build.<n>`, asset digest), `UpdateInstaller` (install blockers, swap script run after quit); the app side is `UpdateModel` (check, download, verification with CryptoKit/`codesign`, install on quit) |
-| `Tests/VideoPipelineCoreTests` | XCTest |
-| `Resources/Info.plist` | Template (`@VERSION@`, `@BUILD@`), `LSUIElement = true` |
-| `scripts/build-app.sh` | builds, bundles (tools in `Resources/bin`, licenses in `Resources/licenses`), signs ad hoc, zips and creates the disk image (`build/VideoPipeline-macos-arm64.{zip,dmg}`) |
-| `scripts/build-tools.sh` | builds ffmpeg/ffprobe (LGPL, VideoToolbox) and SvtAv1EncApp into `build/tools` (idempotent via stamp) |
-| `scripts/build-python.sh` | unpacks python-build-standalone into `build/python` and installs `hash-service` + `pdqhash` (stamp, cache key in CI) |
-| `scripts/hasher-requirements.py`, `smoke-hasher.py` | Worker dependencies from the `hashing` extra (without `vpdq`/`faiss-cpu`); hash test without NATS |
-| `scripts/versions.env` | pinned source versions and SHA-256 |
-| `scripts/check-versions.sh`, `check-linkage.sh` | Version parity with Docker/script; `otool -L` check (system libraries only; with `--bundle-root` also dependencies within the app) |
+| `Sources/HashWorkerCore` | Logic without UI (Foundation only, also builds on Linux): settings and validation, launch command (`LaunchSpec`), status line parser (`StatusEvent`), menu state reducer (`WorkerStatus`), restart policy, process supervision (`WorkerProcess`), log buffer |
+| `Sources/VPHashWorker` | SwiftUI app (macOS only): menu bar, settings and log windows, keychain, sleep assertion, login item |
+| `Tests/HashWorkerCoreTests` | XCTest; `Fixtures/status-lines.jsonl` is written by the Rust test `status_lines_match_the_app_fixture` in `vp-hash-worker`, so both sides check the status line format |
+| `scripts/build-tools.sh` | Builds ffmpeg/ffprobe (pinned and verified sources in `versions.env`) |
+| `scripts/build-app.sh` | Builds the app, bundles the worker and the tools, signs ad hoc, creates the zip and the disk image |
+| `scripts/check-linkage.sh` | Fails when a bundled program links anything outside the system libraries |
 
 ```bash
-# macOS (Xcode 15+, brew install swift-format)
-swift-format lint --strict --recursive Package.swift Sources Tests
+# macOS (Xcode 16+): lint, test, build
+swift format lint --strict --recursive Package.swift Sources Tests
 swift test
-scripts/build-app.sh
+scripts/build-app.sh                     # VP_APP_SKIP_TOOLS=1 builds only the UI
 
-# Core + tests only, on Linux
-docker run --rm -v "$PWD/..:/src" -w /src/macos-app swift:5.10 swift test
+# Core and tests on Linux
+docker run --rm -v "$PWD:/src" -w /src swift:6.1-noble swift test
 ```
 
-## Bundled tools
+Build-time Homebrew packages for the tools: `brew install nasm meson ninja pkg-config`.
 
-```bash
-brew install nasm meson ninja cmake pkg-config   # build time only
-scripts/build-tools.sh                           # target: $VP_TOOLS_PREFIX, default build/tools
-scripts/build-app.sh                             # uses the tools; VP_APP_SKIP_TOOLS=1 builds only the UI
-scripts/build-python.sh                          # target: $VP_PYTHON_PREFIX, default build/python
-scripts/check-versions.sh && scripts/tests/test-check-versions.sh && scripts/tests/test-check-linkage.sh && scripts/tests/test-hasher-requirements.sh   # also on Linux
-```
+### Manual test
 
-ffmpeg is an LGPL build without x265: on the Mac there are `hevc-videotoolbox` and `av1-svt-essential`, no `hevc-x265` (design doc 11.2, 13).
-
-### Updating pinned sources
-
-`versions.env` pins version, URL and SHA-256 of FFmpeg (8.0.1), dav1d, opus and python-build-standalone; the provenance of the checksums is in the header comment. `build-tools.sh`/`build-python.sh` abort on `UNVERIFIED` and on a mismatching hash; `check-versions.sh` additionally fails on `UNVERIFIED` and on values that are not 64 hex characters (lowercase). To update: download the archive, compute `sha256sum` and verify it against the upstream signature (`gpg --verify` with the documented key fingerprint) or the upstream `SHA256SUMS`, then enter version, URL, hash and provenance together. Never adopt the "actual" value of a failed build or CI run without verification.
-
-## Embedded Python
-
-`build-python.sh` embeds a relocatable CPython runtime (python-build-standalone) with `vp-hash-service` and `pdqhash` in `Contents/Resources/python`; `vpdq` and `faiss-cpu` are deliberately missing (design doc 11.2). `PBS_SHA256` in `versions.env` is verified against the `SHA256SUMS` of the PBS release; on mismatch the script aborts. The CI step "Embedded Python smoke test" checks `--version`/`--help`, isolated `sys.path`, libraries loaded per `DYLD_PRINT_LIBRARIES`, and hashes a test clip. Starting the worker: `LaunchCommand.hasher(...)` (`python3 -I -B -u -m hash_service worker`).
-
-## First launch (quarantine)
-
-The app is only signed ad hoc. After downloading: right-click → Open, or `xattr -dr com.apple.quarantine VideoPipeline.app`.
-
-Passwords are stored only in the keychain (service `com.tree4free.videopipeline.nats`). Since the app is signed ad hoc, the code signature changes with every new build; after an update macOS may ask again for access to the keychain item (choose "Always Allow").
-
-## Manual test of the menu bar (macOS, #300)
-
-Not testable on Linux; see also #286 for the procedure.
-
-1. Each toggle starts and stops its process; state and menu bar icon follow (off, active, error).
-2. Wrong NATS password for the hasher: "Error – retrying in N s" up to "Error – start manually"; the message contains the last log line.
-3. Both services on, "Quit": confirmation, afterwards both processes are gone (`ps`), no `ffmpeg`/`SvtAv1EncApp` left. If NATS is unreachable, the app exits at the latest after the deadline plus 10 s.
-4. `kill -9` of the app: `vp-encoder` and the Python worker exit after a few seconds (`VP_EXIT_WITH_PARENT`).
-5. "Show Logs…" shows new lines continuously; "Open in Console" and "Show in Finder" work.
-6. Service on, quit the app, restart it: the service starts again. With incomplete settings it stays off and the notice "Settings incomplete" appears.
-
-## Manual test: storage, sleep, login (macOS, #282)
-
-Not testable on Linux; see also #286 for the procedure.
-
-1. Eject the share: within 30 s the window shows "Storage: Not mounted / missing"; with a running service, the warning on the service and the warning symbol in the icon. Disconnect the NAS from the network (hanging mount): "Not responding"; the menu bar stays usable.
-2. `pmset -g assertions`: "Video Pipeline: encoder/hasher running" only while a service is active; turning off the setting "Prevent sleep while a service runs" removes it immediately.
-3. Sleep and wake: the storage line updates without intervention.
-4. "Open at login" is off on a fresh installation; on: the app starts after logout/login (or the approval notice appears); off: no more start.
-
-## Manual test: live status (macOS, #283)
-
-Not testable on Linux; see also #286 for the procedure.
-
-1. Both services on: the window shows "Running · last heartbeat N s ago" per service (updated every 5 s, without restart).
-2. Encode running: line with short ID, profile, percent and ETA plus a progress bar, which keep advancing; more than three jobs: "+N more". Hasher: "Hashed since start" increases after a video has been hashed.
-3. Pause via the web UI: within one heartbeat interval "Paused via web UI – resume there" appears; resume: "Running" again.
-4. Eject the share: "Degraded: <Detail>" from the encoder's heartbeat.
-5. Disconnect NATS or stop the service (`kill -STOP`): after 3 intervals "No heartbeat for N s" in orange.
-6. Quit during an encode: the dialog lists the running encodes with percent.
-7. While the services run: `ls $TMPDIR/videopipeline-*.status` shows one FIFO each (`prw-------`); after stopping they are gone.
+1. Switch the worker on and off in the menu; `ps -ax | grep vp-hash-worker` follows.
+2. Quit the app while a video is being hashed: the worker process is gone within seconds.
+3. `kill -9` the app: the worker ends by itself within a second.
+4. Enter a wrong token: the menu shows the server's error and the worker is not restarted.
+5. Disconnect the network while running: the menu shows "Connecting…" and recovers.
