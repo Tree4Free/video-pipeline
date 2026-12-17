@@ -18,8 +18,8 @@ struct SettingsView: View {
                     prompt: Text(model.hasToken ? "Stored in the keychain" : "From the server's Hash workers page"))
                 TextField("Worker name", text: $draft.workerName, prompt: Text("Host name"))
                 Text(syncNote)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Hashing") {
