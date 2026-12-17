@@ -7,6 +7,10 @@ use clap::{Parser, Subcommand};
 use vp_core::config::ServerConfig;
 
 mod app;
+mod cli_workers;
+#[cfg(test)]
+mod e2e_tests;
+mod hooks;
 mod tasks;
 
 #[derive(Debug, Parser)]
@@ -26,6 +30,9 @@ enum Command {
     Serve,
     /// Check the configuration, the storage root and the database, then exit.
     Check,
+    /// Manage hash workers.
+    #[command(subcommand)]
+    Worker(cli_workers::WorkerCommand),
 }
 
 #[tokio::main]
@@ -50,5 +57,6 @@ async fn main() -> anyhow::Result<()> {
             );
             Ok(())
         }
+        Command::Worker(cmd) => cli_workers::run(&app::App::open(config)?, cmd),
     }
 }

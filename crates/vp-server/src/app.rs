@@ -11,7 +11,10 @@ use vp_catalog::Db;
 use vp_core::config::ServerConfig;
 use vp_core::events::EventBus;
 use vp_core::paths::StorageRoot;
+use vp_hasher::Hasher;
+use vp_hasher::api::ApiState;
 
+use crate::hooks::ServerHooks;
 use crate::tasks;
 
 /// Crate version plus build commit, e.g. `0.1.0 (3f2a9c1e5b7d)`.
@@ -24,6 +27,8 @@ pub struct App {
     pub storage: StorageRoot,
     pub db: Db,
     pub bus: EventBus,
+    pub hasher: Hasher,
+    pub worker_api: ApiState,
 }
 
 impl App {
@@ -38,11 +43,29 @@ impl App {
             .context("creating the folder layout below the storage root")?;
         let db = Db::open(&config.database_path())
             .with_context(|| format!("opening {}", config.database_path().display()))?;
+        let bus = EventBus::default();
+        let hooks = Arc::new(ServerHooks {
+            db: db.clone(),
+            bus: bus.clone(),
+        });
+        let hasher = Hasher::new(
+            db.clone(),
+            bus.clone(),
+            storage.clone(),
+            hooks,
+            VERSION,
+            vp_hash_api::hashing::Tools {
+                ffmpeg: config.tools.ffmpeg.clone(),
+                ffprobe: config.tools.ffprobe.clone(),
+            },
+        );
         Ok(Self {
             config: Arc::new(config),
             storage,
             db,
-            bus: EventBus::default(),
+            bus,
+            worker_api: ApiState::new(hasher.clone()),
+            hasher,
         })
     }
 }
@@ -61,8 +84,11 @@ async fn health() -> Json<Health> {
 }
 
 /// HTTP routes.
-pub fn router(_app: App) -> Router {
-    Router::new().route("/health", get(health))
+pub fn router(app: App) -> Router {
+    Router::new().route("/health", get(health)).nest(
+        vp_hash_api::BASE_PATH,
+        vp_hasher::api::router(app.worker_api.clone()),
+    )
 }
 
 /// Runs the server until Ctrl-C or SIGTERM.
