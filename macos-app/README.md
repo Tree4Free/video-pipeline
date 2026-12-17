@@ -1,0 +1,84 @@
+# VP Hash Worker (macOS menu bar app)
+
+A menu bar app for Apple silicon Macs that runs `vp-hash-worker` so the Mac helps the server
+hash videos. Everything is bundled: the app contains `vp-hash-worker`, `ffmpeg` and `ffprobe`
+(an LGPL build with VideoToolbox and dav1d), so nothing has to be installed.
+
+The worker's lifecycle is tied to the app. It runs as a child process of the app, never as a
+background service: quitting the app stops the worker (it gets SIGTERM and, after 10 seconds,
+SIGKILL), and if the app crashes or is killed, the worker notices that its stdin pipe closed
+(`--exit-with-parent`) and stops by itself. Nothing is installed in `launchd`.
+
+## Install and set up
+
+1. Download `VPHashWorker-macos-arm64.dmg` from the latest release (or the CI run of a pull
+   request), open it and drag the app to Applications.
+2. The app is signed ad hoc only. On the first start: right-click the app → Open, or run
+   `xattr -dr com.apple.quarantine /Applications/VPHashWorker.app`.
+3. On the server, open **Hash workers**, add a worker (for example `macbook`) and copy its
+   token; it is shown only once.
+4. In the app: menu bar icon → **Settings…**. Enter the server address (for example
+   `http://nas.local:8080`) and the token, then **Save**. The token is stored in the login
+   keychain (service `com.tree4free.vp-hash-worker`), never in the settings or on the command
+   line.
+5. Switch the worker on in the menu.
+
+### Reading files: download or shared folder
+
+By default the worker downloads each video from the server. If the Mac has the server's
+storage root mounted (for example the SMB share at `/Volumes/videos`), choose it as **Shared
+folder**: the worker then reads the files directly, which is faster and needs no local space.
+**Automatic** uses the shared folder when one is set and downloads otherwise; the server
+confirms the mode in the handshake (shown in the menu).
+
+### Other settings
+
+- **Parallel jobs:** how many videos the Mac hashes at once (default: half of the cores). The
+  server may grant fewer; the weight and the limit on the server's **Hash workers** page decide
+  how much work the Mac gets compared with the other workers.
+- **Start the worker when the app starts** and **Open at login** together make the Mac a worker
+  whenever someone is logged in.
+- **Keep the Mac awake while hashing** holds an idle-sleep assertion only while a video is being
+  hashed (`pmset -g assertions` shows "VP Hash Worker is hashing videos").
+
+## What the menu shows
+
+The current state (connecting, waiting for videos, hashing *n* videos), a progress bar per
+video, counts since the start, the server version and the file access mode. **Show Log** opens
+the worker's log, which is also written to `~/Library/Logs/VP Hash Worker/worker.log` (rotated
+at 5 MB).
+
+When the worker ends unexpectedly the app restarts it after 2, 5, 15, 30 and then every 60
+seconds. A wrong token or a server with an incompatible protocol version is not retried: the
+menu shows the server's message until the settings change.
+
+## Development
+
+| Path | Contents |
+|---|---|
+| `Sources/HashWorkerCore` | Logic without UI (Foundation only, also builds on Linux): settings and validation, launch command (`LaunchSpec`), status line parser (`StatusEvent`), menu state reducer (`WorkerStatus`), restart policy, process supervision (`WorkerProcess`), log buffer |
+| `Sources/VPHashWorker` | SwiftUI app (macOS only): menu bar, settings and log windows, keychain, sleep assertion, login item |
+| `Tests/HashWorkerCoreTests` | XCTest; `Fixtures/status-lines.jsonl` is written by the Rust test `status_lines_match_the_app_fixture` in `vp-hash-worker`, so both sides check the status line format |
+| `scripts/build-tools.sh` | Builds ffmpeg/ffprobe (pinned and verified sources in `versions.env`) |
+| `scripts/build-app.sh` | Builds the app, bundles the worker and the tools, signs ad hoc, creates the zip and the disk image |
+| `scripts/check-linkage.sh` | Fails when a bundled program links anything outside the system libraries |
+
+```bash
+# macOS (Xcode 16+): lint, test, build
+swift format lint --strict --recursive Package.swift Sources Tests
+swift test
+scripts/build-app.sh                     # VP_APP_SKIP_TOOLS=1 builds only the UI
+
+# Core and tests on Linux
+docker run --rm -v "$PWD:/src" -w /src swift:6.1-noble swift test
+```
+
+Build-time Homebrew packages for the tools: `brew install nasm meson ninja pkg-config`.
+
+### Manual test
+
+1. Switch the worker on and off in the menu; `ps -ax | grep vp-hash-worker` follows.
+2. Quit the app while a video is being hashed: the worker process is gone within seconds.
+3. `kill -9` the app: the worker ends by itself within a second.
+4. Enter a wrong token: the menu shows the server's error and the worker is not restarted.
+5. Disconnect the network while running: the menu shows "Connecting…" and recovers.

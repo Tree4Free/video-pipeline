@@ -1,0 +1,9 @@
+{"event":"connecting","server":"http://nas.local:8080"}
+{"event":"connected","worker_id":"macbook","server_version":"0.1.0 (3f2a9c1e5b7d)","profile_id":"vpdq-1","max_concurrent":2,"source_access":"shared_path"}
+{"event":"idle"}
+{"event":"job_started","job_id":42,"file":"work/7/original.mkv"}
+{"event":"progress","job_id":42,"percent":37.5,"frames":120}
+{"event":"job_done","job_id":42,"frames":320,"elapsed_s":12.25}
+{"event":"job_failed","job_id":43,"message":"ffmpeg failed","retryable":true}
+{"event":"error","code":"unauthorized","message":"the token is not valid","fatal":true}
+{"event":"stopped"}

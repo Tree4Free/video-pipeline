@@ -1,0 +1,158 @@
+name: macOS App
+
+# Menu bar app that bundles and supervises vp-hash-worker: lint, test, build and ad-hoc-sign
+# VPHashWorker.app. Every run uploads the app as .dmg and .zip artifacts; on main the `release`
+# job also publishes them as a GitHub release.
+on:
+  pull_request:
+    paths:
+      - "macos-app/**"
+      - ".github/workflows/macos-app.yml"
+      - "crates/vp-hash-worker/**"
+      - "crates/vp-hash-api/**"
+      - "crates/vp-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  push:
+    branches: [main]
+    paths:
+      - "macos-app/**"
+      - ".github/workflows/macos-app.yml"
+      - "crates/vp-hash-worker/**"
+      - "crates/vp-hash-api/**"
+      - "crates/vp-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-app-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos-app:
+    runs-on: macos-26 # arm64
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build tools
+        run: brew install nasm meson ninja pkg-config shellcheck
+      - name: Script checks
+        run: |
+          for f in macos-app/scripts/*.sh macos-app/scripts/tests/*.sh; do /bin/bash -n "$f"; done
+          shellcheck -x macos-app/scripts/*.sh macos-app/scripts/tests/*.sh
+          /bin/bash macos-app/scripts/tests/test-check-linkage.sh
+      - name: Lint
+        run: swift format lint --strict --recursive macos-app/Package.swift macos-app/Sources macos-app/Tests
+      - name: Test the app core
+        run: swift test --package-path macos-app
+      # The worker side of the contract: status lines (fixture shared with the app tests) and
+      # --exit-with-parent, on macOS.
+      - name: Test vp-hash-worker
+        run: cargo test --locked -p vp-hash-worker
+      - name: Cache bundled tools
+        uses: actions/cache@v4
+        with:
+          path: macos-app/build/tools
+          key: macos-tools-${{ hashFiles('macos-app/scripts/versions.env', 'macos-app/scripts/build-tools.sh') }}
+      - name: Build, bundle and ad-hoc sign
+        run: macos-app/scripts/build-app.sh
+      - name: Bundled tools smoke test
+        run: |
+          set -euo pipefail
+          bin=macos-app/build/VPHashWorker.app/Contents/Resources/bin
+          "$bin/vp-hash-worker" --version
+          "$bin/ffmpeg" -hide_banner -version
+          "$bin/ffprobe" -hide_banner -version
+          buildconf="$("$bin/ffmpeg" -hide_banner -buildconf)"
+          if grep -q -- --enable-gpl <<<"$buildconf"; then
+            echo "ffmpeg must be an LGPL build" >&2; exit 1
+          fi
+          decoders="$("$bin/ffmpeg" -hide_banner -decoders)"
+          grep -q " libdav1d " <<<"$decoders" || { echo "missing decoder: libdav1d" >&2; exit 1; }
+          tmp="$(mktemp -d)"
+          "$bin/ffmpeg" -hide_banner -loglevel error -f lavfi -i testsrc2=d=2:s=320x240 -c:v mpeg4 "$tmp/clip.mp4"
+          "$bin/ffprobe" -hide_banner -loglevel error -show_streams "$tmp/clip.mp4" | grep -q codec_type=video
+          # The worker ends when its stdin closes, as it does when the app ends.
+          (sleep 2) | "$bin/vp-hash-worker" --server http://127.0.0.1:9 --token vpw_smoke \
+            --exit-with-parent --status-json >"$tmp/status.jsonl" 2>/dev/null &
+          pid=$!
+          for _ in $(seq 1 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+          if kill -0 "$pid" 2>/dev/null; then echo "worker still running after stdin closed" >&2; exit 1; fi
+          grep -q '"event":"connecting"' "$tmp/status.jsonl"
+          test -s macos-app/build/VPHashWorker.app/Contents/Resources/licenses/SOURCES.txt
+          codesign --verify --strict --deep macos-app/build/VPHashWorker.app
+      - name: Launch smoke test
+        run: |
+          macos-app/build/VPHashWorker.app/Contents/MacOS/VPHashWorker &
+          pid=$!
+          sleep 5
+          kill -0 "$pid"
+          kill "$pid"
+      - name: Disk image check
+        run: |
+          set -euo pipefail
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" macos-app/build/VPHashWorker-macos-arm64.dmg
+          test -L "$mnt/Applications"
+          codesign --verify --strict --deep "$mnt/VPHashWorker.app"
+          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$mnt/VPHashWorker.app/Contents/Info.plist")"
+          test "$build" = "$GITHUB_RUN_NUMBER"
+          hdiutil detach "$mnt"
+      - name: Version
+        id: version
+        run: |
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos-app/build/VPHashWorker.app/Contents/Info.plist)"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VPHashWorker-macos-arm64
+          path: macos-app/build/VPHashWorker-macos-arm64.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VPHashWorker-macos-arm64-dmg
+          path: macos-app/build/VPHashWorker-macos-arm64.dmg
+          if-no-files-found: error
+
+  # Publishes the build of main as a GitHub release. Never on pull requests.
+  release:
+    needs: macos-app
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: macos-app-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: VPHashWorker-macos-arm64*
+          merge-multiple: true
+          path: dist
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.macos-app.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="hash-worker-app-v${VERSION}-build.${GITHUB_RUN_NUMBER}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/VPHashWorker-macos-arm64.zip dist/VPHashWorker-macos-arm64.dmg \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" dist/VPHashWorker-macos-arm64.zip dist/VPHashWorker-macos-arm64.dmg \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "VP Hash Worker ${VERSION} (build ${GITHUB_RUN_NUMBER})" \
+              --notes "Menu bar app with the bundled vp-hash-worker, built from ${GITHUB_SHA}. Install: open the .dmg and drag the app to Applications."
+          fi
