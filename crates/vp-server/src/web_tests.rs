@@ -88,6 +88,24 @@ async fn workers_show_their_token_once() {
     assert_eq!(status, 303);
     let (_, body) = get(&web, "/workers").await;
     assert!(body.contains("MacBook") && !body.contains("waiting for its first connection"));
+    app.db
+        .call(|c| {
+            let run = vp_catalog::hash_runs::NewRun {
+                worker_id: "macbook",
+                video_id: None,
+                ok: true,
+                elapsed_s: Some(90.0),
+                parallel: 3,
+            };
+            vp_catalog::hash_runs::record(c, &run, chrono::Utc::now())
+        })
+        .await
+        .unwrap();
+    let (_, body) = get(&web, "/workers").await;
+    assert!(
+        body.contains("1 video · 40.0 videos/h while busy · 1 min 30 s per video"),
+        "{body}"
+    );
     let (status, _) = post(&web, "/workers/macbook", "enabled=false").await;
     assert_eq!(status, 303);
     let (status, _) = post(&web, "/workers/local", "weight=10&max_concurrent=3").await;

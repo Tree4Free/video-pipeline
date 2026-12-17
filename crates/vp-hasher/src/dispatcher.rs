@@ -89,6 +89,12 @@ impl Dispatcher {
         live.entry(worker.to_owned()).or_default().granted = granted;
     }
 
+    /// Concurrency granted to a worker for its current session, if limited below the catalog.
+    pub fn granted(&self, worker: &str) -> Option<i64> {
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        live.get(worker).and_then(|l| l.granted)
+    }
+
     /// Forgets a worker's liveness (session closed).
     pub fn forget(&self, worker: &str) {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());

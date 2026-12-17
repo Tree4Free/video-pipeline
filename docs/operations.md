@@ -131,6 +131,14 @@ A remote worker is added with only an id; it reports its name and parallel jobs 
 connects. After that, name and parallel jobs stay in sync between the **Hash workers** page and
 the macOS app: a change on either side shows up on the other.
 
+The page also shows each worker's throughput for the last 24 hours and the last 7 days:
+videos hashed, videos per hour while busy (only the time in which the worker ran at least one
+job, so parallel jobs count), the average time per video (including the download), the speed
+in seconds of video per second and in MB/s, and failures. When a worker ran with different
+parallel job settings during the week, each setting gets its own line. To tune a machine, run
+it for a while with one value, then another, and keep the one with the most videos per hour.
+Finished jobs are kept for 30 days for these numbers.
+
 Remote workers: the macOS app ([`macos-app/README.md`](../macos-app/README.md)) or the
 `vp-hash-worker` image on Linux ([`deploy/truenas/README.md`](../deploy/truenas/README.md#5-remote-workers-on-linux)).
 The handshake refuses a worker whose protocol, hash profile or hasher version does not fit the

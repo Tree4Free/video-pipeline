@@ -167,6 +167,21 @@ CREATE TABLE hash_workers (
 -- added with its id only and its first handshake supplies name and parallel jobs.
 ALTER TABLE hash_workers ADD COLUMN settings_rev INTEGER NOT NULL DEFAULT 1;
 "#,
+    // 3: finished hash jobs per worker, for throughput statistics.
+    r#"
+CREATE TABLE hash_runs (
+    id            INTEGER PRIMARY KEY,
+    worker_id     TEXT NOT NULL,
+    video_id      INTEGER,
+    finished_at   TEXT NOT NULL,
+    ok            INTEGER NOT NULL,
+    elapsed_s     REAL,                     -- reported by the worker; NULL for failures
+    video_s       REAL,                     -- duration of the video
+    size_bytes    INTEGER,
+    parallel      INTEGER NOT NULL          -- the worker's parallel jobs at the time
+);
+CREATE INDEX idx_hash_runs_finished ON hash_runs(finished_at);
+"#,
 ];
 
 /// Schema version this build creates.
