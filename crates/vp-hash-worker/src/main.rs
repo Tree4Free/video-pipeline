@@ -72,6 +72,12 @@ struct Cli {
     /// Print machine-readable status lines (JSON) on stdout.
     #[arg(long)]
     status_json: bool,
+
+    /// Stop when stdin is closed. A supervising app keeps a pipe open to the worker's stdin;
+    /// when the app ends for any reason, even `kill -9`, the pipe closes and the worker
+    /// stops instead of running on without it.
+    #[arg(long, env = "VP_EXIT_WITH_PARENT")]
+    exit_with_parent: bool,
 }
 
 fn default_concurrency() -> u32 {
@@ -122,6 +128,7 @@ async fn main() -> ExitCode {
         enabled: cli.status_json,
     };
 
+    let exit_with_parent = cli.exit_with_parent;
     let config = match build_config(cli, reporter) {
         Ok(c) => c,
         Err(e) => {
@@ -142,6 +149,15 @@ async fn main() -> ExitCode {
         tracing::info!("stopping");
         token.cancel();
     });
+
+    if exit_with_parent {
+        let token = shutdown.clone();
+        std::thread::spawn(move || {
+            wait_for_stdin_eof();
+            tracing::info!("stdin closed, stopping");
+            token.cancel();
+        });
+    }
 
     match worker::run(config, shutdown).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -188,6 +204,14 @@ fn build_config(cli: Cli, status: status::Reporter) -> anyhow::Result<worker::Wo
         },
         status,
     })
+}
+
+/// Blocks until stdin reaches end of file (or fails).
+fn wait_for_stdin_eof() {
+    use std::io::Read;
+    let mut stdin = std::io::stdin().lock();
+    let mut buf = [0u8; 256];
+    while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
 }
 
 async fn wait_for_signal() {

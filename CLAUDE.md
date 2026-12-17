@@ -17,6 +17,7 @@ Single Rust service that ingests videos, detects duplicates with vPDQ perceptual
 | `crates/vp-sorter` | Naming rules, remux to MP4, sort job (library moves), library import |
 | `crates/vp-web` | Web UI: askama templates, htmx, SSE, Tailwind CSS (`tools/build-css.sh`) |
 | `crates/vp-server` | The server binary: wiring, CLI, background tasks |
+| `macos-app` | Menu bar app (SwiftUI) that bundles and supervises `vp-hash-worker` |
 | `crates/build-info` | Build-script helper that embeds the git commit |
 | `docs/` | Design doc and guides |
 
@@ -31,6 +32,7 @@ cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && carg
 - Branches: `feat/<name>`, `fix/<name>`, `doc/<name>`. During the rewrite, phase PRs target `feat/v2`.
 - PRs are merged automatically once CI is green.
 - Hash Worker API changes: follow the versioning rules in [`docs/hash-worker-protocol.md`](docs/hash-worker-protocol.md), then regenerate the spec with `UPDATE_OPENAPI=1 cargo test -p vp-hash-api openapi` and check in `docs/api/hash-worker-v1.yaml`.
+- Worker status lines (`vp-hash-worker --status-json`): regenerate the shared fixture with `UPDATE_FIXTURES=1 cargo test -p vp-hash-worker status` and update the app's parser and tests.
 - UI changes: after editing templates, run `tools/build-css.sh` and check in `crates/vp-web/assets/app.css`.
 - Database changes: append a migration in `crates/vp-catalog/src/schema.rs`; never edit a released one.
 

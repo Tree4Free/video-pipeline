@@ -195,6 +195,22 @@ switch; the local worker can be disabled so that hashing only runs remotely. The
 specification is in [`hash-worker-protocol.md`](hash-worker-protocol.md), the OpenAPI document
 in [`api/hash-worker-v1.yaml`](api/hash-worker-v1.yaml).
 
+### 5.1 macOS menu bar app
+
+`macos-app/` is a SwiftUI menu bar app (Apple silicon, macOS 14+) that bundles
+`vp-hash-worker`, `ffmpeg` and `ffprobe` and runs the worker as its child process. It is a
+wrapper only: all protocol logic stays in the Rust worker. The app passes the settings as
+command-line options, the token in `VP_WORKER_TOKEN` (stored in the keychain, never on the
+command line), and reads the worker's `--status-json` lines for the menu. The status line
+format is shared through a fixture that the Rust and the Swift tests both check.
+
+The worker never outlives the app: quitting sends SIGTERM (SIGKILL after 10 s), and the worker
+runs with `--exit-with-parent`, so it stops when its stdin pipe from the app closes, which also
+happens when the app crashes or is killed. There is no launch agent. Unexpected exits are
+restarted with backoff, except invalid configuration (exit code 2) and fatal server errors such
+as a rejected token or an incompatible version (exit code 3). User guide:
+[`macos-app/README.md`](../macos-app/README.md).
+
 ## 6. Migration from v1
 
 Only the files on disk are imported; the v1 database is not migrated. `vp-server import`
