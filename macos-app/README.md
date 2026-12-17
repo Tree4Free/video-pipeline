@@ -11,10 +11,18 @@ SIGKILL), and if the app crashes or is killed, the worker notices that its stdin
 
 ## Install and set up
 
-1. Download `VPHashWorker-macos-arm64.dmg` from the latest release (or the CI run of a pull
-   request), open it and drag the app to Applications.
-2. The app is signed ad hoc only. On the first start: right-click the app → Open, or run
-   `xattr -dr com.apple.quarantine /Applications/VPHashWorker.app`.
+1. Install the app with Homebrew:
+
+   ```bash
+   brew install --cask tree4free/tools/vp-hash-worker
+   ```
+
+   `brew upgrade` picks up new releases. Without Homebrew, download
+   `VPHashWorker-macos-arm64.dmg` from the latest release (or the CI run of a pull request),
+   open it and drag the app to Applications.
+2. The app is signed ad hoc only, not notarized. The cask removes the quarantine flag, so it
+   opens directly. A copy from the disk image needs this on the first start: right-click the
+   app → Open, or run `xattr -dr com.apple.quarantine /Applications/VPHashWorker.app`.
 3. On the server, open **Hash workers**, add a worker (for example `macbook`) and copy its
    token; it is shown only once.
 4. In the app: menu bar icon → **Settings…**. Enter the server address (for example
@@ -61,6 +69,7 @@ menu shows the server's message until the settings change.
 | `Tests/HashWorkerCoreTests` | XCTest; `Fixtures/status-lines.jsonl` is written by the Rust test `status_lines_match_the_app_fixture` in `vp-hash-worker`, so both sides check the status line format |
 | `scripts/build-tools.sh` | Builds ffmpeg/ffprobe (pinned and verified sources in `versions.env`) |
 | `scripts/build-app.sh` | Builds the app, bundles the worker and the tools, signs ad hoc, creates the zip and the disk image |
+| `scripts/render-cask.sh` | Writes the Homebrew cask from `homebrew/vp-hash-worker.rb.in`; the release job pushes it to the `Tree4Free/homebrew-tools` tap (secret `HOMEBREW_TAP_TOKEN`) |
 | `scripts/check-linkage.sh` | Fails when a bundled program links anything outside the system libraries |
 
 ```bash
