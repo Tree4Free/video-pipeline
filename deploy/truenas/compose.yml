@@ -1,20 +1,17 @@
-# Video Pipeline v2 on TrueNAS SCALE (Apps → Discover Apps → ⋮ → Install via YAML), or any
-# Docker host with `docker compose --env-file vp.env up -d`.
+# Video Pipeline v2 on TrueNAS SCALE: Apps → Discover Apps → ⋮ → Install via YAML.
+# Also works on any Docker host with `docker compose -f compose.yml up -d`.
 #
-# Required variables (TrueNAS: put the values in directly or use an env file):
-#   VP_VIDEOS_DATASET  host path of the videos dataset, e.g. /mnt/tank/videos
-#   VP_APPS_DATASET    host path for the database, e.g. /mnt/tank/apps/vp
-# Optional:
-#   VP_VERSION         image tag (default: latest)
-#   VP_PORT            port of the web UI and the worker API on the host (default: 8080)
-#   VP_INBOX_PROTECTED_DIRS  inbox folders that the empty-folder cleanup keeps, e.g. "Drop,Phone"
+# Before you install, change the two host paths under `volumes:` (marked CHANGE) to your
+# datasets. Everything else works as it is. "Install via YAML" has no env file, so this file
+# uses no ${...} variables.
 #
 # See deploy/truenas/README.md and docs/operations.md.
 name: video-pipeline
 
 services:
   vp-server:
-    image: ghcr.io/tree4free/video-pipeline/vp-server:${VP_VERSION:-latest}
+    # Pin a version tag (e.g. :sha-d41d85f) instead of :latest for controlled upgrades.
+    image: ghcr.io/tree4free/video-pipeline/vp-server:latest
     restart: unless-stopped
     # The TrueNAS `apps` user. It must be able to write the whole videos dataset.
     user: "568:568"
@@ -22,14 +19,16 @@ services:
       VP_STORAGE_ROOT: /data
       VP_DATA_DIR: /config
       VP_LISTEN: 0.0.0.0:8080
-      VP_INBOX_PROTECTED_DIRS: ${VP_INBOX_PROTECTED_DIRS:-}
-      RUST_LOG: ${RUST_LOG:-info}
+      # Inbox folders that the empty-folder cleanup keeps, e.g. "Drop,Phone".
+      VP_INBOX_PROTECTED_DIRS: ""
+      RUST_LOG: info
     volumes:
       # One dataset for all video folders, so every move is an atomic rename.
-      - ${VP_VIDEOS_DATASET:?set VP_VIDEOS_DATASET}:/data
-      - ${VP_APPS_DATASET:?set VP_APPS_DATASET}:/config
+      - /mnt/tank/videos:/data # CHANGE: host path of the videos dataset
+      - /mnt/tank/apps/vp:/config # CHANGE: host path for the database
     ports:
-      - "${VP_PORT:-8080}:8080"
+      # Web UI and Hash Worker API. Change the left side if 8080 is taken on the host.
+      - "8080:8080"
     stop_grace_period: 30s
     logging:
       driver: json-file

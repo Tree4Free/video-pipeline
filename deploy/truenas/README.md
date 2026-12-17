@@ -35,23 +35,20 @@ The server creates the folders below `/data` on its first start.
 ## 3. Install the app
 
 *Apps → Discover Apps → ⋮ → Install via YAML*, name `video-pipeline`, and paste
-[`compose.yml`](compose.yml) with the two dataset paths filled in:
+[`compose.yml`](compose.yml). Change the two host paths marked `CHANGE` to your datasets
+first:
 
 ```yaml
     volumes:
-      - /mnt/tank/videos:/data
-      - /mnt/tank/apps/vp:/config
+      - /mnt/tank/videos:/data # CHANGE: host path of the videos dataset
+      - /mnt/tank/apps/vp:/config # CHANGE: host path for the database
 ```
 
-On another Docker host:
+Both datasets must exist. If port 8080 is already in use on the NAS (for example by the v1
+app), stop that app or change the left side of `"8080:8080"`.
 
-```sh
-cat >vp.env <<'ENV'
-VP_VIDEOS_DATASET=/srv/videos
-VP_APPS_DATASET=/srv/vp
-ENV
-docker compose -f deploy/truenas/compose.yml --env-file vp.env up -d
-```
+On another Docker host, edit the same two paths and run
+`docker compose -f deploy/truenas/compose.yml up -d`.
 
 Then open `http://<nas>:8080`.
 
@@ -66,12 +63,13 @@ Then open `http://<nas>:8080`.
 Command-line tools run in the container:
 
 ```sh
-docker exec -it video-pipeline-vp-server-1 vp-server --help
-docker exec -it video-pipeline-vp-server-1 vp-server worker list
-docker exec -it video-pipeline-vp-server-1 vp-server backup /config/backup-$(date +%F).db
+docker exec -it ix-video-pipeline-vp-server-1 vp-server --help
+docker exec -it ix-video-pipeline-vp-server-1 vp-server worker list
+docker exec -it ix-video-pipeline-vp-server-1 vp-server backup /config/backup-$(date +%F).db
 ```
 
-(On TrueNAS the container name is shown under *Apps → video-pipeline → Containers*.)
+(TrueNAS prefixes the project with `ix-`, so the container is `ix-video-pipeline-vp-server-1`;
+the name is shown under *Apps → video-pipeline → Containers*.)
 
 ## 5. Remote workers on Linux
 

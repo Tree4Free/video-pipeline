@@ -150,9 +150,9 @@ but not in the database; `vp-server import` adds them again (it skips the known 
 
 ## 8. Upgrades
 
-Pull the new image and restart (TrueNAS: *Apps → video-pipeline → Update*, or change
-`VP_VERSION`). Database migrations run on start; take a database backup first. A server never
-opens a database written by a newer version (it refuses to start with a clear message), so
+Pull the new image and restart (TrueNAS: *Apps → video-pipeline → Update*, or change the
+image tag in the app YAML). Database migrations run on start; take a database backup first. A
+server never opens a database written by a newer version (it refuses to start with a clear message), so
 rolling back means restoring the backup.
 
 After an upgrade that changes the Hash Worker API, update the remote workers too: the handshake
@@ -166,6 +166,7 @@ matches, filing) on its detail page.
 
 | Symptom | Likely cause |
 |---|---|
+| TrueNAS app is *Stopped* with no containers | The deploy failed before a container was created: the YAML is invalid, a host path under `volumes:` was not changed or does not exist, or the host port is taken. The reason is in the failed job (*Jobs*, top right) or in `/var/log/app_lifecycle.log` |
 | Files stay in `inbox/` | They are still being written (stability period), have an extension that is not in the inbox list, or the server cannot move them (permissions, see section 3) |
 | A video is under **Rejects** | The reason is listed: too short, no video stream, probe or hash failed, unsupported extension. **Retry** moves it back into the inbox |
 | Hash jobs queue up, nothing runs | All workers disabled or not connected (dashboard, **Hash workers**); a remote worker may have been refused in the handshake (its log says why) |
