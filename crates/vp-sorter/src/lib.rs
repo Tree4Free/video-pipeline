@@ -5,6 +5,7 @@
 //! - [`service`]: the sort job.
 //! - [`settings`]: sorter settings stored in the catalog.
 
+pub mod import;
 pub mod naming;
 pub mod remux;
 pub mod service;

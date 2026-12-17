@@ -197,9 +197,18 @@ in [`api/hash-worker-v1.yaml`](api/hash-worker-v1.yaml).
 
 ## 6. Migration from v1
 
-Only the files on disk are imported: `vp-server import library` scans `library/`, creates
-artists and videos, probes and re-hashes everything. The v1 database is not migrated. The
-guide follows in phase 6 (`docs/migration-v1-to-v2.md`).
+Only the files on disk are imported; the v1 database is not migrated. `vp-server import`
+(module `vp_sorter::import`) walks `library/` and reads artist and title from the folder
+structure: `<group>/<Artist>/<Title>.<ext>`, `_Unsortiert/<name>.<ext>` (rule `unorganized`)
+and `_Ohne Künstler/<title>.<ext>` (rule `no_artist`). Each video gets a row with the origin
+`import`, the status `IMPORTED`, artist, title and rule, and a probe job. `--dry-run` reports
+without changing anything. The import is idempotent (paths already in the catalog are
+skipped) and moves no file; only names that are not NFC are renamed in place to NFC.
+
+Imported videos run through the normal pipeline with three differences: the probe skips the
+extension and minimum length checks; a duplicate waits in place (the duplicate step only moves
+videos from `work/`); and the sort job confirms the current path instead of planning, remuxing
+and moving. The guide is [`migration-v1-to-v2.md`](migration-v1-to-v2.md).
 
 ## 7. Delivery
 

@@ -284,9 +284,14 @@ impl Analyzer {
             return Ok(complete().await?);
         };
         let video = self.db.call(move |c| videos::find(c, video_id)).await?;
-        let Some(video) = video.filter(|v| v.status == VideoStatus::Ingested) else {
+        let Some(video) =
+            video.filter(|v| matches!(v.status, VideoStatus::Ingested | VideoStatus::Imported))
+        else {
             return Ok(complete().await?);
         };
+        // Imported videos come from the existing library: the import already picked them by
+        // extension, and they are kept even when shorter than the inbox minimum.
+        let imported = video.status == VideoStatus::Imported;
         let path = video
             .path
             .clone()
@@ -294,11 +299,12 @@ impl Analyzer {
         let settings = self.settings().await?;
 
         let ext = extension(&video.original_name);
-        if !settings
-            .inbox
-            .extensions
-            .iter()
-            .any(|e| e.eq_ignore_ascii_case(&ext))
+        if !imported
+            && !settings
+                .inbox
+                .extensions
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(&ext))
         {
             self.reject(
                 video_id,
@@ -325,7 +331,7 @@ impl Analyzer {
                 return Ok(complete().await?);
             }
         };
-        if probe.duration_s < settings.probe.min_duration_s {
+        if !imported && probe.duration_s < settings.probe.min_duration_s {
             self.reject(
                 video_id,
                 RejectReason::TooShort,
