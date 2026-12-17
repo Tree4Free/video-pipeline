@@ -16,7 +16,9 @@ const LEASE_REAPER_INTERVAL: Duration = Duration::from_secs(15);
 pub fn spawn_all(app: &App, shutdown: CancellationToken) -> Vec<JoinHandle<()>> {
     vec![
         tokio::spawn(persist_events(app.clone(), shutdown.clone())),
-        tokio::spawn(reap_leases(app.clone(), shutdown)),
+        tokio::spawn(reap_leases(app.clone(), shutdown.clone())),
+        tokio::spawn(sweep_sessions(app.clone(), shutdown.clone())),
+        tokio::spawn(vp_hasher::local::run(app.hasher.clone(), shutdown)),
     ]
 }
 
@@ -44,6 +46,27 @@ async fn persist_events(app: App, shutdown: CancellationToken) {
     }
 }
 
+/// Ends hash worker sessions that have been silent for three lease periods.
+async fn sweep_sessions(app: App, shutdown: CancellationToken) {
+    let mut tick = tokio::time::interval(Duration::from_secs(60));
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            _ = tick.tick() => {}
+        }
+        let lease = match app.hasher.settings().await {
+            Ok(s) => s.lease_seconds,
+            Err(e) => {
+                tracing::error!(error = %e, "reading hash settings failed");
+                continue;
+            }
+        };
+        app.worker_api
+            .sweep(Duration::from_secs(u64::from(lease) * 3))
+            .await;
+    }
+}
+
 /// Puts jobs whose lease expired back into the queue.
 async fn reap_leases(app: App, shutdown: CancellationToken) {
     let mut tick = tokio::time::interval(LEASE_REAPER_INTERVAL);
@@ -59,6 +82,7 @@ async fn reap_leases(app: App, shutdown: CancellationToken) {
         {
             Ok(ids) if !ids.is_empty() => {
                 tracing::warn!(jobs = ?ids, "requeued jobs with expired leases");
+                app.hasher.dispatcher.wake();
             }
             Ok(_) => {}
             Err(e) => tracing::error!(error = %e, "requeueing expired jobs failed"),

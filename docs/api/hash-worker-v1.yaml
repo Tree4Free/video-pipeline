@@ -1,0 +1,679 @@
+openapi: 3.1.0
+info:
+  title: Video Pipeline Hash Worker API
+  description: Pull-based API for remote vPDQ hash workers. See docs/hash-worker-protocol.md.
+  license:
+    name: MIT
+    identifier: MIT
+  version: '1.0'
+servers:
+- url: /api/hash-worker/v1
+paths:
+  /handshake:
+    post:
+      tags:
+      - session
+      summary: 'Handshake: check compatibility and open a session.'
+      description: |-
+        Checks, in this order: token (401), protocol version (426), worker enabled (403),
+        hash profile (409 `profile_mismatch`), hasher version (409 `hasher_version_unsupported`).
+        A new handshake replaces the worker's previous session; jobs leased in the old session
+        go back to the queue.
+      operationId: handshake
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HandshakeRequest'
+        required: true
+      responses:
+        '200':
+          description: Session opened
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HandshakeResponse'
+        '401':
+          description: Unknown or revoked token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: Worker disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '409':
+          description: Profile or hasher version incompatible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '426':
+          description: Protocol version not supported
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+      security:
+      - token: []
+  /jobs/lease:
+    post:
+      tags:
+      - jobs
+      summary: Lease jobs (long-poll).
+      description: |-
+        Returns as soon as at least one job is available or after `wait_seconds` with an empty
+        list. The server hands new jobs to the enabled worker with the highest weight that has
+        a free slot; lower-weight workers get jobs when the preferred ones are busy.
+      operationId: lease
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LeaseRequest'
+        required: true
+      responses:
+        '200':
+          description: Leased jobs, maybe none
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeaseResponse'
+        '410':
+          description: Session expired, handshake again
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+      security:
+      - session: []
+        token: []
+  /jobs/{id}/fail:
+    post:
+      tags:
+      - jobs
+      summary: Report that the job could not be completed.
+      operationId: fail
+      parameters:
+      - name: id
+        in: path
+        description: Job id
+        required: true
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FailRequest'
+        required: true
+      responses:
+        '204':
+          description: Recorded
+        '409':
+          description: Lease lost
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+      security:
+      - session: []
+        token: []
+  /jobs/{id}/heartbeat:
+    post:
+      tags:
+      - jobs
+      summary: Report progress and extend the lease.
+      operationId: heartbeat
+      parameters:
+      - name: id
+        in: path
+        description: Job id
+        required: true
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HeartbeatRequest'
+        required: true
+      responses:
+        '200':
+          description: Lease extended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeartbeatResponse'
+        '409':
+          description: 'Lease lost: stop working on the job'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+      security:
+      - session: []
+        token: []
+  /jobs/{id}/result:
+    post:
+      tags:
+      - jobs
+      summary: Deliver the frame hashes.
+      operationId: result
+      parameters:
+      - name: id
+        in: path
+        description: Job id
+        required: true
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResultRequest'
+        required: true
+      responses:
+        '200':
+          description: Stored, or ignored if already completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultResponse'
+        '409':
+          description: Lease lost
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '422':
+          description: Invalid result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+      security:
+      - session: []
+        token: []
+  /jobs/{id}/source:
+    get:
+      tags:
+      - jobs
+      summary: Download the video of a leased job. Supports HTTP `Range` requests.
+      operationId: source
+      parameters:
+      - name: id
+        in: path
+        description: Job id
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: The file
+          content:
+            application/octet-stream: {}
+        '206':
+          description: Part of the file
+        '409':
+          description: Lease lost
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+      security:
+      - session: []
+        token: []
+  /session/close:
+    post:
+      tags:
+      - session
+      summary: Close the session; running jobs go back to the queue immediately.
+      operationId: session_close
+      responses:
+        '204':
+          description: Closed
+      security:
+      - session: []
+        token: []
+components:
+  schemas:
+    Capabilities:
+      type: object
+      description: What the worker can do.
+      required:
+      - max_concurrent
+      - source_access
+      properties:
+        hwaccel:
+          type: array
+          items:
+            type: string
+          description: Hardware decoders in use, informational (e.g. `videotoolbox`).
+        max_concurrent:
+          type: integer
+          format: int32
+          description: Jobs the worker wants to run in parallel.
+          minimum: 0
+        source_access:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceAccess'
+          description: Supported ways to read files, in order of preference.
+    ErrorBody:
+      type: object
+      description: Body of every error response.
+      required:
+      - error
+      - message
+      properties:
+        details:
+          type:
+          - object
+          - 'null'
+          description: Extra data, e.g. the supported protocol range or the active profile.
+        error:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: Human-readable explanation, suitable for showing to a user.
+    ErrorCode:
+      type: string
+      description: Machine-readable error code.
+      enum:
+      - bad_request
+      - unauthorized
+      - worker_disabled
+      - not_found
+      - profile_mismatch
+      - hasher_version_unsupported
+      - lease_lost
+      - session_expired
+      - invalid_result
+      - protocol_incompatible
+      - internal
+    FailRequest:
+      type: object
+      description: '`POST /jobs/{id}/fail`.'
+      required:
+      - retryable
+      - message
+      properties:
+        detail:
+          type:
+          - string
+          - 'null'
+          description: Longer diagnostic text, e.g. an ffmpeg stderr excerpt.
+        message:
+          type: string
+        retryable:
+          type: boolean
+          description: |-
+            `true` for temporary problems (network, disk full on the worker); the job is
+            retried, maybe by another worker. `false` when the video itself cannot be hashed.
+    FrameHash:
+      type: object
+      description: One sampled frame.
+      required:
+      - frame_number
+      - timestamp_s
+      - quality
+      - hash
+      properties:
+        frame_number:
+          type: integer
+          format: int64
+          minimum: 0
+        hash:
+          type: string
+          description: 256-bit PDQ hash as 64 hex digits.
+        quality:
+          type: integer
+          format: int32
+          description: PDQ quality 0–100.
+          minimum: 0
+        timestamp_s:
+          type: number
+          format: double
+    HandshakeRequest:
+      type: object
+      description: '`POST /handshake`.'
+      required:
+      - protocol_version
+      - worker
+      - hasher
+      - capabilities
+      properties:
+        capabilities:
+          $ref: '#/components/schemas/Capabilities'
+        hasher:
+          $ref: '#/components/schemas/HasherInfo'
+        protocol_version:
+          type: string
+          example: '1.0'
+        worker:
+          $ref: '#/components/schemas/WorkerInfo'
+    HandshakeResponse:
+      type: object
+      description: Successful handshake.
+      required:
+      - session_id
+      - worker_id
+      - protocol_version
+      - server_version
+      - profile
+      - profile_id
+      - source_access
+      - max_concurrent
+      - lease_seconds
+      - heartbeat_seconds
+      properties:
+        heartbeat_seconds:
+          type: integer
+          format: int32
+          description: Send a heartbeat at least this often per running job.
+          minimum: 0
+        lease_seconds:
+          type: integer
+          format: int32
+          description: A lease lasts this long without a heartbeat.
+          minimum: 0
+        max_concurrent:
+          type: integer
+          format: int32
+          description: Concurrency granted by the server (≤ the worker's `max_concurrent`).
+          minimum: 0
+        profile:
+          $ref: '#/components/schemas/HashProfile'
+          description: The profile to hash with.
+        profile_id:
+          type: string
+        protocol_version:
+          type: string
+          description: Protocol version of the server.
+          example: '1.0'
+        server_version:
+          type: string
+          description: Version of the server program.
+        session_id:
+          type: string
+          description: Send in the `vp-session` header from now on.
+        source_access:
+          $ref: '#/components/schemas/SourceAccess'
+          description: The access mode chosen from the worker's list.
+        worker_id:
+          type: string
+          description: Id of the worker this token belongs to.
+    HashProfile:
+      type: object
+      description: |-
+        The parameters a worker must use to produce comparable hashes.
+
+        The server has one active profile. Results produced with another profile are refused,
+        and changing the active profile means re-hashing the library.
+      required:
+      - algorithm
+      - hasher
+      - hasher_series
+      - frame_size
+      - sampling
+      properties:
+        algorithm:
+          type: string
+          description: Always `vpdq`.
+        frame_size:
+          type: integer
+          format: int32
+          description: Frames are scaled to `frame_size × frame_size` before hashing; `0` = native size.
+          minimum: 0
+        hasher:
+          type: string
+          description: Implementation that produces the hashes, e.g. `video-hasher`.
+        hasher_series:
+          type: string
+          description: '`major.minor` series of the implementation. Within a series the output is identical.'
+        sampling:
+          $ref: '#/components/schemas/Sampling'
+    HasherInfo:
+      type: object
+      description: The hashing implementation of the worker.
+      required:
+      - implementation
+      - version
+      properties:
+        implementation:
+          type: string
+          description: e.g. `video-hasher`.
+        profiles:
+          type: array
+          items:
+            type: string
+          description: |-
+            Ids of the hash profiles the worker can produce. Empty = any profile of its
+            implementation and series; the worker then hashes with the parameters from the
+            handshake response.
+        version:
+          type: string
+          description: Full version, e.g. `0.1.4`.
+    HeartbeatRequest:
+      type: object
+      description: '`POST /jobs/{id}/heartbeat`.'
+      required:
+      - frames_hashed
+      properties:
+        frames_hashed:
+          type: integer
+          format: int64
+          minimum: 0
+        percent:
+          type:
+          - number
+          - 'null'
+          format: float
+          description: 0–100, if the worker can estimate it.
+    HeartbeatResponse:
+      type: object
+      required:
+      - lease_expires_at
+      properties:
+        lease_expires_at:
+          type: string
+          format: date-time
+    JobLease:
+      type: object
+      description: A leased job.
+      required:
+      - job_id
+      - video_id
+      - profile_id
+      - source
+      - lease_expires_at
+      properties:
+        duration_s:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Duration of the video in seconds, if known.
+        job_id:
+          type: integer
+          format: int64
+        lease_expires_at:
+          type: string
+          format: date-time
+        profile_id:
+          type: string
+          description: Profile to hash with (same as in the handshake).
+        source:
+          $ref: '#/components/schemas/JobSource'
+        video_id:
+          type: integer
+          format: int64
+    JobSource:
+      type: object
+      description: Where to read a job's video.
+      required:
+      - path
+      - download_url
+      - file_name
+      properties:
+        download_url:
+          type: string
+          description: Download URL relative to the server origin (for `download`).
+        file_name:
+          type: string
+          description: File name, for logs and temporary files.
+        path:
+          type: string
+          description: Logical path below the storage root (for `shared_path`), `/`-separated.
+        sha256:
+          type:
+          - string
+          - 'null'
+          description: SHA-256 of the file (hex), if known; lets workers verify a download.
+        size_bytes:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: File size in bytes, if known.
+          minimum: 0
+    LeaseRequest:
+      type: object
+      description: '`POST /jobs/lease`.'
+      required:
+      - max_jobs
+      - wait_seconds
+      properties:
+        max_jobs:
+          type: integer
+          format: int32
+          description: Upper bound of jobs to return (the server also respects the granted concurrency).
+          minimum: 0
+        wait_seconds:
+          type: integer
+          format: int32
+          description: 'Long-poll: wait up to this many seconds for a job (capped at 30).'
+          minimum: 0
+    LeaseResponse:
+      type: object
+      description: Leased jobs; empty when the wait time passed without work.
+      required:
+      - jobs
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/JobLease'
+    ResultRequest:
+      type: object
+      description: '`POST /jobs/{id}/result`.'
+      required:
+      - profile_id
+      - hasher_version
+      - frames
+      - elapsed_s
+      properties:
+        elapsed_s:
+          type: number
+          format: double
+          description: Wall-clock time spent hashing.
+        frames:
+          type: array
+          items:
+            $ref: '#/components/schemas/FrameHash'
+          description: Frames in ascending time order.
+        hasher_version:
+          type: string
+          description: Exact hasher version used (informational).
+        profile_id:
+          type: string
+          description: Must equal the active profile id.
+    ResultResponse:
+      type: object
+      required:
+      - accepted
+      - frames_stored
+      properties:
+        accepted:
+          type: boolean
+          description: |-
+            `false` if the job had already been completed by another worker; the result was
+            ignored but the call still succeeds.
+        frames_stored:
+          type: integer
+          format: int64
+          minimum: 0
+    Sampling:
+      oneOf:
+      - type: object
+        description: |-
+          video-hasher's automatic rate from the duration (2 fps for short clips down to about
+          1800 frames for long videos).
+        required:
+        - mode
+        properties:
+          mode:
+            type: string
+            enum:
+            - auto
+      - type: object
+        description: A fixed number of frames per second.
+        required:
+        - fps
+        - mode
+        properties:
+          fps:
+            type: number
+            format: double
+          mode:
+            type: string
+            enum:
+            - fps
+      description: How frames are sampled from a video.
+    SourceAccess:
+      type: string
+      description: How a worker reads the video files.
+      enum:
+      - download
+      - shared_path
+    WorkerInfo:
+      type: object
+      description: Information about the worker program.
+      required:
+      - name
+      - version
+      properties:
+        name:
+          type: string
+          description: Display name, e.g. the host name.
+        platform:
+          type:
+          - string
+          - 'null'
+          description: Operating system and architecture, e.g. `macos-aarch64`.
+        version:
+          type: string
+          description: Version of the worker program.
+  securitySchemes:
+    session:
+      type: apiKey
+      in: header
+      name: vp-session
+      description: Session id from the handshake
+    token:
+      type: http
+      scheme: bearer
+      description: Worker token created on the server
+tags:
+- name: session
+  description: Handshake and session lifecycle
+- name: jobs
+  description: Leasing and completing hash jobs

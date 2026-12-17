@@ -1,0 +1,31 @@
+[package]
+name = "vp-hash-api"
+description = "Hash Worker API v1: protocol types, version rules and hash profiles shared by vp-server and hash workers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["openapi"]
+# OpenAPI document of the protocol (`openapi::document`).
+openapi = ["dep:utoipa"]
+# Hashing with video-hasher according to a profile (`hashing` module).
+hasher = ["dep:video-hasher"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }
+utoipa = { workspace = true, optional = true }
+video-hasher = { workspace = true, optional = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -11,6 +11,8 @@
 pub mod artists;
 pub mod db;
 pub mod events;
+pub mod frames;
+pub mod hash_workers;
 pub mod jobs;
 pub mod schema;
 pub mod settings;

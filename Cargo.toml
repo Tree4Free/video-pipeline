@@ -4,6 +4,9 @@ members = [
     "crates/build-info",
     "crates/vp-core",
     "crates/vp-catalog",
+    "crates/vp-hash-api",
+    "crates/vp-hasher",
+    "crates/vp-hash-worker",
     "crates/vp-server",
 ]
 
@@ -20,6 +23,9 @@ rust-version = "1.85"
 vp-core = { path = "crates/vp-core" }
 vp-catalog = { path = "crates/vp-catalog" }
 vp-build-info = { path = "crates/build-info" }
+vp-hash-api = { path = "crates/vp-hash-api", default-features = false }
+vp-hasher = { path = "crates/vp-hasher" }
+vp-hash-worker = { path = "crates/vp-hash-worker" }
 
 anyhow = "1"
 thiserror = "2"
@@ -51,6 +57,10 @@ tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 toml = "0.8"
 globset = "0.4"
+video-hasher = { git = "https://github.com/Tree4Free/video-hasher", tag = "v0.1.1", default-features = false }
+utoipa = { version = "6", features = ["chrono", "yaml"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+hex = "0.4"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

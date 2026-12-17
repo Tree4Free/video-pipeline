@@ -9,6 +9,10 @@ Single Rust service that ingests videos, detects duplicates with vPDQ perceptual
 |---|---|
 | `crates/vp-core` | Domain types, config, logical paths, naming helpers, ffprobe wrapper, event bus |
 | `crates/vp-catalog` | SQLite schema, migrations, repositories, event log, persistent job queue |
+| `crates/vp-hash-api` | Hash Worker API v1: protocol types, version rules, hash profiles, OpenAPI document; feature `hasher` hashes with video-hasher |
+| `crates/vp-hasher` | Weighted dispatcher, local worker, result intake, server side of the Hash Worker API |
+| `crates/vp-hash-worker` | Remote hash worker (library + binary) |
+| `crates/vp-server` | The server binary: wiring, CLI, background tasks |
 | `crates/build-info` | Build-script helper that embeds the git commit |
 | `docs/` | Design doc and guides |
 
@@ -22,6 +26,7 @@ cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && carg
 
 - Branches: `feat/<name>`, `fix/<name>`, `doc/<name>`. During the rewrite, phase PRs target `feat/v2`.
 - PRs are merged automatically once CI is green.
+- Hash Worker API changes: follow the versioning rules in [`docs/hash-worker-protocol.md`](docs/hash-worker-protocol.md), then regenerate the spec with `UPDATE_OPENAPI=1 cargo test -p vp-hash-api openapi` and check in `docs/api/hash-worker-v1.yaml`.
 - Database changes: append a migration in `crates/vp-catalog/src/schema.rs`; never edit a released one.
 
 ## Conventions

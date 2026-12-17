@@ -102,7 +102,8 @@ Remote machines run a worker that pulls hash jobs over HTTPS. The protocol is ve
 starts with a handshake that checks protocol version, hash profile and hasher version. Each
 worker, including the built-in local one, has a weight, a concurrency limit and an on/off
 switch; the local worker can be disabled so that hashing only runs remotely. The full
-specification is written in phase 2 (`docs/hash-worker-protocol.md`).
+specification is in [`hash-worker-protocol.md`](hash-worker-protocol.md), the OpenAPI document
+in [`api/hash-worker-v1.yaml`](api/hash-worker-v1.yaml).
 
 ## 6. Migration from v1
 
