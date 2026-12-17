@@ -1,0 +1,54 @@
+//! `vp-server`: the video pipeline in one binary.
+
+use std::path::PathBuf;
+
+use anyhow::Context;
+use clap::{Parser, Subcommand};
+use vp_core::config::ServerConfig;
+
+mod app;
+mod tasks;
+
+#[derive(Debug, Parser)]
+#[command(name = "vp-server", version = app::VERSION, about)]
+struct Cli {
+    /// TOML configuration file. Environment variables `VP_*` override its values.
+    #[arg(long, short, env = "VP_CONFIG", global = true)]
+    config: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run the server (default).
+    Serve,
+    /// Check the configuration, the storage root and the database, then exit.
+    Check,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    let config = ServerConfig::load(cli.config.as_deref()).context("loading configuration")?;
+
+    match cli.command.unwrap_or(Command::Serve) {
+        Command::Serve => app::serve(config).await,
+        Command::Check => {
+            let app = app::App::open(config)?;
+            println!(
+                "ok: storage root {}, database {}",
+                app.storage.root().display(),
+                app.config.database_path().display()
+            );
+            Ok(())
+        }
+    }
+}

@@ -1,4 +1,0 @@
-nats-py==2.17.0
-pytest==9.0.3
-bcrypt==5.0.0
-ruff==0.15.4
