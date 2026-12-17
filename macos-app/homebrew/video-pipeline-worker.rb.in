@@ -1,9 +1,9 @@
-cask "vp-hash-worker" do
+cask "video-pipeline-worker" do
   version "@VERSION@,@BUILD@"
   sha256 "@SHA256@"
 
   url "@URL@"
-  name "VP Hash Worker"
+  name "Video Pipeline Worker"
   desc "Menu bar app that hashes videos for a Video Pipeline server"
   homepage "https://github.com/Tree4Free/video-pipeline/tree/main/macos-app"
 
@@ -14,18 +14,19 @@ cask "vp-hash-worker" do
   depends_on arch: :arm64
   depends_on macos: :sonoma
 
-  app "VPHashWorker.app"
+  app "Video Pipeline Worker.app"
 
   # The app is signed ad hoc and not notarized, so Gatekeeper would block the first start of a
   # quarantined copy. This tap only ships builds from the video-pipeline release workflow.
   postflight_steps do
-    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/VPHashWorker.app"]
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Video Pipeline Worker.app"]
   end
 
   uninstall quit: "com.tree4free.vp-hash-worker"
 
   zap trash: [
     "~/Library/Logs/VP Hash Worker",
+    "~/Library/Logs/Video Pipeline Worker",
     "~/Library/Preferences/com.tree4free.vp-hash-worker.plist",
   ]
 end

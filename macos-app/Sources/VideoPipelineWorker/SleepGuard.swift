@@ -15,7 +15,7 @@ final class SleepGuard {
             let result = IOPMAssertionCreateWithName(
                 kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
                 IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                "VP Hash Worker is hashing videos" as CFString,
+                "Video Pipeline Worker is hashing videos" as CFString,
                 &id)
             if result == kIOReturnSuccess {
                 assertionID = id
