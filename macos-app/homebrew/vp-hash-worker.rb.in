@@ -12,15 +12,14 @@ cask "vp-hash-worker" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "VPHashWorker.app"
 
   # The app is signed ad hoc and not notarized, so Gatekeeper would block the first start of a
   # quarantined copy. This tap only ships builds from the video-pipeline release workflow.
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/VPHashWorker.app"]
+  postflight_steps do
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/VPHashWorker.app"]
   end
 
   uninstall quit: "com.tree4free.vp-hash-worker"
