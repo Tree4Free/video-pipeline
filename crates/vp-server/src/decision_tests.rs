@@ -114,3 +114,28 @@ async fn replace_trashes_the_existing_video_and_sorts_the_new_one() {
     assert!(sort.is_some());
     assert_eq!(d[0].status, DuplicateStatus::Replaced);
 }
+
+#[tokio::test]
+async fn a_library_video_can_be_moved_to_the_trash() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app::tests::test_app(dir.path());
+    let (old, new) = pair(&app).await;
+    // Refused while the duplicate waits for a decision against it.
+    assert!(app.analyzer.trash_video(old).await.is_err());
+    // A video that is not in the library is refused.
+    assert!(app.analyzer.trash_video(new).await.is_err());
+    app.analyzer.resolve(new, Decision::KeepBoth).await.unwrap();
+
+    let path = app.analyzer.trash_video(old).await.unwrap().unwrap();
+    assert_eq!(path.as_str(), format!("trash/{old}/old.mp4"));
+    assert!(app.storage.to_physical(&path).is_file());
+    assert!(
+        !app.storage.root().join("library/abc/A/old.mp4").exists(),
+        "the file was moved"
+    );
+    let o = app.db.call(move |c| videos::get(c, old)).await.unwrap();
+    assert_eq!(o.status, VideoStatus::Discarded);
+    assert_eq!(o.path, Some(path));
+    // Again: nothing happens.
+    assert_eq!(app.analyzer.trash_video(old).await.unwrap(), None);
+}

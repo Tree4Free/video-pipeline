@@ -348,3 +348,15 @@ pub async fn assign(
         .unwrap_or_else(|| format!("/videos/{id}"));
     Ok(back(&next, &format!("Filed as {path}")))
 }
+
+/// Moves a library video to the trash (it is deleted only when the trash is purged).
+pub async fn trash(
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+) -> Result<Response, WebError> {
+    let msg = match state.analyzer.trash_video(VideoId(id)).await? {
+        Some(path) => format!("Moved to the trash: {path}"),
+        None => "The video is already in the trash".to_owned(),
+    };
+    Ok(back(&format!("/videos/{id}"), &msg))
+}
