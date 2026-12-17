@@ -1,0 +1,7 @@
+target/
+.git/
+macos-app/
+**/.build/
+*.db
+*.db-wal
+*.db-shm

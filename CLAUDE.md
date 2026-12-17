@@ -19,6 +19,7 @@ Single Rust service that ingests videos, detects duplicates with vPDQ perceptual
 | `crates/vp-server` | The server binary: wiring, CLI, background tasks |
 | `macos-app` | Menu bar app (SwiftUI) that bundles and supervises `vp-hash-worker` |
 | `crates/build-info` | Build-script helper that embeds the git commit |
+| `deploy/` | Container image (`deploy/docker/Dockerfile`), TrueNAS/Compose setup |
 | `docs/` | Design doc and guides |
 
 ## Commands

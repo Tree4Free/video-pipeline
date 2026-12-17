@@ -37,6 +37,11 @@ enum Command {
     Check,
     /// Import the existing library folder (videos and artists) into the catalog.
     Import(cli_import::ImportArgs),
+    /// Write a consistent copy of the database to FILE (safe while the server runs).
+    Backup {
+        /// Target file; must not exist yet.
+        file: PathBuf,
+    },
     /// Manage hash workers.
     #[command(subcommand)]
     Worker(cli_workers::WorkerCommand),
@@ -65,6 +70,22 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Import(args) => cli_import::run(&app::App::open(config)?, args).await,
+        Command::Backup { file } => {
+            let app = app::App::open(config)?;
+            if file.exists() {
+                anyhow::bail!("{} exists already", file.display());
+            }
+            let target = file.clone();
+            app.db
+                .call(move |c| {
+                    c.execute("VACUUM INTO ?1", [target.to_string_lossy().as_ref()])?;
+                    Ok(())
+                })
+                .await
+                .with_context(|| format!("writing {}", file.display()))?;
+            println!("database copied to {}", file.display());
+            Ok(())
+        }
         Command::Worker(cmd) => cli_workers::run(&app::App::open(config)?, cmd),
     }
 }

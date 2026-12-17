@@ -36,7 +36,7 @@ Point v2 at the **same storage root** as v1 (the folder with `inbox/`, `library/
 
 ```toml
 storage_root = "/data"         # VP_STORAGE_ROOT
-data_dir = "/var/lib/vp"       # VP_DATA_DIR, not the v1 catalog folder
+data_dir = "/config"           # VP_DATA_DIR, not the v1 catalog folder
 listen = "0.0.0.0:8080"        # VP_LISTEN
 ```
 
