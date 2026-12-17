@@ -1,7 +1,7 @@
 # Design doc: Video pipeline v2
 
-Status: in progress on the `feat/v2` integration branch. Version 1 (NATS, Python hash service,
-encoder, Svelte SPA) is described in the git history of `main` before the v2 merge.
+Status: implemented. Version 1 (NATS, Python hash service, encoder, Svelte SPA) is described in
+the git history of `main` before the v2 merge.
 
 ## 1. Summary
 
@@ -228,8 +228,7 @@ and moving. The guide is [`migration-v1-to-v2.md`](migration-v1-to-v2.md).
 
 ## 7. Delivery
 
-Phases are merged into the `feat/v2` integration branch; `feat/v2` is merged into `main` when
-the server replaces v1.
+v2 was built in phases on the `feat/v2` integration branch and merged into `main` as a whole:
 
 1. Foundation: `vp-core`, `vp-catalog`, `vp-server` skeleton.
 2. Hash Worker API, dispatcher, `vp-hash-worker`.

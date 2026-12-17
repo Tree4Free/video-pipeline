@@ -1,7 +1,7 @@
 # Video-Pipeline – working rules for agents
 
 Single Rust service that ingests videos, detects duplicates with vPDQ perceptual hashes and files them into a library, with a server-rendered web UI and a public API for remote hash workers.
-**[`docs/design-doc.md`](docs/design-doc.md) is authoritative.** Version 2 is being built on the `feat/v2` integration branch.
+**[`docs/design-doc.md`](docs/design-doc.md) is authoritative.**
 
 ## Repository
 
@@ -30,7 +30,7 @@ cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && carg
 
 ## Workflow
 
-- Branches: `feat/<name>`, `fix/<name>`, `doc/<name>`. During the rewrite, phase PRs target `feat/v2`.
+- Branches: `feat/<name>`, `fix/<name>`, `doc/<name>`; PRs target `main`.
 - PRs are merged automatically once CI is green.
 - Hash Worker API changes: follow the versioning rules in [`docs/hash-worker-protocol.md`](docs/hash-worker-protocol.md), then regenerate the spec with `UPDATE_OPENAPI=1 cargo test -p vp-hash-api openapi` and check in `docs/api/hash-worker-v1.yaml`.
 - Worker status lines (`vp-hash-worker --status-json`): regenerate the shared fixture with `UPDATE_FIXTURES=1 cargo test -p vp-hash-worker status` and update the app's parser and tests.

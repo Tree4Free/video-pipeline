@@ -8,7 +8,8 @@ Takes in videos, detects duplicates via vPDQ perceptual hashing and files them i
 - **Install (TrueNAS, Docker):** [`deploy/truenas/README.md`](deploy/truenas/README.md)
 - **Operations (configuration, permissions, backups):** [`docs/operations.md`](docs/operations.md)
 
-Version 2 (a single Rust service) is being built on the `feat/v2` branch.
+Version 2 is a single Rust service. Version 1 (NATS, Python hash service, encoder) is in the git
+history of `main` before the v2 merge.
 
 ## Development
 
