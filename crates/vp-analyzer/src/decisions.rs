@@ -4,6 +4,8 @@
 //! - [`Decision::KeepBoth`]: the pairs are recorded as "not a duplicate" and the new video is
 //!   sorted like a unique one.
 //! - [`Decision::Replace`]: the existing video goes to the trash and the new one is sorted.
+//!
+//! [`Analyzer::trash_video`] removes a library video by hand (from the video details page).
 
 use serde::{Deserialize, Serialize};
 use vp_catalog::DbError;
@@ -153,5 +155,71 @@ impl Analyzer {
             },
         );
         Ok(())
+    }
+}
+
+impl Analyzer {
+    /// Moves a library video (`STORED` or `UNORGANIZED`) to the trash: the file goes to
+    /// `trash/<id>/`, the video gets the status `DISCARDED`, its jobs are cancelled and it
+    /// leaves the duplicate index. Returns the trash path, or `None` if the video was already
+    /// discarded (idempotent).
+    ///
+    /// Refused while a new video waits for a duplicate decision against this one, because
+    /// "replace" would then trash it a second time.
+    pub async fn trash_video(
+        &self,
+        video_id: VideoId,
+    ) -> Result<Option<LogicalPath>, AnalyzeError> {
+        let storage = self.storage.clone();
+        let trashed = self
+            .db
+            .call(move |c| {
+                let video = videos::get(c, video_id)?;
+                if video.status == VideoStatus::Discarded {
+                    return Ok(None);
+                }
+                if !video.status.in_library() {
+                    return Err(DbError::Conflict(format!(
+                        "video {video_id} is not in the library ({})",
+                        video.status
+                    )));
+                }
+                if let Some(d) = duplicates::list_open(c)?
+                    .into_iter()
+                    .find(|d| d.existing_id == video_id)
+                {
+                    return Err(DbError::Conflict(format!(
+                        "video {} waits for a duplicate decision against this video; decide it first",
+                        d.video_id
+                    )));
+                }
+                let tx = c.transaction()?;
+                let mut path = video.path.clone();
+                if let Some(p) = &video.path
+                    && storage.to_physical(p).exists()
+                {
+                    path = Some(
+                        cfiles::trash_file(&tx, &storage, Some(video_id), TrashKind::Manual, p)
+                            .map_err(|e| DbError::Conflict(e.to_string()))?,
+                    );
+                }
+                videos::set_path(&tx, video_id, path.as_ref())?;
+                videos::set_status(&tx, video_id, VideoStatus::Discarded)?;
+                jobs::cancel_for_video(&tx, video_id)?;
+                tx.commit()?;
+                Ok(Some(path))
+            })
+            .await?;
+        let Some(path) = trashed else {
+            return Ok(None);
+        };
+        if let Err(e) = self.matcher.remove_video(video_id) {
+            tracing::warn!(video = %video_id, error = %e, "removing the video from the index failed");
+        }
+        if let Some(p) = &path {
+            self.bus
+                .publish(Some(video_id), EventKind::VideoTrashed { path: p.clone() });
+        }
+        Ok(path)
     }
 }

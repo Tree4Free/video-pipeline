@@ -354,4 +354,23 @@ async fn a_video_can_be_played_and_filed() {
 
     let (status, _) = get(&web, "/videos/999/file").await;
     assert_eq!(status, 404);
+
+    // Delete: the file goes to the trash and the page offers no filing any more.
+    let (_, body) = get(&web, &page).await;
+    assert!(
+        body.contains(&format!(r#"action="{page}/trash""#)),
+        "{body}"
+    );
+    let (status, location) = post(&web, &format!("{page}/trash"), "").await;
+    assert_eq!(status, 303, "{location}");
+    let video = app.db.call(move |c| videos::get(c, id)).await.unwrap();
+    assert_eq!(video.status, VideoStatus::Discarded);
+    assert!(video.path.unwrap().as_str().starts_with("trash/"));
+    let (_, body) = get(&web, &page).await;
+    assert!(
+        !body.contains(&format!(r#"action="{page}/trash""#)),
+        "{body}"
+    );
+    let (_, body) = get(&web, "/trash").await;
+    assert!(body.contains("New Song.mp4"), "{body}");
 }
