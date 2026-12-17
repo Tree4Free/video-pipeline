@@ -33,6 +33,17 @@ case "$kind" in
     grep -q "Duplicate index: 0 videos" <<<"$(curl -fsS http://127.0.0.1:18080/)"
     # Runs as the TrueNAS apps user.
     test "$(docker exec "$name" id -u)" = 568
+    # The image's health check passes, also with a changed listen port.
+    health="$(docker inspect --format '{{index .Config.Healthcheck.Test 3}}' "$image")"
+    docker exec "$name" sh -c "$health"
+    other="vp-smoke-port-$$"
+    docker run -d --name "$other" -e VP_LISTEN=0.0.0.0:8888 "$image" >/dev/null
+    trap 'docker logs "$name" | tail -50; docker rm -f "$name" "$other" >/dev/null' EXIT
+    for _ in $(seq 1 60); do
+      if docker exec "$other" sh -c "$health" 2>/dev/null; then break; fi
+      sleep 1
+    done
+    docker exec "$other" sh -c "$health"
     ;;
   worker)
     version="$(docker run --rm "$image" --version)"

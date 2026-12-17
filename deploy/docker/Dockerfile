@@ -58,8 +58,9 @@ RUN mkdir -p /data /config && chown apps:apps /data /config \
 USER apps
 VOLUME ["/data", "/config"]
 EXPOSE 8080
+# Follows the port of VP_LISTEN, so a changed listen port keeps the container healthy.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
-    CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/health"]
+    CMD ["sh", "-c", "curl -fsS -o /dev/null \"http://127.0.0.1:${VP_LISTEN##*:}/health\""]
 ENTRYPOINT ["tini", "--", "vp-server"]
 CMD ["serve"]
 
