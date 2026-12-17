@@ -140,6 +140,8 @@ pub struct Video {
     pub probe: Option<ProbeInfo>,
     pub hash_profile: Option<String>,
     pub frame_count: Option<i64>,
+    /// When the match job checked the video against the library.
+    pub matched_at: Option<String>,
     pub artist_id: Option<ArtistId>,
     pub title: Option<String>,
     pub sort_rule: Option<String>,
@@ -151,7 +153,7 @@ pub struct Video {
 
 const COLUMNS: &str = "id, status, origin, original_name, inbox_relpath, path, sha256, size_bytes, \
     probe, hash_profile, frame_count, artist_id, title, sort_rule, suggested_artist_id, \
-    replaced_by, created_at, updated_at";
+    replaced_by, created_at, updated_at, matched_at";
 
 fn conv_err(msg: String) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, msg.into())
@@ -187,6 +189,7 @@ fn from_row(row: &Row<'_>) -> Result<Video, rusqlite::Error> {
         replaced_by: row.get::<_, Option<i64>>(15)?.map(VideoId),
         created_at: row.get(16)?,
         updated_at: row.get(17)?,
+        matched_at: row.get(18)?,
     })
 }
 
@@ -257,6 +260,19 @@ pub fn set_status(conn: &Connection, id: VideoId, status: VideoStatus) -> Result
         "status = ?2",
         params![id.0, status.as_str(), time::now()],
     )
+}
+
+/// Records that the match job has checked the video.
+pub fn set_matched(conn: &Connection, id: VideoId) -> Result<(), DbError> {
+    let now = time::now();
+    let changed = conn.execute(
+        "UPDATE videos SET matched_at = ?2, updated_at = ?2 WHERE id = ?1",
+        params![id.0, now],
+    )?;
+    if changed == 0 {
+        return Err(DbError::NotFound(format!("video {id}")));
+    }
+    Ok(())
 }
 
 pub fn set_path(conn: &Connection, id: VideoId, path: Option<&LogicalPath>) -> Result<(), DbError> {

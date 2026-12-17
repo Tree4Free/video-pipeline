@@ -12,6 +12,7 @@ Single Rust service that ingests videos, detects duplicates with vPDQ perceptual
 | `crates/vp-hash-api` | Hash Worker API v1: protocol types, version rules, hash profiles, OpenAPI document; feature `hasher` hashes with video-hasher |
 | `crates/vp-hasher` | Weighted dispatcher, local worker, result intake, server side of the Hash Worker API |
 | `crates/vp-hash-worker` | Remote hash worker (library + binary) |
+| `crates/vp-matcher` | Duplicate detection: FAISS index, vPDQ comparison, match job |
 | `crates/vp-server` | The server binary: wiring, CLI, background tasks |
 | `crates/build-info` | Build-script helper that embeds the git commit |
 | `docs/` | Design doc and guides |

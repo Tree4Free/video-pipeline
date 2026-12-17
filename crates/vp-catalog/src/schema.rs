@@ -49,6 +49,7 @@ CREATE TABLE videos (
     hash_profile        TEXT,               -- id of the hash profile of the stored frames
     frame_count         INTEGER,
     hashed_at           TEXT,
+    matched_at          TEXT,               -- set when the match job has checked the video
     artist_id           INTEGER REFERENCES artists(id) ON DELETE SET NULL,
     title               TEXT,
     sort_rule           TEXT,               -- separator | artist_list | parent_folder | manual | no_artist | unorganized | imported

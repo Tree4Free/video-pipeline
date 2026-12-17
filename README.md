@@ -9,6 +9,11 @@ Version 2 (a single Rust service) is being built on the `feat/v2` branch.
 
 ## Development
 
+FAISS (used by `vp-server`) is compiled from source during the build. It needs cmake, a C++
+compiler, BLAS, LAPACK and GNU OpenMP, so the server is built on Linux (Debian/Ubuntu:
+`apt install cmake g++ libopenblas-dev liblapack-dev`). `vp-hash-worker` does not use FAISS and
+builds on macOS too.
+
 ```bash
 cargo test --workspace
 ```

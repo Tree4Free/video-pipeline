@@ -26,7 +26,7 @@ Svelte SPA.
 ┌──────────────────────▼───────────────────────────────────▼──────────────────────┐
 │ vp-server                                                                         │
 │  vp-web (axum, askama, htmx, Tailwind) ── vp-hasher (dispatcher, local worker,    │
-│                                                     FAISS matcher, worker API)    │
+│                                            worker API) ── vp-matcher (FAISS)      │
 │  vp-analyzer (inbox, ingest, probe, decide) ── vp-sorter (naming, library, trash) │
 │  vp-catalog (SQLite: videos, artists, jobs, events)   vp-core (paths, probe, bus) │
 └───────────────────────────────────────────────────────────────────────────────────┘
@@ -39,7 +39,8 @@ Svelte SPA.
 | `vp-core` | Domain types, static configuration, logical paths, naming helpers, ffprobe wrapper, in-process event bus |
 | `vp-catalog` | SQLite schema and migrations, repositories, event log, persistent job queue |
 | `vp-analyzer` | Inbox watcher, stability check, ingest, probe, SHA-256, rejects, duplicate decision, quality comparison |
-| `vp-hasher` | Local hash worker (video-hasher), FAISS matcher, job dispatcher with weights, server side of the Hash Worker API |
+| `vp-hasher` | Local hash worker (video-hasher), job dispatcher with weights, server side of the Hash Worker API |
+| `vp-matcher` | Duplicate detection: FAISS candidate index over all frame hashes, full vPDQ comparison, match job |
 | `vp-hash-api` | Protocol types and version constants of the Hash Worker API (shared by server and workers) |
 | `vp-sorter` | Artist and title from the file name, remux to MP4, library moves, trash, re-sorting |
 | `vp-web` | Web UI and its routes |
@@ -93,8 +94,40 @@ or sent over the API are logical (relative to the storage root, `/`-separated, N
 - Every set of frame hashes is tagged with a **hash profile** (algorithm, hasher version
   series, frame size, sampling policy, frame dedupe distance). The server has one active profile
   and refuses results produced with another one.
-- Matching: binary FAISS index via [`faiss-rs`](https://github.com/Enet4/faiss-rs), range search
-  with the distance tolerance, then the vPDQ comparison against the candidates.
+- Matching (`vp-matcher`): binary FAISS index via [`faiss-rs`](https://github.com/Enet4/faiss-rs)
+  (`IndexBinaryMultiHash`, 16 sub-hashes of 16 bits; FAISS is built from source and linked
+  statically). See section 4.1.
+
+### 4.1 Duplicate detection
+
+The index holds the frames of every video that has been matched (statuses `HASHED`,
+`DUPLICATE`, `STORED`, `UNORGANIZED`) with the active hash profile. It lives in memory and is
+rebuilt from the catalog at every start; there is no snapshot file.
+
+A match job (strictly one at a time) checks one video:
+
+1. **Exact:** another indexed video with the same SHA-256.
+2. **Candidates:** an evenly spread sample of the video's frames (at least `sample_size`, every
+   4th frame up to 1024) is searched with radius `distance_tolerance`. Videos hit by at least
+   `candidate_min_hits` sample frames are candidates.
+3. **Full comparison** against the candidates: the share of the new video's frames found in
+   the candidate (`query_match_pct`) and the other way round (`target_match_pct`). Both
+   directions at least `match_percent_duplicate`: **perceptual** duplicate; one direction at
+   least `match_percent_partial`: **partial** (one video contains the other).
+
+Frames below `quality_tolerance` are ignored on both sides. After the check, the video is added
+to the index, so two copies delivered at once are still detected. Pairs marked "not a
+duplicate" (`duplicate_exceptions`) are never reported again. Removed videos leave tombstones;
+the index is compacted when they exceed `compact_ratio`.
+
+Results go to the `duplicates` table. A new video with a match gets the status `DUPLICATE` and
+waits for a decision; a unique one gets a `sort` job. A library video that is re-hashed keeps
+its status and only gets the duplicate records.
+
+Settings (key `matcher`): `thresholds` (`distance_tolerance` 31, `quality_tolerance` 50,
+`match_percent_duplicate` 80, `match_percent_partial` 80, `candidate_min_hits` 8,
+`sample_size` 64), `index` and `compact_ratio` 0.25. Thresholds apply to the next match; the
+index type applies at the next start.
 
 ## 5. Hash Worker API
 

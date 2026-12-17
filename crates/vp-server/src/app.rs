@@ -13,6 +13,7 @@ use vp_core::events::EventBus;
 use vp_core::paths::StorageRoot;
 use vp_hasher::Hasher;
 use vp_hasher::api::ApiState;
+use vp_matcher::MatchService;
 
 use crate::hooks::ServerHooks;
 use crate::tasks;
@@ -29,6 +30,7 @@ pub struct App {
     pub bus: EventBus,
     pub hasher: Hasher,
     pub worker_api: ApiState,
+    pub matcher: Arc<MatchService>,
 }
 
 impl App {
@@ -59,6 +61,7 @@ impl App {
                 ffprobe: config.tools.ffprobe.clone(),
             },
         );
+        let matcher = MatchService::new(db.clone(), bus.clone());
         Ok(Self {
             config: Arc::new(config),
             storage,
@@ -66,6 +69,7 @@ impl App {
             bus,
             worker_api: ApiState::new(hasher.clone()),
             hasher,
+            matcher,
         })
     }
 }

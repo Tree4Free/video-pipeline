@@ -7,6 +7,7 @@ members = [
     "crates/vp-hash-api",
     "crates/vp-hasher",
     "crates/vp-hash-worker",
+    "crates/vp-matcher",
     "crates/vp-server",
 ]
 
@@ -26,6 +27,7 @@ vp-build-info = { path = "crates/build-info" }
 vp-hash-api = { path = "crates/vp-hash-api", default-features = false }
 vp-hasher = { path = "crates/vp-hasher" }
 vp-hash-worker = { path = "crates/vp-hash-worker" }
+vp-matcher = { path = "crates/vp-matcher" }
 
 anyhow = "1"
 thiserror = "2"
@@ -61,6 +63,8 @@ video-hasher = { git = "https://github.com/Tree4Free/video-hasher", tag = "v0.1.
 utoipa = { version = "6", features = ["chrono", "yaml"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 hex = "0.4"
+# Builds FAISS from source (needs cmake, a C++ compiler, BLAS and LAPACK).
+faiss = { version = "0.13", features = ["static"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

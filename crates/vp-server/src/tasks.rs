@@ -18,11 +18,29 @@ pub fn spawn_all(app: &App, shutdown: CancellationToken) -> Vec<JoinHandle<()>> 
         tokio::spawn(persist_events(app.clone(), shutdown.clone())),
         tokio::spawn(reap_leases(app.clone(), shutdown.clone())),
         tokio::spawn(sweep_sessions(app.clone(), shutdown.clone())),
-        tokio::spawn(vp_hasher::local::run(app.hasher.clone(), shutdown)),
+        tokio::spawn(vp_hasher::local::run(app.hasher.clone(), shutdown.clone())),
+        tokio::spawn(run_matcher(app.clone(), shutdown)),
     ]
 }
 
 /// Stores every non-transient event of the bus in the event log.
+/// Builds the duplicate index for the active hash profile and runs match jobs.
+async fn run_matcher(app: App, shutdown: CancellationToken) {
+    let profile = loop {
+        match app.hasher.settings().await {
+            Ok(s) => break s.profile.id(),
+            Err(e) => {
+                tracing::warn!(error = %e, "loading the hash settings failed; retrying");
+                tokio::select! {
+                    _ = shutdown.cancelled() => return,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
+                }
+            }
+        }
+    };
+    app.matcher.clone().run(profile, shutdown).await;
+}
+
 async fn persist_events(app: App, shutdown: CancellationToken) {
     let mut rx = app.bus.subscribe();
     loop {

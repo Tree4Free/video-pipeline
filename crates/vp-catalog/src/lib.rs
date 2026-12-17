@@ -6,10 +6,12 @@
 //! Modules:
 //! - [`schema`]: migrations (`PRAGMA user_version`).
 //! - [`jobs`]: the persistent work queue that replaces the message broker.
-//! - [`videos`], [`artists`], [`events`], [`settings`]: repositories.
+//! - [`videos`], [`artists`], [`frames`], [`duplicates`], [`events`], [`settings`],
+//!   [`hash_workers`]: repositories.
 
 pub mod artists;
 pub mod db;
+pub mod duplicates;
 pub mod events;
 pub mod frames;
 pub mod hash_workers;
