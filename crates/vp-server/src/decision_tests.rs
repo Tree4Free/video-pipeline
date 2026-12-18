@@ -122,8 +122,6 @@ async fn a_library_video_can_be_moved_to_the_trash() {
     let (old, new) = pair(&app).await;
     // Refused while the duplicate waits for a decision against it.
     assert!(app.analyzer.trash_video(old).await.is_err());
-    // A video that is not in the library is refused.
-    assert!(app.analyzer.trash_video(new).await.is_err());
     app.analyzer.resolve(new, Decision::KeepBoth).await.unwrap();
 
     let path = app.analyzer.trash_video(old).await.unwrap().unwrap();
@@ -138,4 +136,88 @@ async fn a_library_video_can_be_moved_to_the_trash() {
     assert_eq!(o.path, Some(path));
     // Again: nothing happens.
     assert_eq!(app.analyzer.trash_video(old).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn rejected_and_pending_videos_can_be_moved_to_the_trash() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app::tests::test_app(dir.path());
+    let (old, new) = pair(&app).await;
+    // A duplicate is discarded.
+    let p = app.analyzer.trash_video(new).await.unwrap().unwrap();
+    assert_eq!(p.as_str(), format!("trash/{new}/new.mp4"));
+
+    // A rejected video: the file leaves rejected/, the reject is closed.
+    let storage = app.storage.clone();
+    app.db
+        .call(move |c| {
+            vp_catalog::files::reject_video(
+                c,
+                &storage,
+                old,
+                vp_core::events::RejectReason::Manual,
+                "test",
+            )
+            .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let p = app.analyzer.trash_video(old).await.unwrap().unwrap();
+    assert!(p.as_str().starts_with(&format!("trash/{old}/")), "{p}");
+    assert!(app.storage.to_physical(&p).is_file());
+    let open: i64 = app
+        .db
+        .call(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM rejects WHERE status = 'OPEN'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(Into::into)
+        })
+        .await
+        .unwrap();
+    assert_eq!(open, 0);
+    assert_eq!(app.analyzer.trash_video(old).await.unwrap(), None);
+
+    // A video still in the pipeline: its queued jobs are cancelled.
+    let storage = app.storage.clone();
+    let pending = app
+        .db
+        .call(move |c| {
+            let id = videos::insert(
+                c,
+                &NewVideo {
+                    origin: Origin::Inbox,
+                    original_name: "w.mp4".into(),
+                    inbox_relpath: None,
+                    path: None,
+                },
+            )?;
+            let p = LogicalPath::new(format!("work/{id}/original.mp4")).unwrap();
+            let phys = storage.to_physical(&p);
+            std::fs::create_dir_all(phys.parent().unwrap()).unwrap();
+            std::fs::write(phys, b"x").unwrap();
+            videos::set_path(c, id, Some(&p))?;
+            videos::set_status(c, id, VideoStatus::Probed)?;
+            jobs::enqueue(c, &jobs::NewJob::new(JobKind::Hash, Some(id)))?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+    let p = app.analyzer.trash_video(pending).await.unwrap().unwrap();
+    assert_eq!(p.as_str(), format!("trash/{pending}/original.mp4"));
+    let (v, active) = app
+        .db
+        .call(move |c| {
+            Ok((
+                videos::get(c, pending)?,
+                jobs::active_job(c, JobKind::Hash, pending)?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(v.status, VideoStatus::Discarded);
+    assert!(active.is_none());
 }

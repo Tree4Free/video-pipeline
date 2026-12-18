@@ -159,29 +159,47 @@ impl Analyzer {
 }
 
 impl Analyzer {
-    /// Moves a library video (`STORED` or `UNORGANIZED`) to the trash: the file goes to
-    /// `trash/<id>/`, the video gets the status `DISCARDED`, its jobs are cancelled and it
-    /// leaves the duplicate index. Returns the trash path, or `None` if the video was already
-    /// discarded (idempotent).
+    /// Moves a video to the trash by hand, whatever its state. Returns the trash path, or
+    /// `None` if the video's file is already in the trash (idempotent).
     ///
-    /// Refused while a new video waits for a duplicate decision against this one, because
-    /// "replace" would then trash it a second time.
+    /// - `DUPLICATE`: the same as the decision [`Decision::Discard`].
+    /// - `REJECTED`: the file goes from `rejected/` to the trash and the reject is closed.
+    /// - Every other state (library videos and videos still in the pipeline): the file goes to
+    ///   `trash/<id>/`, the video gets the status `DISCARDED`, its queued jobs are cancelled
+    ///   and it leaves the duplicate index.
+    ///
+    /// Refused while a job works on the video (try again when it is done) and while a new
+    /// video waits for a duplicate decision against this one ("replace" would trash it a
+    /// second time).
     pub async fn trash_video(
         &self,
         video_id: VideoId,
     ) -> Result<Option<LogicalPath>, AnalyzeError> {
+        let video = self.db.call(move |c| videos::get(c, video_id)).await?;
+        if !can_trash(&video) {
+            return Ok(None);
+        }
+        if video.status == VideoStatus::Duplicate {
+            self.resolve(video_id, Decision::Discard).await?;
+            let video = self.db.call(move |c| videos::get(c, video_id)).await?;
+            return Ok(video.path);
+        }
         let storage = self.storage.clone();
-        let trashed = self
+        let path = self
             .db
             .call(move |c| {
                 let video = videos::get(c, video_id)?;
-                if video.status == VideoStatus::Discarded {
-                    return Ok(None);
+                if video.status == VideoStatus::Rejected {
+                    return cfiles::trash_reject(c, &storage, video_id)
+                        .map(Some)
+                        .map_err(|e| DbError::Conflict(e.to_string()));
                 }
-                if !video.status.in_library() {
+                if jobs::running(c, None)?
+                    .iter()
+                    .any(|j| j.video_id == Some(video_id))
+                {
                     return Err(DbError::Conflict(format!(
-                        "video {video_id} is not in the library ({})",
-                        video.status
+                        "a job is working on video {video_id}; try again when it is done"
                     )));
                 }
                 if let Some(d) = duplicates::list_open(c)?
@@ -207,12 +225,9 @@ impl Analyzer {
                 videos::set_status(&tx, video_id, VideoStatus::Discarded)?;
                 jobs::cancel_for_video(&tx, video_id)?;
                 tx.commit()?;
-                Ok(Some(path))
+                Ok(path)
             })
             .await?;
-        let Some(path) = trashed else {
-            return Ok(None);
-        };
         if let Err(e) = self.matcher.remove_video(video_id) {
             tracing::warn!(video = %video_id, error = %e, "removing the video from the index failed");
         }
@@ -222,4 +237,14 @@ impl Analyzer {
         }
         Ok(path)
     }
+}
+
+/// Whether [`Analyzer::trash_video`] has something to do: the video is not discarded or
+/// replaced, and its file is not in the trash already.
+pub fn can_trash(video: &videos::Video) -> bool {
+    !matches!(video.status, VideoStatus::Discarded | VideoStatus::Replaced)
+        && !video
+            .path
+            .as_ref()
+            .is_some_and(|p| p.segments().next() == Some("trash"))
 }
