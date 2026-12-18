@@ -166,6 +166,10 @@ pub struct DetailPage {
     pub in_library: bool,
     /// The file exists and can be streamed from `/videos/{id}/file`.
     pub has_file: bool,
+    /// The video can be moved to the trash.
+    pub can_trash: bool,
+    /// The video waits for a duplicate decision (deleting it discards it).
+    pub is_duplicate: bool,
     /// File name for the download link.
     pub file_name: String,
     /// Browsers can usually play the container (MP4, MOV, WebM).
@@ -251,6 +255,8 @@ pub async fn detail(
         probe,
         in_library: video.status.in_library(),
         has_file,
+        can_trash: vp_analyzer::decisions::can_trash(&video),
+        is_duplicate: video.status == VideoStatus::Duplicate,
         playable: playable(&file_name),
         file_name,
         artists: artists.into_iter().map(|a| a.name).collect(),
