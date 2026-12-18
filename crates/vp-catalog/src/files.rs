@@ -253,14 +253,24 @@ pub fn trash_entries(conn: &Connection) -> Result<Vec<TrashEntry>, DbError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// What a purge removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Purged {
+    /// Trash entries whose files were deleted.
+    pub files: usize,
+    /// Videos removed from the catalog because their file is gone for good.
+    pub videos: usize,
+}
+
 /// Deletes files from the trash for good: the only place where the pipeline deletes video
-/// files, and only on an explicit request. `ids` = `None` purges the whole trash. Returns the
-/// number of purged entries.
+/// files, and only on an explicit request. `ids` = `None` purges the whole trash. Afterwards
+/// the videos whose own file was purged are removed from the catalog
+/// ([`forget_purged_videos`]).
 pub fn purge_trash(
     conn: &Connection,
     storage: &StorageRoot,
     ids: Option<&[i64]>,
-) -> Result<usize, MoveError> {
+) -> Result<Purged, MoveError> {
     let mut purged = 0;
     for entry in trash_entries(conn)? {
         if ids.is_some_and(|ids| !ids.contains(&entry.id)) {
@@ -291,7 +301,53 @@ pub fn purge_trash(
         )?;
         purged += 1;
     }
-    Ok(purged)
+    let videos = forget_purged_videos(conn)?.len();
+    Ok(Purged {
+        files: purged,
+        videos,
+    })
+}
+
+/// Removes videos whose file was purged from the trash from the catalog, together with
+/// everything that refers to them (frames, jobs, events, duplicates, exceptions, rejects and
+/// trash entries). A video qualifies when its current path is a purged trash entry and none of
+/// its trash entries is still waiting in the trash. Idempotent: it also catches videos purged
+/// before this existed. Returns the removed ids.
+pub fn forget_purged_videos(conn: &Connection) -> Result<Vec<VideoId>, DbError> {
+    let tx = conn.unchecked_transaction()?;
+    let ids: Vec<VideoId> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT v.id FROM videos v \
+             WHERE v.path LIKE 'trash/%' \
+               AND EXISTS (SELECT 1 FROM trash t WHERE t.video_id = v.id \
+                           AND t.trash_path = v.path AND t.purged_at IS NOT NULL) \
+               AND NOT EXISTS (SELECT 1 FROM trash t WHERE t.video_id = v.id \
+                               AND t.purged_at IS NULL AND t.restored_at IS NULL) \
+             ORDER BY v.id",
+        )?;
+        stmt.query_map([], |r| r.get(0).map(VideoId))?
+            .collect::<Result<_, _>>()?
+    };
+    for id in &ids {
+        for sql in [
+            "DELETE FROM duplicates WHERE video_id = ?1 OR existing_id = ?1",
+            "DELETE FROM duplicate_exceptions WHERE video_a = ?1 OR video_b = ?1",
+            "DELETE FROM rejects WHERE video_id = ?1",
+            "DELETE FROM trash WHERE video_id = ?1",
+            "DELETE FROM events WHERE video_id = ?1",
+            "DELETE FROM jobs WHERE video_id = ?1",
+            "DELETE FROM vpdq_frames WHERE video_id = ?1",
+            "UPDATE videos SET replaced_by = NULL WHERE replaced_by = ?1",
+            "DELETE FROM videos WHERE id = ?1",
+        ] {
+            tx.execute(sql, [id.0])?;
+        }
+    }
+    tx.commit()?;
+    if !ids.is_empty() {
+        tracing::info!(count = ids.len(), "purged videos removed from the catalog");
+    }
+    Ok(ids)
 }
 
 #[cfg(test)]
@@ -369,9 +425,77 @@ mod tests {
             let n: i64 = c.query_row("SELECT COUNT(*) FROM trash", [], |r| r.get(0))?;
             assert_eq!(n, 1);
             assert_eq!(trash_entries(c)?.len(), 1);
-            assert_eq!(purge_trash(c, &storage, None).unwrap(), 1);
+            assert_eq!(purge_trash(c, &storage, None).unwrap().files, 1);
             assert!(!storage.to_physical(&trashed).exists());
             assert!(trash_entries(c)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn purging_a_video_file_removes_the_video_from_the_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = StorageRoot::new(dir.path()).unwrap();
+        storage.ensure_layout().unwrap();
+        let db = Db::open_in_memory().unwrap();
+        db.call_blocking(|c| {
+            let mut ids = Vec::new();
+            for name in ["old.mp4", "new.mp4"] {
+                let file = LogicalPath::new(format!("library/{name}")).unwrap();
+                std::fs::write(storage.to_physical(&file), b"x").unwrap();
+                ids.push(videos::insert(
+                    c,
+                    &NewVideo {
+                        origin: Origin::Inbox,
+                        original_name: name.into(),
+                        inbox_relpath: None,
+                        path: Some(file),
+                    },
+                )?);
+            }
+            let (old, new) = (ids[0], ids[1]);
+            // The new video was remuxed: its original sits in the trash, the video stays.
+            let remux_src = LogicalPath::new("library/new.avi").unwrap();
+            std::fs::write(storage.to_physical(&remux_src), b"x").unwrap();
+            trash_file(c, &storage, Some(new), TrashKind::RemuxOriginal, &remux_src).unwrap();
+            // The old video was replaced and its file went to the trash.
+            let old_path = videos::get(c, old)?.path.unwrap();
+            let trashed = trash_file(c, &storage, Some(old), TrashKind::Replaced, &old_path).unwrap();
+            videos::set_path(c, old, Some(&trashed))?;
+            videos::set_status(c, old, VideoStatus::Replaced)?;
+            c.execute("UPDATE videos SET replaced_by = ?2 WHERE id = ?1", [old.0, new.0])?;
+            c.execute(
+                "INSERT INTO duplicate_exceptions (video_a, video_b, created_at) VALUES (?1, ?2, 'x')",
+                [old.0, new.0],
+            )?;
+            crate::events::append(
+                c,
+                &vp_core::events::Event::new(Some(old), EventKind::VideoTrashed { path: trashed }),
+            )?;
+
+            // Nothing is forgotten while the file can still be restored.
+            assert!(forget_purged_videos(c)?.is_empty());
+            let purged = purge_trash(c, &storage, None).unwrap();
+            assert_eq!(purged, Purged { files: 2, videos: 1 });
+            assert!(videos::find(c, old)?.is_none());
+            assert!(videos::find(c, new)?.is_some());
+            assert!(crate::events::for_video(c, old)?.is_empty());
+            let left: i64 = c.query_row(
+                "SELECT (SELECT COUNT(*) FROM trash WHERE video_id = ?1) \
+                 + (SELECT COUNT(*) FROM duplicate_exceptions)",
+                [old.0],
+                |r| r.get(0),
+            )?;
+            assert_eq!(left, 0);
+            // The remux original's entry of the kept video stays as a record.
+            let n: i64 = c.query_row(
+                "SELECT COUNT(*) FROM trash WHERE video_id = ?1",
+                [new.0],
+                |r| r.get(0),
+            )?;
+            assert_eq!(n, 1);
+            assert!(forget_purged_videos(c)?.is_empty());
             Ok(())
         })
         .unwrap();
