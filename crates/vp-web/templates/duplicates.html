@@ -1,51 +1,138 @@
 {% extends "base.html" %}
+{% macro side(s, label, is_new) %}
+          <div class="rounded-md border {% if is_new %}border-violet-200{% else %}border-emerald-200{% endif %}">
+            <div class="flex items-center gap-2 rounded-t-md px-3 py-2 {% if is_new %}bg-violet-50{% else %}bg-emerald-50{% endif %}">
+              <span class="font-medium {% if is_new %}text-violet-800{% else %}text-emerald-800{% endif %}">{{ label }}</span>
+              <a class="text-blue-700 hover:underline" href="/videos/{{ s.row.id }}">#{{ s.row.id }}</a>
+              <span class="min-w-0 flex-1 truncate text-slate-600" title="{{ s.row.path }}">{{ s.row.path }}</span>
+            </div>
+            {% if s.has_file %}
+            <video controls preload="none" class="aspect-video w-full bg-black" src="/videos/{{ s.row.id }}/file#t=1"></video>
+            {% if !s.playable %}<p class="px-3 pt-2 text-xs text-slate-500">Browsers often cannot play this file type. Use the download link on the video's page instead.</p>{% endif %}
+            {% else %}
+            <div class="flex aspect-video w-full items-center justify-center bg-slate-100 text-slate-500">File not found</div>
+            {% endif %}
+          </div>
+{% endmacro %}
+
 {% block title %}Duplicates{% endblock %}
 {% block content %}
 <h1 class="text-2xl font-semibold tracking-tight">Duplicates</h1>
-<p class="mt-1 text-sm text-slate-500">New videos that match videos in the library. New files wait in <code>duplicates/</code>, imported library files stay in place, until you decide.</p>
-<div class="mt-4 space-y-4">
+<p class="mt-1 text-sm text-slate-500">New videos that look like videos already in your library. Open a card to watch both, compare the details and decide which one to keep. Nothing is deleted: a video you do not keep moves to the trash.</p>
+<div class="mt-4 space-y-3">
   {% for c in cases %}
-  <section class="rounded-lg border border-slate-200 bg-white p-5 text-sm">
-    <div class="flex flex-wrap items-baseline gap-2">
-      <a class="font-medium text-blue-700 hover:underline" href="/videos/{{ c.video.id }}">#{{ c.video.id }}</a>
-      <span class="min-w-0 flex-1 truncate" title="{{ c.video.path }}">{{ c.video.name }}</span>
-      <span class="tabular-nums text-slate-600">{{ c.video.resolution }} · {{ c.video.duration }} · {{ c.video.size }}</span>
-      {% if c.verdict == "better" %}<span class="rounded bg-emerald-100 px-1.5 py-0.5 text-xs text-emerald-800">better quality</span>{% endif %}
-      {% if c.verdict == "worse" %}<span class="rounded bg-slate-200 px-1.5 py-0.5 text-xs text-slate-700">not better</span>{% endif %}
-    </div>
-    <table class="mt-3 w-full">
-      <thead class="text-left text-slate-500"><tr><th class="py-1">Matches</th><th>Type</th><th>Coverage new / existing</th><th>Format</th><th></th></tr></thead>
-      <tbody>
-      {% for m in c.matches %}
-        <tr class="border-t border-slate-100">
-          <td class="py-1.5"><a class="text-blue-700 hover:underline" href="/videos/{{ m.existing.id }}">#{{ m.existing.id }}</a>
-            {% if !m.existing.artist.is_empty() %}{{ m.existing.artist }} – {% endif %}{{ m.existing.title }}</td>
-          <td>{{ m.match_type }}</td>
-          <td class="tabular-nums">{{ m.query_pct }} / {{ m.target_pct }}</td>
-          <td class="tabular-nums text-slate-600">{{ m.existing.resolution }} · {{ m.existing.duration }} · {{ m.existing.size }}</td>
-          <td class="text-right">
-            <a class="mr-2 text-blue-700 hover:underline" href="/compare?a={{ c.video.id }}&b={{ m.existing.id }}">Compare</a>
-            <form method="post" action="/duplicates/{{ c.video.id }}/resolve" class="inline">
-              <input type="hidden" name="action" value="replace">
-              <input type="hidden" name="existing_id" value="{{ m.existing.id }}">
-              <button class="rounded-md border border-slate-300 px-2 py-0.5 hover:bg-slate-100" hx-confirm="Replace #{{ m.existing.id }} with #{{ c.video.id }}? The old file goes to the trash.">Replace this one</button>
-            </form>
-          </td>
-        </tr>
+  <details class="group rounded-lg border border-slate-200 bg-white text-sm shadow-sm open:shadow" {% if loop.first %}open{% endif %}>
+    <summary class="flex cursor-pointer list-none items-center gap-3 px-5 py-4 [&::-webkit-details-marker]:hidden">
+      <svg class="size-4 shrink-0 text-slate-400 transition-transform group-open:rotate-90" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M7.2 14.8a.75.75 0 0 1 0-1.06L10.94 10 7.2 6.26a.75.75 0 1 1 1.06-1.06l4.27 4.27a.75.75 0 0 1 0 1.06l-4.27 4.27a.75.75 0 0 1-1.06 0Z" clip-rule="evenodd"/></svg>
+      <div class="min-w-0 flex-1">
+        <div class="flex items-baseline gap-2">
+          <span class="rounded bg-violet-100 px-1.5 py-0.5 text-xs font-medium text-violet-800">New</span>
+          <span class="truncate font-medium" title="{{ c.new.row.path }}">{% if !c.new.row.title.is_empty() %}{{ c.new.row.title }}{% else %}{{ c.new.row.name }}{% endif %}</span>
+          <span class="shrink-0 text-slate-400">#{{ c.new.row.id }}</span>
+        </div>
+        {% if let Some(m) = c.main() %}
+        <div class="mt-1 flex items-baseline gap-2 text-slate-500">
+          <span class="rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-medium text-emerald-800">Library</span>
+          <span class="truncate">{% if !m.existing.row.artist.is_empty() %}{{ m.existing.row.artist }} – {% endif %}{% if !m.existing.row.title.is_empty() %}{{ m.existing.row.title }}{% else %}{{ m.existing.row.name }}{% endif %}</span>
+          <span class="shrink-0 text-slate-400">#{{ m.existing.row.id }}</span>
+          {% if c.pairs.len() > 1 %}<span class="shrink-0 text-xs">and {{ c.pairs.len() - 1 }} more</span>{% endif %}
+        </div>
+        {% endif %}
+      </div>
+      {% if let Some(m) = c.main() %}
+      <div class="shrink-0 text-right">
+        <div class="whitespace-nowrap text-lg font-semibold tabular-nums">{{ m.headline }}</div>
+        <div class="text-xs text-slate-500">{{ m.kind }}</div>
+      </div>
+      <div class="w-40 shrink-0 text-right">
+        {% if m.recommend == "new" %}<span class="rounded-full bg-violet-100 px-2 py-1 text-xs font-medium text-violet-800">Suggest: keep new</span>
+        {% else if m.recommend == "existing" %}<span class="rounded-full bg-emerald-100 px-2 py-1 text-xs font-medium text-emerald-800">Suggest: keep library</span>
+        {% else %}<span class="rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-600">No suggestion</span>{% endif %}
+      </div>
+      {% endif %}
+    </summary>
+
+    <div class="space-y-6 border-t border-slate-100 px-5 pb-5 pt-4">
+      {% for p in c.pairs %}
+      <div data-pair class="{% if !loop.first %}border-t border-slate-200 pt-6{% endif %}">
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div>
+            <span class="whitespace-nowrap text-2xl font-semibold tabular-nums">{{ p.headline }}</span>
+            <span class="ml-1 font-medium">{{ p.kind }}</span>
+            <p class="text-slate-500">{{ p.kind_detail }}</p>
+          </div>
+          {% if !p.exact %}
+          <div class="ml-auto grid w-72 grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-1 text-xs text-slate-600" title="Share of each video's frames that were found in the other one">
+            <span>New found in library</span>
+            <div class="h-2 rounded-full bg-slate-100"><div class="h-2 rounded-full bg-violet-500" style="width: {{ p.new_in_existing_width }}%"></div></div>
+            <span class="w-12 whitespace-nowrap text-right tabular-nums">{{ p.new_in_existing }}</span>
+            <span>Library found in new</span>
+            <div class="h-2 rounded-full bg-slate-100"><div class="h-2 rounded-full bg-emerald-500" style="width: {{ p.existing_in_new_width }}%"></div></div>
+            <span class="w-12 whitespace-nowrap text-right tabular-nums">{{ p.existing_in_new }}</span>
+          </div>
+          {% endif %}
+        </div>
+
+        <div class="mt-4 grid gap-4 lg:grid-cols-2">
+          {% call side(c.new, "New video", true) %}{% endcall %}
+          {% call side(p.existing, "In your library", false) %}{% endcall %}
+        </div>
+        <div class="mt-2 flex gap-2 text-xs">
+          <button type="button" class="rounded-md border border-slate-300 px-2 py-1 hover:bg-slate-100" onclick="this.closest('[data-pair]').querySelectorAll('video').forEach(v => v.play())">Play both</button>
+          <button type="button" class="rounded-md border border-slate-300 px-2 py-1 hover:bg-slate-100" onclick="this.closest('[data-pair]').querySelectorAll('video').forEach(v => v.pause())">Pause both</button>
+          <a class="ml-auto self-center text-blue-700 hover:underline" href="/compare?a={{ c.new.row.id }}&b={{ p.existing.row.id }}">Frame-by-frame comparison</a>
+        </div>
+
+        <table class="mt-4 w-full table-fixed">
+          <thead class="text-left text-xs uppercase tracking-wide text-slate-500">
+            <tr><th class="w-32 py-1.5"></th><th class="py-1.5 text-violet-800">New</th><th class="py-1.5 text-emerald-800">Library</th></tr>
+          </thead>
+          <tbody class="tabular-nums">
+          {% for f in p.facts %}
+            <tr class="border-t border-slate-100" {% if !f.hint.is_empty() %}title="{{ f.hint }}"{% endif %}>
+              <td class="py-1.5 text-slate-500">{{ f.label }}</td>
+              <td class="py-1.5 pr-3 {% if f.better == "new" %}font-semibold text-violet-800{% endif %}">{{ f.new }}{% if f.better == "new" %} <span class="text-xs font-normal">▲ better</span>{% endif %}</td>
+              <td class="py-1.5 pr-3 {% if f.better == "existing" %}font-semibold text-emerald-800{% endif %}">{{ f.existing }}{% if f.better == "existing" %} <span class="text-xs font-normal">▲ better</span>{% endif %}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+
+        <p class="mt-4 text-slate-600">{{ p.reason }}</p>
+        <div class="mt-2 grid gap-3 sm:grid-cols-3">
+          <form method="post" action="/duplicates/{{ c.new.row.id }}/resolve" hx-confirm="Keep the new video #{{ c.new.row.id }} and move the library video #{{ p.existing.row.id }} to the trash?">
+            <input type="hidden" name="action" value="replace">
+            <input type="hidden" name="existing_id" value="{{ p.existing.row.id }}">
+            <button class="h-full w-full rounded-lg border-2 px-4 py-3 text-left {% if p.recommend == "new" %}border-violet-600 bg-violet-600 text-white hover:bg-violet-700{% else %}border-violet-200 bg-white hover:bg-violet-50{% endif %}">
+              <span class="block font-semibold">Keep new{% if p.recommend == "new" %} · suggested{% endif %}</span>
+              <span class="mt-0.5 block text-xs {% if p.recommend == "new" %}text-violet-100{% else %}text-slate-500{% endif %}">The new video takes the place of #{{ p.existing.row.id }}, which moves to the trash.</span>
+            </button>
+          </form>
+          <form method="post" action="/duplicates/{{ c.new.row.id }}/resolve">
+            <input type="hidden" name="action" value="discard">
+            <button class="h-full w-full rounded-lg border-2 px-4 py-3 text-left {% if p.recommend == "existing" %}border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700{% else %}border-emerald-200 bg-white hover:bg-emerald-50{% endif %}">
+              <span class="block font-semibold">Keep library video{% if p.recommend == "existing" %} · suggested{% endif %}</span>
+              <span class="mt-0.5 block text-xs {% if p.recommend == "existing" %}text-emerald-100{% else %}text-slate-500{% endif %}">The new video moves to the trash. The library stays as it is.</span>
+            </button>
+          </form>
+          <form method="post" action="/duplicates/{{ c.new.row.id }}/resolve">
+            <input type="hidden" name="action" value="keep_both">
+            <button class="h-full w-full rounded-lg border-2 border-slate-200 bg-white px-4 py-3 text-left hover:bg-slate-50">
+              <span class="block font-semibold">Keep both</span>
+              <span class="mt-0.5 block text-xs text-slate-500">{% if c.pairs.len() > 1 %}The new video is filed and all {{ c.pairs.len() }} matches are marked as different videos.{% else %}The new video is filed too. The pair is marked as different videos.{% endif %}</span>
+            </button>
+          </form>
+        </div>
+      </div>
       {% endfor %}
-      </tbody>
-    </table>
-    <div class="mt-3 flex gap-2">
-      <form method="post" action="/duplicates/{{ c.video.id }}/resolve">
-        <input type="hidden" name="action" value="discard">
-        <button class="rounded-md bg-slate-900 px-3 py-1 text-white">Discard new</button>
-      </form>
-      <form method="post" action="/duplicates/{{ c.video.id }}/resolve">
-        <input type="hidden" name="action" value="keep_both">
-        <button class="rounded-md border border-slate-300 px-3 py-1 hover:bg-slate-100">Keep both</button>
-      </form>
+      {% if c.pairs.is_empty() %}<p class="text-slate-500">The matching library video is gone. Keep the new video with "Keep both" or discard it.</p>
+      <div class="flex gap-2">
+        <form method="post" action="/duplicates/{{ c.new.row.id }}/resolve"><input type="hidden" name="action" value="keep_both"><button class="rounded-md border border-slate-300 px-3 py-1 hover:bg-slate-100">Keep both</button></form>
+        <form method="post" action="/duplicates/{{ c.new.row.id }}/resolve"><input type="hidden" name="action" value="discard"><button class="rounded-md border border-slate-300 px-3 py-1 hover:bg-slate-100">Discard new</button></form>
+      </div>
+      {% endif %}
     </div>
-  </section>
+  </details>
   {% endfor %}
   {% if cases.is_empty() %}<p class="text-sm text-slate-500">No duplicates waiting.</p>{% endif %}
 </div>

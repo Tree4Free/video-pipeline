@@ -30,7 +30,6 @@ pub struct Row {
     pub artist: String,
     pub title: String,
     pub duration: String,
-    pub resolution: String,
     pub size: String,
 }
 
@@ -49,11 +48,6 @@ impl Row {
                 .probe
                 .as_ref()
                 .map(|p| present::duration(p.duration_s))
-                .unwrap_or_default(),
-            resolution: v
-                .probe
-                .as_ref()
-                .map(|p| format!("{}x{}", p.width, p.height))
                 .unwrap_or_default(),
             size: v.size_bytes.map(present::size).unwrap_or_default(),
         }
@@ -280,7 +274,7 @@ pub async fn detail(
 }
 
 /// Whether browsers can usually play a file with this name (by extension).
-fn playable(file_name: &str) -> bool {
+pub(crate) fn playable(file_name: &str) -> bool {
     let ext = file_name
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
