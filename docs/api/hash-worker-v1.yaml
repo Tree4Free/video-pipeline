@@ -546,7 +546,9 @@ components:
           description: Download URL relative to the server origin (for `download`).
         file_name:
           type: string
-          description: File name, for logs and temporary files.
+          description: |-
+            The video's original file name (not the name on disk), for display, logs and
+            temporary files.
         path:
           type: string
           description: Logical path below the storage root (for `shared_path`), `/`-separated.
