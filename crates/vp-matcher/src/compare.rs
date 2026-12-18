@@ -247,8 +247,8 @@ mod tests {
         f.iter()
             .map(|f| {
                 let mut f = *f;
-                for b in 0..bits {
-                    f.hash[b] ^= 1;
+                for byte in f.hash.iter_mut().take(bits) {
+                    *byte ^= 1;
                 }
                 f.timestamp_s += shift_s;
                 f
