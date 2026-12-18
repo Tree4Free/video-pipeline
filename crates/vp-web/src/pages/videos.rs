@@ -1,5 +1,7 @@
 //! Video list, video detail with playback, unsorted videos and manual filing.
 
+use std::collections::HashMap;
+
 use askama::Template;
 use axum::Form;
 use axum::extract::{Path, Query, Request, State};
@@ -7,9 +9,11 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
+use vp_catalog::artists::{self, Artist};
 use vp_catalog::videos::{self, Video, VideoFilter, VideoStatus};
-use vp_catalog::{artists, duplicates, events};
+use vp_catalog::{duplicates, events};
 use vp_core::VideoId;
+use vp_core::ids::ArtistId;
 
 use super::{Layout, Notice, back, render};
 use crate::present::{self, EventLine};
@@ -56,19 +60,23 @@ impl Row {
     }
 }
 
+/// Artist names by id, for [`rows`]. Load the artists in the same database call as the
+/// videos, so a page needs one round trip.
+pub fn artist_names(artists: &[Artist]) -> HashMap<ArtistId, &str> {
+    artists.iter().map(|a| (a.id, a.name.as_str())).collect()
+}
+
 /// Rows with artist names resolved.
-pub async fn rows(state: &WebState, list: Vec<Video>) -> Result<Vec<Row>, WebError> {
-    let artists = state.db.call(|c| artists::list(c)).await?;
-    Ok(list
-        .iter()
-        .map(|v| {
-            let name = v
-                .artist_id
-                .and_then(|id| artists.iter().find(|a| a.id == id))
-                .map(|a| a.name.as_str());
-            Row::new(v, name)
-        })
-        .collect())
+pub fn rows(list: &[Video], names: &HashMap<ArtistId, &str>) -> Vec<Row> {
+    list.iter().map(|v| row(v, names)).collect()
+}
+
+/// A row with the artist name resolved.
+pub fn row(video: &Video, names: &HashMap<ArtistId, &str>) -> Row {
+    Row::new(
+        video,
+        video.artist_id.and_then(|id| names.get(&id).copied()),
+    )
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -113,12 +121,15 @@ pub async fn list(
         limit: PAGE_SIZE + 1,
         offset: page * PAGE_SIZE,
     };
-    let mut list = state.db.call(move |c| videos::list(c, &filter)).await?;
+    let (mut list, artists) = state
+        .db
+        .call(move |c| Ok((videos::list(c, &filter)?, artists::list(c)?)))
+        .await?;
     let more = list.len() > PAGE_SIZE;
     list.truncate(PAGE_SIZE);
     render(&ListPage {
         layout,
-        rows: rows(&state, list).await?,
+        rows: rows(&list, &artist_names(&artists)),
         statuses: ALL_STATUSES.to_vec(),
         status: query.status.unwrap_or_default(),
         q: query.q.unwrap_or_default(),
@@ -180,13 +191,14 @@ pub async fn detail(
 ) -> Result<Response, WebError> {
     let layout = Layout::new(&state, "/videos", n.msg).await?;
     let video_id = VideoId(id);
-    let (video, dups, timeline) = state
+    let (video, dups, timeline, artists) = state
         .db
         .call(move |c| {
             Ok((
                 videos::get(c, video_id)?,
                 duplicates::for_video(c, video_id)?,
                 events::for_video(c, video_id)?,
+                artists::list(c)?,
             ))
         })
         .await?;
@@ -225,8 +237,7 @@ pub async fn detail(
             .collect();
         probe.push(("Audio".into(), audio.join(", ")));
     }
-    let row = rows(&state, vec![video.clone()]).await?.remove(0);
-    let artists = state.db.call(|c| artists::list(c)).await?;
+    let row = row(&video, &artist_names(&artists));
     let has_file = video
         .path
         .as_ref()
@@ -322,7 +333,7 @@ pub async fn unsorted(
         .await?;
     render(&UnsortedPage {
         layout,
-        rows: rows(&state, list).await?,
+        rows: rows(&list, &artist_names(&artist_list)),
         artists: artist_list.into_iter().map(|a| a.name).collect(),
     })
 }
