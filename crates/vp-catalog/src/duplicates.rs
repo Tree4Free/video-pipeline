@@ -88,13 +88,15 @@ pub struct Duplicate {
     pub query_match_pct: Option<f64>,
     pub target_match_pct: Option<f64>,
     pub new_is_better: Option<bool>,
+    /// The quality comparison as stored by [`set_comparison`].
+    pub comparison: Option<serde_json::Value>,
     pub status: DuplicateStatus,
     pub created_at: String,
     pub resolved_at: Option<String>,
 }
 
 const COLUMNS: &str = "id, video_id, existing_id, match_type, query_match_pct, target_match_pct, \
-    new_is_better, status, created_at, resolved_at";
+    new_is_better, status, created_at, resolved_at, comparison";
 
 fn conv_err(msg: String) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, msg.into())
@@ -114,6 +116,10 @@ fn from_row(row: &Row<'_>) -> Result<Duplicate, rusqlite::Error> {
         status: status.parse().map_err(conv_err)?,
         created_at: row.get(8)?,
         resolved_at: row.get(9)?,
+        // A broken JSON value only hides the comparison; it never fails the read.
+        comparison: row
+            .get::<_, Option<String>>(10)?
+            .and_then(|s| serde_json::from_str(&s).ok()),
     })
 }
 

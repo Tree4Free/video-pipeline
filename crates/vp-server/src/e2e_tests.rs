@@ -419,6 +419,10 @@ async fn inbox_to_library() {
     }
     let (_, body) = crate::web_tests::get(&web, "/duplicates").await;
     assert!(body.contains("Another Name.mp4"), "{body}");
+    // The copy is smaller and blurrier, so the page suggests keeping the library video.
+    assert!(body.contains("Suggest: keep library"), "{body}");
+    assert!(body.contains("Keep library video · suggested"), "{body}");
+    assert!(body.contains("256x192"), "{body}");
     let (_, body) = crate::web_tests::get(&web, "/rejects").await;
     assert!(
         body.contains("broken.mp4") || body.contains("rejected/"),
