@@ -337,6 +337,23 @@ async fn a_video_can_be_played_and_filed() {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&bytes[..], b"2345");
 
+    // The download link bypasses htmx and names the file after the original.
+    assert!(
+        body.contains(&format!(
+            r#"href="{page}/file?download=1" hx-boost="false""#
+        )),
+        "{body}"
+    );
+    let request = Request::get(format!("{page}/file?download=1"))
+        .body(Body::empty())
+        .unwrap();
+    let response = web.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(
+        response.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"clip.mp4\"; filename*=UTF-8''clip.mp4"
+    );
+
     let (status, location) = post(
         &web,
         &format!("{page}/assign"),

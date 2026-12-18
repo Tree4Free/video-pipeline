@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use askama::Template;
 use axum::Form;
 use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use tower::ServiceExt;
@@ -170,8 +171,6 @@ pub struct DetailPage {
     pub can_trash: bool,
     /// The video waits for a duplicate decision (deleting it discards it).
     pub is_duplicate: bool,
-    /// File name for the download link.
-    pub file_name: String,
     /// Browsers can usually play the container (MP4, MOV, WebM).
     pub playable: bool,
     /// Known artist names for the filing form.
@@ -258,7 +257,6 @@ pub async fn detail(
         can_trash: vp_analyzer::decisions::can_trash(&video),
         is_duplicate: video.status == VideoStatus::Duplicate,
         playable: playable(&file_name),
-        file_name,
         artists: artists.into_iter().map(|a| a.name).collect(),
         rule: video.sort_rule.clone().unwrap_or_default(),
         duplicates: dups
@@ -288,11 +286,18 @@ pub(crate) fn playable(file_name: &str) -> bool {
     matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "webm")
 }
 
-/// Streams the video's file for the player and the download link. Supports range requests,
-/// so the browser can seek.
+#[derive(Debug, Default, Deserialize)]
+pub struct FileQuery {
+    /// Any value: send the file as an attachment named after the original file.
+    pub download: Option<String>,
+}
+
+/// Streams the video's file for the player and, with `?download=1`, as a download named
+/// after the original file. Supports range requests, so the browser can seek.
 pub async fn file(
     State(state): State<WebState>,
     Path(id): Path<i64>,
+    Query(query): Query<FileQuery>,
     request: Request,
 ) -> Result<Response, WebError> {
     let video_id = VideoId(id);
@@ -306,7 +311,78 @@ pub async fn file(
         .map_err(|e| WebError::NotFound(format!("{path}: {e}")))?;
     // ServeFile never fails; I/O errors become error responses.
     let Ok(response) = ServeFile::new(physical).oneshot(request).await;
-    Ok(response.into_response())
+    let mut response = response.into_response();
+    if query.download.is_some() {
+        let name = download_name(&video.original_name, path.file_name());
+        if let Ok(value) = HeaderValue::from_str(&content_disposition(&name)) {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_DISPOSITION, value);
+        }
+    }
+    Ok(response)
+}
+
+/// The original file name, with the extension of the stored file (a remux changes it).
+fn download_name(original: &str, stored: &str) -> String {
+    // "a.b.mp4" -> "a.b"; ".mp4" -> "" (no name).
+    let stem = |n: &str| -> String { n.rsplit_once('.').map_or(n, |(s, _)| s).to_owned() };
+    let ext = stored
+        .rsplit_once('.')
+        .filter(|(s, _)| !s.is_empty())
+        .map(|(_, e)| e);
+    let base = stem(original);
+    let base = if base.trim().is_empty() {
+        stem(stored)
+    } else {
+        base
+    };
+    match ext {
+        Some(e) => format!("{base}.{e}"),
+        None => base,
+    }
+}
+
+/// `attachment` with an ASCII fallback name and the UTF-8 name (RFC 6266, RFC 5987).
+fn content_disposition(name: &str) -> String {
+    let fallback: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut encoded = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downloads_are_named_after_the_original_file() {
+        assert_eq!(
+            download_name("Lena - Sommerlied.mkv", "Sommerlied (2).mp4"),
+            "Lena - Sommerlied.mp4"
+        );
+        assert_eq!(download_name("clip", "clip.mp4"), "clip.mp4");
+        assert_eq!(download_name(".mp4", "Song.mp4"), "Song.mp4");
+        assert_eq!(
+            content_disposition("Café \"x\".mp4"),
+            "attachment; filename=\"Caf_ _x_.mp4\"; filename*=UTF-8''Caf%C3%A9%20%22x%22.mp4"
+        );
+    }
 }
 
 #[derive(Template)]
