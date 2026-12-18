@@ -31,6 +31,8 @@ pub struct NavItem {
 pub struct Layout {
     pub nav: Vec<NavItem>,
     pub version: &'static str,
+    /// Cache-busting query value of the stylesheet link.
+    pub css_version: &'static str,
     /// A message after a change, from the `msg` query parameter.
     pub notice: String,
 }
@@ -74,6 +76,7 @@ impl Layout {
                 })
                 .collect(),
             version: state.version,
+            css_version: crate::assets::css_version(),
             notice: notice.unwrap_or_default(),
         })
     }
