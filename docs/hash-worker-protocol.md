@@ -118,7 +118,7 @@ A worker built on a configurable hasher (like `vp-hash-worker`) sends an empty `
   "video_id": 7,
   "profile_id": "1f3c…",
   "source": {
-    "path": "work/7/Lena Muster - Sommerlied.mp4",
+    "path": "work/7/original.mp4",
     "download_url": "/api/hash-worker/v1/jobs/42/source",
     "size_bytes": 734003200,
     "sha256": "9b1c…",

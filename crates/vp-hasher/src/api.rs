@@ -438,12 +438,19 @@ async fn to_lease(state: &ApiState, job: Job, profile_id: &str) -> ApiResult<Job
     let path = video
         .path
         .ok_or_else(|| ApiError::new(ErrorCode::Internal, "video has no file path"))?;
+    // Files in `work/` are all named `original.<ext>`: show workers the name the video came
+    // with instead.
+    let file_name = if video.original_name.is_empty() {
+        path.file_name().to_owned()
+    } else {
+        video.original_name
+    };
     Ok(JobLease {
         job_id: job.id.0,
         video_id: video_id.0,
         profile_id: profile_id.to_owned(),
         source: JobSource {
-            file_name: path.file_name().to_owned(),
+            file_name,
             path: path.to_string(),
             download_url: format!("{BASE_PATH}{}", paths::job(paths::SOURCE, job.id.0)),
             size_bytes: video.size_bytes.and_then(|s| u64::try_from(s).ok()),
@@ -685,7 +692,7 @@ mod tests {
         let storage = StorageRoot::new(dir.path()).unwrap();
         storage.ensure_layout().unwrap();
         std::fs::create_dir_all(dir.path().join("work/1")).unwrap();
-        std::fs::write(dir.path().join("work/1/clip.mp4"), b"0123456789").unwrap();
+        std::fs::write(dir.path().join("work/1/original.mp4"), b"0123456789").unwrap();
         let db = Db::open_in_memory().unwrap();
         let token = tokens::generate();
         let token_hash = tokens::hash(&token);
@@ -696,9 +703,9 @@ mod tests {
                     c,
                     &NewVideo {
                         origin: Origin::Inbox,
-                        original_name: "clip.mp4".into(),
+                        original_name: "My Clip.mp4".into(),
                         inbox_relpath: None,
-                        path: Some(LogicalPath::new("work/1/clip.mp4").unwrap()),
+                        path: Some(LogicalPath::new("work/1/original.mp4").unwrap()),
                     },
                 )?;
                 let j = jobs::enqueue(c, &NewJob::new(JobKind::Hash, Some(v)))?;
@@ -978,7 +985,8 @@ mod tests {
         assert_eq!(leased.jobs.len(), 1);
         let lease = &leased.jobs[0];
         assert_eq!(lease.job_id, f.job.0);
-        assert_eq!(lease.source.path, "work/1/clip.mp4");
+        assert_eq!(lease.source.path, "work/1/original.mp4");
+        assert_eq!(lease.source.file_name, "My Clip.mp4");
 
         let (status, body) = call(
             &f,

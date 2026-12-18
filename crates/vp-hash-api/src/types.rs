@@ -159,7 +159,8 @@ pub struct JobSource {
     /// SHA-256 of the file (hex), if known; lets workers verify a download.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
-    /// File name, for logs and temporary files.
+    /// The video's original file name (not the name on disk), for display, logs and
+    /// temporary files.
     pub file_name: String,
 }
 
