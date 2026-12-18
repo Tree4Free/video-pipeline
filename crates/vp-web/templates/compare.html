@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% block title %}Compare videos{% endblock %}
+{% block content %}
+<h1 class="text-2xl font-semibold tracking-tight">Compare videos</h1>
+<p class="mt-1 text-sm text-slate-500">Runs the duplicate comparison for two videos and shows every value, so you can see why a pair is or is not detected. Change the thresholds here to try them out; nothing is saved. To keep new values, change <code>thresholds</code> under <a class="text-blue-700 hover:underline" href="/settings">Settings</a>.</p>
+
+<form method="get" action="/compare" class="mt-4 rounded-lg border border-slate-200 bg-white p-5 text-sm">
+  <div class="flex flex-wrap items-end gap-3">
+    <label class="block">Video A <input name="a" value="{{ a }}" required placeholder="id" class="mt-1 block w-24 rounded-md border border-slate-300 px-2 py-1.5"></label>
+    <label class="block">Video B <input name="b" value="{{ b }}" required placeholder="id" class="mt-1 block w-24 rounded-md border border-slate-300 px-2 py-1.5"></label>
+    <label class="block">Distance tolerance <span class="text-slate-400">(bits, saved {{ saved.distance_tolerance }})</span>
+      <input name="distance" type="number" min="0" max="255" value="{{ t.distance_tolerance }}" class="mt-1 block w-28 rounded-md border border-slate-300 px-2 py-1.5"></label>
+    <label class="block">Quality tolerance <span class="text-slate-400">(saved {{ saved.quality_tolerance }})</span>
+      <input name="quality" type="number" min="0" max="100" value="{{ t.quality_tolerance }}" class="mt-1 block w-28 rounded-md border border-slate-300 px-2 py-1.5"></label>
+    <label class="block">Candidate hits <span class="text-slate-400">(saved {{ saved.candidate_min_hits }})</span>
+      <input name="min_hits" type="number" min="1" value="{{ t.candidate_min_hits }}" class="mt-1 block w-28 rounded-md border border-slate-300 px-2 py-1.5"></label>
+    <label class="block">Duplicate % <span class="text-slate-400">(saved {{ saved.match_percent_duplicate }})</span>
+      <input name="duplicate" type="number" min="0" max="100" step="any" value="{{ t.match_percent_duplicate }}" class="mt-1 block w-28 rounded-md border border-slate-300 px-2 py-1.5"></label>
+    <label class="block">Partial % <span class="text-slate-400">(saved {{ saved.match_percent_partial }})</span>
+      <input name="partial" type="number" min="0" max="100" step="any" value="{{ t.match_percent_partial }}" class="mt-1 block w-28 rounded-md border border-slate-300 px-2 py-1.5"></label>
+    <button class="rounded-md bg-slate-900 px-3 py-1.5 text-white">Compare</button>
+  </div>
+</form>
+
+{% if let Some(r) = result %}
+<div class="mt-6 grid gap-6 lg:grid-cols-2">
+  {% for v in r.cards %}
+  <section class="rounded-lg border border-slate-200 bg-white p-5 text-sm">
+    <div class="flex items-center gap-2">
+      <span class="font-semibold">{{ v.label }}</span>
+      <a class="font-medium text-blue-700 hover:underline" href="/videos/{{ v.id }}">#{{ v.id }}</a>
+      <span class="min-w-0 flex-1 truncate">{{ v.name }}</span>
+      <span class="rounded px-1.5 py-0.5 text-xs {{ v.status_class }}">{{ v.status }}</span>
+    </div>
+    <dl class="mt-3 grid grid-cols-3 gap-x-3 gap-y-1">
+      {% if !v.resolution.is_empty() %}<dt class="text-slate-500">Format</dt><dd class="col-span-2 tabular-nums">{{ v.resolution }} · {{ v.duration }}</dd>{% endif %}
+      <dt class="text-slate-500">Hashed frames</dt><dd class="col-span-2 tabular-nums">{{ v.frames }}{% if !v.rate.is_empty() %} · {{ v.rate }}{% endif %}</dd>
+      <dt class="text-slate-500">Hash profile</dt><dd class="col-span-2 font-mono text-xs">{% if v.profile.is_empty() %}not hashed{% else %}{{ v.profile }}{% endif %}</dd>
+      <dt class="text-slate-500">SHA-256</dt><dd class="col-span-2 break-all font-mono text-xs">{{ v.sha256 }}</dd>
+    </dl>
+  </section>
+  {% endfor %}
+</div>
+
+<section class="mt-6 rounded-lg border border-slate-200 bg-white p-5 text-sm">
+  <span class="rounded px-2 py-1 font-medium {{ r.verdict_class }}">{{ r.verdict }}</span>
+  <p class="mt-3">{{ r.explanation }}</p>
+  {% if !r.same_profile %}<p class="mt-2 text-amber-700">The two videos were hashed with different profiles, so their frames are not comparable. Re-hash one of them.</p>{% endif %}
+  <p class="mt-2 text-slate-500">Computed exhaustively. The match job finds candidates through the index, which can miss frames that are more than 15 bits apart, so its candidate hits can be lower than shown here. Videos sampled at different rates (see Hashed frames) have fewer frames that line up, which lowers the coverage of the denser one.</p>
+</section>
+
+<div class="mt-6 grid gap-6 lg:grid-cols-2">
+  {% for d in r.directions %}
+  <section class="rounded-lg border border-slate-200 bg-white p-5 text-sm">
+    <h2 class="font-semibold">{{ d.from }} found in {{ d.to }}: {{ d.pct }}</h2>
+    <dl class="mt-3 grid grid-cols-3 gap-x-3 gap-y-1">
+      <dt class="text-slate-500">Covered frames</dt><dd class="col-span-2 tabular-nums">{{ d.covered }} of {{ d.usable }} usable ({{ d.frames }} hashed)</dd>
+      <dt class="text-slate-500">Candidate sample</dt><dd class="col-span-2 tabular-nums">{{ d.sample_hits }} of {{ d.sample }} hit {{ d.to }}{% if d.is_query %} · <span class="text-slate-500">the match job used this side</span>{% endif %}</dd>
+      {% if !d.offset.is_empty() %}<dt class="text-slate-500">Alignment</dt><dd class="col-span-2">{{ d.offset }}</dd>{% endif %}
+    </dl>
+    <h3 class="mt-4 font-medium">Timeline</h3>
+    <div class="mt-1 flex h-4 w-full overflow-hidden rounded" title="Each stripe is a frame of {{ d.from }}, colored by the distance to the closest frame of {{ d.to }}">
+      {% for c in d.strip %}<div class="min-w-px flex-1 {{ c }}"></div>{% endfor %}
+    </div>
+    <p class="mt-1 text-xs text-slate-500"><span class="inline-block size-2 rounded-sm bg-emerald-500"></span> within tolerance · <span class="inline-block size-2 rounded-sm bg-amber-400"></span> up to twice the tolerance · <span class="inline-block size-2 rounded-sm bg-rose-500"></span> further · <span class="inline-block size-2 rounded-sm bg-slate-200"></span> below quality</p>
+    <h3 class="mt-4 font-medium">Distance to the closest frame (bits)</h3>
+    <table class="mt-1 w-full tabular-nums">
+      {% for b in d.histogram %}
+      <tr>
+        <td class="w-20 py-0.5 text-slate-500">{{ b.label }}</td>
+        <td><div class="h-3 rounded-sm {% if b.within %}bg-emerald-500{% else %}bg-slate-400{% endif %}" style="width: {{ b.width }}%"></div></td>
+        <td class="w-14 text-right">{{ b.count }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </section>
+  {% endfor %}
+</div>
+
+<section class="mt-6 rounded-lg border border-slate-200 bg-white p-5 text-sm">
+  <h2 class="font-semibold">Other distance tolerances</h2>
+  <p class="mt-1 text-slate-500">Coverage and result with the other thresholds as above; the candidate stage is not included.</p>
+  <table class="mt-2 w-full tabular-nums">
+    <thead class="text-left text-slate-500"><tr><th class="py-1">Tolerance</th><th>A in B</th><th>B in A</th><th>Result</th></tr></thead>
+    <tbody>
+    {% for w in r.what_if %}
+      <tr class="border-t border-slate-100 {% if w.current %}font-semibold{% endif %}">
+        <td class="py-1"><a class="text-blue-700 hover:underline" href="/compare?a={{ a }}&b={{ b }}&distance={{ w.tolerance }}&quality={{ t.quality_tolerance }}&min_hits={{ t.candidate_min_hits }}&duplicate={{ t.match_percent_duplicate }}&partial={{ t.match_percent_partial }}">{{ w.tolerance }}</a></td>
+        <td>{{ w.a_pct }}</td><td>{{ w.b_pct }}</td><td>{{ w.result }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+{% for d in r.directions %}
+<details class="mt-6 rounded-lg border border-slate-200 bg-white p-5 text-sm">
+  <summary class="cursor-pointer font-semibold">Frames of {{ d.from }} ({{ d.frames }})</summary>
+  <div class="mt-3 overflow-x-auto">
+  <table class="w-full tabular-nums">
+    <thead class="text-left text-slate-500"><tr><th class="py-1">#</th><th>Time</th><th>Quality</th><th>PDQ hash</th><th>Closest in {{ d.to }}</th><th>Distance</th></tr></thead>
+    <tbody>
+    {% for f in d.rows %}
+      <tr class="border-t border-slate-100 {% if !f.usable %}text-slate-400{% endif %}">
+        <td class="py-0.5">{{ f.index }}</td><td>{{ f.time }}</td><td>{{ f.quality }}</td>
+        <td class="font-mono text-xs">{{ f.hash }}</td><td>{{ f.nearest }}</td>
+        <td><span class="mr-1 inline-block size-2 rounded-sm {{ f.class }}"></span>{{ f.distance }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</details>
+{% endfor %}
+{% endif %}
+{% endblock %}

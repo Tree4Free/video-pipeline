@@ -24,6 +24,7 @@
           <td class="tabular-nums">{{ m.query_pct }} / {{ m.target_pct }}</td>
           <td class="tabular-nums text-slate-600">{{ m.existing.resolution }} · {{ m.existing.duration }} · {{ m.existing.size }}</td>
           <td class="text-right">
+            <a class="mr-2 text-blue-700 hover:underline" href="/compare?a={{ c.video.id }}&b={{ m.existing.id }}">Compare</a>
             <form method="post" action="/duplicates/{{ c.video.id }}/resolve" class="inline">
               <input type="hidden" name="action" value="replace">
               <input type="hidden" name="existing_id" value="{{ m.existing.id }}">

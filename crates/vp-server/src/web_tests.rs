@@ -374,3 +374,81 @@ async fn a_video_can_be_played_and_filed() {
     let (_, body) = get(&web, "/trash").await;
     assert!(body.contains("New Song.mp4"), "{body}");
 }
+
+#[tokio::test]
+async fn two_videos_can_be_compared() {
+    use vp_catalog::frames::{self, Frame};
+    use vp_catalog::videos::{self, NewVideo, Origin};
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app(dir.path());
+    let web = app::router(app.clone());
+    // A 60-frame video and a clip of its frames 20..40, one bit off each.
+    let long: Vec<Frame> = (0..60u8)
+        .map(|i| Frame {
+            frame_number: i64::from(i),
+            timestamp_s: f64::from(i),
+            quality: 90,
+            hash: std::array::from_fn(|j| {
+                i.wrapping_mul(37)
+                    .wrapping_add(j as u8)
+                    .rotate_left(j as u32)
+            }),
+        })
+        .collect();
+    let clip: Vec<Frame> = long[20..40]
+        .iter()
+        .enumerate()
+        .map(|(n, f)| {
+            let mut f = f.clone();
+            f.frame_number = n as i64;
+            f.timestamp_s = n as f64;
+            f.hash[0] ^= 1;
+            f
+        })
+        .collect();
+    let (a, b) = app
+        .db
+        .call(move |c| {
+            let mut ids = Vec::new();
+            for (name, frames) in [("long.mp4", long), ("clip.mp4", clip)] {
+                let id = videos::insert(
+                    c,
+                    &NewVideo {
+                        origin: Origin::Inbox,
+                        original_name: name.into(),
+                        inbox_relpath: None,
+                        path: None,
+                    },
+                )?;
+                c.execute(
+                    "UPDATE videos SET sha256 = ?2 WHERE id = ?1",
+                    rusqlite::params![id.0, name],
+                )?;
+                frames::store(c, id, "p1", &frames)?;
+                ids.push(id.0);
+            }
+            Ok((ids[0], ids[1]))
+        })
+        .await
+        .unwrap();
+
+    let (status, body) = get(&web, &format!("/compare?a={a}&b={b}")).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("Detected: partial"), "{body}");
+    assert!(body.contains("B found in A: 100.0 %"), "{body}");
+    assert!(body.contains("B starts at about 0:20.0 in A"), "{body}");
+
+    // A tolerance of 0 bits finds nothing.
+    let (status, body) = get(&web, &format!("/compare?a={a}&b={b}&distance=0")).await;
+    assert_eq!(status, 200);
+    assert!(body.contains("Not detected: no candidate"), "{body}");
+
+    let (status, _) = get(&web, &format!("/compare?a={a}&b={b}&distance=300")).await;
+    assert_eq!(status, 400);
+    let (status, _) = get(&web, &format!("/compare?a={a}&b=999")).await;
+    assert_eq!(status, 404);
+    let (status, body) = get(&web, "/compare").await;
+    assert_eq!(status, 200);
+    assert!(body.contains(r#"name="distance""#), "{body}");
+}
