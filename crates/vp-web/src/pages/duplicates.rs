@@ -1,16 +1,20 @@
 //! Videos that wait for a duplicate decision.
 
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+
 use askama::Template;
 use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use serde::Deserialize;
 use vp_analyzer::decisions::Decision;
-use vp_catalog::duplicates;
+use vp_catalog::artists;
+use vp_catalog::duplicates::{self, Duplicate};
 use vp_catalog::videos::{self, VideoFilter, VideoStatus};
 use vp_core::VideoId;
 
-use super::videos::{Row, rows};
+use super::videos::{Row, artist_names, row};
 use super::{Layout, Notice, back, render};
 use crate::{WebError, WebState};
 
@@ -53,44 +57,59 @@ pub async fn list(
         limit: 200,
         ..VideoFilter::default()
     };
-    let (waiting, open) = state
+    // Everything in one database call: a call per case made this page take seconds with many
+    // waiting videos.
+    let (waiting, open, existing, artists) = state
         .db
-        .call(move |c| Ok((videos::list(c, &filter)?, duplicates::list_open(c)?)))
+        .call(move |c| {
+            let waiting = videos::list(c, &filter)?;
+            let open = duplicates::list_open(c)?;
+            let waiting_ids: HashSet<VideoId> = waiting.iter().map(|v| v.id).collect();
+            let mut existing = HashMap::new();
+            for d in open.iter().filter(|d| waiting_ids.contains(&d.video_id)) {
+                if let Entry::Vacant(e) = existing.entry(d.existing_id) {
+                    e.insert(videos::get(c, d.existing_id)?);
+                }
+            }
+            Ok((waiting, open, existing, artists::list(c)?))
+        })
         .await?;
-    let mut cases = Vec::new();
-    for video in waiting {
-        let own: Vec<_> = open.iter().filter(|d| d.video_id == video.id).collect();
-        let ids: Vec<VideoId> = own.iter().map(|d| d.existing_id).collect();
-        let existing = state
-            .db
-            .call(move |c| {
-                ids.iter()
-                    .map(|id| videos::get(c, *id))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .await?;
-        let existing = rows(&state, existing).await?;
-        let verdict = match own.iter().find_map(|d| d.new_is_better) {
-            Some(true) => "better",
-            Some(false) => "worse",
-            None => "",
-        };
-        let matches = own
-            .iter()
-            .zip(existing)
-            .map(|(d, existing)| MatchView {
-                existing,
-                match_type: duplicates::match_type_str(d.match_type).to_owned(),
-                query_pct: pct(d.query_match_pct),
-                target_pct: pct(d.target_match_pct),
-            })
-            .collect();
-        cases.push(Case {
-            video: rows(&state, vec![video]).await?.remove(0),
-            matches,
-            verdict,
-        });
+    let mut by_video: HashMap<VideoId, Vec<&Duplicate>> = HashMap::new();
+    for d in &open {
+        by_video.entry(d.video_id).or_default().push(d);
     }
+    let names = artist_names(&artists);
+    let cases = waiting
+        .iter()
+        .map(|video| {
+            let own = by_video
+                .get(&video.id)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let verdict = match own.iter().find_map(|d| d.new_is_better) {
+                Some(true) => "better",
+                Some(false) => "worse",
+                None => "",
+            };
+            let matches = own
+                .iter()
+                .filter_map(|d| {
+                    let existing = existing.get(&d.existing_id)?;
+                    Some(MatchView {
+                        existing: row(existing, &names),
+                        match_type: duplicates::match_type_str(d.match_type).to_owned(),
+                        query_pct: pct(d.query_match_pct),
+                        target_pct: pct(d.target_match_pct),
+                    })
+                })
+                .collect();
+            Case {
+                video: row(video, &names),
+                matches,
+                verdict,
+            }
+        })
+        .collect();
     render(&ListPage { layout, cases })
 }
 

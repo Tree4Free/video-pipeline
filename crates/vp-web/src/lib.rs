@@ -14,6 +14,7 @@ mod pages;
 mod present;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::Request;
@@ -100,7 +101,30 @@ pub fn router(state: WebState) -> Router {
         .route("/favicon.ico", get(assets::favicon))
         .layer(axum::Extension(pages::import::ImportRunner::default()))
         .layer(middleware::from_fn(same_origin))
+        .layer(middleware::from_fn(log_slow))
         .with_state(state)
+}
+
+/// Responses that take longer than this are logged as warnings.
+const SLOW_REQUEST: Duration = Duration::from_millis(500);
+
+/// Logs how long the server took until the response headers, as a warning when it was slow,
+/// so slow pages show up in the log with their path. Streamed bodies (video files, live
+/// events) are not included.
+async fn log_slow(request: Request, next: Next) -> Response {
+    let started = Instant::now();
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let response = next.run(request).await;
+    let elapsed = started.elapsed();
+    let ms = elapsed.as_millis() as u64;
+    let status = response.status().as_u16();
+    if elapsed >= SLOW_REQUEST {
+        tracing::warn!(%method, path, status, ms, "slow web request");
+    } else {
+        tracing::debug!(%method, path, status, ms, "web request");
+    }
+    response
 }
 
 /// Refuses state-changing requests that a browser sends from another site (cross-site request

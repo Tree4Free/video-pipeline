@@ -396,24 +396,39 @@ pub struct VideoFilter {
 
 /// Videos, newest first.
 pub fn list(conn: &Connection, filter: &VideoFilter) -> Result<Vec<Video>, DbError> {
-    let search = filter.search.as_ref().map(|s| format!("%{}%", s.trim()));
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM videos WHERE (?1 IS NULL OR status = ?1) \
-         AND (?2 IS NULL OR artist_id = ?2) \
-         AND (?3 IS NULL OR original_name LIKE ?3 OR title LIKE ?3 OR path LIKE ?3) \
-         ORDER BY id DESC LIMIT ?4 OFFSET ?5"
-    ))?;
+    // Only the conditions that apply are part of the query: with `?1 IS NULL OR status = ?1`
+    // SQLite cannot use the status index and scans the whole table.
+    let mut conditions = Vec::new();
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(status) = filter.status {
+        values.push(status.as_str().to_owned().into());
+        conditions.push(format!("status = ?{}", values.len()));
+    }
+    if let Some(artist) = filter.artist_id {
+        values.push(artist.0.into());
+        conditions.push(format!("artist_id = ?{}", values.len()));
+    }
+    if let Some(search) = &filter.search {
+        values.push(format!("%{}%", search.trim()).into());
+        let n = values.len();
+        conditions.push(format!(
+            "(original_name LIKE ?{n} OR title LIKE ?{n} OR path LIKE ?{n})"
+        ));
+    }
     let limit = if filter.limit == 0 { 100 } else { filter.limit };
-    let rows = stmt.query_map(
-        params![
-            filter.status.map(VideoStatus::as_str),
-            filter.artist_id.map(|a| a.0),
-            search,
-            limit as i64,
-            filter.offset as i64,
-        ],
-        from_row,
-    )?;
+    values.push((limit as i64).into());
+    values.push((filter.offset as i64).into());
+    let where_clause = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {} ", conditions.join(" AND "))
+    };
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM videos {where_clause}ORDER BY id DESC LIMIT ?{} OFFSET ?{}",
+        values.len() - 1,
+        values.len()
+    ))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(values), from_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
@@ -495,6 +510,29 @@ mod tests {
                 },
             )?;
             assert_eq!(stored.len(), 1);
+            let both = |status| {
+                list(
+                    c,
+                    &VideoFilter {
+                        status: Some(status),
+                        search: Some("sommer".into()),
+                        ..Default::default()
+                    },
+                )
+                .map(|v| v.len())
+            };
+            assert_eq!(both(VideoStatus::Stored)?, stored.len());
+            assert_eq!(both(VideoStatus::Unorganized)?, 0);
+            // The status filter uses its index instead of scanning the table.
+            let plan: String = c.query_row(
+                &format!(
+                    "EXPLAIN QUERY PLAN SELECT {COLUMNS} FROM videos WHERE status = ?1 \
+                     ORDER BY id DESC LIMIT ?2 OFFSET ?3"
+                ),
+                params!["STORED", 10, 0],
+                |r| r.get(3),
+            )?;
+            assert!(plan.contains("idx_videos_status"), "{plan}");
             assert!(count_by_status(c)?.contains(&(VideoStatus::Probed, 1)));
             assert!(matches!(
                 set_status(c, VideoId(999), VideoStatus::Stored),

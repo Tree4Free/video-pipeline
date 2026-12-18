@@ -12,7 +12,7 @@ use vp_core::VideoId;
 use vp_core::events::EventKind;
 use vp_core::ids::ArtistId;
 
-use super::videos::{Row, rows};
+use super::videos::{Row, artist_names, rows};
 use super::{Layout, Notice, back, render};
 use crate::{WebError, WebState};
 
@@ -141,7 +141,7 @@ pub async fn detail(
         id,
         name: artist.name,
         aliases: artist.aliases,
-        rows: rows(&state, list).await?,
+        rows: rows(&list, &artist_names(&all)),
         others: all
             .into_iter()
             .filter(|a| a.id != artist_id)
