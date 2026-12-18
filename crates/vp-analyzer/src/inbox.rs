@@ -1,6 +1,11 @@
 //! Inbox scanning: finds files whose size and modification time stayed the same for the
 //! stability period, and removes inbox subfolders that stayed empty.
 //!
+//! A file that is still being copied is never taken over, however long it stays unchanged:
+//! empty files (a copy that has not written any data yet) and files that the macOS Finder marks
+//! as "in use" while it copies them (Finder type `brok`, creator `MACS`, also visible on SMB
+//! shares served by Samba with `vfs_fruit`).
+//!
 //! The inbox is scanned by polling instead of file system notifications: it works the same on
 //! local disks, ZFS and SMB shares, and a missed notification cannot leave a file behind.
 
@@ -31,6 +36,9 @@ pub struct InboxFile {
 struct Snapshot {
     size: u64,
     modified: Option<SystemTime>,
+    /// Still being written: empty, or marked busy by the Finder. Part of the snapshot so the
+    /// stability period starts again once the copy is done.
+    busy: bool,
 }
 
 /// Tracks files until they are stable.
@@ -165,6 +173,9 @@ pub fn scan(
     for (path, snap) in &present {
         match state.seen.get(path) {
             Some((prev, since)) if prev == snap => {
+                if snap.busy {
+                    continue;
+                }
                 if now.duration_since(*since) >= stability {
                     let rel = path.strip_prefix(inbox).unwrap_or(path);
                     stable.push(InboxFile {
@@ -174,6 +185,9 @@ pub fn scan(
                 }
             }
             _ => {
+                if snap.busy {
+                    debug!(file = %path.display(), size = snap.size, "inbox file still being copied");
+                }
                 state.seen.insert(path.clone(), (*snap, now));
             }
         }
@@ -241,16 +255,71 @@ fn walk(
                 empty.push(path);
             }
         } else if meta.is_file() && !rules.is_ignored(&name) {
+            let size = meta.len();
+            let busy = size == 0 || finder_busy(&path);
             files.insert(
                 path,
                 Snapshot {
-                    size: meta.len(),
+                    size,
                     modified: meta.modified().ok(),
+                    busy,
                 },
             );
         }
     }
     has_entries
+}
+
+/// Extended attributes that hold the Finder info of a file: macOS itself, Samba `vfs_fruit`
+/// with `fruit:metadata = stream` (stored by `streams_xattr`) and with
+/// `fruit:metadata = netatalk`.
+const FINDER_INFO_XATTRS: [&str; 3] = [
+    "com.apple.FinderInfo",
+    "user.DosStream.AFP_AfpInfo:$DATA",
+    "user.org.netatalk.Metadata",
+];
+
+/// Whether the Finder marks the file as being copied. Unreadable attributes count as not busy.
+fn finder_busy(path: &Path) -> bool {
+    FINDER_INFO_XATTRS.iter().any(|name| {
+        matches!(xattr::get(path, name), Ok(Some(value)) if finder_info_of(name, &value).is_some_and(is_busy))
+    })
+}
+
+/// The 32 byte Finder info inside the value of one of [`FINDER_INFO_XATTRS`].
+fn finder_info_of<'a>(name: &str, value: &'a [u8]) -> Option<&'a [u8]> {
+    let start = match name {
+        // AfpInfo: "AFP\0", version, file id, backup date, then the Finder info.
+        n if n.starts_with("user.DosStream.AFP_AfpInfo") => {
+            if !value.starts_with(b"AFP\0") {
+                return None;
+            }
+            16
+        }
+        // AppleDouble header: magic, version, 16 bytes filler, entry count, entries of
+        // (id, offset, length); entry 9 is the Finder info.
+        "user.org.netatalk.Metadata" => {
+            let be32 = |at: usize| -> Option<usize> {
+                let b = value.get(at..at + 4)?;
+                Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize)
+            };
+            if be32(0)? != 0x0005_1607 {
+                return None;
+            }
+            let count = u16::from_be_bytes([*value.get(24)?, *value.get(25)?]) as usize;
+            (0..count)
+                .map(|i| 26 + i * 12)
+                .find(|&e| be32(e) == Some(9))
+                .and_then(|e| be32(e + 4))?
+        }
+        _ => 0,
+    };
+    value.get(start..start + 32)
+}
+
+/// Finder type `brok` and creator `MACS`: the Finder is copying the file.
+fn is_busy(finder_info: &[u8]) -> bool {
+    finder_info.starts_with(b"brokMACS")
 }
 
 #[cfg(test)]
@@ -285,6 +354,97 @@ mod tests {
         // A change restarts the period.
         std::fs::write(inbox.join("Sub/a.mp4"), b"12").unwrap();
         assert!(scan(inbox, &r, &mut st, p, None, t0 + Duration::from_secs(40)).is_empty());
+    }
+
+    #[test]
+    fn empty_files_are_never_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path();
+        std::fs::write(inbox.join("copying.mp4"), b"").unwrap();
+        let r = rules(&[]);
+        let mut st = Stability::default();
+        let t0 = Instant::now();
+        let p = Duration::from_secs(30);
+        assert!(scan(inbox, &r, &mut st, p, None, t0).is_empty());
+        assert!(scan(inbox, &r, &mut st, p, None, t0 + Duration::from_secs(3600)).is_empty());
+        // Once data arrives the stability period starts from that scan.
+        std::fs::write(inbox.join("copying.mp4"), b"data").unwrap();
+        let t1 = t0 + Duration::from_secs(3610);
+        assert!(scan(inbox, &r, &mut st, p, None, t1).is_empty());
+        assert!(scan(inbox, &r, &mut st, p, None, t1 + Duration::from_secs(20)).is_empty());
+        assert_eq!(
+            scan(inbox, &r, &mut st, p, None, t1 + Duration::from_secs(31)).len(),
+            1
+        );
+    }
+
+    fn finder_info(busy: bool) -> Vec<u8> {
+        let mut info = if busy {
+            b"brokMACS".to_vec()
+        } else {
+            b"MPG4TVOD".to_vec()
+        };
+        info.resize(32, 0);
+        info
+    }
+
+    #[test]
+    fn finder_busy_marker_in_every_layout() {
+        for busy in [true, false] {
+            let fi = finder_info(busy);
+            // macOS
+            let got = finder_info_of("com.apple.FinderInfo", &fi).unwrap();
+            assert_eq!(is_busy(got), busy);
+            // Samba streams_xattr (with its trailing NUL byte)
+            let mut afp = b"AFP\0\0\x01\0\0\0\0\0\0\0\0\0\0".to_vec();
+            afp.extend_from_slice(&fi);
+            afp.extend_from_slice(&[0; 13]);
+            let got = finder_info_of("user.DosStream.AFP_AfpInfo:$DATA", &afp).unwrap();
+            assert_eq!(is_busy(got), busy);
+            // netatalk AppleDouble: two entries, the Finder info second
+            let mut ad = vec![0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00];
+            ad.extend_from_slice(&[0; 16]);
+            ad.extend_from_slice(&2u16.to_be_bytes());
+            for (id, offset, len) in [(2u32, 50u32, 0u32), (9, 50, 32)] {
+                ad.extend_from_slice(&id.to_be_bytes());
+                ad.extend_from_slice(&offset.to_be_bytes());
+                ad.extend_from_slice(&len.to_be_bytes());
+            }
+            ad.extend_from_slice(&fi);
+            let got = finder_info_of("user.org.netatalk.Metadata", &ad).unwrap();
+            assert_eq!(is_busy(got), busy);
+        }
+        // Malformed values are ignored.
+        assert!(finder_info_of("user.DosStream.AFP_AfpInfo:$DATA", b"xyz").is_none());
+        assert!(finder_info_of("user.org.netatalk.Metadata", &[0; 40]).is_none());
+        assert!(finder_info_of("com.apple.FinderInfo", b"brok").is_none());
+    }
+
+    #[test]
+    fn finder_busy_files_wait_until_the_marker_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path();
+        let file = inbox.join("a.mp4");
+        std::fs::write(&file, b"data").unwrap();
+        let mut afp = b"AFP\0\0\x01\0\0\0\0\0\0\0\0\0\0".to_vec();
+        afp.extend_from_slice(&finder_info(true));
+        if xattr::set(&file, "user.DosStream.AFP_AfpInfo:$DATA", &afp).is_err() {
+            eprintln!("file system without user xattrs; skipped");
+            return;
+        }
+        let r = rules(&[]);
+        let mut st = Stability::default();
+        let t0 = Instant::now();
+        let p = Duration::from_secs(30);
+        assert!(scan(inbox, &r, &mut st, p, None, t0).is_empty());
+        assert!(scan(inbox, &r, &mut st, p, None, t0 + Duration::from_secs(600)).is_empty());
+        xattr::remove(&file, "user.DosStream.AFP_AfpInfo:$DATA").unwrap();
+        let t1 = t0 + Duration::from_secs(610);
+        assert!(scan(inbox, &r, &mut st, p, None, t1).is_empty());
+        assert_eq!(
+            scan(inbox, &r, &mut st, p, None, t1 + Duration::from_secs(31)).len(),
+            1
+        );
     }
 
     #[test]
