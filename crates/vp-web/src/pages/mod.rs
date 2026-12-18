@@ -1,6 +1,7 @@
 //! Page handlers.
 
 pub mod artists;
+pub mod compare;
 pub mod dashboard;
 pub mod duplicates;
 pub mod import;
