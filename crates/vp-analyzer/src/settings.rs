@@ -22,7 +22,8 @@ pub struct AnalyzerSettings {
 pub struct InboxSettings {
     /// Accepted file extensions (lowercase, without dot); other files are rejected.
     pub extensions: Vec<String>,
-    /// A file is taken over once its size and modification time did not change for this long.
+    /// A file is taken over once its size and modification time did not change for this long
+    /// (empty files and files the Finder is still copying never count as stable).
     pub stability_period_s: u64,
     /// The inbox is scanned this often.
     pub scan_interval_s: u64,

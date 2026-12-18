@@ -107,7 +107,10 @@ or sent over the API are logical (relative to the storage root, `/`-separated, N
 
 1. **Ingest:** the inbox is scanned every `scan_interval_s` (polling, so it works the same on
    local disks, ZFS and SMB). A file whose size and modification time stayed the same for
-   `stability_period_s` is moved to `work/<id>/original.<ext>`.
+   `stability_period_s` is moved to `work/<id>/original.<ext>`. Files still being copied are
+   never taken over, however long they stay unchanged: empty files and files the macOS Finder
+   marks as in use (type `brok`, creator `MACS`; read from `com.apple.FinderInfo` or, on SMB
+   shares served by Samba `vfs_fruit`, from its AfpInfo or netatalk extended attribute).
 2. **Probe:** `ffprobe` and SHA-256; unsupported extensions, files without a video stream,
    broken files and videos shorter than `min_duration_s` are rejected to `rejected/<id>/`
    (job `probe`).

@@ -60,6 +60,7 @@ tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 toml = "0.8"
 globset = "0.4"
+xattr = "1"
 video-hasher = { git = "https://github.com/Tree4Free/video-hasher", tag = "v0.1.1", default-features = false }
 utoipa = { version = "6", features = ["chrono", "yaml"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
