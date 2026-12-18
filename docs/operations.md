@@ -43,7 +43,7 @@ Folders below the storage root (created on start):
 | `library/` | The library: `<group>/<Artist>/<Title>.mp4`, `_Unsortiert/`, `_Ohne Künstler/` |
 | `duplicates/<id>/` | New videos that wait for a duplicate decision |
 | `rejected/<id>/` | Files the pipeline could not process |
-| `trash/<id>/` | Discarded, replaced and remuxed-away files; deleted only by **Purge** in the UI |
+| `trash/<id>/` | Discarded, replaced and remuxed-away files; deleted only by **Purge** in the UI, which also removes those videos from the catalog |
 
 All of them must be on one file system (one ZFS dataset): files are only ever moved with an
 atomic `rename`.

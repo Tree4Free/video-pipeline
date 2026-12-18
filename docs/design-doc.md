@@ -73,7 +73,9 @@ timeline, a player that streams the file with range requests, manual filing, mov
 trash), duplicates (discard, keep both, replace one), unsorted (assign an
 artist), artists (aliases, rename, merge, delete; renames and merges move the files), rejects
 (retry through the inbox, or trash), trash (purge, the only place where files are deleted, with
-a confirmation), hash workers (add with an id and a one-time token, name, weight, parallel jobs,
+a confirmation; a video whose own file is purged, and that has nothing else left in the trash,
+is removed from the catalog together with its frames, jobs, events, duplicates, exceptions,
+rejects and trash entries), hash workers (add with an id and a one-time token, name, weight, parallel jobs,
 enable or disable, new token, remove, throughput per worker from the `hash_runs` table) and settings (JSON per section, checked against the typed
 settings before saving; the library import with preview runs there in the background and the
 section polls its state).

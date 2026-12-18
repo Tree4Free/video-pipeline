@@ -71,9 +71,17 @@ pub async fn purge(
         .db
         .call(move |c| Ok(files::purge_trash(c, &storage, ids.as_deref())))
         .await??;
-    tracing::info!(purged, "trash purged from the web UI");
-    Ok(back(
-        "/trash",
-        &format!("{purged} file(s) deleted for good."),
-    ))
+    tracing::info!(
+        files = purged.files,
+        videos = purged.videos,
+        "trash purged from the web UI"
+    );
+    let mut msg = format!("{} file(s) deleted for good.", purged.files);
+    if purged.videos > 0 {
+        msg.push_str(&format!(
+            " {} video(s) removed from the catalog.",
+            purged.videos
+        ));
+    }
+    Ok(back("/trash", &msg))
 }
