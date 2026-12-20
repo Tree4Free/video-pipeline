@@ -10,8 +10,43 @@
   <link rel="stylesheet" href="/static/app.css?v={{ layout.css_version }}">
   <script src="/static/htmx.min.js" defer></script>
   <script src="/static/htmx-sse.min.js" defer></script>
+  <script>
+    // Loading feedback for htmx requests: a bar at the top of the window while any request runs,
+    // and a spinner on the button that submitted a form. The button stays disabled until its
+    // request ends, so a slow request is not sent twice. Requests from elements marked
+    // `data-quiet` (background polling) show nothing.
+    (function () {
+      const running = new Set();
+      const root = document.documentElement;
+      const update = () => root.classList.toggle("is-loading", running.size > 0);
+      document.addEventListener("htmx:beforeRequest", (e) => {
+        if (e.detail.elt.closest("[data-quiet]")) return;
+        running.add(e.detail.xhr);
+        const button = e.detail.requestConfig?.triggeringEvent?.submitter;
+        if (button && !button.disabled) {
+          button.setAttribute("aria-busy", "true");
+          button.disabled = true;
+          e.detail.xhr.busyButton = button;
+        }
+        update();
+      });
+      document.addEventListener("htmx:afterRequest", (e) => {
+        if (!running.delete(e.detail.xhr)) return;
+        const button = e.detail.xhr.busyButton;
+        if (button) {
+          button.removeAttribute("aria-busy");
+          button.disabled = false;
+        }
+        update();
+      });
+      // Back/forward restores a page from history: nothing is loading any more.
+      window.addEventListener("pageshow", () => { running.clear(); update(); });
+      document.addEventListener("htmx:historyRestore", () => { running.clear(); update(); });
+    })();
+  </script>
 </head>
 <body class="min-h-screen bg-slate-50 text-slate-900 antialiased" hx-boost="true">
+  <div class="page-busy" aria-hidden="true"></div>
   <div class="flex min-h-screen">
     <nav class="w-52 shrink-0 border-r border-slate-200 bg-white px-3 py-5">
       <a href="/" class="mb-6 flex items-center gap-2 px-2 text-base font-semibold tracking-tight">
