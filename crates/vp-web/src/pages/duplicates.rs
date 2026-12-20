@@ -27,10 +27,9 @@ use crate::{WebError, WebState};
 #[derive(Debug)]
 pub struct Side {
     pub row: Row,
-    /// The video has a file path, so `/videos/{id}/file` can stream it. Whether the file is
-    /// really on disk is not checked here: on a busy pool (e.g. while ingesting) one check per
-    /// video made this page take up to a minute. The player shows "File not found" when the
-    /// file fails to load.
+    /// The video has a file path. Whether the file is really on disk is checked by
+    /// [`player`] only when its card is opened: on a busy pool (e.g. while ingesting) one
+    /// check per video made this page take up to a minute.
     pub has_file: bool,
     /// Browsers can usually play the container.
     pub playable: bool,
@@ -392,6 +391,32 @@ pub async fn list(
         })
         .collect();
     render(&ListPage { layout, cases })
+}
+
+/// The player of one video, or "File not found".
+#[derive(Template)]
+#[template(path = "video_player.html")]
+pub struct PlayerFragment {
+    pub id: i64,
+    pub has_file: bool,
+}
+
+/// Checks that the video's file is on disk and returns its player. Loaded by the duplicates
+/// page when a card is opened, so the list itself touches no files.
+pub async fn player(
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+) -> Result<Response, WebError> {
+    let video_id = VideoId(id);
+    let video = state.db.call(move |c| videos::get(c, video_id)).await?;
+    let storage = state.storage.clone();
+    let has_file = match video.path {
+        Some(path) => tokio::task::spawn_blocking(move || storage.resolve_existing(&path).is_ok())
+            .await
+            .unwrap_or(false),
+        None => false,
+    };
+    render(&PlayerFragment { id, has_file })
 }
 
 #[derive(Debug, Deserialize)]

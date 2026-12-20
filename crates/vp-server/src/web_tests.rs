@@ -326,6 +326,20 @@ async fn a_video_can_be_played_and_filed() {
         "{body}"
     );
 
+    // The duplicates page loads the player on demand; it checks that the file is on disk.
+    let (status, player) = get(&web, &format!("{page}/player")).await;
+    assert_eq!(status, 200);
+    assert!(
+        player.contains(&format!(r#"src="{page}/file#t=1""#)),
+        "{player}"
+    );
+    let moved = physical.with_extension("away");
+    std::fs::rename(&physical, &moved).unwrap();
+    let (status, player) = get(&web, &format!("{page}/player")).await;
+    assert_eq!(status, 200);
+    assert!(player.contains("File not found"), "{player}");
+    std::fs::rename(&moved, &physical).unwrap();
+
     // The player can seek: range requests get a part of the file.
     let request = Request::get(format!("{page}/file"))
         .header(header::RANGE, "bytes=2-5")
