@@ -27,7 +27,10 @@ use crate::{WebError, WebState};
 #[derive(Debug)]
 pub struct Side {
     pub row: Row,
-    /// The file exists and can be streamed from `/videos/{id}/file`.
+    /// The video has a file path, so `/videos/{id}/file` can stream it. Whether the file is
+    /// really on disk is not checked here: on a busy pool (e.g. while ingesting) one check per
+    /// video made this page take up to a minute. The player shows "File not found" when the
+    /// file fails to load.
     pub has_file: bool,
     /// Browsers can usually play the container.
     pub playable: bool,
@@ -98,11 +101,8 @@ fn width(v: Option<f64>) -> u32 {
     v.map(|v| v.clamp(0.0, 100.0).round() as u32).unwrap_or(0)
 }
 
-fn side(state: &WebState, video: &Video, names: &HashMap<ArtistId, &str>) -> Side {
-    let has_file = video
-        .path
-        .as_ref()
-        .is_some_and(|p| state.storage.resolve_existing(p).is_ok());
+fn side(video: &Video, names: &HashMap<ArtistId, &str>) -> Side {
+    let has_file = video.path.is_some();
     let file_name = video
         .path
         .as_ref()
@@ -308,13 +308,7 @@ fn criterion_name(c: Criterion) -> &'static str {
     }
 }
 
-fn pair(
-    state: &WebState,
-    new: &Video,
-    existing: &Video,
-    d: &Duplicate,
-    names: &HashMap<ArtistId, &str>,
-) -> Pair {
+fn pair(new: &Video, existing: &Video, d: &Duplicate, names: &HashMap<ArtistId, &str>) -> Pair {
     let comparison: Option<Comparison> = d
         .comparison
         .as_ref()
@@ -326,7 +320,7 @@ fn pair(
         (a, b) => a.or(b),
     };
     Pair {
-        existing: side(state, existing, names),
+        existing: side(existing, names),
         kind,
         kind_detail,
         exact: d.match_type == MatchType::Exact,
@@ -388,11 +382,11 @@ pub async fn list(
                 .iter()
                 .filter_map(|d| {
                     let existing = existing.get(&d.existing_id)?;
-                    Some(pair(&state, video, existing, d, &names))
+                    Some(pair(video, existing, d, &names))
                 })
                 .collect();
             Case {
-                new: side(&state, video, &names),
+                new: side(video, &names),
                 pairs,
             }
         })
