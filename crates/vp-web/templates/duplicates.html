@@ -7,7 +7,9 @@
               <span class="min-w-0 flex-1 truncate text-slate-600" title="{{ s.row.path }}">{{ s.row.path }}</span>
             </div>
             {% if s.has_file %}
-            <video controls preload="none" class="aspect-video w-full bg-black" src="/videos/{{ s.row.id }}/file#t=1"></video>
+            {#- Loaded when the card is opened: content of a closed card never intersects. -#}
+            <div hx-get="/videos/{{ s.row.id }}/player" hx-trigger="intersect once" hx-swap="outerHTML" data-quiet
+                 class="flex aspect-video w-full items-center justify-center bg-slate-100 text-slate-500">Checking the file…</div>
             {% if !s.playable %}<p class="px-3 pt-2 text-xs text-slate-500">Browsers often cannot play this file type. Use the download link on the video's page instead.</p>{% endif %}
             {% else %}
             <div class="flex aspect-video w-full items-center justify-center bg-slate-100 text-slate-500">File not found</div>
