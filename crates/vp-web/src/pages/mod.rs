@@ -4,6 +4,7 @@ pub mod artists;
 pub mod compare;
 pub mod dashboard;
 pub mod duplicates;
+pub mod extensions;
 pub mod import;
 pub mod rejects;
 pub mod settings;
@@ -67,6 +68,7 @@ impl Layout {
             ("/rejects", "Rejects", rejects),
             ("/trash", "Trash", 0),
             ("/workers", "Hash workers", 0),
+            ("/extensions", "Extensions", 0),
             ("/settings", "Settings", 0),
         ];
         Ok(Self {

@@ -7,11 +7,12 @@ use vp_core::events::Event;
 use crate::{DbError, time};
 
 /// Appends an event. Transient events are skipped. Appending the same id twice is a no-op.
-pub fn append(conn: &Connection, event: &Event) -> Result<(), DbError> {
+/// Returns whether the event was added.
+pub fn append(conn: &Connection, event: &Event) -> Result<bool, DbError> {
     if event.kind.is_transient() {
-        return Ok(());
+        return Ok(false);
     }
-    conn.execute(
+    let added = conn.execute(
         "INSERT OR IGNORE INTO events (id, video_id, type, time, data) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             event.id,
@@ -21,7 +22,7 @@ pub fn append(conn: &Connection, event: &Event) -> Result<(), DbError> {
             serde_json::to_string(event)?,
         ],
     )?;
-    Ok(())
+    Ok(added > 0)
 }
 
 /// Events of a video in order.
@@ -58,8 +59,8 @@ mod tests {
                     percent: 5.0,
                 },
             );
-            append(c, &a)?;
-            append(c, &a)?;
+            assert!(append(c, &a)?);
+            assert!(!append(c, &a)?);
             append(c, &p)?;
             append(c, &b)?;
             append(c, &Event::new(Some(VideoId(2)), EventKind::HashQueued))?;

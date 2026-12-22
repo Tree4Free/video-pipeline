@@ -1,0 +1,30 @@
+{% for f in fields %}
+{% match f.input %}
+{% when Input::Heading %}
+<h3 class="pt-2 font-medium">{{ f.label }}</h3>
+{% if !f.help.is_empty() %}<p class="text-slate-500">{{ f.help }}</p>{% endif %}
+{% when Input::Checkbox %}
+<label class="flex items-center gap-2"><input type="checkbox" name="{{ f.name }}" {% if f.checked %}checked{% endif %} {% if f.read_only %}disabled{% endif %}> {{ f.label }}{% if !f.help.is_empty() %} <span class="text-slate-500">{{ f.help }}</span>{% endif %}</label>
+{% when Input::Select with (options) %}
+<label class="block">{{ f.label }}
+  <select name="{{ f.name }}" {% if f.required %}required{% endif %} {% if f.read_only %}disabled{% endif %} class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-2 py-1.5">
+    {% for o in options %}<option value="{{ o.0 }}" {% if o.2 %}selected{% endif %}>{{ o.1 }}</option>{% endfor %}
+  </select>
+  {% if !f.help.is_empty() %}<span class="mt-0.5 block text-slate-500">{{ f.help }}</span>{% endif %}
+</label>
+{% when Input::Lines with (rows) %}
+<label class="block">{{ f.label }}
+  <textarea name="{{ f.name }}" rows="{{ rows }}" placeholder="{{ f.placeholder }}" spellcheck="false" {% if f.required %}required{% endif %} {% if f.read_only %}readonly{% endif %} class="mt-1 block w-full rounded-md border border-slate-300 px-2 py-1.5 read-only:bg-slate-50 read-only:text-slate-500">{{ f.value }}</textarea>
+  {% if !f.help.is_empty() %}<span class="mt-0.5 block text-slate-500">{{ f.help }}</span>{% endif %}
+</label>
+{% when Input::Text with (kind) %}
+<div>
+  <label class="block">{{ f.label }}
+    <input type="{{ kind }}" name="{{ f.name }}" value="{{ f.value }}" placeholder="{{ f.placeholder }}" autocomplete="off" {% if !f.step.is_empty() %}step="{{ f.step }}"{% endif %} {% if f.required %}required{% endif %} {% if f.read_only %}readonly{% endif %} class="mt-1 block w-full rounded-md border border-slate-300 px-2 py-1.5 read-only:bg-slate-50 read-only:text-slate-500">
+    {% if !f.help.is_empty() %}<span class="mt-0.5 block text-slate-500">{{ f.help }}</span>{% endif %}
+  </label>
+  {% if f.link %}<a href="{{ f.value }}" target="_blank" rel="noreferrer" class="text-blue-700 hover:underline">Open</a>{% endif %}
+  {% if f.saved_secret %}<label class="mt-1 flex items-center gap-2 text-slate-500"><input type="checkbox" name="{{ f.name }}#clear"> Remove the saved value</label>{% endif %}
+</div>
+{% endmatch %}
+{% endfor %}

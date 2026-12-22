@@ -11,12 +11,15 @@ use serde::Deserialize;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use vp_catalog::artists::{self, Artist};
+use vp_catalog::external_data::Entity;
 use vp_catalog::videos::{self, Video, VideoFilter, VideoStatus};
 use vp_catalog::{duplicates, events};
 use vp_core::VideoId;
 use vp_core::ids::ArtistId;
 
+use super::extensions::{Panel, panels};
 use super::{Layout, Notice, back, render};
+use crate::forms::Input;
 use crate::present::{self, EventLine};
 use crate::{WebError, WebState};
 
@@ -179,6 +182,7 @@ pub struct DetailPage {
     pub duplicates: Vec<DuplicateLine>,
     pub replaced_by: Option<i64>,
     pub timeline: Vec<EventLine>,
+    pub extensions: Vec<Panel>,
 }
 
 pub async fn detail(
@@ -199,6 +203,7 @@ pub async fn detail(
             ))
         })
         .await?;
+    let extensions = panels(&state, Entity::Video(video_id)).await?;
     let mut probe = Vec::new();
     if let Some(p) = &video.probe {
         probe.push(("Container".into(), p.container.clone()));
@@ -274,6 +279,7 @@ pub async fn detail(
             .collect(),
         replaced_by: video.replaced_by.map(|v| v.0),
         timeline: timeline.iter().map(EventLine::new).collect(),
+        extensions,
     })
 }
 

@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "remote_id": { "type": "string", "title": "Remote id" },
+    "url": { "type": "string", "title": "Page", "format": "uri" },
+    "country": { "type": "string", "title": "Country" },
+    "tags": { "type": "array", "title": "Tags", "items": { "type": "string" } },
+    "checked_at": { "type": "string", "title": "Looked up at", "readOnly": true }
+  }
+}

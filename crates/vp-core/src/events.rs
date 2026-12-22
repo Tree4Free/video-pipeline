@@ -112,13 +112,71 @@ pub enum EventKind {
     VideoTrashed { path: LogicalPath },
     /// An artist was added to the artist list.
     ArtistAdded { artist_id: ArtistId, name: String },
+    /// An artist got another name.
+    ArtistRenamed {
+        artist_id: ArtistId,
+        name: String,
+        old_name: String,
+    },
+    /// An alias was added or removed.
+    ArtistAliasesChanged { artist_id: ArtistId, name: String },
+    /// Another artist was merged into this one and no longer exists.
+    ArtistMerged {
+        artist_id: ArtistId,
+        name: String,
+        merged_id: ArtistId,
+        merged_name: String,
+        /// External data of the artist that no longer exists, keyed by extension id.
+        merged_external: serde_json::Value,
+    },
+    /// An artist was deleted.
+    ArtistDeleted {
+        artist_id: ArtistId,
+        name: String,
+        /// External data the artist had, keyed by extension id.
+        external: serde_json::Value,
+    },
     /// A hash worker completed the handshake.
     WorkerConnected { worker: String },
     /// A hash worker closed its session or its session expired.
     WorkerDisconnected { worker: String },
 }
 
+/// `type` tags of the video and artist events that extensions can react to.
+pub const HOOK_EVENTS: [&str; 18] = [
+    "video_ingested",
+    "video_imported",
+    "video_probed",
+    "video_rejected",
+    "hash_queued",
+    "hash_started",
+    "video_hashed",
+    "video_unique",
+    "duplicate_detected",
+    "duplicate_resolved",
+    "video_stored",
+    "video_unorganized",
+    "video_trashed",
+    "artist_added",
+    "artist_renamed",
+    "artist_aliases_changed",
+    "artist_merged",
+    "artist_deleted",
+];
+
 impl EventKind {
+    /// The artist an artist event is about.
+    pub fn artist_id(&self) -> Option<ArtistId> {
+        match self {
+            EventKind::ArtistAdded { artist_id, .. }
+            | EventKind::ArtistRenamed { artist_id, .. }
+            | EventKind::ArtistAliasesChanged { artist_id, .. }
+            | EventKind::ArtistMerged { artist_id, .. }
+            | EventKind::ArtistDeleted { artist_id, .. } => Some(*artist_id),
+            _ => None,
+        }
+    }
+
     /// Transient events go to live subscribers only and are not stored in the event log.
     pub fn is_transient(&self) -> bool {
         matches!(self, EventKind::HashProgress { .. })
@@ -233,6 +291,7 @@ mod tests {
             .is_transient()
         );
         assert!(!EventKind::VideoUnique.is_transient());
+        assert!(HOOK_EVENTS.contains(&EventKind::VideoUnique.type_name().as_str()));
     }
 
     #[tokio::test]

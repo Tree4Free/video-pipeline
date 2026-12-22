@@ -1,0 +1,8 @@
+query FindArtist($name: String!) {
+  results: artists(search: $name, limit: 1) {
+    remote_id: id
+    url
+    country
+    tags
+  }
+}

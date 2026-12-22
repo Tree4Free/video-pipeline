@@ -15,6 +15,7 @@ Single Rust service that ingests videos, detects duplicates with vPDQ perceptual
 | `crates/vp-matcher` | Duplicate detection: FAISS index, vPDQ comparison, match job |
 | `crates/vp-analyzer` | Inbox scan, ingest, probe job, rejects, duplicate step and decisions, quality comparison |
 | `crates/vp-sorter` | Naming rules, remux to MP4, sort job (library moves), library import |
+| `crates/vp-extensions` | Scriptable extensions (Rune): actions, timers, event hooks, HTTP and GraphQL ([guide](docs/extensions.md)) |
 | `crates/vp-web` | Web UI: askama templates, htmx, SSE, Tailwind CSS (`tools/build-css.sh`) |
 | `crates/vp-server` | The server binary: wiring, CLI, background tasks |
 | `macos-app` | Menu bar app (SwiftUI) that bundles and supervises `vp-hash-worker` |

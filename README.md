@@ -6,6 +6,7 @@ Takes in videos, detects duplicates via vPDQ perceptual hashing and files them i
 - **Working rules:** [`CLAUDE.md`](CLAUDE.md)
 - **Coming from v1:** [`docs/migration-v1-to-v2.md`](docs/migration-v1-to-v2.md)
 - **Install (TrueNAS, Docker):** [`deploy/truenas/README.md`](deploy/truenas/README.md)
+- **Extensions (scripts for external APIs):** [`docs/extensions.md`](docs/extensions.md)
 - **Operations (configuration, permissions, backups):** [`docs/operations.md`](docs/operations.md)
 
 Version 2 is a single Rust service. Version 1 (NATS, Python hash service, encoder) is in the git

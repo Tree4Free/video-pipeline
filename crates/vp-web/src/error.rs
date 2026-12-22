@@ -23,6 +23,18 @@ impl From<vp_catalog::DbError> for WebError {
     }
 }
 
+impl From<vp_extensions::ExtensionError> for WebError {
+    fn from(e: vp_extensions::ExtensionError) -> Self {
+        use vp_extensions::ExtensionError as E;
+        match e {
+            E::NotFound(m) => WebError::NotFound(m),
+            E::Invalid(m) => WebError::BadRequest(m),
+            E::Db(e) => e.into(),
+            e @ E::Io { .. } => WebError::Internal(e.to_string()),
+        }
+    }
+}
+
 impl From<askama::Error> for WebError {
     fn from(e: askama::Error) -> Self {
         WebError::Internal(format!("template: {e}"))

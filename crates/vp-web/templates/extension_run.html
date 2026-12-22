@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Run {{ run.id }}{% endblock %}
+{% block content %}
+<p class="text-sm"><a class="text-blue-700 hover:underline" href="/extensions">Extensions</a> · <a class="text-blue-700 hover:underline" href="/extensions/{{ run.extension }}">{{ run.extension }}</a></p>
+<div id="run" {% if run.active %}hx-get="/extension-runs/{{ run.id }}" hx-trigger="every 1s" hx-select="#run" hx-target="this" hx-swap="outerHTML" hx-disinherit="*" data-quiet{% endif %}>
+  <div class="mt-1 flex flex-wrap items-center gap-3">
+    <h1 class="text-2xl font-semibold tracking-tight">{{ run.trigger }}</h1>
+    <span class="rounded px-1.5 py-0.5 text-xs {{ run.class }}">{{ run.state }}</span>
+    {% if run.active %}<span class="spinner text-violet-600" aria-hidden="true"></span>
+    <form method="post" action="/extension-runs/{{ run.id }}/cancel" class="text-sm"><button class="text-red-700 hover:underline">Cancel</button></form>{% endif %}
+  </div>
+  <p class="mt-1 text-sm text-slate-500">Run {{ run.id }} · {{ run.time }} UTC{% if let Some(v) = run.video_id %} · <a class="text-blue-700 hover:underline" href="/videos/{{ v }}">video #{{ v }}</a>{% endif %}{% if let Some(a) = run.artist_id %} · <a class="text-blue-700 hover:underline" href="/artists/{{ a }}">artist #{{ a }}</a>{% endif %}</p>
+  {% if !message.is_empty() %}<pre class="mt-4 overflow-x-auto rounded-lg border p-4 text-sm whitespace-pre-wrap {% if failed %}border-red-200 bg-red-50 text-red-800{% else %}border-emerald-200 bg-emerald-50 text-emerald-800{% endif %}">{{ message }}</pre>{% endif %}
+  {% if !payload.is_empty() %}
+  <details class="mt-4 rounded-lg border border-slate-200 bg-white p-4 text-sm"><summary class="cursor-pointer font-semibold">Input</summary><pre class="mt-2 overflow-x-auto font-mono text-xs">{{ payload }}</pre></details>
+  {% endif %}
+  <section class="mt-4 rounded-lg border border-slate-200 bg-white p-4 text-sm">
+    <h2 class="font-semibold">Log</h2>
+    <ol class="mt-2 space-y-0.5 font-mono text-xs">
+      {% for l in log %}<li class="break-all {% if l.level == "error" %}text-red-700{% else if l.level == "warn" %}text-amber-700{% else if l.level == "debug" %}text-slate-500{% endif %}"><span class="text-slate-400">{{ l.at }}</span> {{ l.message }}</li>{% endfor %}
+      {% if log.is_empty() %}<li class="text-slate-500">Empty.</li>{% endif %}
+    </ol>
+  </section>
+</div>
+{% endblock %}

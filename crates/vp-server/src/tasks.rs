@@ -5,7 +5,7 @@ use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use vp_catalog::{events, jobs};
+use vp_catalog::jobs;
 
 use crate::app::App;
 
@@ -21,6 +21,7 @@ pub fn spawn_all(app: &App, shutdown: CancellationToken) -> Vec<JoinHandle<()>> 
         tokio::spawn(reap_leases(app.clone(), shutdown.clone())),
         tokio::spawn(sweep_sessions(app.clone(), shutdown.clone())),
         tokio::spawn(vp_hasher::local::run(app.hasher.clone(), shutdown.clone())),
+        tokio::spawn(app.extensions.clone().run(shutdown.clone())),
         tokio::spawn(run_matcher(app.clone(), shutdown)),
     ]);
     tasks
@@ -43,7 +44,8 @@ async fn run_matcher(app: App, shutdown: CancellationToken) {
     app.matcher.clone().run(profile, shutdown).await;
 }
 
-/// Stores every non-transient event of the bus in the event log.
+/// Stores every non-transient event of the bus in the event log and queues the extension hooks
+/// that listen to it.
 async fn persist_events(app: App, shutdown: CancellationToken) {
     let mut rx = app.bus.subscribe();
     loop {
@@ -61,7 +63,12 @@ async fn persist_events(app: App, shutdown: CancellationToken) {
         if event.kind.is_transient() {
             continue;
         }
-        if let Err(e) = app.db.call(move |c| events::append(c, &event)).await {
+        let extensions = app.extensions.clone();
+        let stored = app
+            .db
+            .call(move |c| extensions.store_event(c, &event))
+            .await;
+        if let Err(e) = stored {
             tracing::error!(error = %e, "storing event failed");
         }
     }
@@ -114,6 +121,7 @@ async fn reap_leases(app: App, shutdown: CancellationToken) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vp_catalog::events;
     use vp_core::VideoId;
     use vp_core::events::EventKind;
 

@@ -18,6 +18,7 @@ vp-hasher = { workspace = true }
 vp-matcher = { workspace = true }
 vp-analyzer = { workspace = true }
 vp-sorter = { workspace = true }
+vp-extensions = { workspace = true }
 vp-web = { workspace = true }
 vp-hash-api = { workspace = true, features = ["hasher"] }
 anyhow = { workspace = true }
