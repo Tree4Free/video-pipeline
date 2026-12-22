@@ -29,15 +29,18 @@ pub enum JobKind {
     Match,
     /// File the video into the library.
     Sort,
+    /// Give a library file the name that the current naming rules produce.
+    Rename,
 }
 
 impl JobKind {
-    pub const ALL: [JobKind; 5] = [
+    pub const ALL: [JobKind; 6] = [
         JobKind::Ingest,
         JobKind::Probe,
         JobKind::Hash,
         JobKind::Match,
         JobKind::Sort,
+        JobKind::Rename,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -47,6 +50,7 @@ impl JobKind {
             JobKind::Hash => "hash",
             JobKind::Match => "match",
             JobKind::Sort => "sort",
+            JobKind::Rename => "rename",
         }
     }
 }

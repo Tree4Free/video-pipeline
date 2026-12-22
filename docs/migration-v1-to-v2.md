@@ -67,7 +67,7 @@ It recognizes these places:
 
 | Place | Becomes |
 |---|---|
-| `library/<group>/<Artist>/<Title>.<ext>` | Video of `<Artist>` with the title `<Title>` |
+| `library/<group>/<Artist>/<Title>.<ext>` | Video of `<Artist>` with the title `<Title>`; `<Artist> - <Title>.<ext>` works too |
 | `library/_Unsortiert/<name>.<ext>` | Unsorted video (shown under **Unsorted**) |
 | `library/_Ohne Künstler/<title>.<ext>` | Video without an artist |
 

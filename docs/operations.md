@@ -42,7 +42,7 @@ Folders below the storage root (created on start):
 | `inbox/` | Drop new videos here (subfolders are fine) |
 | `work/<id>/` | Videos being processed |
 | `staging/<id>/` | Remux output before it is filed |
-| `library/` | The library: `<group>/<Artist>/<Title>.mp4`, `_Unsortiert/`, `_Ohne Künstler/` |
+| `library/` | The library: `<group>/<Artist>/<Artist> - <Title>.mp4`, `_Unsortiert/`, `_Ohne Künstler/` |
 | `duplicates/<id>/` | New videos that wait for a duplicate decision |
 | `rejected/<id>/` | Files the pipeline could not process |
 | `trash/<id>/` | Discarded, replaced and remuxed-away files; deleted only by **Purge** in the UI, which also removes those videos from the catalog |

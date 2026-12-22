@@ -103,7 +103,10 @@ async fn mkv_is_remuxed_into_the_library() {
     let v = db.call_blocking(|c| videos::get(c, id)).unwrap();
     assert_eq!(v.status, VideoStatus::Stored);
     let path = v.path.unwrap();
-    assert_eq!(path.as_str(), "library/tuv/Test Band/Test Song.mp4");
+    assert_eq!(
+        path.as_str(),
+        "library/tuv/Test Band/Test Band - Test Song.mp4"
+    );
     let stored = Prober::new(FfprobeRunner::new())
         .probe(&storage.to_physical(&path))
         .await

@@ -451,20 +451,23 @@ fn target_paths() {
     let cases = [
         (
             "Lena Muster - Sommerlied.mkv",
-            "library/jkl/Lena Muster/Sommerlied.mp4",
+            "library/jkl/Lena Muster/Lena Muster - Sommerlied.mp4",
         ),
         ("Sommerlied.mov", "library/_Unsortiert/Sommerlied.mp4"),
         ("Mein_Video__1.avi", "library/_Unsortiert/Mein_Video__1.mp4"),
         (
             "AC/DC: Live? - Highway <1>.mp4",
-            "library/abc/AC_DC_ Live_/Highway _1_.mp4",
+            "library/abc/AC_DC_ Live_/AC_DC_ Live_ - Highway _1_.mp4",
         ),
         (
             "...Punkte - .Versteckt..mp4",
-            "library/0-9/Punkte/Versteckt.mp4",
+            "library/0-9/Punkte/Punkte - .Versteckt.mp4",
         ),
-        ("Anna Beispiel - ....mp4", "library/abc/Anna Beispiel/_.mp4"),
-        ("Con - Nul.mp4", "library/abc/_Con/_Nul.mp4"),
+        (
+            "Anna Beispiel - ....mp4",
+            "library/abc/Anna Beispiel/Anna Beispiel -.mp4",
+        ),
+        ("Con - Nul.mp4", "library/abc/_Con/Con - Nul.mp4"),
     ];
     // The artist "...Punkte" starts with another character, so 0-9; the folder name
     // loses its leading dots for Mac/SMB.
@@ -473,6 +476,22 @@ fn target_paths() {
         let path = outcome.target_path(&cfg);
         assert_eq!(path, expected, "Dateiname: {name:?}");
     }
+}
+
+#[test]
+fn artist_is_not_repeated_in_the_file_name() {
+    let cfg = SorterConfig::default();
+    let name = |artist, title| sorted_file_name(artist, title, "mp4", &cfg);
+    assert_eq!(name("Lena", "Lied"), "Lena - Lied.mp4");
+    assert_eq!(name("Lena", "LENA – Lied"), "LENA – Lied.mp4");
+    assert_eq!(name("Lena", "Lena Lied"), "Lena - Lena Lied.mp4");
+    assert_eq!(name("a", "a-ha"), "a - a-ha.mp4");
+    assert_eq!(name("A - B", "A - B - C"), "A - B - C.mp4");
+    assert_eq!(strip_artist_prefix("Lena - ", "Lena", &cfg), None);
+    assert_eq!(
+        strip_artist_prefix("Lena - A - B", "Lena", &cfg),
+        Some("A - B")
+    );
 }
 
 #[test]

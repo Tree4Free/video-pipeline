@@ -251,6 +251,15 @@ ALTER TABLE videos ADD COLUMN suggested_title TEXT;
 UPDATE settings SET value = json_remove(value, '$.auto_add_artists_from_separator')
     WHERE key = 'sorter';
 "#,
+    // 6: library files are named `<Artist> - <Title>` instead of `<Title>`.
+    r#"
+-- SQL cannot rename files, so the sorter does it: one job per stored video with an artist.
+INSERT INTO jobs (kind, video_id, state, max_attempts, run_after, created_at, updated_at)
+    SELECT 'rename', id, 'queued', 10, t.now, t.now, t.now
+    FROM videos, (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS now) t
+    WHERE status = 'STORED' AND artist_id IS NOT NULL AND path IS NOT NULL
+    ORDER BY id;
+"#,
 ];
 
 /// Schema version this build creates.
@@ -313,6 +322,35 @@ mod tests {
             .query_row("SELECT value FROM settings", [], |r| r.get(0))
             .unwrap();
         assert_eq!(value, r#"{"remux_to_mp4":false}"#);
+    }
+
+    #[test]
+    fn stored_videos_with_an_artist_are_queued_for_renaming() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("'rename'"))
+            .unwrap();
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before as i64)
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO artists (id, name, fold_key, created_at) VALUES (1, 'A', 'a', '');
+             INSERT INTO videos (id, status, origin, original_name, path, artist_id, created_at, \
+                                 updated_at) VALUES
+                 (1, 'STORED', 'inbox', 'x', 'library/abc/A/x.mp4', 1, '', ''),
+                 (2, 'STORED', 'inbox', 'y', 'library/_Ohne Künstler/y.mp4', NULL, '', ''),
+                 (3, 'UNORGANIZED', 'inbox', 'z', 'library/_Unsortiert/z.mp4', NULL, '', ''),
+                 (4, 'REPLACED', 'inbox', 'w', 'trash/4/w.mp4', 1, '', '');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let now = chrono::Utc::now() + chrono::Duration::seconds(1);
+        let ready = crate::jobs::ready(&conn, crate::jobs::JobKind::Rename, now, 10).unwrap();
+        let videos: Vec<_> = ready.iter().map(|j| j.video_id.unwrap().0).collect();
+        assert_eq!(videos, [1]);
     }
 
     #[test]
