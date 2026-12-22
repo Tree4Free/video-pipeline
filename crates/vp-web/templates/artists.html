@@ -38,23 +38,75 @@
   </ul>
 </section>
 {% endif %}
-<form method="get" action="/artists" class="mt-4 text-sm">
-  <input name="q" value="{{ q }}" placeholder="Search names and aliases" class="w-80 rounded-md border border-slate-300 px-2 py-1.5"
+<form method="get" action="/artists" class="mt-4 text-sm" hx-include="#merge-form">
+  <input id="artist-search" name="q" value="{{ q }}" placeholder="Search names and aliases" class="w-80 rounded-md border border-slate-300 px-2 py-1.5"
          hx-get="/artists" hx-trigger="input changed delay:300ms" hx-target="body" hx-push-url="true">
 </form>
-<div class="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-white">
-  <table class="w-full text-sm">
-    <thead class="bg-slate-50 text-left text-slate-500"><tr><th class="px-3 py-2">Name</th><th class="px-3 py-2">Aliases</th><th class="px-3 py-2 text-right">Videos</th></tr></thead>
-    <tbody>
-    {% for a in artists %}
-      <tr class="border-t border-slate-100 hover:bg-slate-50">
-        <td class="px-3 py-2"><a class="text-blue-700 hover:underline" href="/artists/{{ a.id }}">{{ a.name }}</a></td>
-        <td class="px-3 py-2 text-slate-600">{{ a.aliases }}</td>
-        <td class="px-3 py-2 text-right tabular-nums">{{ a.videos }}</td>
-      </tr>
-    {% endfor %}
-    {% if artists.is_empty() %}<tr><td colspan="3" class="px-3 py-6 text-center text-slate-500">No artists.</td></tr>{% endif %}
-    </tbody>
-  </table>
-</div>
+<form id="merge-form" method="post" action="/artists/merge" class="mt-4">
+  <div id="merge-bar" hidden class="sticky top-2 z-10 mb-3 rounded-lg border border-violet-200 bg-violet-50 px-4 py-3 text-sm shadow-sm">
+    <div class="flex flex-wrap items-center gap-2">
+      <span id="merge-count" class="font-medium"></span>
+      <label for="merge-name" class="ml-auto text-slate-600">New name</label>
+      <input id="merge-name" name="name" value="{{ merge_name }}" required autocomplete="off" class="w-64 rounded-md border border-slate-300 bg-white px-2 py-1.5">
+      <button id="merge-button" class="rounded-md bg-slate-900 px-3 py-1.5 text-white disabled:opacity-50" data-confirm="Merge the selected artists?">Merge</button>
+      <button id="merge-clear" type="button" class="rounded-md border border-slate-300 bg-white px-3 py-1.5 hover:bg-slate-100">Clear</button>
+    </div>
+    <p class="mt-1 text-slate-500">Files all their videos under the new name and keeps the old names as aliases. The selection stays while you search.</p>
+  </div>
+  <div class="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+    <table class="w-full text-sm">
+      <thead class="bg-slate-50 text-left text-slate-500"><tr><th class="w-8 py-2 pl-3"><input id="merge-all" type="checkbox" aria-label="Select all shown artists" class="block size-4"></th><th class="px-3 py-2">Name</th><th class="px-3 py-2">Aliases</th><th class="px-3 py-2 text-right">Videos</th></tr></thead>
+      <tbody>
+      {% for a in artists %}
+        <tr class="border-t border-slate-100 hover:bg-slate-50 has-checked:bg-violet-50">
+          <td class="py-2 pl-3"><input type="checkbox" name="id" value="{{ a.id }}" data-name="{{ a.name }}" data-videos="{{ a.videos }}" aria-label="Select {{ a.name }}" class="block size-4" autocomplete="off" {% if a.selected %}checked{% endif %}></td>
+          <td class="px-3 py-2"><a class="text-blue-700 hover:underline" href="/artists/{{ a.id }}">{{ a.name }}</a></td>
+          <td class="px-3 py-2 text-slate-600">{{ a.aliases }}</td>
+          <td class="px-3 py-2 text-right tabular-nums">{{ a.videos }}</td>
+        </tr>
+      {% endfor %}
+      {% if artists.is_empty() %}<tr><td colspan="4" class="px-3 py-6 text-center text-slate-500">No artists.</td></tr>{% endif %}
+      </tbody>
+    </table>
+  </div>
+</form>
+<script>
+  // Bulk merge: the bar appears with the first selected artist. The new name starts as the name
+  // of the selected artist with the most videos, until the user types another one.
+  (function () {
+    const form = document.getElementById("merge-form");
+    const get = (id) => document.getElementById(id);
+    const [bar, count, name, button, all] =
+      ["merge-bar", "merge-count", "merge-name", "merge-button", "merge-all"].map(get);
+    const boxes = [...form.querySelectorAll("input[name=id]")];
+    let typed = name.value !== "" && !boxes.some((b) => b.checked && b.dataset.name === name.value);
+    const update = () => {
+      const selected = boxes.filter((b) => b.checked);
+      bar.hidden = selected.length === 0;
+      count.textContent = `${selected.length} selected`;
+      button.disabled = selected.length < 2;
+      all.checked = selected.length > 0 && selected.length === boxes.length;
+      all.indeterminate = selected.length > 0 && !all.checked;
+      if (!typed) {
+        const most = (a, b) => (Number(b.dataset.videos) > Number(a.dataset.videos) ? b : a);
+        name.value = selected.length ? selected.reduce(most).dataset.name : "";
+      }
+      const names = selected.slice(0, 10).map((b) => b.dataset.name).join("\n");
+      const more = selected.length > 10 ? `\nand ${selected.length - 10} more` : "";
+      button.dataset.confirm =
+        `Merge these ${selected.length} artists into "${name.value.trim()}"? This cannot be undone.\n\n${names}${more}`;
+    };
+    name.addEventListener("input", () => { typed = name.value !== ""; if (typed) update(); });
+    form.addEventListener("change", (e) => {
+      if (e.target === all) boxes.forEach((b) => { b.checked = all.checked; });
+      update();
+    });
+    get("merge-clear").addEventListener("click", () => {
+      boxes.forEach((b) => { b.checked = false; });
+      typed = false;
+      update();
+    });
+    update();
+  })();
+</script>
 {% endblock %}

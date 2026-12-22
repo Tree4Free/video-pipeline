@@ -73,7 +73,8 @@ version) from `crates/vp-web/templates` and checked in; CI fails when it is out 
 Pages: dashboard (counts, job queue, workers, live activity), videos (filter, detail with
 timeline, a player that streams the file with range requests, manual filing, move to the
 trash in any state), duplicates (discard, keep both, replace one), unsorted (assign an
-artist), artists (accept or reject suggestions, aliases, rename, merge, delete; renames and merges move the files), rejects
+artist), artists (accept or reject suggestions, aliases, rename, merge, delete, merge several at
+once under a new name; renames and merges move the files), rejects
 (retry through the inbox, or trash), trash (purge, the only place where files are deleted, with
 a confirmation; a video whose own file is purged, and that has nothing else left in the trash,
 is removed from the catalog together with its frames, jobs, events, duplicates, exceptions,
