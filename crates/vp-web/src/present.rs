@@ -59,6 +59,14 @@ pub fn describe(kind: &EventKind) -> String {
         EventKind::VideoUnorganized { path, .. } => format!("Filed as unsorted: {path}"),
         EventKind::VideoTrashed { path } => format!("Moved to the trash: {path}"),
         EventKind::ArtistAdded { name, .. } => format!("Artist added: {name}"),
+        EventKind::ArtistRenamed { name, old_name, .. } => {
+            format!("Artist renamed: {old_name} → {name}")
+        }
+        EventKind::ArtistAliasesChanged { name, .. } => format!("Aliases of {name} changed"),
+        EventKind::ArtistMerged {
+            name, merged_name, ..
+        } => format!("Artist {merged_name} merged into {name}"),
+        EventKind::ArtistDeleted { name, .. } => format!("Artist deleted: {name}"),
         EventKind::WorkerConnected { worker } => format!("Hash worker {worker} connected"),
         EventKind::WorkerDisconnected { worker } => format!("Hash worker {worker} disconnected"),
         other => other.type_name(),

@@ -156,7 +156,8 @@ pub fn remove_alias(conn: &Connection, id: ArtistId, alias: &str) -> Result<(), 
 }
 
 /// Merges `from` into `into`: its videos and aliases move over, its name becomes an alias of
-/// `into`, and `from` is deleted. Returns the moved video ids, whose files the caller re-files.
+/// `into`, and `from` is deleted. External data moves over for extensions that have none on `into`.
+/// Returns the moved video ids, whose files the caller re-files.
 pub fn merge(
     conn: &mut Connection,
     from: ArtistId,
@@ -187,6 +188,7 @@ pub fn merge(
         "UPDATE artist_aliases SET artist_id = ?2 WHERE artist_id = ?1",
         params![from.0, into.0],
     )?;
+    crate::external_data::move_artist_data(&tx, from, into)?;
     tx.execute("DELETE FROM artists WHERE id = ?1", [from.0])?;
     tx.execute(
         "INSERT OR IGNORE INTO artist_aliases (alias, fold_key, artist_id) VALUES (?1, ?2, ?3)",

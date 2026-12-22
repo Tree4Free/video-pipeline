@@ -28,6 +28,8 @@ in the database.
 | `storage_root` | `VP_STORAGE_ROOT` | `/data` | Root of the video folders |
 | `data_dir` | `VP_DATA_DIR` | `/config` | Folder of `catalog.db` |
 | `listen` | `VP_LISTEN` | `0.0.0.0:8080` | Address of the web UI and the API |
+| `extensions_dir` | `VP_EXTENSIONS_DIR` | `extensions` in `data_dir` | Folder of the [extensions](extensions.md) |
+| `extension_editor` | `VP_EXTENSION_EDITOR` | `true` | Extensions can be created and edited in the web UI |
 | `tools.ffmpeg` | `VP_FFMPEG` | `ffmpeg` | ffmpeg binary |
 | `tools.ffprobe` | `VP_FFPROBE` | `ffprobe` | ffprobe binary |
 | | `VP_INBOX_PROTECTED_DIRS` | | Comma-separated inbox folders that the empty-folder cleanup keeps |
@@ -117,6 +119,10 @@ authenticates (for example with the proxy's basic auth or single sign-on). Cross
 posts are refused, so another website cannot trigger changes through your browser; behind a
 proxy that rewrites the `Host` header, pass the original host in `X-Forwarded-Host`.
 
+Extensions can be edited in the web UI as well, and their scripts can read the tokens saved in
+their settings. Set `VP_EXTENSION_EDITOR=false` if not everyone who can open the UI should be able
+to do that.
+
 Do not put authentication in front of `/api/hash-worker/v1/` that the workers cannot pass:
 the workers authenticate with their own tokens.
 
@@ -154,6 +160,9 @@ What to back up:
   copy while the server runs (a plain file copy of a running SQLite database in WAL mode is
   not safe). Run it daily, for example as a TrueNAS cron job with `docker exec`, and keep a few
   copies. A snapshot of the apps dataset is a good second line.
+
+- **The extensions folder** (`/config/extensions`), if you use extensions. Their settings and the
+  external data are in the database.
 
 Restore: stop the server, put the copy in place as `/config/catalog.db` (remove a stale
 `catalog.db-wal` and `catalog.db-shm` next to it), start the server. The duplicate index is

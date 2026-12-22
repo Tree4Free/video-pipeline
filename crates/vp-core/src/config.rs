@@ -55,6 +55,11 @@ pub struct ServerConfig {
     pub data_dir: PathBuf,
     /// Address of the HTTP server (web UI and APIs). Env: `VP_LISTEN`.
     pub listen: SocketAddr,
+    /// Directory with one folder per extension. Default: `extensions` in `data_dir`.
+    /// Env: `VP_EXTENSIONS_DIR`.
+    pub extensions_dir: Option<PathBuf>,
+    /// Extensions can be created and edited in the web UI. Env: `VP_EXTENSION_EDITOR`.
+    pub extension_editor: bool,
     /// External tools.
     pub tools: ToolsConfig,
 }
@@ -65,6 +70,8 @@ impl Default for ServerConfig {
             storage_root: PathBuf::from("/data"),
             data_dir: PathBuf::from("/config"),
             listen: SocketAddr::from(([0, 0, 0, 0], 8080)),
+            extensions_dir: None,
+            extension_editor: true,
             tools: ToolsConfig::default(),
         }
     }
@@ -109,6 +116,15 @@ impl ServerConfig {
                 message: format!("{e}"),
             })?;
         }
+        if let Some(v) = lookup("VP_EXTENSIONS_DIR") {
+            self.extensions_dir = Some(v.into());
+        }
+        if let Some(v) = lookup("VP_EXTENSION_EDITOR") {
+            self.extension_editor = v.parse().map_err(|_| ConfigError::Env {
+                name: "VP_EXTENSION_EDITOR",
+                message: format!("expected true or false, got {v:?}"),
+            })?;
+        }
         if let Some(v) = lookup("VP_FFMPEG") {
             self.tools.ffmpeg = v.into();
         }
@@ -121,6 +137,13 @@ impl ServerConfig {
     /// Path of the SQLite database.
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join("catalog.db")
+    }
+
+    /// Directory of the extensions.
+    pub fn extensions_path(&self) -> PathBuf {
+        self.extensions_dir
+            .clone()
+            .unwrap_or_else(|| self.data_dir.join("extensions"))
     }
 }
 
@@ -151,6 +174,19 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.database_path(), PathBuf::from("/var/lib/vp/catalog.db"));
         assert_eq!(cfg.listen.port(), 8081);
+        assert_eq!(
+            cfg.extensions_path(),
+            PathBuf::from("/var/lib/vp/extensions")
+        );
+        assert!(cfg.extension_editor);
+        cfg.apply_env(|name| match name {
+            "VP_EXTENSIONS_DIR" => Some("/srv/extensions".into()),
+            "VP_EXTENSION_EDITOR" => Some("false".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(cfg.extensions_path(), PathBuf::from("/srv/extensions"));
+        assert!(!cfg.extension_editor);
 
         let err = cfg
             .apply_env(|name| (name == "VP_LISTEN").then(|| "nope".into()))

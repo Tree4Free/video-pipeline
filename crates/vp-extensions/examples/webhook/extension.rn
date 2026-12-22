@@ -1,0 +1,46 @@
+// Sends video and artist events as JSON to a URL, e.g. of Home Assistant, n8n or your own
+// service. A failed request is repeated twice (after 1 and 5 minutes).
+
+pub fn meta() {
+    #{
+        name: "Webhook",
+        description: "Posts video and artist events as JSON to a URL.",
+        version: "1.0.0",
+        actions: [
+            #{ id: "test", title: "Send a test message" },
+            #{ id: "send_video", title: "Send to webhook", target: "video" },
+        ],
+        hooks: #{
+            video_stored: "on_event",
+            video_trashed: "on_event",
+            duplicate_detected: "on_event",
+            artist_added: "on_event",
+            artist_renamed: "on_event",
+        },
+    }
+}
+
+fn post(config, payload) {
+    let headers = #{};
+    match config.token {
+        None => {}
+        token => { headers.insert("authorization", `Bearer ${token}`); }
+    }
+    let response = http::request(#{ method: "POST", url: config.url, headers, json: payload })?;
+    if !response.ok {
+        return Err(`the webhook answered with HTTP ${response.status}`);
+    }
+    Ok(`Sent (HTTP ${response.status})`)
+}
+
+pub fn on_event(ctx) {
+    post(ctx.config, #{ event: ctx.event, video: ctx.video, artist: ctx.artist })
+}
+
+pub fn send_video(ctx) {
+    post(ctx.config, #{ event: None, video: ctx.video, artist: ctx.artist })
+}
+
+pub fn test(ctx) {
+    post(ctx.config, #{ event: #{ "type": "test", time: time::now() } })
+}

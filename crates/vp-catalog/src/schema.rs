@@ -182,6 +182,65 @@ CREATE TABLE hash_runs (
 );
 CREATE INDEX idx_hash_runs_finished ON hash_runs(finished_at);
 "#,
+    // 4: extensions, their runs, and external data of videos and artists.
+    r#"
+CREATE TABLE extensions (
+    id          TEXT PRIMARY KEY,           -- folder name
+    enabled     INTEGER NOT NULL DEFAULT 0,
+    config      TEXT NOT NULL DEFAULT '{}', -- JSON object
+    state       TEXT,                       -- JSON, returned by the script's last run
+    updated_at  TEXT NOT NULL
+);
+
+-- One row per entity and extension, so extensions never overwrite each other's data.
+CREATE TABLE video_external_data (
+    video_id      INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    extension_id  TEXT NOT NULL,
+    data          TEXT NOT NULL,            -- JSON object
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (video_id, extension_id)
+);
+CREATE INDEX idx_video_external_extension ON video_external_data(extension_id);
+
+CREATE TABLE artist_external_data (
+    artist_id     INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+    extension_id  TEXT NOT NULL,
+    data          TEXT NOT NULL,            -- JSON object
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (artist_id, extension_id)
+);
+CREATE INDEX idx_artist_external_extension ON artist_external_data(extension_id);
+
+CREATE TABLE extension_timers (
+    extension_id  TEXT NOT NULL,
+    timer_id      TEXT NOT NULL,
+    last_run_at   TEXT NOT NULL,            -- or when the timer was first seen
+    PRIMARY KEY (extension_id, timer_id)
+);
+
+-- Queue and history of script runs.
+CREATE TABLE extension_runs (
+    id            INTEGER PRIMARY KEY,
+    extension_id  TEXT NOT NULL,
+    trigger_kind  TEXT NOT NULL,            -- action | timer | hook
+    trigger_name  TEXT NOT NULL,            -- action id, timer id or event type
+    handler       TEXT NOT NULL,            -- script function
+    video_id      INTEGER,                  -- no foreign keys: runs outlive their entity
+    artist_id     INTEGER,
+    payload       TEXT NOT NULL,            -- JSON: action parameters or the event
+    state         TEXT NOT NULL,            -- queued | running | done | failed | cancelled
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    max_attempts  INTEGER NOT NULL DEFAULT 1,
+    run_after     TEXT NOT NULL,
+    message       TEXT,                     -- result or error
+    log           TEXT NOT NULL DEFAULT '[]', -- JSON array of log lines
+    created_at    TEXT NOT NULL,
+    started_at    TEXT,
+    finished_at   TEXT
+);
+CREATE INDEX idx_extension_runs_state ON extension_runs(state, run_after);
+CREATE INDEX idx_extension_runs_extension ON extension_runs(extension_id, id);
+"#,
     // 5: unknown artists are suggested instead of created.
     r#"
 -- Artist and title read from the name of an unsorted video whose artist is not in the list.

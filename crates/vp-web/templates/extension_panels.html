@@ -1,0 +1,22 @@
+{% for p in extensions %}
+<section class="mt-6 rounded-lg border border-slate-200 bg-white p-5 text-sm">
+  <h2 class="font-semibold">{% if p.installed %}<a class="hover:underline" href="/extensions/{{ p.id }}">{{ p.name }}</a>{% else %}{{ p.name }} <span class="font-normal text-slate-500">(not installed)</span>{% endif %}</h2>
+  {% if !p.actions.is_empty() %}
+  {% let actions = p.actions.as_slice() %}
+  <div class="mt-3 flex flex-wrap items-start gap-2">{% include "extension_actions.html" %}</div>
+  {% endif %}
+  {% if !p.fields.is_empty() %}
+  {% let fields = p.fields.as_slice() %}
+  <details class="mt-3" {% if p.has_data %}open{% endif %}>
+    <summary class="cursor-pointer text-slate-600">External data{% if !p.has_data %} (none){% endif %}</summary>
+    <form method="post" action="{{ p.data_url }}" hx-boost="false" class="mt-3 max-w-2xl space-y-3">
+      {% include "form_fields.html" %}
+      <div class="flex gap-2">
+        <button class="rounded-md bg-slate-900 px-3 py-1.5 text-white">Save</button>
+        {% if p.has_data %}<button name="clear" value="1" formnovalidate data-confirm="Remove the data of {{ p.name }}?" class="rounded-md px-3 py-1.5 text-red-700 hover:underline">Remove data</button>{% endif %}
+      </div>
+    </form>
+  </details>
+  {% endif %}
+</section>
+{% endfor %}

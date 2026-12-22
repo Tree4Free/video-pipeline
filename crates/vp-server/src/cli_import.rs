@@ -34,6 +34,7 @@ pub async fn run(app: &App, args: ImportArgs) -> anyhow::Result<()> {
     let mut events = app.bus.subscribe();
     let done = tokio_util::sync::CancellationToken::new();
     let db = app.db.clone();
+    let extensions = app.extensions.clone();
     let finished = done.clone();
     let writer = tokio::spawn(async move {
         loop {
@@ -49,10 +50,8 @@ pub async fn run(app: &App, args: ImportArgs) -> anyhow::Result<()> {
                 },
                 () = finished.cancelled() => return,
             };
-            if let Err(e) = db
-                .call(move |c| vp_catalog::events::append(c, &event))
-                .await
-            {
+            let extensions = extensions.clone();
+            if let Err(e) = db.call(move |c| extensions.store_event(c, &event)).await {
                 tracing::warn!(error = %e, "storing an import event failed");
             }
         }

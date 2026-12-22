@@ -1,0 +1,116 @@
+// Looks up artists and videos in a GraphQL API and stores what it finds as external data.
+//
+// Adapt the two .graphql files to your API. Both queries must return a list under `results`
+// (use an alias as in the examples) with the fields that the *.schema.json files describe.
+
+pub fn meta() {
+    #{
+        name: "GraphQL metadata",
+        description: "Looks up artists and videos in a GraphQL API.",
+        version: "1.0.0",
+        actions: [
+            #{
+                id: "lookup_artist",
+                title: "Look up",
+                description: "Searches the API for this artist.",
+                target: "artist",
+                params: #{
+                    "type": "object",
+                    properties: #{
+                        name: #{ "type": "string", title: "Search for", description: "Empty: the artist's name." },
+                    },
+                },
+            },
+            #{ id: "lookup_video", title: "Look up", target: "video" },
+            #{ id: "refresh", title: "Look up all artists without data" },
+        ],
+        timers: [#{ id: "nightly", title: "Look up new artists", cron: "0 3 * * *", handler: "refresh" }],
+        hooks: #{ artist_added: "lookup_artist", video_stored: "lookup_video" },
+    }
+}
+
+/// First result of the query in `file`, or `None`.
+fn search(config, file, variables) {
+    let headers = #{};
+    match config.token {
+        None => {}
+        token => { headers.insert(config.token_header.clone(), `${config.token_prefix}${token}`); }
+    }
+    let data = graphql::execute(#{
+        url: config.url,
+        query: assets::read(file)?,
+        variables,
+        headers,
+    })?;
+    match data.results {
+        None => Ok(None),
+        results => Ok(results.get(0)),
+    }
+}
+
+fn update_artist(config, artist, name) {
+    match search(config, "find_artist.graphql", #{ name })? {
+        Some(found) => {
+            found.checked_at = time::now();
+            catalog::update_artist_data(artist.id, found)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+pub fn lookup_artist(ctx) {
+    let artist = match ctx.artist {
+        None => return Ok("The artist no longer exists"),
+        a => a,
+    };
+    // `params` is empty when the hook calls this function.
+    let name = match ctx.params.get("name") {
+        Some(name) if name is String => name,
+        _ => artist.name,
+    };
+    if update_artist(ctx.config, artist, name)? {
+        Ok(`Found ${name}`)
+    } else {
+        Ok(`Nothing found for ${name}`)
+    }
+}
+
+pub fn lookup_video(ctx) {
+    let video = match ctx.video {
+        None => return Ok("The video no longer exists"),
+        v => v,
+    };
+    let title = match video.title { None => video.original_name, t => t };
+    let artist = match video.artist { None => None, a => Some(a.name) };
+    match search(ctx.config, "find_video.graphql", #{ title, artist })? {
+        Some(found) => {
+            catalog::update_video_data(video.id, found)?;
+            Ok(`Found ${title}`)
+        }
+        None => Ok(`Nothing found for ${title}`),
+    }
+}
+
+pub fn refresh(ctx) {
+    let offset = 0;
+    let found = 0;
+    loop {
+        let artists = catalog::artists(#{ limit: 100, offset })?;
+        if artists.len() == 0 {
+            break;
+        }
+        offset += artists.len();
+        for artist in artists {
+            match artist.data.remote_id {
+                None => {
+                    if update_artist(ctx.config, artist, artist.name)? {
+                        found += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(`Found ${found} artist(s)`)
+}

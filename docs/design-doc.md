@@ -28,6 +28,7 @@ Svelte SPA.
 │  vp-web (axum, askama, htmx, Tailwind) ── vp-hasher (dispatcher, local worker,    │
 │                                            worker API) ── vp-matcher (FAISS)      │
 │  vp-analyzer (inbox, ingest, probe, decide) ── vp-sorter (naming, library, trash) │
+│  vp-extensions (Rune scripts: actions, timers, hooks) ── external APIs         │
 │  vp-catalog (SQLite: videos, artists, jobs, events)   vp-core (paths, probe, bus) │
 └───────────────────────────────────────────────────────────────────────────────────┘
                        │ ffprobe / ffmpeg as child processes
@@ -43,6 +44,7 @@ Svelte SPA.
 | `vp-matcher` | Duplicate detection: FAISS candidate index over all frame hashes, full vPDQ comparison, match job |
 | `vp-hash-api` | Protocol types and version constants of the Hash Worker API (shared by server and workers) |
 | `vp-sorter` | Artist and title from the file name, remux to MP4, library moves |
+| `vp-extensions` | Scriptable extensions: Rune engine, host functions, timers, hooks, run queue |
 | `vp-web` | Web UI: server-rendered pages (askama), htmx, live events via SSE, Tailwind CSS |
 | `vp-server` (bin) | Wiring, CLI: `serve`, `import`, `check` |
 | `vp-hash-worker` (bin) | Standalone remote hash worker |
@@ -78,7 +80,8 @@ is removed from the catalog together with its frames, jobs, events, duplicates, 
 rejects and trash entries), hash workers (add with an id and a one-time token, name, weight, parallel jobs,
 enable or disable, new token, remove, throughput per worker from the `hash_runs` table) and settings (JSON per section, checked against the typed
 settings before saving; the library import with preview runs there in the background and the
-section polls its state).
+section polls its state). Extensions have their own pages (section 8) and add panels with their
+actions and external data to the video and artist pages.
 
 The UI has no login. Run it in a trusted network or behind a reverse proxy that authenticates.
 To stop other websites from triggering changes through the browser (cross-site request
@@ -269,3 +272,27 @@ FAISS linked statically, system ffmpeg): `vp-server` (target `server`, runs as 5
 `worker`). `images.yml` pushes them to `ghcr.io/tree4free/video-pipeline/` from `main` and
 `v*` tags. The TrueNAS/Compose setup is `deploy/truenas/compose.yml`; operations, permissions
 and backups are in [`operations.md`](operations.md).
+
+## 8. Extensions
+
+Extensions connect the pipeline to other systems without a new build. Guide for script authors:
+[`extensions.md`](extensions.md).
+
+- **Scripts:** a folder per extension with `extension.rn` in [Rune](https://rune-rs.github.io/),
+  the language of the source scripts in video-downloader. `meta()` declares actions, timers, hooks
+  and JSON schemas. Changed files are compiled again; a version with errors never replaces a
+  working one.
+- **Runs:** every call is a row in `extension_runs`, queue and history at once. Runs of one
+  extension never overlap; up to four extensions run in parallel, actions before hooks. Scripts run
+  on blocking threads with a time limit, an instruction limit and cancellation.
+- **Hooks:** the transaction that stores an event also queues the runs of the extensions that
+  listen to it, so a hook is never lost once its event is stored. Hooks are retried and delivered at
+  least once.
+- **External data:** the tables `video_external_data` and `artist_external_data` hold one JSON
+  object per entity and extension. Readers get them as one object keyed by extension id. Separate
+  rows instead of one JSON column keep concurrent writers from overwriting each other, allow
+  lookups by a remote id, and make an extension's data removable as a whole.
+- **Forms:** the server renders settings, action parameters and external data from JSON schemas
+  and validates what comes back with the same schemas.
+- **Limits:** scripts cannot access files outside their folder, start processes, move files or
+  change titles and artists. They can reach any network address the server can reach.

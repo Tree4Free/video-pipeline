@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "remote_id": { "type": "string", "title": "Remote id" },
+    "url": { "type": "string", "title": "Page", "format": "uri" },
+    "release_date": { "type": "string", "title": "Release date", "format": "date" },
+    "tags": { "type": "array", "title": "Tags", "items": { "type": "string" } }
+  }
+}
