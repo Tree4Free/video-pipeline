@@ -74,6 +74,25 @@ async fn artists_can_be_added_renamed_and_merged() {
 }
 
 #[tokio::test]
+async fn sidebar_shows_the_number_of_artists() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = app::router(test_app(dir.path()));
+    let badge = |n: i64| format!("bg-slate-200 text-slate-700\">{n}</span>");
+    let (_, body) = get(&web, "/").await;
+    assert!(
+        !body.contains(&badge(0)),
+        "no badge without artists: {body}"
+    );
+    post(&web, "/artists", "name=Daft+Punk").await;
+    post(&web, "/artists", "name=Justice").await;
+    // Every page has it, and a search on the artists page does not change it.
+    for uri in ["/", "/artists?q=justice"] {
+        let (_, body) = get(&web, uri).await;
+        assert!(body.contains(&badge(2)), "{uri}: {body}");
+    }
+}
+
+#[tokio::test]
 async fn workers_show_their_token_once() {
     let dir = tempfile::tempdir().unwrap();
     let app = test_app(dir.path());

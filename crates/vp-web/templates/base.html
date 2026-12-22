@@ -64,7 +64,7 @@
           <a href="{{ item.href }}"
              class="flex items-center justify-between rounded-md px-2 py-1.5 {% if item.active %}bg-slate-900 text-white{% else %}text-slate-700 hover:bg-slate-100{% endif %}">
             <span>{{ item.label }}</span>
-            {% if item.badge > 0 %}<span class="rounded-full bg-violet-600 px-1.5 text-xs text-white">{{ item.badge }}</span>{% endif %}
+            {% if item.badge > 0 %}<span class="rounded-full px-1.5 text-xs {% if item.attention %}bg-violet-600 text-white{% else %}bg-slate-200 text-slate-700{% endif %}">{{ item.badge }}</span>{% endif %}
           </a>
         </li>
         {% endfor %}
