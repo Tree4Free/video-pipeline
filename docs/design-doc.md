@@ -300,6 +300,8 @@ Extensions connect the pipeline to other systems without a new build. Guide for 
   object per entity and extension. Readers get them as one object keyed by extension id. Separate
   rows instead of one JSON column keep concurrent writers from overwriting each other, allow
   lookups by a remote id, and make an extension's data removable as a whole.
+- **Deleting:** only on request in the web UI: switch off, cancel the runs, remove the script
+  folder, then all stored rows. Videos and artists are not touched.
 - **Forms:** the server renders settings, action parameters and external data from JSON schemas
   and validates what comes back with the same schemas.
 - **Limits:** scripts cannot access files outside their folder, start processes, move files or

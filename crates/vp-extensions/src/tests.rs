@@ -345,3 +345,54 @@ async fn a_broken_edit_keeps_the_last_working_version() {
     f.ext.forget("tools").await.unwrap();
     assert!(f.ext.list().await.unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_stops_the_runs_and_removes_everything() {
+    let f = Fixture::new(|d| {
+        for id in ["doomed", "kept"] {
+            script(
+                d,
+                id,
+                r#"
+pub fn meta() { #{ name: "X", actions: [#{ id: "slow" }], hooks: #{ artist_added: "slow" } } }
+pub fn slow(ctx) { util::sleep_ms(60000)?; }
+"#,
+            );
+        }
+    })
+    .await;
+    let lena = f.artist("Lena");
+    let value = json!({"a": 1});
+    let data = value.as_object().unwrap();
+    for id in ["doomed", "kept"] {
+        f.db.call_blocking(|c| external_data::set(c, Entity::Artist(lena), id, data))
+            .unwrap();
+    }
+    f.ext.set_enabled("doomed", true).await.unwrap();
+    // One run in progress, one waiting for it.
+    for _ in 0..2 {
+        f.ext
+            .run_action("doomed", "slow", None, json!({}))
+            .await
+            .unwrap();
+    }
+    for _ in 0..500 {
+        if f.runs().iter().any(|r| r.state == RunState::Running) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(f.runs().iter().any(|r| r.state == RunState::Running));
+
+    f.ext.delete("doomed").await.unwrap();
+    assert!(!f.ext.dir().join("doomed").exists());
+    let left = f.ext.list().await.unwrap();
+    assert_eq!(left.iter().map(|e| &e.id).collect::<Vec<_>>(), ["kept"]);
+    assert_eq!(f.runs(), []);
+    assert_eq!(f.data(lena, "doomed"), None);
+    assert_eq!(f.data(lena, "kept"), Some(value));
+    assert!(matches!(
+        f.ext.delete("doomed").await,
+        Err(ExtensionError::NotFound(_))
+    ));
+}

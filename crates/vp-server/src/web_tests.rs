@@ -732,6 +732,14 @@ pub fn deleted(ctx) { Ok(`gone: ${ctx.event.external.notes.note}`) }
     post(&web, "/artists/1/delete", "").await;
     wait_for("/extensions", "gone: mine").await;
 
+    let (_, page) = get(&web, "/extensions/notes").await;
+    assert!(page.contains(r#"action="/extensions/notes/delete""#));
+    let (status, location) = post(&web, "/extensions/notes/delete", "").await;
+    assert_eq!(status, 303, "{location}");
+    assert!(location.starts_with("/extensions?"), "{location}");
+    assert_eq!(get(&web, "/extensions/notes").await.0, 404);
+    assert!(!app.extensions.dir().join("notes").exists());
+
     shutdown.cancel();
     for task in tasks {
         task.await.unwrap();
@@ -746,8 +754,15 @@ async fn the_extension_editor_can_be_switched_off() {
         extension_editor: false,
         ..(*app.config).clone()
     });
+    app.extensions.create("mine", "blank").await.unwrap();
+    let folder = app.extensions.dir().join("mine");
     let web = app::router(app);
     let (status, _) = post(&web, "/extensions", "id=notes&template=blank").await;
     assert_eq!(status, 400);
     assert!(!get(&web, "/extensions").await.1.contains("New extension"));
+    let (_, page) = get(&web, "/extensions/mine").await;
+    assert!(!page.contains("Delete extension"));
+    let (status, _) = post(&web, "/extensions/mine/delete", "").await;
+    assert_eq!(status, 400);
+    assert!(folder.is_dir());
 }

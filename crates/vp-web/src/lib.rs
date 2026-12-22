@@ -115,6 +115,7 @@ pub fn router(state: WebState) -> Router {
         .route("/extensions/{id}", get(pages::extensions::detail))
         .route("/extensions/{id}/enabled", post(pages::extensions::enable))
         .route("/extensions/{id}/config", post(pages::extensions::config))
+        .route("/extensions/{id}/delete", post(pages::extensions::delete))
         .route("/extensions/{id}/forget", post(pages::extensions::forget))
         .route(
             "/extensions/{id}/files",

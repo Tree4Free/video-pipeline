@@ -29,7 +29,7 @@ in the database.
 | `data_dir` | `VP_DATA_DIR` | `/config` | Folder of `catalog.db` |
 | `listen` | `VP_LISTEN` | `0.0.0.0:8080` | Address of the web UI and the API |
 | `extensions_dir` | `VP_EXTENSIONS_DIR` | `extensions` in `data_dir` | Folder of the [extensions](extensions.md) |
-| `extension_editor` | `VP_EXTENSION_EDITOR` | `true` | Extensions can be created and edited in the web UI |
+| `extension_editor` | `VP_EXTENSION_EDITOR` | `true` | Extensions can be created, edited and deleted in the web UI |
 | `tools.ffmpeg` | `VP_FFMPEG` | `ffmpeg` | ffmpeg binary |
 | `tools.ffprobe` | `VP_FFPROBE` | `ffprobe` | ffprobe binary |
 | | `VP_INBOX_PROTECTED_DIRS` | | Comma-separated inbox folders that the empty-folder cleanup keeps |
