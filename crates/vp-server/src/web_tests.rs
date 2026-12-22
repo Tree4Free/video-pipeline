@@ -483,3 +483,87 @@ async fn two_videos_can_be_compared() {
     assert_eq!(status, 200);
     assert!(body.contains(r#"name="distance""#), "{body}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn extensions_run_from_the_ui_and_after_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app(dir.path());
+    let web = app::router(app.clone());
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let tasks = crate::tasks::spawn_all(&app, shutdown.clone());
+
+    let (status, location) = post(&web, "/extensions", "id=notes&template=blank").await;
+    assert_eq!(status, 303, "{location}");
+    let script = r#"
+pub fn meta() {
+    #{
+        name: "Notes",
+        artist_schema: #{ "type": "object", properties: #{ note: #{ "type": "string", title: "Note" } } },
+        config_schema: #{ "type": "object", properties: #{ key: #{ "type": "string", format: "password" } } },
+        actions: [#{ id: "write", target: "artist", params: #{
+            "type": "object", required: ["note"], properties: #{ note: #{ "type": "string" } },
+        } }],
+        hooks: #{ artist_renamed: "renamed", artist_deleted: "deleted" },
+    }
+}
+pub fn write(ctx) { catalog::set_artist_data(ctx.artist.id, #{ note: ctx.params.note }) }
+pub fn renamed(ctx) {
+    catalog::set_artist_data(ctx.artist.id, #{ note: `was ${ctx.event.old_name}` })
+}
+pub fn deleted(ctx) { Ok(`gone: ${ctx.event.external.notes.note}`) }
+"#;
+    let encode = |s: &str| -> String { s.bytes().map(|b| format!("%{b:02X}")).collect() };
+    let body = format!("name=extension.rn&text={}", encode(script));
+    let (_, location) = post(&web, "/extensions/notes/files", &body).await;
+    assert!(location.contains("loaded"), "{location}");
+    post(&web, "/extensions/notes/config", "%2Fkey=hunter2").await;
+    let (_, page) = get(&web, "/extensions/notes").await;
+    assert!(page.contains("saved; leave empty") && !page.contains("hunter2"));
+    post(&web, "/artists", "name=Lena").await;
+    let action = "/artists/1/extensions/notes/actions/write";
+    let (status, _) = post(&web, action, "%2Fnote=x").await;
+    assert_eq!(status, 400, "switched off");
+    let (status, _) = post(&web, "/extensions/notes/enabled", "enabled=true").await;
+    assert_eq!(status, 303);
+
+    // Polls a page until it contains the text.
+    let wait_for = async |uri: &str, text: &str| {
+        for _ in 0..200 {
+            if get(&web, uri).await.1.contains(text) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("{uri} never showed {text:?}: {}", get(&web, uri).await.1);
+    };
+    assert_eq!(post(&web, action, "").await.0, 400, "missing parameter");
+    let (_, location) = post(&web, action, "%2Fnote=%3Cb%3Ehi").await;
+    assert!(location.starts_with("/extension-runs/"), "{location}");
+    wait_for("/artists/1", "value=\"&#60;b&#62;hi\"").await;
+    post(&web, "/artists/1/rename", "name=Lena+M.").await;
+    wait_for("/artists/1", "was Lena").await;
+    // Edited by hand, then removed together with the artist.
+    let (_, location) = post(&web, "/artists/1/extensions/notes/data", "%2Fnote=mine").await;
+    assert!(location.contains("saved"), "{location}");
+    post(&web, "/artists/1/delete", "").await;
+    wait_for("/extensions", "gone: mine").await;
+
+    shutdown.cancel();
+    for task in tasks {
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_extension_editor_can_be_switched_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = test_app(dir.path());
+    app.config = std::sync::Arc::new(vp_core::config::ServerConfig {
+        extension_editor: false,
+        ..(*app.config).clone()
+    });
+    let web = app::router(app);
+    let (status, _) = post(&web, "/extensions", "id=notes&template=blank").await;
+    assert_eq!(status, 400);
+    assert!(!get(&web, "/extensions").await.1.contains("New extension"));
+}

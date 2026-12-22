@@ -7,13 +7,16 @@ use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use serde::Deserialize;
 use vp_catalog::artists;
+use vp_catalog::external_data::{self, Entity};
 use vp_catalog::videos::{self, VideoFilter};
 use vp_core::VideoId;
 use vp_core::events::EventKind;
 use vp_core::ids::ArtistId;
 
+use super::extensions::{Panel, panels};
 use super::videos::{Row, artist_names, rows};
 use super::{Layout, Notice, back, render};
+use crate::forms::Input;
 use crate::{WebError, WebState};
 
 #[derive(Debug)]
@@ -112,6 +115,7 @@ pub struct DetailPage {
     pub aliases: Vec<String>,
     pub rows: Vec<Row>,
     pub others: Vec<(i64, String)>,
+    pub extensions: Vec<Panel>,
 }
 
 pub async fn detail(
@@ -136,8 +140,10 @@ pub async fn detail(
             ))
         })
         .await?;
+    let extensions = panels(&state, Entity::Artist(artist_id)).await?;
     render(&DetailPage {
         layout,
+        extensions,
         id,
         name: artist.name,
         aliases: artist.aliases,
@@ -201,10 +207,24 @@ pub async fn rename(
         return Err(WebError::BadRequest("the name is empty".into()));
     }
     let n = name.clone();
-    state
+    let old_name = state
         .db
-        .call(move |c| artists::rename(c, ArtistId(id), &n))
+        .call(move |c| {
+            let old = artists::get(c, ArtistId(id))?.name;
+            artists::rename(c, ArtistId(id), &n)?;
+            Ok(old)
+        })
         .await?;
+    if old_name != name {
+        state.bus.publish(
+            None,
+            EventKind::ArtistRenamed {
+                artist_id: ArtistId(id),
+                name: name.clone(),
+                old_name,
+            },
+        );
+    }
     let ids = library_videos(&state, ArtistId(id)).await?;
     let summary = refile(&state, ids).await;
     Ok(back(
@@ -218,6 +238,16 @@ pub struct AliasForm {
     pub alias: String,
 }
 
+fn aliases_changed(state: &WebState, id: i64, name: String) {
+    state.bus.publish(
+        None,
+        EventKind::ArtistAliasesChanged {
+            artist_id: ArtistId(id),
+            name,
+        },
+    );
+}
+
 pub async fn add_alias(
     State(state): State<WebState>,
     Path(id): Path<i64>,
@@ -225,10 +255,14 @@ pub async fn add_alias(
 ) -> Result<Response, WebError> {
     let alias = vp_core::paths::nfc(form.alias.trim());
     let a = alias.clone();
-    state
+    let name = state
         .db
-        .call(move |c| artists::add_alias(c, ArtistId(id), &a))
+        .call(move |c| {
+            artists::add_alias(c, ArtistId(id), &a)?;
+            Ok(artists::get(c, ArtistId(id))?.name)
+        })
         .await?;
+    aliases_changed(&state, id, name);
     Ok(back(
         &format!("/artists/{id}"),
         &format!("Alias {alias} added."),
@@ -241,10 +275,14 @@ pub async fn remove_alias(
     Form(form): Form<AliasForm>,
 ) -> Result<Response, WebError> {
     let alias = form.alias.clone();
-    state
+    let name = state
         .db
-        .call(move |c| artists::remove_alias(c, ArtistId(id), &alias))
+        .call(move |c| {
+            artists::remove_alias(c, ArtistId(id), &alias)?;
+            Ok(artists::get(c, ArtistId(id))?.name)
+        })
         .await?;
+    aliases_changed(&state, id, name);
     Ok(back(
         &format!("/artists/{id}"),
         &format!("Alias {} removed.", form.alias),
@@ -262,10 +300,24 @@ pub async fn merge(
     Form(form): Form<MergeForm>,
 ) -> Result<Response, WebError> {
     let into = ArtistId(form.into);
-    let moved = state
+    let merged_id = ArtistId(id);
+    let (moved, event) = state
         .db
-        .call(move |c| artists::merge(c, ArtistId(id), into))
+        .call(move |c| {
+            let merged_name = artists::get(c, merged_id)?.name;
+            let merged_external = external_data::all(c, Entity::Artist(merged_id))?.into();
+            let moved = artists::merge(c, merged_id, into)?;
+            let event = EventKind::ArtistMerged {
+                artist_id: into,
+                name: artists::get(c, into)?.name,
+                merged_id,
+                merged_name,
+                merged_external,
+            };
+            Ok((moved, event))
+        })
         .await?;
+    state.bus.publish(None, event);
     let library: Vec<VideoId> = library_videos(&state, into)
         .await?
         .into_iter()
@@ -282,9 +334,19 @@ pub async fn delete(
     State(state): State<WebState>,
     Path(id): Path<i64>,
 ) -> Result<Response, WebError> {
-    state
+    let artist_id = ArtistId(id);
+    let event = state
         .db
-        .call(move |c| artists::delete(c, ArtistId(id)))
+        .call(move |c| {
+            let event = EventKind::ArtistDeleted {
+                artist_id,
+                name: artists::get(c, artist_id)?.name,
+                external: external_data::all(c, Entity::Artist(artist_id))?.into(),
+            };
+            artists::delete(c, artist_id)?;
+            Ok(event)
+        })
         .await?;
+    state.bus.publish(None, event);
     Ok(back("/artists", "Artist deleted."))
 }

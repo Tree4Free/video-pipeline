@@ -14,8 +14,10 @@ vp-hasher = { workspace = true }
 vp-matcher = { workspace = true }
 vp-analyzer = { workspace = true }
 vp-sorter = { workspace = true }
+vp-extensions = { workspace = true }
 askama = { workspace = true }
 axum = { workspace = true }
+chrono = { workspace = true }
 futures = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }

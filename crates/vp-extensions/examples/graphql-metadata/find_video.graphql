@@ -1,0 +1,8 @@
+query FindVideo($title: String!, $artist: String) {
+  results: videos(title: $title, artist: $artist, limit: 1) {
+    remote_id: id
+    url
+    release_date
+    tags
+  }
+}

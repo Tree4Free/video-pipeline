@@ -10,6 +10,7 @@
 mod assets;
 mod error;
 mod events;
+mod forms;
 mod pages;
 mod present;
 
@@ -26,6 +27,7 @@ use vp_analyzer::Analyzer;
 use vp_catalog::Db;
 use vp_core::events::EventBus;
 use vp_core::paths::StorageRoot;
+use vp_extensions::Extensions;
 use vp_hasher::Hasher;
 use vp_hasher::api::ApiState;
 use vp_matcher::MatchService;
@@ -44,6 +46,9 @@ pub struct WebState {
     pub matcher: Arc<MatchService>,
     pub analyzer: Arc<Analyzer>,
     pub sorter: Arc<Sorter>,
+    pub extensions: Extensions,
+    /// Extensions can be created and edited in the browser.
+    pub extension_editor: bool,
     /// Version shown in the footer.
     pub version: &'static str,
 }
@@ -94,6 +99,47 @@ pub fn router(state: WebState) -> Router {
         .route("/workers/{id}", post(pages::workers::update))
         .route("/workers/{id}/token", post(pages::workers::token))
         .route("/workers/{id}/remove", post(pages::workers::remove))
+        .route(
+            "/extensions",
+            get(pages::extensions::list).post(pages::extensions::create),
+        )
+        .route("/extensions/{id}", get(pages::extensions::detail))
+        .route("/extensions/{id}/enabled", post(pages::extensions::enable))
+        .route("/extensions/{id}/config", post(pages::extensions::config))
+        .route("/extensions/{id}/forget", post(pages::extensions::forget))
+        .route(
+            "/extensions/{id}/files",
+            get(pages::extensions::file).post(pages::extensions::save_file),
+        )
+        .route(
+            "/extensions/{id}/actions/{action}",
+            post(pages::extensions::global_action),
+        )
+        .route(
+            "/extensions/{id}/timers/{timer}",
+            post(pages::extensions::timer),
+        )
+        .route("/extension-runs/{id}", get(pages::extensions::run))
+        .route(
+            "/extension-runs/{id}/cancel",
+            post(pages::extensions::cancel),
+        )
+        .route(
+            "/videos/{id}/extensions/{extension}/data",
+            post(pages::extensions::video_data),
+        )
+        .route(
+            "/videos/{id}/extensions/{extension}/actions/{action}",
+            post(pages::extensions::video_action),
+        )
+        .route(
+            "/artists/{id}/extensions/{extension}/data",
+            post(pages::extensions::artist_data),
+        )
+        .route(
+            "/artists/{id}/extensions/{extension}/actions/{action}",
+            post(pages::extensions::artist_action),
+        )
         .route("/settings", get(pages::settings::page))
         .route(
             "/settings/import",

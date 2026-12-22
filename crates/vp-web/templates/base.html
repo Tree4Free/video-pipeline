@@ -42,6 +42,11 @@
       // Back/forward restores a page from history: nothing is loading any more.
       window.addEventListener("pageshow", () => { running.clear(); update(); });
       document.addEventListener("htmx:historyRestore", () => { running.clear(); update(); });
+      // `data-confirm` on a button of a form that htmx does not send (hx-confirm needs htmx).
+      document.addEventListener("click", (e) => {
+        const button = e.target.closest?.("button[data-confirm]");
+        if (button && !confirm(button.dataset.confirm)) e.preventDefault();
+      });
     })();
   </script>
 </head>

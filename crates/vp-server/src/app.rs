@@ -13,6 +13,7 @@ use vp_core::config::ServerConfig;
 use vp_core::events::EventBus;
 use vp_core::paths::StorageRoot;
 use vp_core::probe::{FfprobeRunner, Prober};
+use vp_extensions::Extensions;
 use vp_hasher::Hasher;
 use vp_hasher::api::ApiState;
 use vp_matcher::MatchService;
@@ -37,6 +38,7 @@ pub struct App {
     pub matcher: Arc<MatchService>,
     pub analyzer: Arc<Analyzer>,
     pub sorter: Arc<Sorter>,
+    pub extensions: Extensions,
 }
 
 impl App {
@@ -86,6 +88,8 @@ impl App {
             storage.clone(),
             FfmpegTools::new(config.tools.ffmpeg.clone(), config.tools.ffprobe.clone()),
         );
+        let extensions = Extensions::open(db.clone(), config.extensions_path())
+            .context("starting the extension engine")?;
         Ok(Self {
             config: Arc::new(config),
             storage,
@@ -96,6 +100,7 @@ impl App {
             matcher,
             analyzer,
             sorter,
+            extensions,
         })
     }
 }
@@ -124,6 +129,8 @@ pub fn router(app: App) -> Router {
         matcher: app.matcher.clone(),
         analyzer: app.analyzer.clone(),
         sorter: app.sorter.clone(),
+        extensions: app.extensions.clone(),
+        extension_editor: app.config.extension_editor,
         version: VERSION,
     });
     Router::new()

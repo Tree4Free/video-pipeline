@@ -1,0 +1,17 @@
+{% for a in actions %}
+{% if a.fields.is_empty() %}
+<form method="post" action="{{ a.url }}" hx-boost="false">
+  <button title="{{ a.description }}" {% if !a.confirm.is_empty() %}data-confirm="{{ a.confirm }}"{% endif %} class="rounded-md border border-slate-300 px-3 py-1.5 hover:bg-slate-100">{{ a.title }}</button>
+</form>
+{% else %}
+<details class="rounded-md border border-slate-300">
+  <summary class="cursor-pointer px-3 py-1.5 hover:bg-slate-100">{{ a.title }} …</summary>
+  <form method="post" action="{{ a.url }}" hx-boost="false" class="w-96 max-w-full space-y-3 border-t border-slate-200 p-3">
+    {% if !a.description.is_empty() %}<p class="text-slate-500">{{ a.description }}</p>{% endif %}
+    {% let fields = a.fields.as_slice() %}
+    {% include "form_fields.html" %}
+    <button {% if !a.confirm.is_empty() %}data-confirm="{{ a.confirm }}"{% endif %} class="rounded-md bg-slate-900 px-3 py-1.5 text-white">Run</button>
+  </form>
+</details>
+{% endif %}
+{% endfor %}

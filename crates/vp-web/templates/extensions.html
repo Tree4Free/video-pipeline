@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Extensions{% endblock %}
+{% block content %}
+<h1 class="text-2xl font-semibold tracking-tight">Extensions</h1>
+<p class="mt-1 text-sm text-slate-500">Scripts that connect the library to other systems. Each one is a folder with an <code>extension.rn</code> in <code>{{ dir }}</code>; new and changed files are picked up within a few seconds.</p>
+<div class="mt-4 space-y-3">
+  {% for e in extensions %}
+  <section class="rounded-lg border border-slate-200 bg-white p-4 text-sm">
+    <div class="flex flex-wrap items-center gap-2">
+      <a class="font-medium text-blue-700 hover:underline" href="/extensions/{{ e.info.id }}">{{ e.info.name() }}</a>
+      <code class="text-slate-500">{{ e.info.id }}</code>
+      {% if !e.info.installed %}<span class="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800">not installed</span>
+      {% else if e.info.enabled %}<span class="rounded bg-emerald-100 px-1.5 py-0.5 text-xs text-emerald-800">on</span>
+      {% else %}<span class="rounded bg-slate-200 px-1.5 py-0.5 text-xs text-slate-700">off</span>{% endif %}
+      {% if e.info.error.is_some() %}<span class="rounded bg-red-100 px-1.5 py-0.5 text-xs text-red-800">script error</span>{% endif %}
+    </div>
+    {% if let Some(m) = e.info.manifest %}{% if !m.description.is_empty() %}<p class="mt-1 text-slate-600">{{ m.description }}</p>{% endif %}{% endif %}
+    {% if !e.actions.is_empty() %}
+    {% let actions = e.actions.as_slice() %}
+    <div class="mt-3 flex flex-wrap items-start gap-2">{% include "extension_actions.html" %}</div>
+    {% endif %}
+  </section>
+  {% endfor %}
+  {% if extensions.is_empty() %}<p class="rounded-lg border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">No extensions yet.</p>{% endif %}
+</div>
+{% if editor %}
+<section class="mt-6 rounded-lg border border-slate-200 bg-white p-4 text-sm">
+  <h2 class="font-semibold">New extension</h2>
+  <form method="post" action="/extensions" hx-boost="false" class="mt-3 flex flex-wrap items-end gap-2">
+    <label class="block text-slate-500">Id<input name="id" required pattern="[a-z0-9_\-]+" title="Lowercase letters, digits, - and _" placeholder="my-api" class="mt-1 block w-48 rounded-md border border-slate-300 px-2 py-1 text-slate-900"></label>
+    <label class="block text-slate-500">Start from<select name="template" class="mt-1 block w-48 rounded-md border border-slate-300 bg-white px-2 py-1 text-slate-900">{% for t in templates %}<option value="{{ t.0 }}">{{ t.1 }}</option>{% endfor %}</select></label>
+    <button class="rounded-md bg-slate-900 px-3 py-1.5 text-white">Create</button>
+  </form>
+</section>
+{% endif %}
+<h2 class="mt-8 font-semibold">Latest runs</h2>
+{% include "extension_runs.html" %}
+{% endblock %}

@@ -1,0 +1,19 @@
+// Guide and host functions: docs/extensions.md
+
+pub fn meta() {
+    #{
+        name: "My extension",
+        description: "Describe what it connects to.",
+        version: "0.1.0",
+        actions: [
+            #{ id: "hello", title: "Say hello", target: "video" },
+        ],
+        // timers: [#{ id: "sync", every: "6h" }],
+        // hooks: #{ video_stored: "on_stored" },
+    }
+}
+
+pub fn hello(ctx) {
+    log::info(`video ${ctx.video.id}: ${ctx.video.original_name}`);
+    Ok(`Hello from ${ctx.extension_id}`)
+}
