@@ -67,7 +67,8 @@ pub fn meta() {
 
 Videos: `video_ingested`, `video_imported`, `video_probed`, `video_rejected`, `hash_queued`,
 `hash_started`, `video_hashed`, `video_unique`, `duplicate_detected`, `duplicate_resolved`,
-`video_stored` (filed, also after it was moved by hand), `video_unorganized` and
+`video_stored` (filed, also after it was moved by hand), `video_unorganized` (`suggested_artist`
+when the file name has an artist that is not in the list) and
 `video_trashed` (also for the original that a remux replaced).
 
 Artists: `artist_added`, `artist_renamed` (`old_name`), `artist_aliases_changed`,

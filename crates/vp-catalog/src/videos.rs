@@ -149,11 +149,20 @@ pub struct Video {
     pub replaced_by: Option<VideoId>,
     pub created_at: String,
     pub updated_at: String,
+    /// What the name of an unsorted video suggests, when that artist is not in the list.
+    pub suggestion: Option<Suggestion>,
+}
+
+/// An artist that is not in the artist list, with the title, as read from a file name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub artist: String,
+    pub title: String,
 }
 
 const COLUMNS: &str = "id, status, origin, original_name, inbox_relpath, path, sha256, size_bytes, \
     probe, hash_profile, frame_count, artist_id, title, sort_rule, suggested_artist_id, \
-    replaced_by, created_at, updated_at, matched_at";
+    replaced_by, created_at, updated_at, matched_at, suggested_artist, suggested_title";
 
 fn conv_err(msg: String) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, msg.into())
@@ -190,6 +199,10 @@ fn from_row(row: &Row<'_>) -> Result<Video, rusqlite::Error> {
         created_at: row.get(16)?,
         updated_at: row.get(17)?,
         matched_at: row.get(18)?,
+        suggestion: row
+            .get::<_, Option<String>>(19)?
+            .zip(row.get::<_, Option<String>>(20)?)
+            .map(|(artist, title)| Suggestion { artist, title }),
     })
 }
 
@@ -310,7 +323,7 @@ pub fn set_probe(
     )
 }
 
-/// Records where and under which name the video was filed.
+/// Records where and under which name the video was filed. Clears an artist suggestion.
 pub fn set_sorted(
     conn: &Connection,
     id: VideoId,
@@ -324,7 +337,7 @@ pub fn set_sorted(
         conn,
         id,
         "status = ?2, path = ?3, artist_id = ?4, title = ?5, sort_rule = ?6, \
-         suggested_artist_id = NULL",
+         suggested_artist_id = NULL, suggested_artist = NULL, suggested_title = NULL",
         params![
             id.0,
             status.as_str(),
@@ -335,6 +348,35 @@ pub fn set_sorted(
             time::now(),
         ],
     )
+}
+
+/// Sets or clears the artist suggestion of a video.
+pub fn set_suggestion(
+    conn: &Connection,
+    id: VideoId,
+    suggestion: Option<&Suggestion>,
+) -> Result<(), DbError> {
+    update(
+        conn,
+        id,
+        "suggested_artist = ?2, suggested_title = ?3",
+        params![
+            id.0,
+            suggestion.map(|s| &s.artist),
+            suggestion.map(|s| &s.title),
+            time::now()
+        ],
+    )
+}
+
+/// Unsorted videos with an artist suggestion, oldest first.
+pub fn with_suggestion(conn: &Connection) -> Result<Vec<Video>, DbError> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM videos \
+         WHERE status = 'UNORGANIZED' AND suggested_artist IS NOT NULL ORDER BY id"
+    ))?;
+    let rows = stmt.query_map([], from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// Sets artist, title and naming rule without changing status or path (used by the library

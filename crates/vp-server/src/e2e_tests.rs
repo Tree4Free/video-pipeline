@@ -353,6 +353,11 @@ async fn inbox_to_library() {
         })
         .await
         .unwrap();
+    // Only known artists are assigned.
+    app.db
+        .call(|c| vp_catalog::artists::find_or_create(c, "Some Artist"))
+        .await
+        .unwrap();
     let inbox = app.storage.root().join("inbox");
     std::fs::create_dir_all(inbox.join("Drop")).unwrap();
     std::fs::rename(&original, inbox.join("Drop/Some Artist - Some Song.mp4")).unwrap();

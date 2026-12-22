@@ -52,7 +52,11 @@ pub fn describe(kind: &EventKind) -> String {
         } => format!("Duplicate of video {existing_id} ({match_type:?})"),
         EventKind::DuplicateResolved { action } => format!("Duplicate resolved: {action}"),
         EventKind::VideoStored { path, .. } => format!("Stored as {path}"),
-        EventKind::VideoUnorganized { path } => format!("Filed as unsorted: {path}"),
+        EventKind::VideoUnorganized {
+            path,
+            suggested_artist: Some(artist),
+        } => format!("Filed as unsorted: {path} (suggested artist: {artist})"),
+        EventKind::VideoUnorganized { path, .. } => format!("Filed as unsorted: {path}"),
         EventKind::VideoTrashed { path } => format!("Moved to the trash: {path}"),
         EventKind::ArtistAdded { name, .. } => format!("Artist added: {name}"),
         EventKind::ArtistRenamed { name, old_name, .. } => {

@@ -529,7 +529,7 @@ fn config_matches_design_doc_yaml() {
         "unorganized_dir": "_Unsortiert",
         "inbox_parent_folder_as_artist_hint": false,
         "match": { "case_insensitive": true, "ignore_accents": true, "word_boundary": true },
-        "auto_add_artists_from_separator": true,
+        "auto_add_artists_from_separator": false,
         "suggest_on_new_artist": true,
         "collision": "suffix"
     }"#;

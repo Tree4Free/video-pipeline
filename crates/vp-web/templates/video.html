@@ -26,6 +26,7 @@
       <dt class="text-slate-500">Original name</dt><dd class="col-span-2 break-all">{{ row.name }}</dd>
       <dt class="text-slate-500">Origin</dt><dd class="col-span-2">{{ origin }}{% if !inbox_relpath.is_empty() %} · inbox/{{ inbox_relpath }}{% endif %}</dd>
       {% if !row.artist.is_empty() %}<dt class="text-slate-500">Artist</dt><dd class="col-span-2">{{ row.artist }}</dd>{% endif %}
+      {% if !row.suggested_artist.is_empty() %}<dt class="text-slate-500">Suggested artist</dt><dd class="col-span-2">{{ row.suggested_artist }}</dd>{% endif %}
       {% if !rule.is_empty() %}<dt class="text-slate-500">Rule</dt><dd class="col-span-2">{{ rule }}</dd>{% endif %}
       {% for p in probe %}<dt class="text-slate-500">{{ p.0 }}</dt><dd class="col-span-2">{{ p.1 }}</dd>{% endfor %}
       <dt class="text-slate-500">SHA-256</dt><dd class="col-span-2 break-all font-mono text-xs">{{ sha256 }}</dd>
@@ -38,9 +39,9 @@
     <datalist id="artists">{% for a in artists %}<option value="{{ a }}">{% endfor %}</datalist>
     <form method="post" action="/videos/{{ video_id }}/assign" class="mt-3 space-y-2 text-sm">
       <label class="block">Artist <span class="text-slate-400">(empty: no artist)</span>
-        <input name="artist" list="artists" value="{{ row.artist }}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5"></label>
+        <input name="artist" list="artists" value="{% if row.artist.is_empty() %}{{ row.suggested_artist }}{% else %}{{ row.artist }}{% endif %}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5"></label>
       <label class="block">Title
-        <input name="title" value="{{ row.title }}" required class="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5"></label>
+        <input name="title" value="{% if row.suggested_title.is_empty() %}{{ row.title }}{% else %}{{ row.suggested_title }}{% endif %}" required class="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5"></label>
       <button class="rounded-md bg-slate-900 px-3 py-1.5 text-white">Move</button>
     </form>
   </section>

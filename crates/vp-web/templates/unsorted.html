@@ -2,7 +2,7 @@
 {% block title %}Unsorted{% endblock %}
 {% block content %}
 <h1 class="text-2xl font-semibold tracking-tight">Unsorted</h1>
-<p class="mt-1 text-sm text-slate-500">Videos without a recognizable artist, filed in <code>_Unsortiert</code>. Give them an artist (or leave it empty to file them without one).</p>
+<p class="mt-1 text-sm text-slate-500">Videos without a known artist, filed in <code>_Unsortiert</code>. Give them an artist (or leave it empty to file them without one). Artists suggested by the file name are filled in; <a class="text-blue-700 hover:underline" href="/artists">accept or reject them</a> for all their videos at once.</p>
 <datalist id="artists">{% for a in artists %}<option value="{{ a }}">{% endfor %}</datalist>
 <div class="mt-4 space-y-2">
   {% for r in rows %}
@@ -10,8 +10,9 @@
     <input type="hidden" name="next" value="/unsorted">
     <a class="w-14 text-blue-700 hover:underline" href="/videos/{{ r.id }}">#{{ r.id }}</a>
     <span class="min-w-0 flex-1 truncate text-slate-600" title="{{ r.path }}">{{ r.name }}</span>
-    <input name="artist" list="artists" placeholder="Artist" class="w-48 rounded-md border border-slate-300 px-2 py-1">
-    <input name="title" value="{{ r.title }}" required class="w-64 rounded-md border border-slate-300 px-2 py-1">
+    {% if !r.suggested_artist.is_empty() %}<span class="rounded bg-violet-100 px-1.5 py-0.5 text-xs text-violet-800">suggested</span>{% endif %}
+    <input name="artist" list="artists" value="{{ r.suggested_artist }}" placeholder="Artist" class="w-48 rounded-md border border-slate-300 px-2 py-1">
+    <input name="title" value="{% if r.suggested_title.is_empty() %}{{ r.title }}{% else %}{{ r.suggested_title }}{% endif %}" required class="w-64 rounded-md border border-slate-300 px-2 py-1">
     <button class="rounded-md bg-slate-900 px-3 py-1 text-white">File</button>
   </form>
   {% endfor %}

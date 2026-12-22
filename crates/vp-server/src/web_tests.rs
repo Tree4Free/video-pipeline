@@ -74,6 +74,96 @@ async fn artists_can_be_added_renamed_and_merged() {
 }
 
 #[tokio::test]
+async fn suggested_artists_can_be_accepted_and_rejected() {
+    use vp_catalog::videos::{self, NewVideo, Origin, Suggestion, VideoStatus};
+    use vp_core::paths::LogicalPath;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app(dir.path());
+    let web = app::router(app.clone());
+    let (_, body) = get(&web, "/artists").await;
+    assert!(!body.contains("Suggested artists"), "{body}");
+
+    let mut ids = Vec::new();
+    for (artist, title) in [("Lena & Co", "Lied"), ("Trailer", "Film")] {
+        let name = format!("{artist} - {title}.mp4");
+        let path = LogicalPath::new(format!("library/_Unsortiert/{name}")).unwrap();
+        let file = app.storage.to_physical(&path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"x").unwrap();
+        let id = app
+            .db
+            .call(move |c| {
+                let new = NewVideo {
+                    origin: Origin::Inbox,
+                    original_name: name,
+                    inbox_relpath: None,
+                    path: None,
+                };
+                let id = videos::insert(c, &new)?;
+                let full = format!("{artist} - {title}");
+                let status = VideoStatus::Unorganized;
+                videos::set_sorted(c, id, status, &path, None, &full, "unorganized")?;
+                let suggestion = Suggestion {
+                    artist: artist.into(),
+                    title: title.into(),
+                };
+                videos::set_suggestion(c, id, Some(&suggestion))?;
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+
+    let (_, body) = get(&web, "/artists").await;
+    assert!(
+        body.contains("Suggested artists") && body.contains("Trailer - Film.mp4"),
+        "{body}"
+    );
+    // The filing forms are filled in with the suggestion.
+    for uri in ["/unsorted".to_owned(), format!("/videos/{}", ids[1])] {
+        let (_, body) = get(&web, &uri).await;
+        assert!(
+            body.contains(r#"value="Trailer""#) && body.contains(r#"value="Film""#),
+            "{uri}: {body}"
+        );
+    }
+
+    // Accept with a corrected name.
+    let (status, location) = post(
+        &web,
+        "/artists/suggestions/accept",
+        "suggestion=Lena+%26+Co&name=Lena",
+    )
+    .await;
+    assert_eq!(status, 303, "{location}");
+    let (status, location) = post(&web, "/artists/suggestions/reject", "suggestion=Trailer").await;
+    assert_eq!(status, 303, "{location}");
+
+    let (a, b) = (ids[0], ids[1]);
+    let (a, b, artists) = app
+        .db
+        .call(move |c| {
+            Ok((
+                videos::get(c, a)?,
+                videos::get(c, b)?,
+                vp_catalog::artists::list(c)?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(a.path.unwrap().as_str(), "library/jkl/Lena/Lied.mp4");
+    assert_eq!((b.status, b.suggestion), (VideoStatus::Unorganized, None));
+    assert_eq!(artists.len(), 1);
+    assert_eq!(artists[0].name, "Lena");
+    let (_, body) = get(&web, "/artists").await;
+    assert!(!body.contains("Suggested artists"), "{body}");
+    let (status, _) = post(&web, "/artists/suggestions/accept", "suggestion=x&name=+").await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
 async fn sidebar_shows_the_number_of_artists() {
     let dir = tempfile::tempdir().unwrap();
     let web = app::router(test_app(dir.path()));

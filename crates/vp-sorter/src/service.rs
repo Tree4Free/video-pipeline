@@ -2,8 +2,9 @@
 //!
 //! Steps for a video in `work/<id>/`:
 //!
-//! 1. Artist and title from the original file name ([`naming::analyze`]); a new artist found
-//!    by the separator rule is added to the artist list.
+//! 1. Artist and title from the original file name ([`naming::analyze`]). Only artists in the
+//!    artist list are assigned: a video of an unknown artist is filed as unorganized with a
+//!    suggestion for the user (or, with `auto_add_artists_from_separator`, the artist is added).
 //! 2. Remux decision ([`remux::decide`]): an MP4 is filed as is; other containers are remuxed
 //!    losslessly into `staging/<id>/` when nothing would be lost, otherwise the original is
 //!    filed in its own container.
@@ -24,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use vp_catalog::files::{self as cfiles, MoveError, TrashKind};
 use vp_catalog::jobs::{self, Job, JobKind};
-use vp_catalog::videos::{self, Origin, Video, VideoStatus};
+use vp_catalog::videos::{self, Origin, Suggestion, Video, VideoStatus};
 use vp_catalog::{Db, DbError, artists};
 use vp_core::events::{EventBus, EventKind, RejectReason};
 use vp_core::files::{self, FileError};
@@ -80,6 +81,8 @@ struct Progress {
     title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suggestion: Option<Suggestion>,
 }
 
 /// What the sort job did.
@@ -89,6 +92,15 @@ pub enum SortOutcome {
     Stored(LogicalPath),
     Unorganized(LogicalPath),
     Rejected,
+}
+
+/// Result of [`Sorter::accept_suggestion`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AcceptedSuggestion {
+    /// Number of videos filed under the artist.
+    pub filed: usize,
+    /// Videos that could not be filed, with the error.
+    pub failed: Vec<(vp_core::VideoId, String)>,
 }
 
 /// Runs sort jobs.
@@ -235,6 +247,7 @@ impl<T: RemuxTools + 'static> Sorter<T> {
         let title = progress.title.clone().unwrap_or_default();
         let rule = progress.rule.clone().unwrap_or_default();
         let original = progress.original.clone();
+        let suggestion = progress.suggestion.clone();
         let storage = self.storage.clone();
         let t = target.clone();
         let (added, trashed) = self
@@ -258,6 +271,9 @@ impl<T: RemuxTools + 'static> Sorter<T> {
                     VideoStatus::Stored
                 };
                 videos::set_sorted(&tx, video_id, status, &t, artist_id, &title, &rule)?;
+                if suggestion.is_some() {
+                    videos::set_suggestion(&tx, video_id, suggestion.as_ref())?;
+                }
                 let mut trashed = None;
                 if let Some(orig) = &original
                     && storage.to_physical(orig).exists()
@@ -296,6 +312,7 @@ impl<T: RemuxTools + 'static> Sorter<T> {
                 Some(video_id),
                 EventKind::VideoUnorganized {
                     path: target.clone(),
+                    suggested_artist: progress.suggestion.map(|s| s.artist),
                 },
             );
             info!(video = %video_id, path = %target, "video filed as unorganized");
@@ -338,6 +355,7 @@ impl<T: RemuxTools + 'static> Sorter<T> {
             artist,
             title: Some(title),
             rule: Some(video.sort_rule.clone().unwrap_or_else(|| "import".into())),
+            suggestion: None,
         })
     }
 
@@ -357,12 +375,61 @@ impl<T: RemuxTools + 'static> Sorter<T> {
         let artist = artist
             .map(|a| vp_core::paths::nfc(a.trim()))
             .filter(|a| !a.is_empty());
+        // An alias or another spelling files into the folder of the known artist.
+        let artist = match artist {
+            Some(name) => Some(
+                self.db
+                    .call(move |c| match artists::resolve(c, &name)? {
+                        Some(id) => Ok(artists::get(c, id)?.name),
+                        None => Ok(name),
+                    })
+                    .await?,
+            ),
+            None => None,
+        };
         let rule = if artist.is_some() {
             "manual"
         } else {
             "no_artist"
         };
         self.refile(video_id, artist, Some(title), rule).await
+    }
+
+    /// Accepts the suggested artist `suggested`: files its videos under `artist`, each with
+    /// its suggested title. The artist is added unless it exists. Every video is filed on its
+    /// own, so after a failure the rest keeps the suggestion and can be accepted again.
+    pub async fn accept_suggestion(
+        &self,
+        suggested: &str,
+        artist: &str,
+    ) -> Result<AcceptedSuggestion, SortError> {
+        if artist.trim().is_empty() {
+            return Err(SortError::Invalid("the artist name is empty".into()));
+        }
+        let name = suggested.to_owned();
+        let videos = self
+            .db
+            .call(move |c| artists::suggestion(c, &name))
+            .await?
+            .map(|s| s.videos)
+            .unwrap_or_default();
+        let mut result = AcceptedSuggestion::default();
+        for video in videos {
+            let Some(suggestion) = video.suggestion else {
+                continue;
+            };
+            match self
+                .assign(video.id, Some(artist.to_owned()), suggestion.title)
+                .await
+            {
+                Ok(_) => result.filed += 1,
+                Err(e) => {
+                    warn!(video = %video.id, error = %e, "filing a suggested artist failed");
+                    result.failed.push((video.id, e.to_string()));
+                }
+            }
+        }
+        Ok(result)
     }
 
     /// Moves a library video to the path that its current artist and title give (after an
@@ -494,9 +561,28 @@ impl<T: RemuxTools + 'static> Sorter<T> {
         if let Some(p) = parent.as_deref() {
             input = input.with_parent(p);
         }
-        let outcome = naming::analyze(input, &cfg, &index);
+        let mut outcome = naming::analyze(input, &cfg, &index);
+        let mut suggestion = None;
+        if let Outcome::Sorted {
+            artist,
+            title,
+            new_artist: true,
+            ..
+        } = &outcome
+            && !cfg.auto_add_artists_from_separator
+        {
+            suggestion = Some(Suggestion {
+                artist: artist.clone(),
+                title: title.clone(),
+            });
+            outcome = naming::unorganized(&video.original_name);
+        }
 
-        if matches!(outcome, Outcome::Unorganized { .. }) && !cfg.unorganized_fallback {
+        // A video with a suggestion waits for the user, so it is never rejected.
+        if matches!(outcome, Outcome::Unorganized { .. })
+            && suggestion.is_none()
+            && !cfg.unorganized_fallback
+        {
             let storage = self.storage.clone();
             let event = self
                 .db
@@ -550,15 +636,12 @@ impl<T: RemuxTools + 'static> Sorter<T> {
                 artist,
                 title,
                 rule,
-                new_artist,
                 ..
-            } => {
-                // A new artist from the separator rule is only added when configured;
-                // otherwise the video is filed without linking an artist row.
-                let artist =
-                    (!*new_artist || cfg.auto_add_artists_from_separator).then(|| artist.clone());
-                (artist, title.clone(), rule.as_str().to_owned())
-            }
+            } => (
+                Some(artist.clone()),
+                title.clone(),
+                rule.as_str().to_owned(),
+            ),
             Outcome::Unorganized { name } => (None, name.clone(), "unorganized".to_owned()),
         };
         let progress = Progress {
@@ -568,6 +651,7 @@ impl<T: RemuxTools + 'static> Sorter<T> {
             artist,
             title: Some(title),
             rule: Some(rule),
+            suggestion,
         };
         let payload = serde_json::to_value(&progress).map_err(DbError::from)?;
         let job_id = job.id;
@@ -711,13 +795,21 @@ mod tests {
             .unwrap()
     }
 
+    /// Adds an artist to the artist list.
+    fn artist(env: &Env, name: &str) -> vp_core::ids::ArtistId {
+        env.db
+            .call_blocking(|c| Ok(artists::find_or_create(c, name)?.0))
+            .unwrap()
+    }
+
     fn get(env: &Env, id: VideoId) -> Video {
         env.db.call_blocking(|c| videos::get(c, id)).unwrap()
     }
 
     #[tokio::test]
-    async fn files_by_separator_and_adds_the_artist() {
+    async fn files_by_separator_under_a_known_artist() {
         let env = env();
+        let lena = artist(&env, "Lena Muster");
         let id = video(
             &env,
             "Lena Muster - Sommerlied.mp4",
@@ -738,7 +830,8 @@ mod tests {
         assert!(env.storage.to_physical(&path).is_file());
         assert_eq!(v.title.as_deref(), Some("Sommerlied"));
         assert_eq!(v.sort_rule.as_deref(), Some("separator"));
-        assert!(v.artist_id.is_some());
+        assert_eq!(v.artist_id, Some(lena));
+        assert_eq!(v.suggestion, None);
         assert!(!env.storage.root().join(format!("work/{id}")).exists());
 
         // The same name again gets a suffix and links the existing artist.
@@ -757,8 +850,129 @@ mod tests {
         assert_eq!(v2.artist_id, v.artist_id);
     }
 
+    fn artist_names(env: &Env) -> Vec<String> {
+        let list = env.db.call_blocking(|c| artists::list(c)).unwrap();
+        list.into_iter().map(|a| a.name).collect()
+    }
+
     #[tokio::test]
-    async fn unknown_artist_goes_to_unsorted() {
+    async fn new_artist_is_only_suggested() {
+        let env = env();
+        // A video with a suggestion waits for the user even when unsorted videos are rejected.
+        env.db
+            .call_blocking(|c| {
+                settings::save(
+                    c,
+                    &crate::naming::SorterConfig {
+                        unorganized_fallback: false,
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let a = video(&env, "Lena Muster - Sommerlied.mp4", None, "mov,mp4");
+        let b = video(&env, "lena muster - Winterlied.mp4", None, "mov,mp4");
+        let bus = EventBus::new(16);
+        let mut events = bus.subscribe();
+        let sorter = Sorter::new(env.db.clone(), bus, env.storage.clone(), NoRemux);
+        assert!(sorter.run_next().await.unwrap());
+        assert!(sorter.run_next().await.unwrap());
+        assert!(artist_names(&env).is_empty());
+        let v = get(&env, a);
+        assert_eq!(v.status, VideoStatus::Unorganized);
+        assert_eq!(v.artist_id, None);
+        assert_eq!(
+            v.path.unwrap().as_str(),
+            "library/_Unsortiert/Lena Muster - Sommerlied.mp4"
+        );
+        assert_eq!(
+            v.suggestion,
+            Some(Suggestion {
+                artist: "Lena Muster".into(),
+                title: "Sommerlied".into()
+            })
+        );
+        assert!(matches!(
+            &events.recv().await.unwrap().kind,
+            EventKind::VideoUnorganized { suggested_artist: Some(n), .. } if n == "Lena Muster"
+        ));
+
+        // Both spellings are one suggestion; accepting it files both videos.
+        let open = env.db.call_blocking(|c| artists::suggestions(c)).unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].videos.len(), 2);
+        let result = sorter
+            .accept_suggestion("Lena Muster", "Lena Muster")
+            .await
+            .unwrap();
+        assert_eq!((result.filed, result.failed.len()), (2, 0));
+        assert_eq!(artist_names(&env), ["Lena Muster"]);
+        for (id, path) in [
+            (a, "library/jkl/Lena Muster/Sommerlied.mp4"),
+            (b, "library/jkl/Lena Muster/Winterlied.mp4"),
+        ] {
+            let v = get(&env, id);
+            assert_eq!(v.status, VideoStatus::Stored);
+            assert_eq!(v.suggestion, None);
+            let p = v.path.unwrap();
+            assert_eq!(p.as_str(), path);
+            assert!(env.storage.to_physical(&p).is_file());
+        }
+        // Accepting twice does nothing.
+        let again = sorter.accept_suggestion("Lena Muster", "Other").await;
+        assert_eq!(again.unwrap(), AcceptedSuggestion::default());
+        assert_eq!(artist_names(&env), ["Lena Muster"]);
+    }
+
+    #[tokio::test]
+    async fn suggestion_can_be_accepted_as_an_alias_of_a_known_artist() {
+        let env = env();
+        let id = video(&env, "Lena M - Lied.mp4", None, "mov,mp4");
+        let sorter = Sorter::new(
+            env.db.clone(),
+            EventBus::new(16),
+            env.storage.clone(),
+            NoRemux,
+        );
+        assert!(sorter.run_next().await.unwrap());
+        let lena = artist(&env, "Lena Muster");
+        env.db
+            .call_blocking(|c| artists::add_alias(c, lena, "Lena M"))
+            .unwrap();
+        sorter.accept_suggestion("Lena M", "Lena M").await.unwrap();
+        let v = get(&env, id);
+        assert_eq!(v.artist_id, Some(lena));
+        assert_eq!(v.path.unwrap().as_str(), "library/jkl/Lena Muster/Lied.mp4");
+    }
+
+    #[tokio::test]
+    async fn new_artist_is_added_when_configured() {
+        let env = env();
+        env.db
+            .call_blocking(|c| {
+                settings::save(
+                    c,
+                    &crate::naming::SorterConfig {
+                        auto_add_artists_from_separator: true,
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let id = video(&env, "Band - Song.mp4", None, "mov,mp4");
+        let sorter = Sorter::new(
+            env.db.clone(),
+            EventBus::new(16),
+            env.storage.clone(),
+            NoRemux,
+        );
+        assert!(sorter.run_next().await.unwrap());
+        assert_eq!(get(&env, id).status, VideoStatus::Stored);
+        assert_eq!(artist_names(&env), ["Band"]);
+    }
+
+    #[tokio::test]
+    async fn name_without_an_artist_goes_to_unsorted() {
         let env = env();
         let id = video(
             &env,
@@ -785,6 +999,7 @@ mod tests {
     #[tokio::test]
     async fn remuxes_mkv_and_trashes_the_original() {
         let env = env();
+        artist(&env, "Band");
         let id = video(&env, "Band - Song.mkv", None, "matroska,webm");
         let tools = MockRemuxTools::for_source(&probe("matroska,webm"));
         let sorter = Sorter::new(
@@ -814,6 +1029,7 @@ mod tests {
     #[tokio::test]
     async fn failed_remux_files_the_original_container() {
         let env = env();
+        artist(&env, "Band");
         let id = video(&env, "Band - Song.mkv", None, "matroska,webm");
         let tools = MockRemuxTools::for_source(&probe("matroska,webm"));
         tools.set_remux(Mode::Fail("broken".into()));
@@ -851,6 +1067,7 @@ mod tests {
     #[tokio::test]
     async fn retry_after_the_move_finishes_the_catalog_update() {
         let env = env();
+        artist(&env, "Band");
         let id = video(&env, "Band - Song.mp4", None, "mov,mp4");
         let sorter = Sorter::new(
             env.db.clone(),

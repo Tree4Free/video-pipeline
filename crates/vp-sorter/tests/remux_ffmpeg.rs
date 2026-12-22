@@ -4,9 +4,9 @@
 
 use std::process::Command;
 
-use vp_catalog::Db;
 use vp_catalog::jobs::{self, JobKind, NewJob};
 use vp_catalog::videos::{self, NewVideo, Origin, VideoStatus};
+use vp_catalog::{Db, artists};
 use vp_core::events::EventBus;
 use vp_core::paths::{LogicalPath, StorageRoot};
 use vp_core::probe::{FfprobeRunner, Prober};
@@ -75,6 +75,8 @@ async fn mkv_is_remuxed_into_the_library() {
     let db = Db::open_in_memory().unwrap();
     let id = db
         .call_blocking(|c| {
+            // Only known artists are assigned.
+            artists::find_or_create(c, "Test Band")?;
             let id = videos::insert(
                 c,
                 &NewVideo {
