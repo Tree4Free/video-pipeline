@@ -73,7 +73,7 @@ impl Rule {
 /// Result of the analysis.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// Can be filed as `<group>/<artist>/<title>.mp4`.
+    /// Can be filed as `<group>/<artist>/<artist> - <title>.mp4`.
     Sorted {
         group: String,
         /// Main name of the artist (aliases resolved), NFC.
@@ -95,7 +95,7 @@ pub enum Outcome {
 
 impl Outcome {
     /// Logical target path relative to the storage root, e.g.
-    /// `library/jkl/Lena Muster/Sommerlied.mp4`. All components are
+    /// `library/jkl/Lena Muster/Lena Muster - Sommerlied.mp4`. All components are
     /// sanitized (see [`sanitize_component`]).
     pub fn target_path(&self, cfg: &SorterConfig) -> String {
         self.target_path_with_ext(cfg, LIBRARY_EXTENSION)
@@ -114,7 +114,7 @@ impl Outcome {
             } => {
                 parts.push(sanitize_component(group, MAX_COMPONENT_BYTES));
                 parts.push(sanitize_component(artist, MAX_COMPONENT_BYTES));
-                sanitize_file_name(title, extension)
+                sorted_file_name(artist, title, extension, cfg)
             }
             Self::Unorganized { name } => {
                 parts.push(sanitize_component(
@@ -127,6 +127,33 @@ impl Outcome {
         parts.push(file);
         parts.join("/")
     }
+}
+
+/// Separator between artist and title in the names of library files.
+const FILE_NAME_SEPARATOR: &str = " - ";
+
+/// File name of a video with an artist: `<artist> - <title>.<ext>`, sanitized. A title that
+/// already starts with the artist is not prefixed again.
+pub fn sorted_file_name(artist: &str, title: &str, extension: &str, cfg: &SorterConfig) -> String {
+    if strip_artist_prefix(title, artist, cfg).is_some() {
+        return sanitize_file_name(title, extension);
+    }
+    sanitize_file_name(&format!("{artist}{FILE_NAME_SEPARATOR}{title}"), extension)
+}
+
+/// The title without a leading `<artist><separator>`; `None` if `name` does not start with the
+/// artist (compared like the artist list) or no title is left.
+pub fn strip_artist_prefix<'a>(name: &'a str, artist: &str, cfg: &SorterConfig) -> Option<&'a str> {
+    let wanted = fold(artist.trim(), cfg.matching);
+    cfg.separators
+        .iter()
+        .map(String::as_str)
+        .chain([FILE_NAME_SEPARATOR])
+        .filter(|sep| !sep.is_empty())
+        .flat_map(|sep| name.match_indices(sep))
+        .find(|(pos, _)| fold(name[..*pos].trim(), cfg.matching) == wanted)
+        .map(|(pos, sep)| name[pos + sep.len()..].trim())
+        .filter(|title| !title.is_empty())
 }
 
 /// Logical target path of a video filed manually without an artist:

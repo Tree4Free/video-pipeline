@@ -1,7 +1,8 @@
 //! Import of an existing library folder (migration from v1).
 //!
-//! The folder structure is the source of truth: `library/<group>/<Artist>/<Title>.<ext>`
-//! gives artist and title, `library/<unorganized_dir>/<name>.<ext>` and
+//! The folder structure is the source of truth:
+//! `library/<group>/<Artist>/<Artist> - <Title>.<ext>` (or just `<Title>.<ext>`, as v1 named
+//! files) gives artist and title, `library/<unorganized_dir>/<name>.<ext>` and
 //! `library/<no_artist_dir>/<title>.<ext>` give videos without an artist. Every video found
 //! becomes a catalog row with the status `IMPORTED` and a probe job; it is then probed, hashed
 //! and matched like a new video, but it **stays where it is**: the sort job only confirms its
@@ -21,7 +22,7 @@ use vp_catalog::{Db, DbError, artists};
 use vp_core::events::{EventBus, EventKind};
 use vp_core::paths::{LogicalPath, StorageRoot, is_ignored_name, nfc};
 
-use crate::naming::SorterConfig;
+use crate::naming::{SorterConfig, strip_artist_prefix};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
@@ -129,9 +130,11 @@ pub fn classify(segments: &[&str], cfg: &SorterConfig) -> Result<Placement, Stri
             if artist.is_empty() {
                 return Err("empty artist folder name".into());
             }
+            let stem = stem(file);
+            let title = strip_artist_prefix(&stem, artist, cfg).unwrap_or(&stem);
             Ok(Placement::Artist {
                 artist: artist.to_owned(),
-                title: stem(file),
+                title: title.to_owned(),
             })
         }
         [_] => Err("directly in the library folder; expected <group>/<artist>/<title>".into()),
@@ -380,6 +383,16 @@ mod tests {
         let cfg = SorterConfig::default();
         assert_eq!(
             classify(&["jkl", "Lena Muster", "Sommerlied.mp4"], &cfg),
+            Ok(Placement::Artist {
+                artist: "Lena Muster".into(),
+                title: "Sommerlied".into()
+            })
+        );
+        assert_eq!(
+            classify(
+                &["jkl", "Lena Muster", "Lena Muster - Sommerlied.mp4"],
+                &cfg
+            ),
             Ok(Placement::Artist {
                 artist: "Lena Muster".into(),
                 title: "Sommerlied".into()

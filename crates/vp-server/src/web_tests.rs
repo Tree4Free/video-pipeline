@@ -153,7 +153,7 @@ async fn suggested_artists_can_be_accepted_and_rejected() {
         })
         .await
         .unwrap();
-    assert_eq!(a.path.unwrap().as_str(), "library/jkl/Lena/Lied.mp4");
+    assert_eq!(a.path.unwrap().as_str(), "library/jkl/Lena/Lena - Lied.mp4");
     assert_eq!((b.status, b.suggestion), (VideoStatus::Unorganized, None));
     assert_eq!(artists.len(), 1);
     assert_eq!(artists[0].name, "Lena");
@@ -487,7 +487,7 @@ async fn a_video_can_be_played_and_filed() {
     let video = app.db.call(move |c| videos::get(c, id)).await.unwrap();
     assert_eq!(
         video.path.unwrap().as_str(),
-        "library/jkl/Lena Muster/New Song.mp4"
+        "library/jkl/Lena Muster/Lena Muster - New Song.mp4"
     );
     let (status, _) = get(&web, &format!("{page}/file")).await;
     assert_eq!(status, 200);

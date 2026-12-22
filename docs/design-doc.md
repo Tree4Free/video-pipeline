@@ -96,7 +96,7 @@ authenticates with worker tokens.
 ├── inbox/            manual drop folder (also subfolders)
 ├── work/<id>/        originals taken over from the inbox until they are stored
 ├── staging/<id>/     remux output before it is moved into the library
-├── library/          final structure: <group>/<Artist>/<Title>.<ext>,
+├── library/          final structure: <group>/<Artist>/<Artist> - <Title>.<ext>,
 │                     _Unsortiert/<name>, _Ohne Künstler/<title>
 ├── duplicates/<id>/  detected duplicates waiting for a decision
 ├── rejected/<id>/    rejected files
@@ -154,6 +154,12 @@ files all its videos; *reject* drops the suggestion and leaves the videos unsort
 is not remembered, so a later video with the same name suggests the artist again. With
 `auto_add_artists_from_separator` on (default off), new artists are added without asking. The
 library import is not affected: it takes the artists from the folders.
+
+A video with an artist is stored as `<group>/<Artist>/<Artist> - <Title>.<ext>`; the artist is
+not repeated when the title already starts with it. Until schema version 5 the file name was only
+`<Title>.<ext>`. Migration 6 queues a `rename` job for every stored video with an artist, and the
+sorter renames the files inside their folders in the background after the first start. The title in
+the catalog stays without the artist.
 
 Letter groups follow the phone keypad (`abc`, `def`, ...,
 `0-9`). Settings key `sorter`.
@@ -240,7 +246,8 @@ as a rejected token or an incompatible version (exit code 3). User guide:
 
 Only the files on disk are imported; the v1 database is not migrated. `vp-server import`
 (module `vp_sorter::import`) walks `library/` and reads artist and title from the folder
-structure: `<group>/<Artist>/<Title>.<ext>`, `_Unsortiert/<name>.<ext>` (rule `unorganized`)
+structure: `<group>/<Artist>/<Artist> - <Title>.<ext>` or, as in v1,
+`<group>/<Artist>/<Title>.<ext>`, `_Unsortiert/<name>.<ext>` (rule `unorganized`)
 and `_Ohne Künstler/<title>.<ext>` (rule `no_artist`). Each video gets a row with the origin
 `import`, the status `IMPORTED`, artist, title and rule, and a probe job. `--dry-run` reports
 without changing anything. The import is idempotent (paths already in the catalog are

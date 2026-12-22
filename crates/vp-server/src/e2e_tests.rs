@@ -464,7 +464,7 @@ async fn inbox_to_library() {
         .unwrap();
     assert_eq!(
         s.path.unwrap().as_str(),
-        "library/pqrs/Some Artist/Some Song.mp4"
+        "library/pqrs/Some Artist/Some Artist - Some Song.mp4"
     );
     assert!(b.path.unwrap().as_str().starts_with("rejected/"));
     assert_eq!(

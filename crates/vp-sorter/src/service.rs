@@ -13,6 +13,9 @@
 //!
 //! The job is idempotent: the chosen target is stored in the job payload before the move, so a
 //! retry after a crash finds the file at the target and only finishes the catalog update.
+//!
+//! The sorter also runs the `rename` jobs, which give files that are already in the library the
+//! name that the current naming rules produce (queued by a database migration).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -94,6 +97,21 @@ pub enum SortOutcome {
     Rejected,
 }
 
+/// What a rename job did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RenameOutcome {
+    Skipped(&'static str),
+    Renamed(LogicalPath),
+}
+
+/// Payload of a rename job.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct RenameProgress {
+    /// The new path, stored before the file is renamed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<LogicalPath>,
+}
+
 /// Result of [`Sorter::accept_suggestion`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AcceptedSuggestion {
@@ -134,7 +152,7 @@ impl<T: RemuxTools + 'static> Sorter<T> {
         self.wake.notify_one();
     }
 
-    /// Runs sort jobs one at a time until `shutdown`.
+    /// Runs sort and rename jobs one at a time until `shutdown`.
     pub async fn run(self: Arc<Self>, shutdown: CancellationToken) {
         let waker = self.clone();
         let mut events = self.bus.subscribe();
@@ -160,12 +178,19 @@ impl<T: RemuxTools + 'static> Sorter<T> {
         listener.abort();
     }
 
-    /// Claims and runs the next sort job. `false` if none was ready.
+    /// Claims and runs the next sort job, or the next rename job when nothing waits for
+    /// sorting. `false` if none was ready.
     pub async fn run_next(self: &Arc<Self>) -> Result<bool, SortError> {
         let lease = chrono::Duration::from_std(LEASE).expect("lease fits");
         let Some(job) = self
             .db
-            .call(move |c| jobs::claim(c, JobKind::Sort, OWNER, lease, Utc::now()))
+            .call(move |c| {
+                let now = Utc::now();
+                match jobs::claim(c, JobKind::Sort, OWNER, lease, now)? {
+                    Some(job) => Ok(Some(job)),
+                    None => jobs::claim(c, JobKind::Rename, OWNER, lease, now),
+                }
+            })
             .await?
         else {
             return Ok(false);
@@ -184,11 +209,14 @@ impl<T: RemuxTools + 'static> Sorter<T> {
                 }
             }
         });
-        let result = self.handle(&job).await;
+        let result = match job.kind {
+            JobKind::Rename => self.rename(&job).await.map(drop),
+            _ => self.handle(&job).await.map(drop),
+        };
         keepalive.abort();
         if let Err(e) = result {
             let msg = e.to_string();
-            warn!(job = %id, video = ?job.video_id, error = %msg, "sort job failed");
+            warn!(job = %id, video = ?job.video_id, kind = %job.kind, error = %msg, "sorter job failed");
             self.db
                 .call(move |c| jobs::fail(c, id, OWNER, &msg, true, RETRY_BACKOFF, Utc::now()))
                 .await?;
@@ -330,6 +358,16 @@ impl<T: RemuxTools + 'static> Sorter<T> {
             info!(video = %video_id, path = %target, "video stored");
             Ok(SortOutcome::Stored(target))
         }
+    }
+
+    /// Runs one claimed rename job and completes it: renames the file of a stored video inside
+    /// its folder to the name that its artist and title give. Everything happens in one
+    /// database call, so no other catalog operation sees the file between its two names.
+    pub async fn rename(&self, job: &Job) -> Result<RenameOutcome, SortError> {
+        let (job, storage) = (job.clone(), self.storage.clone());
+        self.db
+            .call(move |c| Ok(rename_stored(c, &storage, &job)))
+            .await?
     }
 
     /// An imported video stays where it is, under the artist, title and rule that the import
@@ -712,6 +750,83 @@ impl<T: RemuxTools + 'static> Sorter<T> {
     }
 }
 
+fn rename_stored(
+    conn: &mut rusqlite::Connection,
+    storage: &StorageRoot,
+    job: &Job,
+) -> Result<RenameOutcome, SortError> {
+    let skip = |conn: &rusqlite::Connection, reason| {
+        jobs::complete(conn, job.id, OWNER)?;
+        Ok(RenameOutcome::Skipped(reason))
+    };
+    let video = match job.video_id {
+        Some(id) => videos::find(conn, id)?,
+        None => None,
+    };
+    let Some(video) = video.filter(|v| v.status == VideoStatus::Stored) else {
+        return skip(conn, "not stored in the library");
+    };
+    let (Some(artist_id), Some(current)) = (video.artist_id, video.path.clone()) else {
+        return skip(conn, "no artist or no file");
+    };
+    let progress: RenameProgress = serde_json::from_value(job.payload.clone()).unwrap_or_default();
+
+    let target = if storage.to_physical(&current).exists() {
+        let artist = artists::get(conn, artist_id)?.name;
+        let cfg = settings::load(conn)?;
+        let title = video
+            .title
+            .as_deref()
+            .unwrap_or_else(|| naming::strip_extension(current.file_name()));
+        let name = naming::sorted_file_name(&artist, title, &extension(current.file_name()), &cfg);
+        if same_name_or_numbered(current.file_name(), &name) {
+            return skip(conn, "already has the name");
+        }
+        let wanted = match current.parent() {
+            Some(dir) => dir.join(&name)?,
+            None => LogicalPath::new(name)?,
+        };
+        let target = files::free_target(storage, &wanted)?;
+        let payload = serde_json::to_value(RenameProgress {
+            target: Some(target.clone()),
+        })
+        .map_err(DbError::from)?;
+        jobs::set_payload(conn, job.id, OWNER, &payload)?;
+        files::move_file(storage, &current, &target)?;
+        target
+    } else {
+        // A previous attempt may have renamed the file without updating the catalog.
+        match progress.target {
+            Some(t)
+                if storage.to_physical(&t).exists()
+                    && videos::find_by_path(conn, &t)?.is_none() =>
+            {
+                t
+            }
+            _ => return Err(SortError::Invalid(format!("{current} does not exist"))),
+        }
+    };
+
+    let tx = conn.transaction()?;
+    videos::set_path(&tx, video.id, Some(&target))?;
+    jobs::complete(&tx, job.id, OWNER)?;
+    tx.commit()?;
+    info!(video = %video.id, from = %current, to = %target, "library file renamed");
+    Ok(RenameOutcome::Renamed(target))
+}
+
+/// Is `current` the name `wanted`, or `wanted` with a collision suffix like ` (2)`?
+fn same_name_or_numbered(current: &str, wanted: &str) -> bool {
+    if current == wanted {
+        return true;
+    }
+    let stem = naming::strip_extension;
+    stem(current)
+        .strip_prefix(stem(wanted))
+        .and_then(|rest| rest.strip_prefix(" (")?.strip_suffix(')'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn remove_empty_dir(dir: &Path) -> std::io::Result<()> {
     if std::fs::read_dir(dir)?.next().is_none() {
         std::fs::remove_dir(dir)?;
@@ -826,7 +941,10 @@ mod tests {
         let v = get(&env, id);
         assert_eq!(v.status, VideoStatus::Stored);
         let path = v.path.unwrap();
-        assert_eq!(path.as_str(), "library/jkl/Lena Muster/Sommerlied.mp4");
+        assert_eq!(
+            path.as_str(),
+            "library/jkl/Lena Muster/Lena Muster - Sommerlied.mp4"
+        );
         assert!(env.storage.to_physical(&path).is_file());
         assert_eq!(v.title.as_deref(), Some("Sommerlied"));
         assert_eq!(v.sort_rule.as_deref(), Some("separator"));
@@ -845,7 +963,7 @@ mod tests {
         let v2 = get(&env, id2);
         assert_eq!(
             v2.path.unwrap().as_str(),
-            "library/jkl/Lena Muster/Sommerlied (2).mp4"
+            "library/jkl/Lena Muster/Lena Muster - Sommerlied (2).mp4"
         );
         assert_eq!(v2.artist_id, v.artist_id);
     }
@@ -908,8 +1026,8 @@ mod tests {
         assert_eq!((result.filed, result.failed.len()), (2, 0));
         assert_eq!(artist_names(&env), ["Lena Muster"]);
         for (id, path) in [
-            (a, "library/jkl/Lena Muster/Sommerlied.mp4"),
-            (b, "library/jkl/Lena Muster/Winterlied.mp4"),
+            (a, "library/jkl/Lena Muster/Lena Muster - Sommerlied.mp4"),
+            (b, "library/jkl/Lena Muster/Lena Muster - Winterlied.mp4"),
         ] {
             let v = get(&env, id);
             assert_eq!(v.status, VideoStatus::Stored);
@@ -942,7 +1060,10 @@ mod tests {
         sorter.accept_suggestion("Lena M", "Lena M").await.unwrap();
         let v = get(&env, id);
         assert_eq!(v.artist_id, Some(lena));
-        assert_eq!(v.path.unwrap().as_str(), "library/jkl/Lena Muster/Lied.mp4");
+        assert_eq!(
+            v.path.unwrap().as_str(),
+            "library/jkl/Lena Muster/Lena Muster - Lied.mp4"
+        );
     }
 
     #[tokio::test]
@@ -1012,7 +1133,7 @@ mod tests {
         let v = get(&env, id);
         assert_eq!(v.status, VideoStatus::Stored);
         let path = v.path.unwrap();
-        assert_eq!(path.as_str(), "library/abc/Band/Song.mp4");
+        assert_eq!(path.as_str(), "library/abc/Band/Band - Song.mp4");
         assert_eq!(
             std::fs::read_to_string(env.storage.to_physical(&path)).unwrap(),
             "remuxed"
@@ -1042,7 +1163,7 @@ mod tests {
         assert!(sorter.run_next().await.unwrap());
         assert_eq!(sorter.tools.remuxes(), 1);
         let v = get(&env, id);
-        assert_eq!(v.path.unwrap().as_str(), "library/abc/Band/Song.mkv");
+        assert_eq!(v.path.unwrap().as_str(), "library/abc/Band/Band - Song.mkv");
     }
 
     #[tokio::test]
@@ -1103,7 +1224,7 @@ mod tests {
         assert!(sorter.run_next().await.unwrap());
         let v = get(&env, id);
         assert_eq!(v.status, VideoStatus::Stored);
-        assert_eq!(v.path.unwrap().as_str(), "library/abc/Band/Song.mp4");
+        assert_eq!(v.path.unwrap().as_str(), "library/abc/Band/Band - Song.mp4");
     }
 
     #[tokio::test]
@@ -1122,7 +1243,7 @@ mod tests {
             .assign(id, Some("Die Band".into()), "Ein Lied".into())
             .await
             .unwrap();
-        assert_eq!(p.as_str(), "library/def/Die Band/Ein Lied.mp4");
+        assert_eq!(p.as_str(), "library/def/Die Band/Die Band - Ein Lied.mp4");
         assert!(env.storage.to_physical(&p).is_file());
         let v = get(&env, id);
         assert_eq!(v.status, VideoStatus::Stored);
@@ -1140,9 +1261,110 @@ mod tests {
             .call_blocking(|c| artists::rename(c, artist, "The Band"))
             .unwrap();
         let p = sorter.refile_current(id).await.unwrap();
-        assert_eq!(p.as_str(), "library/tuv/The Band/Lied.mp4");
+        assert_eq!(p.as_str(), "library/tuv/The Band/The Band - Lied.mp4");
         // Same place again: nothing moves.
         assert_eq!(sorter.refile_current(id).await.unwrap(), p);
+    }
+
+    /// A stored video in the library under a name without the artist, with a rename job.
+    fn stored(env: &Env, artist_id: vp_core::ids::ArtistId, title: &str, file: &str) -> VideoId {
+        let id = video(env, "x.mp4", None, "mov,mp4");
+        let path = LogicalPath::new(format!("library/abc/Band/{file}")).unwrap();
+        let phys = env.storage.to_physical(&path);
+        std::fs::create_dir_all(phys.parent().unwrap()).unwrap();
+        std::fs::write(phys, title).unwrap();
+        env.db
+            .call_blocking(|c| {
+                jobs::cancel_for_video(c, id)?;
+                let stored = VideoStatus::Stored;
+                videos::set_sorted(c, id, stored, &path, Some(artist_id), title, "separator")?;
+                jobs::enqueue(c, &NewJob::new(JobKind::Rename, Some(id)))?;
+                Ok(id)
+            })
+            .unwrap()
+    }
+
+    fn path(env: &Env, id: VideoId) -> String {
+        get(env, id).path.unwrap().as_str().to_owned()
+    }
+
+    #[tokio::test]
+    async fn rename_jobs_add_the_artist_to_existing_files() {
+        let env = env();
+        let band = artist(&env, "Band");
+        let a = stored(&env, band, "Song", "Song.mp4");
+        let b = stored(&env, band, "Song", "Song (2).mkv");
+        let c = stored(&env, band, "Song", "Song (3).mp4");
+        let named = stored(&env, band, "Live", "Band - Live (2).mp4");
+        let prefixed = stored(&env, band, "band - Other", "band - Other.mp4");
+        let sorter = Sorter::new(
+            env.db.clone(),
+            EventBus::new(16),
+            env.storage.clone(),
+            NoRemux,
+        );
+        while sorter.run_next().await.unwrap() {}
+        for (id, expected, content) in [
+            (a, "library/abc/Band/Band - Song.mp4", "Song"),
+            (b, "library/abc/Band/Band - Song.mkv", "Song"),
+            (c, "library/abc/Band/Band - Song (2).mp4", "Song"),
+            (named, "library/abc/Band/Band - Live (2).mp4", "Live"),
+            (
+                prefixed,
+                "library/abc/Band/band - Other.mp4",
+                "band - Other",
+            ),
+        ] {
+            assert_eq!(path(&env, id), expected);
+            let phys = env.storage.root().join(expected);
+            assert_eq!(std::fs::read_to_string(phys).unwrap(), content);
+        }
+        let v = get(&env, a);
+        assert_eq!(v.title.as_deref(), Some("Song"));
+        assert_eq!(v.sort_rule.as_deref(), Some("separator"));
+        let folder = env.storage.root().join("library/abc/Band");
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 5);
+        let open = env.db.call_blocking(|c| jobs::counts(c)).unwrap();
+        assert!(open.is_empty(), "{open:?}");
+    }
+
+    #[tokio::test]
+    async fn rename_job_recovers_after_a_crash_and_reports_missing_files() {
+        let env = env();
+        let band = artist(&env, "Band");
+        let moved = stored(&env, band, "Song", "Song.mp4");
+        let missing = stored(&env, band, "Gone", "Gone.mp4");
+        let root = env.storage.root();
+        // The file was renamed, but the catalog update is missing.
+        let target = "library/abc/Band/Band - Song.mp4";
+        std::fs::rename(root.join("library/abc/Band/Song.mp4"), root.join(target)).unwrap();
+        std::fs::remove_file(root.join("library/abc/Band/Gone.mp4")).unwrap();
+        env.db
+            .call_blocking(|c| {
+                c.execute(
+                    "UPDATE jobs SET payload = ?2 WHERE video_id = ?1 AND kind = 'rename'",
+                    rusqlite::params![moved.0, format!(r#"{{"target":"{target}"}}"#)],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let sorter = Sorter::new(
+            env.db.clone(),
+            EventBus::new(16),
+            env.storage.clone(),
+            NoRemux,
+        );
+        while sorter.run_next().await.unwrap() {}
+        assert_eq!(path(&env, moved), target);
+        assert_eq!(path(&env, missing), "library/abc/Band/Gone.mp4");
+        let job = env
+            .db
+            .call_blocking(|c| {
+                let id = jobs::active_job(c, JobKind::Rename, missing)?.unwrap();
+                jobs::get(c, id)
+            })
+            .unwrap();
+        assert!(job.last_error.unwrap().contains("does not exist"));
     }
 
     #[tokio::test]
