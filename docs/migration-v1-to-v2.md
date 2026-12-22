@@ -118,7 +118,8 @@ higher weight than the built-in worker, or disable the built-in worker so the NA
 
 - Work through **Duplicates** and **Unsorted**.
 - Add aliases for artists that appear under several spellings, or merge them under
-  **Artists** (merging moves the files into the folder of the remaining artist).
+  **Artists** (merging moves the files into the folder of the remaining artist). To merge several at once,
+  select them in the list and enter the new name.
 - New files go into the inbox as before.
 
 ## Rollback

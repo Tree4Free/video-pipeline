@@ -1,4 +1,4 @@
-//! Artists: list, suggestions, aliases, rename, merge and delete. Renames and merges move the files of the
+//! Artists: list, suggestions, aliases, rename, merge (one or several) and delete. Renames and merges move the files of the
 //! affected videos to their new folder.
 
 use askama::Template;
@@ -6,6 +6,7 @@ use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use serde::Deserialize;
+use vp_catalog::DbError;
 use vp_catalog::artists;
 use vp_catalog::external_data::{self, Entity};
 use vp_catalog::videos::{self, VideoFilter};
@@ -15,7 +16,7 @@ use vp_core::ids::ArtistId;
 
 use super::extensions::{Panel, panels};
 use super::videos::{Row, artist_names, rows};
-use super::{Layout, Notice, back, render};
+use super::{Layout, Notice, back, encode, render};
 use crate::forms::Input;
 use crate::{WebError, WebState};
 
@@ -25,6 +26,8 @@ pub struct ArtistLine {
     pub name: String,
     pub aliases: String,
     pub videos: i64,
+    /// Ticked for a bulk merge.
+    pub selected: bool,
 }
 
 /// A suggested artist with its unsorted videos.
@@ -68,19 +71,39 @@ pub struct ListPage {
     /// Names of all artists, to pick an existing one for a suggestion.
     pub names: Vec<String>,
     pub q: String,
+    /// New name typed for the bulk merge.
+    pub merge_name: String,
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub struct ListQuery {
-    pub q: Option<String>,
-    pub msg: Option<String>,
+/// Fields of the bulk merge form, also part of the list's query so that a search keeps them.
+/// `id` repeats, which form structs do not support.
+#[derive(Debug, Default)]
+struct Selection {
+    ids: Vec<ArtistId>,
+    name: String,
+}
+
+impl Selection {
+    fn new(fields: &[(String, String)]) -> Self {
+        let mut out = Self::default();
+        for (key, value) in fields {
+            match key.as_str() {
+                "id" => out.ids.extend(value.parse().ok().map(ArtistId)),
+                "name" => out.name = vp_core::paths::nfc(value.trim()),
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 pub async fn list(
     State(state): State<WebState>,
-    Query(query): Query<ListQuery>,
+    Query(query): Query<Vec<(String, String)>>,
 ) -> Result<Response, WebError> {
-    let layout = Layout::new(&state, "/artists", query.msg).await?;
+    let selection = Selection::new(&query);
+    let field = |key: &str| query.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    let layout = Layout::new(&state, "/artists", field("msg")).await?;
     let (list, counts, suggestions) = state
         .db
         .call(|c| {
@@ -92,12 +115,13 @@ pub async fn list(
         })
         .await?;
     let names = list.iter().map(|a| a.name.clone()).collect();
-    let q = query.q.unwrap_or_default();
+    let q = field("q").unwrap_or_default();
     let needle = artists::key(&q);
-    let artists = list
+    let mut artists: Vec<ArtistLine> = list
         .into_iter()
         .filter(|a| {
             needle.is_empty()
+                || selection.ids.contains(&a.id)
                 || artists::key(&a.name).contains(&needle)
                 || a.aliases.iter().any(|x| artists::key(x).contains(&needle))
         })
@@ -105,15 +129,19 @@ pub async fn list(
             id: a.id.0,
             videos: counts.get(&a.id).copied().unwrap_or(0),
             aliases: a.aliases.join(", "),
+            selected: selection.ids.contains(&a.id),
             name: a.name,
         })
         .collect();
+    // Selected artists stay in view, whatever is searched for next.
+    artists.sort_by_key(|a| !a.selected);
     render(&ListPage {
         layout,
         artists,
         suggestions: suggestions.into_iter().map(SuggestionLine::new).collect(),
         names,
         q,
+        merge_name: selection.name,
     })
 }
 
@@ -442,6 +470,61 @@ pub async fn merge(
     Ok(back(
         &format!("/artists/{}", into.0),
         &format!("Merged. {summary}"),
+    ))
+}
+
+/// Merges the selected artists into one with a new name.
+pub async fn merge_many(
+    State(state): State<WebState>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Result<Response, WebError> {
+    let Selection { ids, name } = Selection::new(&fields);
+    let (i, n) = (ids.clone(), name.clone());
+    let result = state.db.call(move |c| artists::merge_many(c, &i, &n)).await;
+    let result = match result {
+        // Back to the list with the same selection, to correct it.
+        Err(DbError::Conflict(e)) => {
+            let ids: String = ids.iter().map(|id| format!("&id={}", id.0)).collect();
+            return Ok(back(
+                &format!("/artists?name={}{ids}", encode(&name)),
+                &format!("Not merged: {e}."),
+            ));
+        }
+        r => r?,
+    };
+    let count = result.merged.len() + 1;
+    for merged in result.merged {
+        state.bus.publish(
+            None,
+            EventKind::ArtistMerged {
+                artist_id: result.id,
+                name: result.old_name.clone(),
+                merged_id: merged.id,
+                merged_name: merged.name,
+                merged_external: merged.external.into(),
+            },
+        );
+    }
+    let renamed = result.old_name != result.name;
+    if renamed {
+        state.bus.publish(
+            None,
+            EventKind::ArtistRenamed {
+                artist_id: result.id,
+                name: result.name.clone(),
+                old_name: result.old_name,
+            },
+        );
+    }
+    let library = library_videos(&state, result.id)
+        .await?
+        .into_iter()
+        .filter(|v| renamed || result.moved.contains(v))
+        .collect();
+    let summary = refile(&state, library).await;
+    Ok(back(
+        &format!("/artists/{}", result.id.0),
+        &format!("Merged {count} artists into {}. {summary}", result.name),
     ))
 }
 

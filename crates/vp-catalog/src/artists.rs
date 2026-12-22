@@ -3,11 +3,13 @@
 //! Artists and aliases share one namespace of comparison keys ([`vp_core::naming::fold`]):
 //! a key maps to exactly one artist, either by its name or by an alias.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
+use vp_core::VideoId;
 use vp_core::ids::ArtistId;
 use vp_core::naming::{MatchConfig, fold};
 
+use crate::external_data::{self, Entity};
 use crate::videos::{self, Video};
 use crate::{DbError, time};
 
@@ -162,18 +164,25 @@ pub fn merge(
     conn: &mut Connection,
     from: ArtistId,
     into: ArtistId,
-) -> Result<Vec<vp_core::VideoId>, DbError> {
+) -> Result<Vec<VideoId>, DbError> {
+    let tx = conn.transaction()?;
+    let videos = merge_in(&tx, from, into)?;
+    tx.commit()?;
+    Ok(videos)
+}
+
+/// [`merge`] inside a transaction of the caller.
+fn merge_in(tx: &Transaction, from: ArtistId, into: ArtistId) -> Result<Vec<VideoId>, DbError> {
     if from == into {
         return Err(DbError::Conflict(
             "cannot merge an artist into itself".into(),
         ));
     }
-    let source = get(conn, from)?;
-    get(conn, into)?;
-    let tx = conn.transaction()?;
-    let videos: Vec<vp_core::VideoId> = {
+    let source = get(tx, from)?;
+    get(tx, into)?;
+    let videos: Vec<VideoId> = {
         let mut stmt = tx.prepare("SELECT id FROM videos WHERE artist_id = ?1 ORDER BY id")?;
-        let rows = stmt.query_map([from.0], |r| r.get(0).map(vp_core::VideoId))?;
+        let rows = stmt.query_map([from.0], |r| r.get(0).map(VideoId))?;
         rows.collect::<Result<_, _>>()?
     };
     tx.execute(
@@ -188,14 +197,91 @@ pub fn merge(
         "UPDATE artist_aliases SET artist_id = ?2 WHERE artist_id = ?1",
         params![from.0, into.0],
     )?;
-    crate::external_data::move_artist_data(&tx, from, into)?;
+    external_data::move_artist_data(tx, from, into)?;
     tx.execute("DELETE FROM artists WHERE id = ?1", [from.0])?;
     tx.execute(
         "INSERT OR IGNORE INTO artist_aliases (alias, fold_key, artist_id) VALUES (?1, ?2, ?3)",
         params![source.name, key(&source.name), into.0],
     )?;
-    tx.commit()?;
     Ok(videos)
+}
+
+/// An artist that was merged into another one and no longer exists.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergedArtist {
+    pub id: ArtistId,
+    pub name: String,
+    /// The external data it had, keyed by extension id.
+    pub external: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Result of [`merge_many`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct BulkMerge {
+    /// The artist that remains.
+    pub id: ArtistId,
+    pub name: String,
+    /// Its name before the merge.
+    pub old_name: String,
+    pub merged: Vec<MergedArtist>,
+    /// Videos of the merged artists.
+    pub moved: Vec<VideoId>,
+}
+
+/// Merges several artists into one named `name`, all or nothing. All their previous names become
+/// aliases. The artist that has the name already remains, otherwise the one with the most videos.
+/// Fails if the name belongs to an artist that is not in `ids`.
+pub fn merge_many(
+    conn: &mut Connection,
+    ids: &[ArtistId],
+    name: &str,
+) -> Result<BulkMerge, DbError> {
+    let name = vp_core::paths::nfc(name.trim());
+    if name.is_empty() {
+        return Err(DbError::Conflict("artist name is empty".into()));
+    }
+    let tx = conn.transaction()?;
+    let counts = video_counts(&tx)?;
+    let mut ids = ids.to_vec();
+    ids.sort_by_key(|id| (std::cmp::Reverse(counts.get(id).copied().unwrap_or(0)), *id));
+    ids.dedup();
+    if ids.len() < 2 {
+        return Err(DbError::Conflict(
+            "select at least two artists to merge".into(),
+        ));
+    }
+    if let Some(owner) = resolve(&tx, &name)? {
+        let Some(i) = ids.iter().position(|id| *id == owner) else {
+            let owner = get(&tx, owner)?.name;
+            return Err(DbError::Conflict(format!(
+                "{name:?} already belongs to {owner:?}; select that artist too or use another name"
+            )));
+        };
+        ids[..=i].rotate_right(1);
+    }
+    let into = ids[0];
+    let old_name = get(&tx, into)?.name;
+    let (mut merged, mut moved) = (Vec::new(), Vec::new());
+    for &id in &ids[1..] {
+        merged.push(MergedArtist {
+            id,
+            name: get(&tx, id)?.name,
+            external: external_data::all(&tx, Entity::Artist(id))?,
+        });
+        moved.extend(merge_in(&tx, id, into)?);
+    }
+    rename(&tx, into, &name)?;
+    if key(&old_name) != key(&name) {
+        add_alias(&tx, into, &old_name)?;
+    }
+    tx.commit()?;
+    Ok(BulkMerge {
+        id: into,
+        name,
+        old_name,
+        merged,
+        moved,
+    })
 }
 
 /// Deletes an artist without videos.
@@ -323,6 +409,71 @@ mod tests {
                 all.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
                 ["Anna", "L. Muster"]
             );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn several_artists_merge_under_a_new_name() {
+        use crate::videos::{NewVideo, Origin};
+        let db = Db::open_in_memory().unwrap();
+        db.call_blocking(|c| {
+            let mut ids = Vec::new();
+            for name in ["Lena M.", "Lena Muster", "Muster, Lena", "Anna"] {
+                ids.push(find_or_create(c, name)?.0);
+            }
+            let (a, b, d, anna) = (ids[0], ids[1], ids[2], ids[3]);
+            add_alias(c, d, "LM")?;
+            let mut videos = Vec::new();
+            for artist in [a, b, b] {
+                let new = NewVideo {
+                    origin: Origin::Inbox,
+                    original_name: "x.mp4".into(),
+                    inbox_relpath: None,
+                    path: None,
+                };
+                let id = videos::insert(c, &new)?;
+                c.execute(
+                    "UPDATE videos SET artist_id = ?2 WHERE id = ?1",
+                    params![id.0, artist.0],
+                )?;
+                videos.push(id);
+            }
+
+            // Refused merges change nothing.
+            let before = list(c)?;
+            let conflict = |r| matches!(r, Err(DbError::Conflict(_)));
+            assert!(conflict(merge_many(c, &[a, b], "anna")));
+            assert!(conflict(merge_many(c, &[a, a], "New")));
+            assert!(conflict(merge_many(c, &[a, b], "  ")));
+            assert!(matches!(
+                merge_many(c, &[a, b, ArtistId(99)], "New"),
+                Err(DbError::NotFound(_))
+            ));
+            assert_eq!(list(c)?, before);
+
+            // The artist with the most videos remains; every old name becomes an alias.
+            let r = merge_many(c, &[a, b, d], " Lena ")?;
+            assert_eq!((r.id, r.name.as_str()), (b, "Lena"));
+            assert_eq!(r.old_name, "Lena Muster");
+            assert_eq!(r.merged.iter().map(|m| m.id).collect::<Vec<_>>(), [a, d]);
+            assert_eq!(r.moved, [videos[0]]);
+            assert_eq!(video_counts(c)?.get(&b), Some(&3));
+            assert_eq!(
+                get(c, b)?.aliases,
+                ["LM", "Lena M.", "Lena Muster", "Muster, Lena"]
+            );
+
+            // An artist that has the name already, here as an alias, remains.
+            add_alias(c, anna, "Anna B.")?;
+            let r = merge_many(c, &[b, anna], "Anna B.")?;
+            assert_eq!((r.id, r.moved.len()), (anna, 3));
+            let all = list(c)?;
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].name, "Anna B.");
+            assert!(all[0].aliases.contains(&"Anna".to_owned()));
+            assert!(!all[0].aliases.contains(&"Anna B.".to_owned()));
             Ok(())
         })
         .unwrap();

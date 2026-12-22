@@ -74,6 +74,81 @@ async fn artists_can_be_added_renamed_and_merged() {
 }
 
 #[tokio::test]
+async fn several_artists_can_be_merged_under_a_new_name() {
+    use vp_catalog::artists;
+    use vp_catalog::videos::{self, NewVideo, Origin, VideoStatus};
+    use vp_core::paths::LogicalPath;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app(dir.path());
+    let web = app::router(app.clone());
+    let mut ids = Vec::new();
+    for artist in ["Lena M.", "Muster Lena"] {
+        let path = LogicalPath::new(format!("library/x/{artist}/{artist} Lied.mp4")).unwrap();
+        let file = app.storage.to_physical(&path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"x").unwrap();
+        let id = app
+            .db
+            .call(move |c| {
+                let new = NewVideo {
+                    origin: Origin::Inbox,
+                    original_name: "Lied.mp4".into(),
+                    inbox_relpath: None,
+                    path: None,
+                };
+                let id = videos::insert(c, &new)?;
+                let (a, _) = artists::find_or_create(c, artist)?;
+                let title = format!("{artist} Lied");
+                videos::set_sorted(c, id, VideoStatus::Stored, &path, Some(a), &title, "manual")?;
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    post(&web, "/artists", "name=Anna").await;
+
+    // A search keeps the selected artists and the typed name.
+    let (status, body) = get(&web, "/artists?q=anna&id=1&name=Lena+X").await;
+    assert_eq!(status, 200);
+    assert!(
+        body.contains("Lena M.") && body.contains("Lena X") && !body.contains("Muster Lena"),
+        "{body}"
+    );
+
+    // A taken name leads back to the list with the selection.
+    let (status, location) = post(&web, "/artists/merge", "id=1&id=2&name=Anna").await;
+    assert_eq!(status, 303, "{location}");
+    assert!(
+        location.starts_with("/artists?name=Anna&id=1&id=2&msg=Not%20merged"),
+        "{location}"
+    );
+
+    let (status, location) = post(&web, "/artists/merge", "id=1&id=2&name=Lena+Muster").await;
+    assert_eq!(status, 303, "{location}");
+    assert!(location.starts_with("/artists/1?msg="), "{location}");
+    let (list, paths) = app
+        .db
+        .call(move |c| {
+            let mut paths = Vec::new();
+            for id in ids {
+                paths.push(videos::get(c, id)?.path.unwrap());
+            }
+            Ok((artists::list(c)?, paths))
+        })
+        .await
+        .unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[1].name, "Lena Muster");
+    assert_eq!(list[1].aliases, ["Lena M.", "Muster Lena"]);
+    for path in paths {
+        assert!(path.as_str().contains("/Lena Muster/"), "{path:?}");
+        assert!(app.storage.to_physical(&path).is_file(), "{path:?}");
+    }
+}
+
+#[tokio::test]
 async fn suggested_artists_can_be_accepted_and_rejected() {
     use vp_catalog::videos::{self, NewVideo, Origin, Suggestion, VideoStatus};
     use vp_core::paths::LogicalPath;

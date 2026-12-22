@@ -86,6 +86,7 @@ pub fn router(state: WebState) -> Router {
             "/artists/suggestions/reject",
             post(pages::artists::reject_suggestion),
         )
+        .route("/artists/merge", post(pages::artists::merge_many))
         .route("/artists/{id}", get(pages::artists::detail))
         .route("/artists/{id}/rename", post(pages::artists::rename))
         .route("/artists/{id}/aliases", post(pages::artists::add_alias))
