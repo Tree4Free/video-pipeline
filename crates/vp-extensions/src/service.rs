@@ -27,6 +27,8 @@ use crate::{ExtensionError, entity, schema};
 const MAX_PARALLEL: usize = 4;
 /// How often timers, retries and changed files are checked.
 const TICK: Duration = Duration::from_secs(5);
+/// How long deleting an extension waits for its cancelled run to stop.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// An extension as the web UI shows it.
 #[derive(Debug, Clone)]
@@ -209,6 +211,42 @@ impl Extensions {
         let id = id.to_owned();
         self.inner.db.call(move |c| repo::forget(c, &id)).await?;
         Ok(())
+    }
+
+    /// Switches an extension off, deletes its folder and removes everything stored for it.
+    pub async fn delete(&self, id: &str) -> Result<(), ExtensionError> {
+        if self.get(id).await?.installed {
+            self.set_enabled(id, false).await?;
+            self.stop_runs(id).await?;
+            let folder = id.to_owned();
+            self.with_files(move |dir| files::delete(dir, &folder))
+                .await?;
+        }
+        self.forget(id).await?;
+        tracing::info!(extension = id, "extension deleted");
+        Ok(())
+    }
+
+    /// Cancels the runs in progress and waits for their end, so none stores data afterwards.
+    async fn stop_runs(&self, id: &str) -> Result<(), ExtensionError> {
+        let deadline = Instant::now() + STOP_TIMEOUT;
+        loop {
+            let key = id.to_owned();
+            let running = self.inner.db.call(move |c| repo::running(c, &key)).await?;
+            if running.is_empty() {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(ExtensionError::Invalid(format!(
+                    "{id} is switched off, but a run is still stopping; delete it again in a moment"
+                )));
+            }
+            // Repeated, because a run that just started may not be cancellable yet.
+            for run in running {
+                self.cancel(run).await?;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     // --- Files ---

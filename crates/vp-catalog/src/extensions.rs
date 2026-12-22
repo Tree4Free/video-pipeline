@@ -119,6 +119,15 @@ pub fn set_state(conn: &Connection, id: &str, state: &Value) -> Result<(), DbErr
     Ok(())
 }
 
+/// Ids of the runs of an extension that are in progress.
+pub fn running(conn: &Connection, id: &str) -> Result<Vec<i64>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id FROM extension_runs WHERE extension_id = ?1 AND state = 'running'",
+    )?;
+    let rows = stmt.query_map([id], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Removes everything stored for an extension: settings, timers, runs and external data.
 pub fn forget(conn: &Connection, id: &str) -> Result<(), DbError> {
     let tx = conn.unchecked_transaction()?;

@@ -398,6 +398,16 @@ pub async fn forget(
     Ok(back("/extensions", &format!("Removed the data of {id}.")))
 }
 
+/// Deletes the folder and everything stored for an extension.
+pub async fn delete(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+) -> Result<Response, WebError> {
+    check_editor(&state)?;
+    state.extensions.delete(&id).await?;
+    Ok(back("/extensions", &format!("Deleted {id}.")))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct FileQuery {
     pub name: String,

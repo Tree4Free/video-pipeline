@@ -32,6 +32,11 @@ extensions folder; changes are picked up within a few seconds. A new extension i
 switch it on. While the files have an error, the page shows it and the last version that worked
 stays in use until the next restart.
 
+**Delete extension** on the extension's page cancels its runs, then permanently removes its
+folder, settings, runs and external data. If you remove the folder yourself, the rest stays
+stored and is used again when the folder returns; **Delete the stored data** on its page
+removes it. **Switch off** only stops the extension.
+
 ## `meta()`
 
 `pub fn meta()` is required and returns an object. Unknown keys are an error.
@@ -188,4 +193,5 @@ script that computes without end is stopped, too.
 Scripts have no access to files outside their folder and cannot start programs, but they can
 reach every address the server can reach and read the whole catalog. The web UI has no login:
 whoever can open it can also edit extensions, and an edited script can read the saved tokens.
-Set `VP_EXTENSION_EDITOR=false` to allow changes only through the extensions folder.
+Set `VP_EXTENSION_EDITOR=false` to create, change and delete extensions only through the
+extensions folder.

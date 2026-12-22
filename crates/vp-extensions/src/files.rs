@@ -108,6 +108,23 @@ pub fn create(dir: &Path, id: &str, template: &str) -> Result<(), ExtensionError
     Ok(())
 }
 
+/// Deletes the folder of an extension. It is renamed first, so an extension that cannot be
+/// deleted stays complete. A symbolic link is removed, not its target.
+pub fn delete(dir: &Path, id: &str) -> Result<(), ExtensionError> {
+    let folder = dir.join(id);
+    if !valid_id(id) || !folder.is_dir() {
+        return Err(ExtensionError::NotFound(format!("extension {id}")));
+    }
+    let doomed = dir.join(format!(".{id}.deleted"));
+    // Left over if an earlier deletion was interrupted.
+    match std::fs::remove_dir_all(&doomed) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&doomed, e)),
+        _ => {}
+    }
+    std::fs::rename(&folder, &doomed).map_err(|e| io(&folder, e))?;
+    std::fs::remove_dir_all(&doomed).map_err(|e| io(&doomed, e))
+}
+
 /// Files of an extension, the script first.
 pub fn list(dir: &Path, id: &str) -> Result<Vec<FileInfo>, ExtensionError> {
     let folder = dir.join(id);
@@ -184,5 +201,37 @@ mod tests {
             assert!(write(dir.path(), id, name, "x").is_err(), "{id} {name}");
             assert!(read(dir.path(), id, name).is_err(), "{id} {name}");
         }
+    }
+
+    #[test]
+    fn delete_removes_only_the_extension() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("extensions");
+        create(&dir, "demo", "blank").unwrap();
+        create(&dir, "other", "blank").unwrap();
+        std::fs::create_dir_all(dir.join(".demo.deleted/old")).unwrap();
+        std::fs::create_dir(dir.join("demo/sub")).unwrap();
+        for id in ["", ".", "..", "../extensions", "missing"] {
+            assert!(delete(&dir, id).is_err(), "{id:?}");
+        }
+        delete(&dir, "demo").unwrap();
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["other"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_keeps_the_target_of_a_link() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, source) = (root.path().join("extensions"), root.path().join("source"));
+        create(&source, "demo", "blank").unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(source.join("demo"), dir.join("demo")).unwrap();
+        delete(&dir, "demo").unwrap();
+        assert!(std::fs::symlink_metadata(dir.join("demo")).is_err());
+        assert!(source.join("demo").join(SCRIPT).is_file());
     }
 }
