@@ -23,7 +23,10 @@ pub struct NavItem {
     pub href: &'static str,
     pub label: &'static str,
     pub active: bool,
+    /// Count next to the label; hidden when 0.
     pub badge: i64,
+    /// The badge counts items waiting for the user, so it is highlighted.
+    pub attention: bool,
 }
 
 /// What every page needs for the frame around its content.
@@ -43,13 +46,14 @@ impl Layout {
         active: &str,
         notice: Option<String>,
     ) -> Result<Self, WebError> {
-        let (duplicates, unsorted, rejects) = state
+        let (duplicates, unsorted, artists, rejects) = state
             .db
             .call(|c| {
                 let count = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0));
                 Ok((
                     count("SELECT COUNT(*) FROM videos WHERE status = 'DUPLICATE'")?,
                     count("SELECT COUNT(*) FROM videos WHERE status = 'UNORGANIZED'")?,
+                    count("SELECT COUNT(*) FROM artists")?,
                     count("SELECT COUNT(*) FROM rejects WHERE status = 'OPEN'")?,
                 ))
             })
@@ -59,7 +63,7 @@ impl Layout {
             ("/videos", "Videos", 0),
             ("/duplicates", "Duplicates", duplicates),
             ("/unsorted", "Unsorted", unsorted),
-            ("/artists", "Artists", 0),
+            ("/artists", "Artists", artists),
             ("/rejects", "Rejects", rejects),
             ("/trash", "Trash", 0),
             ("/workers", "Hash workers", 0),
@@ -73,6 +77,7 @@ impl Layout {
                     label,
                     active: href == active,
                     badge,
+                    attention: href != "/artists",
                 })
                 .collect(),
             version: state.version,
