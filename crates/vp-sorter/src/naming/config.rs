@@ -31,7 +31,8 @@ pub struct SorterConfig {
     /// Comparison rules of the artist list rule.
     #[serde(rename = "match")]
     pub matching: MatchConfig,
-    /// Add artists found by the separator rule automatically.
+    /// Add artists found by the separator rule automatically. `false`: only known artists are
+    /// assigned; a video of an unknown artist goes to `unorganized_dir` with a suggestion.
     pub auto_add_artists_from_separator: bool,
     /// Suggest unorganized videos for a newly added artist.
     pub suggest_on_new_artist: bool,
@@ -56,7 +57,7 @@ impl Default for SorterConfig {
             unorganized_fallback: true,
             inbox_parent_folder_as_artist_hint: false,
             matching: MatchConfig::default(),
-            auto_add_artists_from_separator: true,
+            auto_add_artists_from_separator: false,
             suggest_on_new_artist: true,
             collision: CollisionPolicy::Suffix,
             remux_to_mp4: true,

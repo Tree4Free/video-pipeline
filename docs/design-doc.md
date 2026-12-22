@@ -71,7 +71,7 @@ version) from `crates/vp-web/templates` and checked in; CI fails when it is out 
 Pages: dashboard (counts, job queue, workers, live activity), videos (filter, detail with
 timeline, a player that streams the file with range requests, manual filing, move to the
 trash in any state), duplicates (discard, keep both, replace one), unsorted (assign an
-artist), artists (aliases, rename, merge, delete; renames and merges move the files), rejects
+artist), artists (accept or reject suggestions, aliases, rename, merge, delete; renames and merges move the files), rejects
 (retry through the inbox, or trash), trash (purge, the only place where files are deleted, with
 a confirmation; a video whose own file is purged, and that has nothing else left in the trash,
 is removed from the catalog together with its frames, jobs, events, duplicates, exceptions,
@@ -137,11 +137,22 @@ or sent over the API are logical (relative to the storage root, `/`-separated, N
 
 ### 3.2 Naming rules
 
-Ported from v1: the separator rule (` - `, ` – `, ` — `; a new artist is added
-automatically), the artist list rule (longest known artist or alias at the start, at a word
+Ported from v1: the separator rule (` - `, ` – `, ` — `), the artist list rule (longest known artist or alias at the start, at a word
 boundary, case and accents folded) and the optional parent folder hint. Videos without an
 artist go to `library/_Unsortiert/` (or are rejected with `SORT_NO_RULE` when
-`unorganized_fallback` is off). Letter groups follow the phone keypad (`abc`, `def`, ...,
+`unorganized_fallback` is off).
+
+Only artists in the artist list are assigned. When the separator rule finds an artist that is
+not in the list, the video goes to `library/_Unsortiert/` under its original name (also when
+`unorganized_fallback` is off), and artist and title are stored as a **suggestion**
+(`videos.suggested_artist`, `suggested_title`). The artists page groups the suggestions by
+artist: *accept* adds the artist (the name can be corrected, or an existing artist picked) and
+files all its videos; *reject* drops the suggestion and leaves the videos unsorted. A rejection
+is not remembered, so a later video with the same name suggests the artist again. With
+`auto_add_artists_from_separator` on (default off), new artists are added without asking. The
+library import is not affected: it takes the artists from the folders.
+
+Letter groups follow the phone keypad (`abc`, `def`, ...,
 `0-9`). Settings key `sorter`.
 
 ### 3.3 Quality comparison

@@ -182,6 +182,16 @@ CREATE TABLE hash_runs (
 );
 CREATE INDEX idx_hash_runs_finished ON hash_runs(finished_at);
 "#,
+    // 5: unknown artists are suggested instead of created.
+    r#"
+-- Artist and title read from the name of an unsorted video whose artist is not in the list.
+ALTER TABLE videos ADD COLUMN suggested_artist TEXT;
+ALTER TABLE videos ADD COLUMN suggested_title TEXT;
+-- Saving the settings page stores every value, including the old default `true`. Drop it, so
+-- the new default applies; it can be turned on again.
+UPDATE settings SET value = json_remove(value, '$.auto_add_artists_from_separator')
+    WHERE key = 'sorter';
+"#,
 ];
 
 /// Schema version this build creates.
@@ -220,6 +230,30 @@ mod tests {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(v, current_version());
+    }
+
+    #[test]
+    fn stored_settings_get_the_new_artist_default() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("suggested_title"))
+            .unwrap();
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before as i64)
+            .unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('sorter', ?1, '')",
+            [r#"{"auto_add_artists_from_separator":true,"remux_to_mp4":false}"#],
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let value: String = conn
+            .query_row("SELECT value FROM settings", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(value, r#"{"remux_to_mp4":false}"#);
     }
 
     #[test]

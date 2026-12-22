@@ -82,7 +82,8 @@ pub enum Outcome {
         title: String,
         rule: Rule,
         /// The artist is not in the artist list (only with [`Rule::Separator`]).
-        /// With `auto_add_artists_from_separator` the caller adds it.
+        /// With `auto_add_artists_from_separator` the caller adds it, otherwise it files the
+        /// video as unorganized and suggests the artist.
         new_artist: bool,
     },
     /// No artist found: `_Unsortiert/<original name>.mp4`.
@@ -169,9 +170,14 @@ pub fn analyze(input: NameInput<'_>, cfg: &SorterConfig, artists: &ArtistIndex) 
             rule,
             new_artist,
         },
-        None => Outcome::Unorganized {
-            name: nfc_collapse(strip_extension(input.file_name)),
-        },
+        None => unorganized(input.file_name),
+    }
+}
+
+/// The outcome for a file that is filed under its original name, without an artist.
+pub fn unorganized(file_name: &str) -> Outcome {
+    Outcome::Unorganized {
+        name: nfc_collapse(strip_extension(file_name)),
     }
 }
 

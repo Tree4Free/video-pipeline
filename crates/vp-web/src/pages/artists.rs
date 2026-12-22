@@ -1,4 +1,4 @@
-//! Artists: list, aliases, rename, merge and delete. Renames and merges move the files of the
+//! Artists: list, suggestions, aliases, rename, merge and delete. Renames and merges move the files of the
 //! affected videos to their new folder.
 
 use askama::Template;
@@ -24,11 +24,46 @@ pub struct ArtistLine {
     pub videos: i64,
 }
 
+/// A suggested artist with its unsorted videos.
+#[derive(Debug)]
+pub struct SuggestionLine {
+    pub name: String,
+    pub count: usize,
+    /// The first videos: id and original name.
+    pub videos: Vec<(i64, String)>,
+    /// Number of videos that are not listed.
+    pub more: usize,
+}
+
+/// Videos listed per suggestion.
+const SUGGESTION_VIDEOS: usize = 3;
+
+impl SuggestionLine {
+    fn new(s: artists::ArtistSuggestion) -> Self {
+        let count = s.videos.len();
+        Self {
+            name: s.name,
+            count,
+            videos: s
+                .videos
+                .into_iter()
+                .take(SUGGESTION_VIDEOS)
+                .map(|v| (v.id.0, v.original_name))
+                .collect(),
+            more: count.saturating_sub(SUGGESTION_VIDEOS),
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "artists.html")]
 pub struct ListPage {
     pub layout: Layout,
     pub artists: Vec<ArtistLine>,
+    /// Suggested artists; a search does not filter them.
+    pub suggestions: Vec<SuggestionLine>,
+    /// Names of all artists, to pick an existing one for a suggestion.
+    pub names: Vec<String>,
     pub q: String,
 }
 
@@ -43,10 +78,17 @@ pub async fn list(
     Query(query): Query<ListQuery>,
 ) -> Result<Response, WebError> {
     let layout = Layout::new(&state, "/artists", query.msg).await?;
-    let (list, counts) = state
+    let (list, counts, suggestions) = state
         .db
-        .call(|c| Ok((artists::list(c)?, artists::video_counts(c)?)))
+        .call(|c| {
+            Ok((
+                artists::list(c)?,
+                artists::video_counts(c)?,
+                artists::suggestions(c)?,
+            ))
+        })
         .await?;
+    let names = list.iter().map(|a| a.name.clone()).collect();
     let q = query.q.unwrap_or_default();
     let needle = artists::key(&q);
     let artists = list
@@ -63,7 +105,13 @@ pub async fn list(
             name: a.name,
         })
         .collect();
-    render(&ListPage { layout, artists, q })
+    render(&ListPage {
+        layout,
+        artists,
+        suggestions: suggestions.into_iter().map(SuggestionLine::new).collect(),
+        names,
+        q,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,6 +149,73 @@ pub async fn add(
         &format!("/artists/{}", id.0),
         &format!("Added {name}."),
     ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AcceptForm {
+    /// The suggested name.
+    pub suggestion: String,
+    /// The name to file under: the suggestion, a correction of it or an existing artist.
+    pub name: String,
+}
+
+/// Adds the suggested artist and files its videos.
+pub async fn accept_suggestion(
+    State(state): State<WebState>,
+    Form(form): Form<AcceptForm>,
+) -> Result<Response, WebError> {
+    let name = vp_core::paths::nfc(form.name.trim());
+    if name.is_empty() {
+        return Err(WebError::BadRequest("the name is empty".into()));
+    }
+    let result = state
+        .sorter
+        .accept_suggestion(&form.suggestion, &name)
+        .await?;
+    let msg = if !result.failed.is_empty() {
+        let failed: Vec<String> = result
+            .failed
+            .iter()
+            .map(|(id, e)| format!("#{}: {e}", id.0))
+            .collect();
+        format!(
+            "{} video(s) filed under {name}, {} failed: {}",
+            result.filed,
+            failed.len(),
+            failed.join("; ")
+        )
+    } else if result.filed == 0 {
+        "This suggestion is no longer open.".to_owned()
+    } else {
+        format!("{} video(s) filed under {name}.", result.filed)
+    };
+    Ok(back("/artists", &msg))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RejectForm {
+    pub suggestion: String,
+}
+
+/// Drops a suggestion; its videos stay unsorted.
+pub async fn reject_suggestion(
+    State(state): State<WebState>,
+    Form(form): Form<RejectForm>,
+) -> Result<Response, WebError> {
+    let name = form.suggestion.clone();
+    let count = state
+        .db
+        .call(move |c| artists::reject_suggestion(c, &name))
+        .await?;
+    let msg = if count == 0 {
+        "This suggestion is no longer open.".to_owned()
+    } else {
+        format!(
+            "Rejected {}. {count} video(s) stay unsorted.",
+            form.suggestion
+        )
+    };
+    Ok(back("/artists", &msg))
 }
 
 #[derive(Template)]

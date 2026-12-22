@@ -32,11 +32,20 @@ pub struct Row {
     pub title: String,
     pub duration: String,
     pub size: String,
+    /// Suggested artist and title of an unsorted video; empty without a suggestion.
+    pub suggested_artist: String,
+    pub suggested_title: String,
 }
 
 impl Row {
     pub fn new(v: &Video, artist: Option<&str>) -> Self {
         let status = v.status.as_str().to_owned();
+        let suggestion = v
+            .suggestion
+            .clone()
+            .filter(|_| v.status == VideoStatus::Unorganized);
+        let (suggested_artist, suggested_title) =
+            suggestion.map(|s| (s.artist, s.title)).unwrap_or_default();
         Self {
             id: v.id.0,
             status_class: present::status_class(&status),
@@ -51,6 +60,8 @@ impl Row {
                 .map(|p| present::duration(p.duration_s))
                 .unwrap_or_default(),
             size: v.size_bytes.map(present::size).unwrap_or_default(),
+            suggested_artist,
+            suggested_title,
         }
     }
 }

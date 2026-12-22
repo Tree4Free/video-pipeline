@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use vp_core::ids::ArtistId;
 use vp_core::naming::{MatchConfig, fold};
 
+use crate::videos::{self, Video};
 use crate::{DbError, time};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +217,52 @@ pub fn delete(conn: &Connection, id: ArtistId) -> Result<(), DbError> {
         return Err(DbError::NotFound(format!("artist {id}")));
     }
     Ok(())
+}
+
+/// An artist that is not in the list, suggested by the names of unsorted videos.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArtistSuggestion {
+    /// The spelling of the oldest video.
+    pub name: String,
+    pub videos: Vec<Video>,
+}
+
+/// Open artist suggestions, sorted by name. Spellings with the same comparison key are one
+/// suggestion.
+pub fn suggestions(conn: &Connection) -> Result<Vec<ArtistSuggestion>, DbError> {
+    let mut by_key = std::collections::BTreeMap::<String, ArtistSuggestion>::new();
+    for video in videos::with_suggestion(conn)? {
+        let Some(name) = video.suggestion.as_ref().map(|s| s.artist.clone()) else {
+            continue;
+        };
+        by_key
+            .entry(key(&name))
+            .or_insert_with(|| ArtistSuggestion {
+                name,
+                videos: Vec::new(),
+            })
+            .videos
+            .push(video);
+    }
+    Ok(by_key.into_values().collect())
+}
+
+/// The open suggestion with the comparison key of `name`.
+pub fn suggestion(conn: &Connection, name: &str) -> Result<Option<ArtistSuggestion>, DbError> {
+    let k = key(name);
+    Ok(suggestions(conn)?.into_iter().find(|s| key(&s.name) == k))
+}
+
+/// Rejects a suggested artist: its videos stay unsorted, without the suggestion. Returns the
+/// number of videos.
+pub fn reject_suggestion(conn: &mut Connection, name: &str) -> Result<usize, DbError> {
+    let tx = conn.transaction()?;
+    let videos = suggestion(&tx, name)?.map(|s| s.videos).unwrap_or_default();
+    for video in &videos {
+        videos::set_suggestion(&tx, video.id, None)?;
+    }
+    tx.commit()?;
+    Ok(videos.len())
 }
 
 /// Number of videos per artist.

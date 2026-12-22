@@ -107,7 +107,12 @@ pub enum EventKind {
         rule: String,
     },
     /// No artist could be derived; filed into the unsorted folder.
-    VideoUnorganized { path: LogicalPath },
+    VideoUnorganized {
+        path: LogicalPath,
+        /// Artist read from the file name that is not in the artist list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggested_artist: Option<String>,
+    },
     /// A file was moved to the trash.
     VideoTrashed { path: LogicalPath },
     /// An artist was added to the artist list.
