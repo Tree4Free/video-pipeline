@@ -107,7 +107,7 @@
             <input type="hidden" name="existing_id" value="{{ p.existing.row.id }}">
             <button class="h-full w-full rounded-lg border-2 px-4 py-3 text-left {% if p.recommend == "new" %}border-violet-600 bg-violet-600 text-white hover:bg-violet-700{% else %}border-violet-200 bg-white hover:bg-violet-50{% endif %}">
               <span class="block font-semibold">Keep new{% if p.recommend == "new" %} · suggested{% endif %}</span>
-              <span class="mt-0.5 block text-xs {% if p.recommend == "new" %}text-violet-100{% else %}text-slate-500{% endif %}">The new video takes the place of #{{ p.existing.row.id }}, which moves to the trash.</span>
+              <span class="mt-0.5 block text-xs {% if p.recommend == "new" %}text-violet-100{% else %}text-slate-500{% endif %}">The new video takes the place and file name of #{{ p.existing.row.id }}, which moves to the trash.</span>
             </button>
           </form>
           <form method="post" action="/duplicates/{{ c.new.row.id }}/resolve">

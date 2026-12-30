@@ -3,13 +3,14 @@
 //! - [`Decision::Discard`]: the new video goes to the trash.
 //! - [`Decision::KeepBoth`]: the pairs are recorded as "not a duplicate" and the new video is
 //!   sorted like a unique one.
-//! - [`Decision::Replace`]: the existing video goes to the trash and the new one is sorted.
+//! - [`Decision::Replace`]: the existing video goes to the trash and the new one is filed
+//!   under its file name.
 //!
 //! [`Analyzer::trash_video`] removes a library video by hand (from the video details page).
 
 use serde::{Deserialize, Serialize};
 use vp_catalog::DbError;
-use vp_catalog::duplicates::{self, DuplicateStatus};
+use vp_catalog::duplicates::{self, DuplicateStatus, ReplacedNames};
 use vp_catalog::files::{self as cfiles, TrashKind};
 use vp_catalog::jobs::{self, JobKind, NewJob};
 use vp_catalog::videos::{self, VideoStatus};
@@ -93,7 +94,9 @@ impl Analyzer {
                             )));
                         }
                         let existing = videos::get(&tx, existing_id)?;
-                        let mut new_path = existing.path.clone();
+                        let names = ReplacedNames::of(&tx, &existing)?;
+                        // Without a file the path is released: the new video needs it.
+                        let mut new_path = None;
                         if let Some(p) = &existing.path
                             && storage.to_physical(p).exists()
                         {
@@ -119,7 +122,10 @@ impl Analyzer {
                             duplicates::resolve(&tx, d.id, status)?;
                         }
                         videos::set_status(&tx, video_id, VideoStatus::Hashed)?;
-                        jobs::enqueue(&tx, &NewJob::new(JobKind::Sort, Some(video_id)))?;
+                        // The new video takes over the file name of the one it replaces.
+                        let sort = NewJob::new(JobKind::Sort, Some(video_id))
+                            .payload(serde_json::json!({ "replaces": names }));
+                        jobs::enqueue(&tx, &sort)?;
                     }
                 }
                 tx.commit()?;

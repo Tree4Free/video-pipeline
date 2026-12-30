@@ -11,6 +11,9 @@
 //! 3. A free target name (` (2)`, ` (3)`, ...) and an atomic move into the library. After a
 //!    remux the original goes to the trash.
 //!
+//! A video that replaces a duplicate (`replaces` in the job payload) keeps the folder, file name,
+//! artist and title of the original instead; only the extension follows the new file.
+//!
 //! The job is idempotent: the chosen target is stored in the job payload before the move, so a
 //! retry after a crash finds the file at the target and only finishes the catalog update.
 //!
@@ -26,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
+use vp_catalog::duplicates::{LibraryNames, ReplacedNames};
 use vp_catalog::files::{self as cfiles, MoveError, TrashKind};
 use vp_catalog::jobs::{self, Job, JobKind};
 use vp_catalog::videos::{self, Origin, Suggestion, Video, VideoStatus};
@@ -86,6 +90,9 @@ struct Progress {
     rule: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     suggestion: Option<Suggestion>,
+    /// The video that this one replaces, set by the duplicate decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaces: Option<ReplacedNames>,
 }
 
 /// What the sort job did.
@@ -242,9 +249,12 @@ impl<T: RemuxTools + 'static> Sorter<T> {
             serde_json::from_value(job.payload.clone()).unwrap_or_default();
 
         if progress.target.is_none() && video.origin == Origin::Import {
-            progress = self.plan_in_place(&video).await?;
+            progress = match progress.replaces.and_then(|r| r.library) {
+                Some(names) => self.plan_import_replacement(job, &video, names).await?,
+                None => self.plan_in_place(&video).await?,
+            };
         } else if progress.target.is_none() {
-            match self.plan(job, &video).await? {
+            match self.plan(job, &video, progress.replaces).await? {
                 Some(p) => progress = p,
                 None => {
                     complete(self.db.clone()).await?;
@@ -394,7 +404,35 @@ impl<T: RemuxTools + 'static> Sorter<T> {
             title: Some(title),
             rule: Some(video.sort_rule.clone().unwrap_or_else(|| "import".into())),
             suggestion: None,
+            replaces: None,
         })
+    }
+
+    /// An imported video that replaces a library video moves to the place of the original. Like
+    /// every import it is not remuxed.
+    async fn plan_import_replacement(
+        &self,
+        job: &Job,
+        video: &Video,
+        names: LibraryNames,
+    ) -> Result<Progress, SortError> {
+        let source = video.path.clone().ok_or_else(|| {
+            SortError::Invalid(format!("imported video {} has no file", video.id))
+        })?;
+        let target = replacement_path(&names.path, &extension(source.file_name()))?;
+        let target = files::free_target(&self.storage, &target)?;
+        let progress = replacement_progress(names, target, source, None);
+        self.store_progress(job, &progress).await?;
+        Ok(progress)
+    }
+
+    async fn store_progress(&self, job: &Job, progress: &Progress) -> Result<(), SortError> {
+        let payload = serde_json::to_value(progress).map_err(DbError::from)?;
+        let job_id = job.id;
+        self.db
+            .call(move |c| jobs::set_payload(c, job_id, OWNER, &payload))
+            .await?;
+        Ok(())
     }
 
     /// Files a library video manually under `artist` (or, with `None`, under the folder for
@@ -569,7 +607,12 @@ impl<T: RemuxTools + 'static> Sorter<T> {
 
     /// Decides name, container and target and stores them in the job payload. `None` if the
     /// video was rejected instead.
-    async fn plan(&self, job: &Job, video: &Video) -> Result<Option<Progress>, SortError> {
+    async fn plan(
+        &self,
+        job: &Job,
+        video: &Video,
+        replaces: Option<ReplacedNames>,
+    ) -> Result<Option<Progress>, SortError> {
         let video_id = video.id;
         let source = video
             .path
@@ -590,12 +633,20 @@ impl<T: RemuxTools + 'static> Sorter<T> {
                 .collect::<Vec<_>>(),
             cfg.matching,
         );
-        let parent = video
-            .inbox_relpath
+        // An original that was not filed yet still gives its name.
+        let (original_name, inbox_relpath, library) = match replaces {
+            Some(r) => (r.original_name, r.inbox_relpath, r.library),
+            None => (
+                video.original_name.clone(),
+                video.inbox_relpath.clone(),
+                None,
+            ),
+        };
+        let parent = inbox_relpath
             .as_deref()
             .and_then(|p| p.rsplit_once('/'))
             .map(|(dir, _)| dir.rsplit('/').next().unwrap_or(dir).to_owned());
-        let mut input = NameInput::new(&video.original_name);
+        let mut input = NameInput::new(&original_name);
         if let Some(p) = parent.as_deref() {
             input = input.with_parent(p);
         }
@@ -613,12 +664,13 @@ impl<T: RemuxTools + 'static> Sorter<T> {
                 artist: artist.clone(),
                 title: title.clone(),
             });
-            outcome = naming::unorganized(&video.original_name);
+            outcome = naming::unorganized(&original_name);
         }
 
         // A video with a suggestion waits for the user, so it is never rejected.
         if matches!(outcome, Outcome::Unorganized { .. })
             && suggestion.is_none()
+            && library.is_none()
             && !cfg.unorganized_fallback
         {
             let storage = self.storage.clone();
@@ -667,6 +719,14 @@ impl<T: RemuxTools + 'static> Sorter<T> {
                 }
             };
 
+        if let Some(names) = library {
+            let target = replacement_path(&names.path, &extension)?;
+            let target = files::free_target(&self.storage, &target)?;
+            let progress = replacement_progress(names, target, file_to_place, original);
+            self.store_progress(job, &progress).await?;
+            return Ok(Some(progress));
+        }
+
         let target = LogicalPath::new(outcome.target_path_with_ext(&cfg, &extension))?;
         let target = files::free_target(&self.storage, &target)?;
         let (artist, title, rule) = match &outcome {
@@ -690,12 +750,9 @@ impl<T: RemuxTools + 'static> Sorter<T> {
             title: Some(title),
             rule: Some(rule),
             suggestion,
+            replaces: None,
         };
-        let payload = serde_json::to_value(&progress).map_err(DbError::from)?;
-        let job_id = job.id;
-        self.db
-            .call(move |c| jobs::set_payload(c, job_id, OWNER, &payload))
-            .await?;
+        self.store_progress(job, &progress).await?;
         Ok(Some(progress))
     }
 
@@ -747,6 +804,42 @@ impl<T: RemuxTools + 'static> Sorter<T> {
             let dir = self.storage.root().join(area).join(video_id.0.to_string());
             let _ = remove_empty_dir(&dir);
         }
+    }
+}
+
+/// The path of a replaced library video with the extension of the new file.
+fn replacement_path(original: &LogicalPath, ext: &str) -> Result<LogicalPath, PathError> {
+    let stem = naming::strip_extension(original.file_name());
+    let name = if ext.is_empty() {
+        stem.to_owned()
+    } else {
+        format!("{stem}.{ext}")
+    };
+    match original.parent() {
+        Some(dir) => dir.join(&name),
+        None => LogicalPath::new(name),
+    }
+}
+
+/// Files `source` at `target` with the artist and title of the replaced video.
+fn replacement_progress(
+    names: LibraryNames,
+    target: LogicalPath,
+    source: LogicalPath,
+    original: Option<LogicalPath>,
+) -> Progress {
+    let title = names
+        .title
+        .unwrap_or_else(|| naming::strip_extension(names.path.file_name()).to_owned());
+    Progress {
+        target: Some(target),
+        source: Some(source),
+        original,
+        artist: names.artist,
+        title: Some(title),
+        rule: Some(names.rule.unwrap_or_else(|| "manual".into())),
+        suggestion: names.suggestion,
+        replaces: None,
     }
 }
 
@@ -1211,7 +1304,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let v = get(&env, id);
-        let progress = sorter.plan(&job, &v).await.unwrap().unwrap();
+        let progress = sorter.plan(&job, &v, None).await.unwrap().unwrap();
         files::move_file(
             &env.storage,
             progress.source.as_ref().unwrap(),
@@ -1225,6 +1318,150 @@ mod tests {
         let v = get(&env, id);
         assert_eq!(v.status, VideoStatus::Stored);
         assert_eq!(v.path.unwrap().as_str(), "library/abc/Band/Band - Song.mp4");
+    }
+
+    /// Gives the sort job of `new` the names of `old` and removes the file of `old`, like
+    /// the duplicate decision does.
+    fn replace(env: &Env, new: VideoId, old: VideoId) {
+        env.db
+            .call_blocking(|c| {
+                let v = videos::get(c, old)?;
+                let names = ReplacedNames::of(c, &v)?;
+                std::fs::remove_file(env.storage.to_physical(v.path.as_ref().unwrap())).unwrap();
+                videos::set_path(c, old, None)?;
+                jobs::cancel_for_video(c, old)?;
+                jobs::cancel_for_video(c, new)?;
+                let job = NewJob::new(JobKind::Sort, Some(new))
+                    .payload(serde_json::json!({ "replaces": names }));
+                jobs::enqueue(c, &job)?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_replacement_keeps_the_name_of_the_original() {
+        let env = env();
+        let band = artist(&env, "Band");
+        artist(&env, "Other");
+        let old = stored(&env, band, "Song", "My own name (2).avi");
+        let new = video(&env, "Other - x264 rip.mkv", None, "matroska,webm");
+        replace(&env, new, old);
+        let sorter = Sorter::new(
+            env.db.clone(),
+            EventBus::new(16),
+            env.storage.clone(),
+            MockRemuxTools::for_source(&probe("matroska,webm")),
+        );
+        assert!(sorter.run_next().await.unwrap());
+        let v = get(&env, new);
+        assert_eq!(v.status, VideoStatus::Stored);
+        assert_eq!(path(&env, new), "library/abc/Band/My own name (2).mp4");
+        assert!(env.storage.to_physical(&v.path.unwrap()).is_file());
+        assert_eq!(v.artist_id, Some(band));
+        assert_eq!(v.title.as_deref(), Some("Song"));
+        assert_eq!(v.sort_rule.as_deref(), Some("separator"));
+    }
+
+    #[tokio::test]
+    async fn a_replacement_that_is_not_remuxed_keeps_its_extension() {
+        let env = env();
+        let band = artist(&env, "Band");
+        let old = stored(&env, band, "Song", "Band - Song.mp4");
+        let new = video(&env, "rip.mkv", None, "matroska,webm");
+        replace(&env, new, old);
+        let tools = MockRemuxTools::for_source(&probe("matroska,webm"));
+        tools.set_remux(Mode::Fail("broken".into()));
+        let sorter = Sorter::new(
+            env.db.clone(),
+            EventBus::new(16),
+            env.storage.clone(),
+            tools,
+        );
+        assert!(sorter.run_next().await.unwrap());
+        assert_eq!(path(&env, new), "library/abc/Band/Band - Song.mkv");
+    }
+
+    #[tokio::test]
+    async fn a_replacement_of_an_unsorted_video_stays_unsorted_with_its_suggestion() {
+        let env = env();
+        artist(&env, "Band");
+        let old = video(&env, "New One - Clip.mp4", None, "mov,mp4");
+        let sorter = Sorter::new(
+            env.db.clone(),
+            EventBus::new(16),
+            env.storage.clone(),
+            NoRemux,
+        );
+        assert!(sorter.run_next().await.unwrap());
+        // Rejecting unsorted videos does not reject the replacement.
+        env.db
+            .call_blocking(|c| {
+                settings::save(
+                    c,
+                    &crate::naming::SorterConfig {
+                        unorganized_fallback: false,
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let new = video(&env, "rip.mp4", None, "mov,mp4");
+        replace(&env, new, old);
+        assert!(sorter.run_next().await.unwrap());
+        let v = get(&env, new);
+        assert_eq!(v.status, VideoStatus::Unorganized);
+        assert_eq!(path(&env, new), "library/_Unsortiert/New One - Clip.mp4");
+        assert_eq!(v.suggestion.unwrap().artist, "New One");
+    }
+
+    #[tokio::test]
+    async fn a_replacement_of_a_video_outside_the_library_uses_its_inbox_name() {
+        let env = env();
+        artist(&env, "Band");
+        let old = video(&env, "Band - Song.mp4", None, "mov,mp4");
+        let new = video(&env, "rip.mp4", None, "mov,mp4");
+        replace(&env, new, old);
+        let sorter = Sorter::new(
+            env.db.clone(),
+            EventBus::new(16),
+            env.storage.clone(),
+            NoRemux,
+        );
+        assert!(sorter.run_next().await.unwrap());
+        assert_eq!(path(&env, new), "library/abc/Band/Band - Song.mp4");
+    }
+
+    #[tokio::test]
+    async fn an_imported_replacement_moves_to_the_place_of_the_original() {
+        let env = env();
+        let band = artist(&env, "Band");
+        let old = stored(&env, band, "Song", "Band - Song.mp4");
+        let new = stored(&env, band, "Copy", "Copy.mkv");
+        env.db
+            .call_blocking(|c| {
+                c.execute("UPDATE videos SET origin = 'import' WHERE id = ?1", [new.0])?;
+                videos::set_status(c, new, VideoStatus::Hashed)
+            })
+            .unwrap();
+        replace(&env, new, old);
+        let sorter = Sorter::new(
+            env.db.clone(),
+            EventBus::new(16),
+            env.storage.clone(),
+            NoRemux,
+        );
+        assert!(sorter.run_next().await.unwrap());
+        let v = get(&env, new);
+        assert_eq!(v.status, VideoStatus::Stored);
+        assert_eq!(v.title.as_deref(), Some("Song"));
+        assert_eq!(path(&env, new), "library/abc/Band/Band - Song.mkv");
+        assert!(
+            !env.storage
+                .root()
+                .join("library/abc/Band/Copy.mkv")
+                .exists()
+        );
     }
 
     #[tokio::test]

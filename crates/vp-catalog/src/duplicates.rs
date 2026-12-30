@@ -6,8 +6,10 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use vp_core::VideoId;
 use vp_core::events::MatchType;
+use vp_core::paths::{Area, LogicalPath};
 
-use crate::{DbError, time};
+use crate::videos::{Suggestion, Video};
+use crate::{DbError, artists, time};
 
 /// State of a duplicate record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -220,6 +222,53 @@ pub fn resolve(conn: &Connection, id: i64, status: DuplicateStatus) -> Result<()
         return Err(DbError::NotFound(format!("duplicate {id}")));
     }
     Ok(())
+}
+
+/// The names of a video that a new one replaces, recorded before its file goes to the trash.
+/// The decision stores it under `replaces` in the payload of the sort job, so the new video
+/// takes over the file name of the original.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplacedNames {
+    pub original_name: String,
+    #[serde(default)]
+    pub inbox_relpath: Option<String>,
+    /// Where the video was filed; `None` if it was not in the library yet.
+    #[serde(default)]
+    pub library: Option<LibraryNames>,
+}
+
+/// Path and naming of a library video.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LibraryNames {
+    pub path: LogicalPath,
+    pub artist: Option<String>,
+    pub title: Option<String>,
+    pub rule: Option<String>,
+    pub suggestion: Option<Suggestion>,
+}
+
+impl ReplacedNames {
+    /// The current names of `video`.
+    pub fn of(conn: &Connection, video: &Video) -> Result<Self, DbError> {
+        let library = match video.path.clone() {
+            Some(path) if path.area() == Some(Area::Library) => Some(LibraryNames {
+                path,
+                artist: match video.artist_id {
+                    Some(id) => Some(artists::get(conn, id)?.name),
+                    None => None,
+                },
+                title: video.title.clone(),
+                rule: video.sort_rule.clone(),
+                suggestion: video.suggestion.clone(),
+            }),
+            _ => None,
+        };
+        Ok(Self {
+            original_name: video.original_name.clone(),
+            inbox_relpath: video.inbox_relpath.clone(),
+            library,
+        })
+    }
 }
 
 fn ordered(a: VideoId, b: VideoId) -> (i64, i64) {
