@@ -113,6 +113,32 @@ async fn replace_trashes_the_existing_video_and_sorts_the_new_one() {
     assert_eq!(n.status, VideoStatus::Hashed);
     assert!(sort.is_some());
     assert_eq!(d[0].status, DuplicateStatus::Replaced);
+
+    // The sorter gives the new video the file name of the old one.
+    let job = app
+        .db
+        .call(move |c| jobs::get(c, sort.unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(
+        job.payload["replaces"]["library"]["path"],
+        "library/abc/A/old.mp4"
+    );
+}
+
+#[tokio::test]
+async fn replacing_a_video_without_a_file_releases_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app::tests::test_app(dir.path());
+    let (old, new) = pair(&app).await;
+    std::fs::remove_file(app.storage.root().join("library/abc/A/old.mp4")).unwrap();
+    app.analyzer
+        .resolve(new, Decision::Replace { existing_id: old })
+        .await
+        .unwrap();
+    let o = app.db.call(move |c| videos::get(c, old)).await.unwrap();
+    assert_eq!(o.status, VideoStatus::Replaced);
+    assert_eq!(o.path, None);
 }
 
 #[tokio::test]

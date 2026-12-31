@@ -7,6 +7,7 @@
 
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
@@ -170,9 +171,9 @@ impl TryFrom<String> for LogicalPath {
     }
 }
 
-impl TryFrom<&str> for LogicalPath {
-    type Error = PathError;
-    fn try_from(s: &str) -> Result<Self, Self::Error> {
+impl FromStr for LogicalPath {
+    type Err = PathError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::new(s)
     }
 }

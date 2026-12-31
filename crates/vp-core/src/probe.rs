@@ -293,7 +293,7 @@ impl ProbeInfo {
     pub fn bits_per_pixel(&self) -> Option<f64> {
         let pixels = f64::from(self.width) * f64::from(self.height) * self.fps?;
         let bit_rate = self.video_bit_rate()? as f64;
-        (pixels > 0.0).then(|| bit_rate / pixels)
+        (pixels > 0.0).then_some(bit_rate / pixels)
     }
 
     /// Codecs of all audio tracks in file order.

@@ -124,7 +124,7 @@ or sent over the API are logical (relative to the storage root, `/`-separated, N
 5. **Decide:** unique videos are sorted; duplicates move to `duplicates/<id>/`, get a quality
    comparison with the existing video and wait for a decision in the UI: *discard* (new video
    to the trash), *keep both* (recorded as "not a duplicate", then sorted) or *replace*
-   (existing video to the trash, new one sorted).
+   (existing video to the trash, new one filed under its name, see 3.2).
 6. **Sort:** artist and title from the file name, remux to MP4 when lossless, move into the
    library with a free name (` (2)`, ...); after a remux the original goes to the trash
    (job `sort`).
@@ -161,6 +161,13 @@ not repeated when the title already starts with it. Until schema version 5 the f
 `<Title>.<ext>`. Migration 6 queues a `rename` job for every stored video with an artist, and the
 sorter renames the files inside their folders in the background after the first start. The title in
 the catalog stays without the artist.
+
+A video that **replaces** a duplicate keeps the name of the original: the sorter files it in the
+same folder under the same file name, with the artist, title, rule and suggestion of the replaced
+video. Only the extension follows the new file (normally `mp4` after the remux). The decision
+stores these names in the payload of the `sort` job (`replaces`) before the original goes to the
+trash. If the replaced video was not in the library yet, its inbox name goes through the normal
+naming rules.
 
 Letter groups follow the phone keypad (`abc`, `def`, ...,
 `0-9`). Settings key `sorter`.
@@ -257,7 +264,7 @@ skipped) and moves no file; only names that are not NFC are renamed in place to 
 Imported videos run through the normal pipeline with three differences: the probe skips the
 extension and minimum length checks; a duplicate waits in place (the duplicate step only moves
 videos from `work/`); and the sort job confirms the current path instead of planning, remuxing
-and moving. The guide is [`migration-v1-to-v2.md`](migration-v1-to-v2.md).
+and moving, except that an imported video that replaces another library video moves to its path. The guide is [`migration-v1-to-v2.md`](migration-v1-to-v2.md).
 
 ## 7. Delivery
 
