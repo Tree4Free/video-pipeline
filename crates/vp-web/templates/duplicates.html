@@ -19,8 +19,18 @@
 
 {% block title %}Duplicates{% endblock %}
 {% block content %}
-<h1 class="text-2xl font-semibold tracking-tight">Duplicates</h1>
-<p class="mt-1 text-sm text-slate-500">New videos that look like videos already in your library. Open a card to watch both, compare the details and decide which one to keep. Nothing is deleted: a video you do not keep moves to the trash.</p>
+<div class="flex flex-wrap items-end justify-between gap-4">
+  <div class="min-w-0 flex-1">
+    <h1 class="text-2xl font-semibold tracking-tight">Duplicates</h1>
+    <p class="mt-1 text-sm text-slate-500">New videos that look like videos already in your library. Open a card to watch both, compare the details and decide which one to keep. Nothing is deleted: a video you do not keep moves to the trash.</p>
+  </div>
+  {% if identical > 0 %}
+  <form method="post" action="/duplicates/identical/keep-library" class="shrink-0 text-sm"
+        hx-confirm="Keep the library {% if identical == 1 %}video and move 1 identical new file{% else %}videos and move {{ identical }} identical new files{% endif %} to the trash? Duplicates that only show the same video stay here.">
+    <button class="rounded-md bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-700" title="Only for new files that are byte for byte the same as the file a library video came from">Keep library for {{ identical }} identical {% if identical == 1 %}file{% else %}files{% endif %}</button>
+  </form>
+  {% endif %}
+</div>
 <div class="mt-4 space-y-3">
   {% for c in cases %}
   <details class="group rounded-lg border border-slate-200 bg-white text-sm shadow-sm open:shadow" {% if loop.first %}open{% endif %}>

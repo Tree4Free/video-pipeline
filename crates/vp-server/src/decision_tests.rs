@@ -247,3 +247,156 @@ async fn rejected_and_pending_videos_can_be_moved_to_the_trash() {
     assert_eq!(v.status, VideoStatus::Discarded);
     assert!(active.is_none());
 }
+
+/// Adds a video with a file and, for a duplicate, its open match.
+async fn add_video(
+    app: &App,
+    path: &str,
+    status: VideoStatus,
+    matches: Option<(VideoId, MatchType)>,
+) -> VideoId {
+    let storage = app.storage.clone();
+    let path = LogicalPath::new(path).unwrap();
+    app.db
+        .call(move |c| {
+            let id = videos::insert(
+                c,
+                &NewVideo {
+                    origin: Origin::Inbox,
+                    original_name: path.file_name().into(),
+                    inbox_relpath: None,
+                    path: None,
+                },
+            )?;
+            let phys = storage.to_physical(&path);
+            std::fs::create_dir_all(phys.parent().unwrap()).unwrap();
+            std::fs::write(phys, "x").unwrap();
+            videos::set_path(c, id, Some(&path))?;
+            videos::set_status(c, id, status)?;
+            if let Some((existing_id, match_type)) = matches {
+                duplicates::insert(
+                    c,
+                    &NewDuplicate {
+                        video_id: id,
+                        existing_id,
+                        match_type,
+                        query_match_pct: 100.0,
+                        target_match_pct: 100.0,
+                        thresholds: serde_json::json!({}),
+                    },
+                )?;
+            }
+            Ok(id)
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn keeping_the_library_in_bulk_only_discards_identical_files() {
+    use VideoStatus::{Discarded, Duplicate, Stored, Unorganized};
+    let dir = tempfile::tempdir().unwrap();
+    let app = app::tests::test_app(dir.path());
+    let stored = add_video(&app, "library/a.mp4", Stored, None).await;
+    let unsorted = add_video(&app, "library/b.mp4", Unorganized, None).await;
+    let gone = add_video(&app, "library/gone.mp4", Stored, None).await;
+    std::fs::remove_file(app.storage.root().join("library/gone.mp4")).unwrap();
+
+    let exact = MatchType::Exact;
+    let same = add_video(&app, "duplicates/1/a.mp4", Duplicate, Some((stored, exact))).await;
+    // A second identical copy, which matches the library video and the first copy.
+    let again = add_video(&app, "duplicates/2/a.mp4", Duplicate, Some((stored, exact))).await;
+    let same_unsorted = add_video(
+        &app,
+        "duplicates/3/b.mp4",
+        Duplicate,
+        Some((unsorted, exact)),
+    )
+    .await;
+    let similar = add_video(
+        &app,
+        "duplicates/4/c.mp4",
+        Duplicate,
+        Some((stored, MatchType::Perceptual)),
+    )
+    .await;
+    // Identical only to a video that waits itself: there is no library copy to keep.
+    let of_waiting = add_video(
+        &app,
+        "duplicates/5/c.mp4",
+        Duplicate,
+        Some((similar, exact)),
+    )
+    .await;
+    let of_gone = add_video(&app, "duplicates/6/g.mp4", Duplicate, Some((gone, exact))).await;
+    app.db
+        .call(move |c| {
+            duplicates::insert(
+                c,
+                &NewDuplicate {
+                    video_id: again,
+                    existing_id: same,
+                    match_type: exact,
+                    query_match_pct: 100.0,
+                    target_match_pct: 100.0,
+                    thresholds: serde_json::json!({}),
+                },
+            )
+        })
+        .await
+        .unwrap();
+
+    let result = app.analyzer.keep_library_for_identical().await.unwrap();
+    assert_eq!((result.discarded, result.skipped), (3, 1));
+    for (id, status) in [
+        (stored, Stored),
+        (unsorted, Unorganized),
+        (same, Discarded),
+        (again, Discarded),
+        (same_unsorted, Discarded),
+        (similar, Duplicate),
+        (of_waiting, Duplicate),
+        (of_gone, Duplicate),
+    ] {
+        let v = app.db.call(move |c| videos::get(c, id)).await.unwrap();
+        assert_eq!(v.status, status, "video {id}");
+        let path = v.path.unwrap();
+        assert!(app.storage.to_physical(&path).is_file(), "{path:?}");
+        assert_eq!(path.as_str().starts_with("trash/"), status == Discarded);
+    }
+    // Again: only the skipped one is left.
+    let result = app.analyzer.keep_library_for_identical().await.unwrap();
+    assert_eq!((result.discarded, result.skipped), (0, 1));
+}
+
+#[tokio::test]
+async fn the_duplicates_page_offers_the_bulk_button_only_for_identical_files() {
+    use crate::web_tests::{get, post};
+    let dir = tempfile::tempdir().unwrap();
+    let app = app::tests::test_app(dir.path());
+    let web = app::router(app.clone());
+    let action = r#"action="/duplicates/identical/keep-library""#;
+    let (stored, _) = pair(&app).await;
+    let (_, body) = get(&web, "/duplicates").await;
+    assert!(!body.contains(action), "{body}");
+
+    let exact = Some((stored, MatchType::Exact));
+    add_video(&app, "duplicates/8/a.mp4", VideoStatus::Duplicate, exact).await;
+    add_video(&app, "duplicates/9/a.mp4", VideoStatus::Duplicate, exact).await;
+    let (_, body) = get(&web, "/duplicates").await;
+    assert!(body.contains(action), "{body}");
+    assert!(
+        body.contains("Keep library for 2 identical files"),
+        "{body}"
+    );
+
+    let (status, location) = post(&web, "/duplicates/identical/keep-library", "").await;
+    assert_eq!(status, 303);
+    assert!(
+        location.contains("2%20identical%20new%20files"),
+        "{location}"
+    );
+    let (_, body) = get(&web, "/duplicates").await;
+    assert!(!body.contains(action), "{body}");
+    assert!(body.contains("new.mp4"), "the similar video still waits");
+}

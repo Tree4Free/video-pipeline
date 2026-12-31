@@ -6,7 +6,10 @@
 //! - [`Decision::Replace`]: the existing video goes to the trash and the new one is filed
 //!   under its file name.
 //!
-//! [`Analyzer::trash_video`] removes a library video by hand (from the video details page).
+//! [`Analyzer::keep_library_for_identical`] discards every new video that is the identical file
+//! of a library video. [`Analyzer::trash_video`] removes a library video by hand (from the video details page).
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use vp_catalog::DbError;
@@ -164,7 +167,67 @@ impl Analyzer {
     }
 }
 
+/// Result of [`Analyzer::keep_library_for_identical`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BulkDiscard {
+    /// New videos moved to the trash.
+    pub discarded: usize,
+    /// New videos left waiting: the library file is not on disk, the new file could not be
+    /// moved, or the video was decided in the meantime.
+    pub skipped: usize,
+}
+
 impl Analyzer {
+    /// Applies [`Decision::Discard`] to every waiting video that is the identical file of a
+    /// library video. Matches that only show the same content are not touched. A video is
+    /// skipped unless the file of an identical library video is really on disk, so the last
+    /// copy never goes to the trash.
+    pub async fn keep_library_for_identical(&self) -> Result<BulkDiscard, AnalyzeError> {
+        let pairs = self
+            .db
+            .call(|c| duplicates::identical_to_library(c))
+            .await?;
+        let mut by_video: BTreeMap<VideoId, Vec<VideoId>> = BTreeMap::new();
+        for (new, existing) in pairs {
+            by_video.entry(new).or_default().push(existing);
+        }
+        let mut result = BulkDiscard::default();
+        for (new, existing) in by_video {
+            let paths = self
+                .db
+                .call(move |c| {
+                    existing
+                        .into_iter()
+                        .map(|id| Ok(videos::get(c, id)?.path))
+                        .collect::<Result<Vec<_>, DbError>>()
+                })
+                .await?;
+            let storage = self.storage.clone();
+            let on_disk = tokio::task::spawn_blocking(move || {
+                paths
+                    .iter()
+                    .flatten()
+                    .any(|p| storage.resolve_existing(p).is_ok())
+            })
+            .await
+            .unwrap_or(false);
+            if !on_disk {
+                tracing::warn!(video = %new, "identical library file is not on disk; duplicate kept waiting");
+                result.skipped += 1;
+                continue;
+            }
+            match self.resolve(new, Decision::Discard).await {
+                Ok(()) => result.discarded += 1,
+                Err(AnalyzeError::Db(DbError::Conflict(reason))) => {
+                    tracing::warn!(video = %new, reason, "identical duplicate skipped");
+                    result.skipped += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(result)
+    }
+
     /// Moves a video to the trash by hand, whatever its state. Returns the trash path, or
     /// `None` if the video's file is already in the trash (idempotent).
     ///
