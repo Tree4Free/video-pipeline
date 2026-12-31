@@ -72,6 +72,10 @@ pub fn router(state: WebState) -> Router {
         .route("/videos/{id}/trash", post(pages::videos::trash))
         .route("/compare", get(pages::compare::page))
         .route("/duplicates", get(pages::duplicates::list))
+        .route(
+            "/duplicates/identical/keep-library",
+            post(pages::duplicates::keep_library_for_identical),
+        )
         .route("/duplicates/{id}/resolve", post(pages::duplicates::resolve))
         .route("/unsorted", get(pages::videos::unsorted))
         .route(

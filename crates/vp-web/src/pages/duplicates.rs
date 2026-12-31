@@ -90,6 +90,9 @@ impl Case {
 pub struct ListPage {
     pub layout: Layout,
     pub cases: Vec<Case>,
+    /// Waiting videos that are the identical file of a library video, also those beyond the
+    /// cases shown.
+    pub identical: usize,
 }
 
 fn pct(v: Option<f64>) -> String {
@@ -350,7 +353,7 @@ pub async fn list(
     };
     // Everything in one database call: a call per case made this page take seconds with many
     // waiting videos.
-    let (waiting, open, existing, artists) = state
+    let (waiting, open, existing, artists, identical) = state
         .db
         .call(move |c| {
             let waiting = videos::list(c, &filter)?;
@@ -362,7 +365,11 @@ pub async fn list(
                     e.insert(videos::get(c, d.existing_id)?);
                 }
             }
-            Ok((waiting, open, existing, artists::list(c)?))
+            let identical: HashSet<VideoId> = duplicates::identical_to_library(c)?
+                .into_iter()
+                .map(|(new, _)| new)
+                .collect();
+            Ok((waiting, open, existing, artists::list(c)?, identical.len()))
         })
         .await?;
     let mut by_video: HashMap<VideoId, Vec<&Duplicate>> = HashMap::new();
@@ -390,7 +397,11 @@ pub async fn list(
             }
         })
         .collect();
-    render(&ListPage { layout, cases })
+    render(&ListPage {
+        layout,
+        cases,
+        identical,
+    })
 }
 
 /// The player of one video, or "File not found".
@@ -453,5 +464,24 @@ pub async fn resolve(
             existing_id.0
         ),
     };
+    Ok(back("/duplicates", &msg))
+}
+
+/// Keeps the library video for every waiting video that is the identical file.
+pub async fn keep_library_for_identical(
+    State(state): State<WebState>,
+) -> Result<Response, WebError> {
+    let r = state.analyzer.keep_library_for_identical().await?;
+    let mut msg = match r.discarded {
+        0 => "No identical files moved.".to_owned(),
+        1 => "Kept the library video. 1 identical new file moved to the trash.".to_owned(),
+        n => format!("Kept the library videos. {n} identical new files moved to the trash."),
+    };
+    if r.skipped > 0 {
+        msg.push_str(&format!(
+            " {} skipped: the library file is missing or the new file could not be moved.",
+            r.skipped
+        ));
+    }
     Ok(back("/duplicates", &msg))
 }

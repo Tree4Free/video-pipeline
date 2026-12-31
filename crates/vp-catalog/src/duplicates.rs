@@ -185,6 +185,20 @@ pub fn list_open(conn: &Connection) -> Result<Vec<Duplicate>, DbError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// New videos that wait for a decision and are the identical file (same SHA-256 on arrival) of
+/// a video filed in the library, each with that library video. Oldest first; a new video with
+/// several identical library videos appears once per library video.
+pub fn identical_to_library(conn: &Connection) -> Result<Vec<(VideoId, VideoId)>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT d.video_id, d.existing_id FROM duplicates d \
+         JOIN videos n ON n.id = d.video_id AND n.status = 'DUPLICATE' \
+         JOIN videos e ON e.id = d.existing_id AND e.status IN ('STORED', 'UNORGANIZED') \
+         WHERE d.status = 'OPEN' AND d.match_type = 'exact' ORDER BY d.video_id, d.id",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((VideoId(r.get(0)?), VideoId(r.get(1)?))))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Stores the quality comparison of a duplicate record.
 pub fn set_comparison(
     conn: &Connection,
